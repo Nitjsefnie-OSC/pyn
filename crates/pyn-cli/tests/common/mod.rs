@@ -148,7 +148,8 @@ pub fn start_without_merge_removals() -> Env {
 }
 
 /// How a test server differs from the current one: how much of packed transfer it has, a cap on unreferenced
-/// uploads per repository, or merge reports without removals.
+/// uploads per repository, merge reports without removals, or an initial policy that
+/// makes everything exclusive.
 #[derive(Clone, Copy, PartialEq)]
 enum Flavor {
     All,
@@ -156,6 +157,7 @@ enum Flavor {
     None,
     UploadCap(u64),
     NoMergeRemovals,
+    Exclusive,
 }
 
 /// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
@@ -168,6 +170,19 @@ pub fn start_with_upload_cap(bytes: u64) -> Env {
         false,
         None,
         Flavor::UploadCap(bytes),
+    )
+}
+
+/// A server with no repositories whose initial policy makes every path exclusive.
+pub fn start_exclusive_server() -> Env {
+    build_full(
+        false,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::Exclusive,
     )
 }
 
@@ -223,7 +238,10 @@ fn build_full(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());
-    let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+    let rules = match flavor {
+        Flavor::Exclusive => "[meta]\ndefault = \"exclusive\"\n",
+        _ => "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n",
+    };
     let hooks = Arc::new(pyn_core::memory::MemoryWebhookStore::new());
     let meta = Arc::new(
         MemoryMetadataStore::new()
@@ -365,7 +383,7 @@ async fn recorded(
     let path = req.uri().path().to_string();
     log.lock().unwrap().push(format!("{} {path}", req.method()));
     let gone = match flavor {
-        Flavor::All | Flavor::UploadCap(_) | Flavor::NoMergeRemovals => false,
+        Flavor::All | Flavor::UploadCap(_) | Flavor::NoMergeRemovals | Flavor::Exclusive => false,
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
     };

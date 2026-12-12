@@ -11,8 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use pyn_chunk::SMALL_OBJECT;
 use pyn_gitwork::Pathspec;
 use pyn_object::{
-    Algorithm, Commit, FileMode, Kind, ObjectId, TreeEntry, encode_tree, hash_object, parse_tree,
-    signed_payload,
+    Algorithm, Commit, FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, encode_tree,
+    hash_object, parse_restored, parse_tree, safepath::check_path_as, signed_payload,
 };
 use pyn_proto as api;
 
@@ -20,7 +20,9 @@ use super::GitHome;
 use super::carry_ignore;
 use super::convert::warn_lfs_in_commit;
 use super::convert_default::{Candidates, Choice, Upstream};
-use super::convert_plan::{self, Parents};
+use super::convert_history::{Change, History};
+use super::convert_model::Ruled;
+use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -38,10 +40,12 @@ const POLICY_PATH: &str = ".pyn/pyn.toml";
 const IGNORE_PATH: &str = ".pyn/ignore";
 const MAX_COMMIT_CHANGES: usize = 10_000;
 const MAX_TREE_ENTRIES: usize = 100_000;
-const BATCH_COMMITS: usize = 2_000;
-const BATCH_CHANGES: usize = 20_000;
-const BATCH_BYTES: usize = 16 << 20;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_NAME_BYTES: usize = 255;
+const MAX_BRANCH_BYTES: usize = 200;
 const MAX_REPORTED: usize = 8;
+/// The oldest server whose rules for a push are the ones a move is planned by.
+const OLDEST_SERVER: (u32, u32, u32) = (0, 4, 6);
 const UNVERIFIED_LIMIT: &str = "https://github.com/avalon-initiative/pyn/issues/1983";
 
 /// Everything about the source history in the server's object format, keyed by the source ids.
@@ -50,8 +54,7 @@ struct Rewrite {
     blobs: HashMap<ObjectId, ObjectId>,
     trees: HashMap<ObjectId, ObjectId>,
     commits: HashMap<ObjectId, ObjectId>,
-    parents: Parents,
-    changes: HashMap<ObjectId, usize>,
+    tree_bytes: HashMap<ObjectId, usize>,
     unverifiable: usize,
 }
 
@@ -120,7 +123,21 @@ fn unpushable(body: &[u8]) -> Option<String> {
     if !clean {
         return Some("its message or a name is not UTF-8".to_string());
     }
+    if commit.message.len() > MAX_MESSAGE_BYTES {
+        return Some("its message is over 64 KiB".to_string());
+    }
     (!commit.message.ends_with(b"\n")).then(|| "its message is empty".to_string())
+}
+
+/// Why the server would not store a file at `path`, if it would not.
+fn unwritable(path: &[u8]) -> Option<String> {
+    if std::str::from_utf8(path).is_err() {
+        return Some("the path is not UTF-8".to_string());
+    }
+    if path.split(|b| *b == b'/').any(|n| n.len() > MAX_NAME_BYTES) {
+        return Some(format!("a name in it is over {MAX_NAME_BYTES} bytes"));
+    }
+    check_path_as(path, true).err().map(|e| e.to_string())
 }
 
 /// Whether the server can still verify the signature of a commit it receives as `new`: SSH, over unchanged bytes.
@@ -190,9 +207,46 @@ impl Rewrite {
             };
             mapped.push(TreeEntry { id: new, ..e });
         }
-        let new = hash_object(TARGET, Kind::Tree, &encode_tree(TARGET, &mapped)?)?;
+        let body = encode_tree(TARGET, &mapped)?;
+        let new = hash_object(TARGET, Kind::Tree, &body)?;
         self.trees.insert(*id, new);
+        self.tree_bytes.insert(*id, body.len());
         Ok(new)
+    }
+
+    /// The folders of `new` that differ from the one at the same place in `old`, with their sizes as sent.
+    fn changed_trees(
+        &self,
+        git: &GitHome,
+        old: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<Vec<(ObjectId, usize)>> {
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
+        let mut stack = vec![(old, new)];
+        while let Some((old, new)) = stack.pop() {
+            if old == Some(new) {
+                continue;
+            }
+            if seen.insert(new) {
+                out.push((new, self.tree_bytes.get(&new).copied().unwrap_or(0)));
+            }
+            let held: HashMap<Vec<u8>, ObjectId> = match old {
+                Some(old) => {
+                    let folders = git.repo.tree(&old)?.into_iter();
+                    folders
+                        .filter(|e| e.mode.is_tree())
+                        .map(|e| (e.name, e.id))
+                        .collect()
+                }
+                None => HashMap::new(),
+            };
+            for e in git.repo.tree(&new)? {
+                if e.mode.is_tree() {
+                    stack.push((held.get(&e.name).copied(), e.id));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The new body of tree `id`, rebuilt from the source tree.
@@ -231,35 +285,34 @@ impl Rewrite {
 }
 
 /// The commits reachable from `tips`, parents before children.
-fn topological(git: &GitHome, tips: &[ObjectId]) -> Result<(Vec<ObjectId>, Parents)> {
-    let (mut order, mut parents) = (Vec::new(), HashMap::new());
+fn topological(git: &GitHome, tips: &[ObjectId]) -> Result<Vec<ObjectId>> {
+    let (mut order, mut seen) = (Vec::new(), HashSet::new());
     let mut stack: Vec<(ObjectId, bool)> = tips.iter().map(|t| (*t, false)).collect();
     while let Some((id, expanded)) = stack.pop() {
         if expanded {
             order.push(id);
             continue;
         }
-        if parents.contains_key(&id) {
+        if !seen.insert(id) {
             continue;
         }
         let (_, parsed) = read_commit(git, &id)?;
         stack.push((id, true));
         stack.extend(parsed.parents.iter().map(|p| (*p, false)));
-        parents.insert(id, parsed.parents);
     }
-    Ok((order, parents))
+    Ok(order)
 }
 
 /// Rewrites every commit and checks what the server's push route would refuse, before anything is sent.
-fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)> {
-    let (order, parents) = topological(git, tips)?;
+fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
+    let order = topological(git, tips)?;
+    let mut history = History::default();
     let mut rw = Rewrite {
         from: git.repo.algorithm(),
         blobs: HashMap::new(),
         trees: HashMap::new(),
         commits: HashMap::new(),
-        parents,
-        changes: HashMap::new(),
+        tree_bytes: HashMap::new(),
         unverifiable: 0,
     };
     let mut problems = Problems(Vec::new());
@@ -277,10 +330,10 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
             Some(p) => Some(read_commit(git, p)?.1.tree),
             None => None,
         };
-        let changed = git
-            .repo
-            .diff_trees(before.as_ref(), Some(&parsed.tree), &Pathspec::default())?
-            .len();
+        let diff =
+            git.repo
+                .diff_trees(before.as_ref(), Some(&parsed.tree), &Pathspec::default())?;
+        let changed = diff.len();
         if changed > MAX_COMMIT_CHANGES {
             problems.add(format!("commit {shown} changes {changed} files; the server takes at most {MAX_COMMIT_CHANGES} in one commit"));
         }
@@ -289,7 +342,31 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
                 "commit {shown} changes no file; the server does not store empty commits"
             ));
         }
-        rw.changes.insert(*id, changed);
+        let mut changes = Vec::with_capacity(changed);
+        for c in diff {
+            let path = String::from_utf8_lossy(&c.path);
+            if c.new.is_some()
+                && let Some(why) = unwritable(&c.path)
+            {
+                problems.add(format!("commit {shown} has {path:?}: {why}"));
+            }
+            changes.push(Change {
+                path: history.path(&path),
+                old: c.old.map(|e| (e.mode, e.id)),
+                new: c.new.map(|e| (e.mode, e.id)),
+            });
+        }
+        let mut restores = Vec::new();
+        for (_, value) in parsed
+            .extra_headers
+            .iter()
+            .filter(|(name, _)| name.as_slice() == RESTORED_FROM)
+        {
+            match parse_restored(value) {
+                Ok((path, revision)) => restores.push((history.path(&path), revision)),
+                Err(e) => problems.add(format!("commit {shown}: {e}")),
+            }
+        }
         let Some(mapped) = parsed
             .parents
             .iter()
@@ -307,7 +384,17 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
             usize::from(parsed.gpgsig().is_some() && !still_verifiable(&body, &new_body));
         rw.commits
             .insert(*id, hash_object(TARGET, Kind::Commit, &new_body)?);
+        let trees = rw.changed_trees(git, before, parsed.tree)?;
+        history.add(
+            *id,
+            &parsed.parents,
+            changes,
+            trees,
+            new_body.len(),
+            restores,
+        );
     }
+    history.finish();
     if roots > 1 {
         problems.add(format!(
             "the history has {roots} root commits; the server takes one root, so unrelated histories cannot be pushed together"
@@ -326,7 +413,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
         }
         bail!("{text}\nnothing was changed");
     }
-    Ok((rw, order))
+    Ok((rw, history))
 }
 
 fn api_for(
@@ -362,146 +449,83 @@ fn server_branches(api: &Api) -> Result<Option<Vec<api::Branch>>> {
     }
 }
 
-type Objects = Vec<(ObjectId, Vec<u8>)>;
-
-/// Cuts chains into pushes the server's limits allow, remembering the trees sent so far.
-struct Batches<'a> {
+/// Sends the steps of a plan, collecting the versions its policy commits strand.
+struct Sender<'a> {
+    api: &'a Api,
     git: &'a GitHome,
     rw: &'a Rewrite,
-    sent_trees: HashSet<ObjectId>,
-}
-
-impl<'a> Batches<'a> {
-    fn new(git: &'a GitHome, rw: &'a Rewrite) -> Self {
-        Self {
-            git,
-            rw,
-            sent_trees: HashSet::new(),
-        }
-    }
-
-    fn parents(&self, id: &ObjectId) -> &[ObjectId] {
-        self.rw.parents.get(id).map_or(&[], Vec::as_slice)
-    }
-
-    fn new_trees(
-        &self,
-        tree: &ObjectId,
-        seen: &mut HashSet<ObjectId>,
-        out: &mut Vec<(ObjectId, Vec<u8>)>,
-    ) -> Result<()> {
-        let new = converted(&self.rw.trees, tree)?;
-        if self.sent_trees.contains(&new) || !seen.insert(new) {
-            return Ok(());
-        }
-        for e in self.git.repo.tree(tree)? {
-            if e.mode.is_tree() {
-                self.new_trees(&e.id, seen, out)?;
-            }
-        }
-        out.push((new, self.rw.tree_body(self.git, tree)?));
-        Ok(())
-    }
-
-    /// The commits and trees of the next push of `chain`, which it then counts as sent.
-    fn next(&mut self, chain: &[ObjectId]) -> Result<(Objects, Objects)> {
-        let (mut commits, mut trees, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
-        let (mut changes, mut bytes) = (0, 0);
-        let rooted_push = chain.first().is_some_and(|c| self.parents(c).is_empty());
-        for id in chain.iter().take(BATCH_COMMITS) {
-            // the server accounts a merge against the commit before the push, so a push holding the root has none
-            if rooted_push && !commits.is_empty() && self.parents(id).len() > 1 {
-                break;
-            }
-            let before = trees.len();
-            let tree = read_commit(self.git, id)?.1.tree;
-            self.new_trees(&tree, &mut seen, &mut trees)?;
-            let body = self.rw.commit_body(self.git, id)?;
-            let size: usize = body.len()
-                + trees
-                    .iter()
-                    .skip(before)
-                    .map(|(_, b)| b.len())
-                    .sum::<usize>();
-            let step = self.rw.changes.get(id).copied().unwrap_or(0);
-            if !commits.is_empty() && (changes + step > BATCH_CHANGES || bytes + size > BATCH_BYTES)
-            {
-                trees.truncate(before);
-                break;
-            }
-            commits.push((converted(&self.rw.commits, id)?, body));
-            changes += step;
-            bytes += size;
-        }
-        self.sent_trees.extend(trees.iter().map(|(id, _)| *id));
-        Ok((commits, trees))
-    }
-}
-
-/// The source commits of each push of `plan` to `default`, in order.
-fn default_pushes(
-    git: &GitHome,
-    rw: &Rewrite,
-    plan: &convert_plan::Plan,
-    default: &str,
-) -> Result<Vec<Vec<ObjectId>>> {
-    let mut batches = Batches::new(git, rw);
-    let mut out = Vec::new();
-    for step in &plan.steps {
-        let mut rest = step.chain.as_slice();
-        while !rest.is_empty() {
-            let len = batches.next(rest)?.0.len();
-            let (sent, left) = rest.split_at(len);
-            if step.branch == default {
-                out.push(sent.to_vec());
-            }
-            rest = left;
-        }
-    }
-    Ok(out)
-}
-
-/// Sends commits to the server in batches, collecting the versions its policy commits strand.
-struct Pusher<'a> {
-    api: &'a Api,
-    batches: Batches<'a>,
+    history: &'a History,
     stranded: Vec<api::StrandedVersion>,
 }
 
-impl Pusher<'_> {
-    fn push_chain(&mut self, branch: &str, chain: &[ObjectId]) -> Result<()> {
-        let mut rest = chain;
-        while !rest.is_empty() {
-            let (commits, trees) = self.batches.next(rest)?;
-            let encode = |(id, body): &(ObjectId, Vec<u8>)| api::PushObject {
-                id: id.to_hex(),
-                data: STANDARD.encode(body),
-            };
-            let request = api::PushRequest {
-                branch: Some(branch.to_string()),
-                commits: commits.iter().map(encode).collect(),
-                trees: trees.iter().map(encode).collect(),
-            };
-            let reply: api::PushResponse = self
-                .api
-                .send(
-                    self.api
-                        .request(Method::POST, &self.api.repo_route("/push")?)
-                        .json(&request),
-                )
-                .map_err(|e| explain(e, branch))?
-                .json()?;
-            let last = commits.last().map(|(id, _)| id.to_hex());
-            let policy = reply.revisions.iter().any(|r| r.path == POLICY_PATH);
-            if last.as_deref() != Some(reply.head.as_str()) && !policy {
-                bail!(
-                    "the server's head {} of '{branch}' is not the pushed commit",
-                    reply.head
-                );
+impl Sender<'_> {
+    fn id(&self, commit: usize) -> Result<ObjectId> {
+        let node = self.history.node(commit).context("a commit is not known")?;
+        Ok(node.id)
+    }
+
+    fn send(&mut self, step: &Step) -> Result<()> {
+        let api = self.api;
+        match step {
+            Step::Push {
+                branch,
+                commits,
+                trees,
+            } => self.push(branch, commits, trees)?,
+            Step::Create { branch, at } => {
+                let body = api::CreateBranchRequest {
+                    name: branch.clone(),
+                    start: Some(converted(&self.rw.commits, &self.id(*at)?)?.to_hex()),
+                };
+                api.send(
+                    api.request(Method::POST, &api.repo_route("/branches")?)
+                        .json(&body),
+                )?;
             }
-            self.stranded.extend(reply.stranded);
-            rest = rest.get(commits.len()..).unwrap_or_default();
+            Step::Drop { branch } => {
+                api.send(
+                    api.request(
+                        Method::DELETE,
+                        &api.repo_route(route("/branches/{*}", &[&branch]))?,
+                    )
+                    .query(&[("force", true)]),
+                )?;
+            }
         }
+        Ok(())
+    }
+
+    fn push(&mut self, branch: &str, commits: &[usize], trees: &[ObjectId]) -> Result<()> {
+        let encode = |(id, body): (ObjectId, Vec<u8>)| api::PushObject {
+            id: id.to_hex(),
+            data: STANDARD.encode(body),
+        };
+        let mut request = api::PushRequest {
+            branch: Some(branch.to_string()),
+            commits: Vec::with_capacity(commits.len()),
+            trees: Vec::with_capacity(trees.len()),
+        };
+        for commit in commits {
+            let id = self.id(*commit)?;
+            let body = self.rw.commit_body(self.git, &id)?;
+            let new = converted(&self.rw.commits, &id)?;
+            request.commits.push(encode((new, body)));
+        }
+        for tree in trees {
+            let body = self.rw.tree_body(self.git, tree)?;
+            let new = converted(&self.rw.trees, tree)?;
+            request.trees.push(encode((new, body)));
+        }
+        let reply: api::PushResponse = self
+            .api
+            .send(
+                self.api
+                    .request(Method::POST, &self.api.repo_route("/push")?)
+                    .json(&request),
+            )
+            .map_err(|e| explain(e, branch))?
+            .json()?;
+        self.stranded.extend(reply.stranded);
         Ok(())
     }
 }
@@ -512,8 +536,7 @@ fn explain(err: anyhow::Error, branch: &str) -> anyhow::Error {
         .is_some_and(|e| matches!(e.code.as_str(), "lock_required" | "lock_held"));
     let hint = if locked {
         "; a path in this history is exclusive and a history move takes no locks. That happens when the repository \
-         already existed (convert into a new name), when the history's own .pyn/pyn.toml makes the path exclusive, or \
-         when the server is too old to import (upgrade it)"
+         already existed (convert into a new name) or when the history's own .pyn/pyn.toml makes the path exclusive"
     } else {
         ""
     };
@@ -618,6 +641,65 @@ fn name_branches(heads: &BTreeMap<String, ObjectId>, choice: &Choice) -> BTreeMa
             (name.clone(), server.clone())
         })
         .collect()
+}
+
+/// Whether the server refuses a branch name git takes.
+fn unnameable(name: &str) -> bool {
+    name.len() > MAX_BRANCH_BYTES
+        || name.starts_with('-')
+        || matches!(name, "HEAD" | "@")
+        || name.chars().any(char::is_whitespace)
+}
+
+/// Whether a server that calls itself `version` predates `OLDEST_SERVER`; one that is no release number does not.
+fn too_old(version: &str) -> bool {
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u32>().ok());
+    let mut next = || parts.next().flatten();
+    matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) < OLDEST_SERVER)
+}
+
+/// Stops when the server judges a push by older rules than the ones a move is planned by.
+fn refuse_old_server(api: &Api) {
+    // a server without the route, or that names no version there, is older than those that do
+    let version = crate::packed::capabilities(api).map_or_else(String::new, |c| c.version);
+    if version.is_empty() || too_old(&version) {
+        let (major, minor, patch) = OLDEST_SERVER;
+        let its = match version.as_str() {
+            "" => "does not say its version".to_string(),
+            version => format!("is {version}"),
+        };
+        fatal(&format!(
+            "moving a history needs a server of {major}.{minor}.{patch} or newer, and the one at {} {its}; upgrade it first. \
+             Nothing was changed",
+            api.base
+        ));
+    }
+}
+
+/// What the tests ask of a debug build.
+#[derive(Default)]
+struct TestSettings {
+    /// The commits a push may hold.
+    commits: Option<usize>,
+    /// The seconds a search may take.
+    seconds: Option<u64>,
+    /// Whether to send a plan that is refused.
+    force: bool,
+}
+
+fn test_settings() -> TestSettings {
+    if !cfg!(debug_assertions) {
+        return TestSettings::default();
+    }
+    let asked = std::env::var("PYN_TEST_CONVERT").unwrap_or_default();
+    let value = |key: &str| asked.split(' ').find_map(|w| w.strip_prefix(key));
+    TestSettings {
+        commits: value("commits=").and_then(|n| n.parse().ok()),
+        seconds: value("seconds=").and_then(|n| n.parse().ok()),
+        force: value("force").is_some(),
+    }
 }
 
 /// The default branch from the flags, or asked on a terminal; without either the command stops here.
@@ -872,6 +954,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .with_context(|| format!("branch '{current}' is not under refs/heads"))?;
 
     let existing = server_branches(&api)?;
+    refuse_old_server(&api);
     if existing
         .as_ref()
         .is_some_and(|b| b.iter().any(|b| b.commit.is_some()))
@@ -906,17 +989,35 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         heads.insert(default.clone(), *id);
     }
     let names = name_branches(&heads, &choice);
+    if let Some(name) = names.values().find(|n| unnameable(n)) {
+        fatal(&format!(
+            "the server takes no branch named '{name}'; rename it (`pyn branch -m`) or leave it out. Nothing was changed"
+        ));
+    }
+    let taken: HashSet<&str> = names.values().map(String::as_str).collect();
+    let folder = |n: &str| {
+        n.match_indices('/')
+            .filter_map(|(at, _)| n.get(..at))
+            .find(|f| taken.contains(f))
+            .map(str::to_string)
+    };
+    if let Some((name, folder)) = names.values().find_map(|n| Some((n, folder(n)?))) {
+        fatal(&format!(
+            "the server takes no branch '{name}' beside one named '{folder}'; rename one (`pyn branch -m`) or leave it out. \
+             Nothing was changed"
+        ));
+    }
     let tips: Vec<ObjectId> = heads.values().copied().collect();
-    let (rw, order) = analyse(&git, &tips)?;
+    let (rw, history) = analyse(&git, &tips)?;
     let tip_tree = read_commit(&git, &current_tip)?.1.tree;
     let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
     warn_lfs_in_commit(&git, &current_tip)?;
 
     // the policy is the default branch's, whichever branch is checked out
-    let (local_default, default_tip) = names
+    let default_tip = names
         .iter()
         .find(|(_, server)| **server == default)
-        .and_then(|(local, _)| Some((local, heads.get(local)?)))
+        .and_then(|(local, _)| heads.get(local))
         .with_context(|| format!("branch '{default}' has no commit to move"))?;
     let mut ordered = names
         .iter()
@@ -928,25 +1029,65 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     ordered.sort_by_key(|(server, _)| (*server != default, server.clone()));
-    let policy_commits = convert_plan::policy_commits(&git, &rw.parents, default_tip)?;
-    let plan = convert_plan::plan(&rw.parents, &ordered, &policy_commits);
-    convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
-    let target = match &existing {
-        Some(_) => Some(existing_policy(&api)?),
-        None => None,
+    let heads_at =
+        |tips: &mut dyn Iterator<Item = (&String, &ObjectId)>| -> Result<Vec<(String, usize)>> {
+            tips.map(|(name, tip)| {
+                let at = history.number(tip).context("a branch was not read")?;
+                Ok((name.clone(), at))
+            })
+            .collect()
+        };
+    let read = std::cell::RefCell::new(HashMap::new());
+    let read_policy = |id: &ObjectId| -> Result<std::rc::Rc<Ruled>, String> {
+        let parse = || {
+            let text = git.repo.blob(id).map_err(|e| e.to_string())?;
+            Policy::accepted(&text).map(Ruled::new)
+        };
+        read.borrow_mut().entry(*id).or_insert_with(parse).clone()
     };
-    convert_plan::check_locked_changes(
-        &git,
-        &order,
-        &rw.parents,
-        &heads,
-        local_default,
-        &default,
-        target.as_ref(),
-    )?;
-    if !policy_commits.is_empty() {
-        let pushes = default_pushes(&git, &rw, &plan, &default)?;
-        convert_plan::check_conversion_commits(&git, &rw.parents, &pushes, &policy_commits)?;
+    let settings = test_settings();
+    let forced = settings.force;
+    let seconds = settings.seconds.map(std::time::Duration::from_secs);
+    let search = Search::new(seconds.unwrap_or(Search::USUAL_LIMIT));
+    let mut job = Job {
+        history: &history,
+        branches: &heads_at(&mut ordered.iter().map(|(name, tip)| (name, tip)))?,
+        target: match &existing {
+            Some(_) => Some(Ruled::new(existing_policy(&api)?)),
+            None => None,
+        },
+        read_policy: &read_policy,
+        limits: Limits {
+            commits: settings.commits.unwrap_or(Limits::USUAL.commits),
+            ..Limits::USUAL
+        },
+        search: &search,
+    };
+    let plan = job.choose();
+    if !plan.refused.is_empty() && !forced {
+        search.restart();
+        let here = job.blocked();
+        search.restart();
+        let existing = job.target.take().is_some();
+        let new_takes_all = existing && job.choose().refused.is_empty();
+        // the advice is what the plans say will do, the least of it first
+        let (blocked, existing, target) = if new_takes_all {
+            (here, true, Target::New)
+        } else if existing && matches!(here, Blocked::Default(_)) {
+            search.restart();
+            (job.blocked(), false, Target::NewWithout)
+        } else {
+            (here, existing, Target::Same)
+        };
+        let report = Report {
+            history: &history,
+            existing,
+            target,
+        };
+        bail!(
+            "{}\nnothing was changed",
+            report.refusal(&blocked, &default)
+        );
     }
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let on_default = git
@@ -979,6 +1120,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         );
     }
     let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
+    if let Some(bytes) = local_policy.as_ref().filter(|_| !tracked_policy)
+        && let Err(why) = Policy::accepted(bytes)
+    {
+        fatal(&format!(
+            "the server would refuse the {POLICY_PATH} in the folder, which is sent after the history: {why}\n\
+             Fix it, or move it away to start with the usual policy. Nothing was changed"
+        ));
+    }
+    if let Err(why) = Policy::accepted(policy_text(&args.exclusive).as_bytes()) {
+        crate::usage_error(&format!(
+            "`--exclusive` makes no policy the server takes: {why}"
+        ));
+    }
     if !args.exclusive.is_empty() && (tracked_policy || local_policy.is_some()) {
         crate::usage_error(
             "`--exclusive` writes the starter policy, and this repository already has a .pyn/pyn.toml",
@@ -1016,7 +1170,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 " (created first)"
             },
             heads.len(),
-            order.len()
+            history.len()
         ),
         args.yes,
     );
@@ -1066,33 +1220,21 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
 
-        let mut pusher = Pusher {
+        let mut sender = Sender {
             api,
-            batches: Batches::new(&git, &rw),
+            git: &git,
+            rw: &rw,
+            history: &history,
             stranded: Vec::new(),
         };
-        for step in &plan.steps {
-            if step.chain.is_empty() {
-                let body = api::CreateBranchRequest {
-                    name: step.branch.clone(),
-                    start: Some(converted(&rw.commits, &step.tip)?.to_hex()),
-                };
-                api.send(
-                    api.request(Method::POST, &api.repo_route("/branches")?)
-                        .json(&body),
-                )?;
-            } else {
-                pusher.push_chain(&step.branch, &step.chain)?;
+        for (at, step) in plan.steps.iter().enumerate() {
+            let sent = sender.send(step);
+            if forced && sent.is_err() {
+                let first = plan.refused.keys().next();
+                let early = if plan.unsure { " or before" } else { "" };
+                eprintln!("forced: stopped at step {at}, planned {first:?}{early}");
             }
-        }
-        for name in &plan.temps {
-            api.send(
-                api.request(
-                    Method::DELETE,
-                    &api.repo_route(route("/branches/{*}", &[&name]))?,
-                )
-                .query(&[("force", true)]),
-            )?;
+            sent?;
         }
         let on_server: BTreeMap<String, Option<String>> = server_branches(api)?
             .unwrap_or_default()
@@ -1105,13 +1247,14 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 .with_context(|| format!("branch '{local}' is not under refs/heads"))?;
             let want = converted(&rw.commits, tip)?.to_hex();
             let got = on_server.get(server).cloned().flatten();
-            if got.as_deref() != Some(want.as_str()) && !tracked_policy {
+            let moved_on = plan.converts && *server == default;
+            if got.as_deref() != Some(want.as_str()) && !moved_on {
                 bail!(
                     "the server's '{server}' is at {got:?}, not at {want}; the folder was not changed"
                 );
             }
         }
-        Ok((uploaded, pusher.stranded))
+        Ok((uploaded, sender.stranded))
     })();
     let (uploaded, mut stranded) = match sent {
         Ok(n) => n,
@@ -1189,7 +1332,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         "converted {} to {repo} on {base}: {} branches, {} commits, {uploaded} files uploaded, workspace on '{workspace_branch}'",
         root.display(),
         heads.len(),
-        order.len()
+        history.len()
     );
     crate::stranded::print(
         "Branches keeping their own shared version of a file that is now exclusive:",
@@ -1442,5 +1585,22 @@ mod tests {
         assert!(honoured(&info(""), "main").is_ok());
         assert!(honoured(&info(""), "trunk").is_err());
         assert!(honoured(&info("main"), "trunk").is_err());
+    }
+    #[test]
+    fn only_a_release_before_the_oldest_server_is_too_old() {
+        for old in ["0.4.5", "0.3.99", "0.1.5-alpha"] {
+            assert!(too_old(old), "{old}");
+        }
+        for new in [
+            "0.4.6",
+            "0.4.6-rc1",
+            "0.10.0",
+            "1.0.0",
+            "dev",
+            "main-3f2a",
+            "0.4",
+        ] {
+            assert!(!too_old(new), "{new}");
+        }
     }
 }

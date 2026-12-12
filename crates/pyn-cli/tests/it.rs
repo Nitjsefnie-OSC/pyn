@@ -45,6 +45,8 @@ mod commit_stage_flags;
 #[cfg(unix)]
 mod config_git_home;
 #[cfg(unix)]
+mod convert_histories;
+#[cfg(unix)]
 mod convert_home;
 #[cfg(unix)]
 mod convert_to_pyn;

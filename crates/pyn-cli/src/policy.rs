@@ -57,6 +57,25 @@ impl Policy {
         }
     }
 
+    /// Everything shared but the policy file.
+    pub fn shared() -> Self {
+        Self {
+            default: api::Mode::Shared,
+            ..Self::none()
+        }
+    }
+
+    /// Whether some path other than the policy file may be exclusive.
+    pub fn locks_something(&self) -> bool {
+        let modes = self.exact.iter().filter(|(path, _)| *path != POLICY_PATH);
+        self.default == api::Mode::Exclusive
+            || modes
+                .map(|(_, mode)| mode)
+                .any(|m| *m == api::Mode::Exclusive)
+            || self.dirs.iter().any(|(_, m)| *m == api::Mode::Exclusive)
+            || self.globs.iter().any(|(.., m)| *m == api::Mode::Exclusive)
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         Self::check(text).ok()
     }
@@ -89,6 +108,70 @@ impl Policy {
     /// Like `parse`, with why the file is not a policy. The server checks more (unknown keys, path forms).
     pub fn check(text: &str) -> Result<Self, String> {
         let file = toml::from_str(text).map_err(|e| e.to_string())?;
+        Self::build(file)
+    }
+
+    /// The policy in a file the server takes, or why it refuses it: `pyn-core`'s `Rules::from_toml`.
+    pub fn accepted(bytes: &[u8]) -> Result<Self, String> {
+        const KEYS: [(&str, &[&str]); 3] = [
+            (
+                "meta",
+                &[
+                    "default",
+                    "max_locks_per_user",
+                    "max_lease_hours",
+                    "exclusive_read_only",
+                ],
+            ),
+            ("exclusive", &["paths"]),
+            ("shared", &["paths"]),
+        ];
+        if bytes.len() > 1 << 20 {
+            return Err("it is larger than 1 MiB".to_string());
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
+        let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        for (name, section) in &table {
+            let known = KEYS.iter().find(|(n, _)| n == name).map(|(_, keys)| *keys);
+            let keys = known.ok_or_else(|| format!("unknown field `{name}`"))?;
+            for key in section.as_table().into_iter().flat_map(toml::Table::keys) {
+                if !keys.contains(&key.as_str()) {
+                    return Err(format!("unknown field `{key}`"));
+                }
+            }
+        }
+        for (key, most) in [
+            ("max_locks_per_user", 10_000),
+            ("max_lease_hours", 24 * 365),
+        ] {
+            let value = table.get("meta").and_then(|m| m.get(key));
+            if value.is_some_and(|v| !v.as_integer().is_some_and(|n| (1..=most).contains(&n))) {
+                return Err(format!("{key} is 1 to {most}"));
+            }
+        }
+        let mut seen: HashMap<String, api::Mode> = HashMap::new();
+        for (mode, section) in [
+            (api::Mode::Exclusive, &file.exclusive),
+            (api::Mode::Shared, &file.shared),
+        ] {
+            for raw in &section.paths {
+                let glob = raw.contains(['*', '?', '[', '{']);
+                let folder = raw.ends_with('/');
+                let bad = raw.is_empty()
+                    || raw.starts_with('/')
+                    || raw.contains(['\\', '\0'])
+                    || raw.split('/').any(|seg| seg == ".." || seg == ".")
+                    || (folder && glob);
+                if bad {
+                    return Err(format!("{raw:?} is not a path entry"));
+                }
+                let key = if folder { path_key(raw) } else { raw.clone() };
+                if !glob && seen.insert(key, mode).is_some_and(|other| other != mode) {
+                    return Err(format!("{raw:?} is listed as both exclusive and shared"));
+                }
+            }
+        }
         Self::build(file)
     }
 
@@ -202,6 +285,39 @@ mod tests {
         assert_eq!(p.mode_for("x.bin"), Exclusive);
         assert_eq!(p.mode_for("deep/er/a.uasset"), Exclusive);
         assert_eq!(p.mode_for(".pyn/pyn.toml"), Exclusive);
+    }
+
+    #[test]
+    fn what_the_server_takes_as_a_policy_is_accepted_and_nothing_else() {
+        for text in [
+            "",
+            "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 3\nmax_lease_hours = 8\n",
+            "[meta]\nmax_locks_per_user = 0\n",
+            "[meta]\nmax_lease_hours = 99999\n",
+            "[meta]\nmax_lease_hours = \"8\"\n",
+            "[meta]\nexclusive_read_only = true\nmore = 1\n",
+            "meta = 3\n",
+            "[other]\n",
+            "[exclusive]\npaths = [\"art/\", \"art/\"]\n",
+            "[exclusive]\npaths = [\"art/\"]\n[shared]\npaths = [\"art/\"]\n",
+            "[exclusive]\npaths = [\"*.x\"]\n[shared]\npaths = [\"*.x\"]\n",
+            "[exclusive]\npaths = [\"a.x\"]\n[shared]\npaths = [\"a.x\"]\n",
+            "[exclusive]\npaths = [\"a.X\"]\n[shared]\npaths = [\"a.x\"]\n",
+            "[exclusive]\npaths = [\"/a\"]\n",
+            "[exclusive]\npaths = [\"./a\"]\n",
+            "[exclusive]\npaths = [\"a/../b\"]\n",
+            "[exclusive]\npaths = [\"a*/\"]\n",
+            "[exclusive]\npaths = [\"a/[b\"]\n",
+            "[exclusive]\npaths = [\"\"]\n",
+            "[exclusive]\npath = [\"a\"]\n",
+            "[exclusive]\npaths = [\"a\\\\b\"]\n",
+        ] {
+            assert_eq!(
+                Policy::accepted(text.as_bytes()).is_ok(),
+                pyn_core::Rules::from_toml(text).is_ok(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

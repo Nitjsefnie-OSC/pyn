@@ -223,7 +223,11 @@ fn build_full(
     let audit = Arc::new(MemoryAuditStore::new());
     let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
     let hooks = Arc::new(pyn_core::memory::MemoryWebhookStore::new());
-    let meta = Arc::new(MemoryMetadataStore::new().with_outbox(hooks.clone()));
+    let meta = Arc::new(
+        MemoryMetadataStore::new()
+            .with_outbox(hooks.clone())
+            .with_audit_ids(&audit),
+    );
     if with_repo {
         runtime
             .block_on(meta.create_repo(RepoRecord {

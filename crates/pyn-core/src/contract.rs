@@ -4180,6 +4180,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_too_large_to_diff_is_listed_without_hunks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; file_lines_are_a_range_of_a_path_at_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; anyone_who_can_read_comments_and_the_events_are_ordered);

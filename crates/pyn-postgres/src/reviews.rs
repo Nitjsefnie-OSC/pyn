@@ -97,6 +97,7 @@ struct EventParts<'a> {
     review: Option<u64>,
     review_state: Option<ReviewState>,
     subject: Option<&'a UserId>,
+    acting_admin: Option<&'a UserId>,
 }
 
 async fn insert_event(
@@ -109,8 +110,8 @@ async fn insert_event(
     parts: EventParts<'_>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO pull_events (repo, number, kind, actor, at, body, commit_id, review, review_state, subject)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        "INSERT INTO pull_events (repo, number, kind, actor, at, body, commit_id, review, review_state, subject, acting_admin)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(repo.as_str())
     .bind(column(number, "pull number")?)
@@ -122,6 +123,7 @@ async fn insert_event(
     .bind(parts.review.map(|r| column(r, "review id")).transpose()?)
     .bind(parts.review_state.map(ReviewState::as_str))
     .bind(parts.subject.map(UserId::as_str))
+    .bind(parts.acting_admin.map(UserId::as_str))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -317,6 +319,7 @@ impl ReviewStore for PgMetadataStore {
                 review: Some(review.id),
                 review_state: Some(new.state),
                 subject: None,
+                acting_admin: new.acting_admin.as_ref(),
             },
         )
         .await?;

@@ -173,6 +173,18 @@ impl ReviewStore for MemoryMetadataStore {
             review_state: Some(new.state),
             ..event(number, PullEventKind::Reviewed, &new.reviewer, new.now)
         });
+        let actor = crate::audit::Actor {
+            user: &new.reviewer,
+            acting_admin: new.acting_admin.as_ref(),
+        };
+        let id = self.activity_ids.next();
+        data.note(
+            (id, repo),
+            number,
+            crate::pull::PullActivityAction::Reviewed(new.state),
+            actor,
+            new.now,
+        );
         Ok((review, threads))
     }
 

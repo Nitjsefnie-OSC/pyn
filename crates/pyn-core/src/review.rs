@@ -149,6 +149,8 @@ pub struct ReviewRule {
 #[derive(Debug, Clone)]
 pub struct NewReview {
     pub reviewer: UserId,
+    /// The administrator reviewing as `reviewer` in an access session.
+    pub acting_admin: Option<UserId>,
     pub state: ReviewState,
     pub body: String,
     pub commit: ObjectId,

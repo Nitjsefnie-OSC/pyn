@@ -22,6 +22,6 @@ pyn activity [OPTIONS]
 
 - `--owner <OWNER>`: Only repositories of this user or organization.
 - `--repo <REPO>`: Only this repository, `owner/name`.
-- `--kind <KIND>`: Values: `push`, `branch`, `tag`, `lock`, `access`.
+- `--kind <KIND>`: Values: `push`, `branch`, `tag`, `lock`, `access`, `pull`.
 - `--before <BEFORE>`: Show entries older than this id.
 - `--limit <LIMIT>`: Default: `50`.

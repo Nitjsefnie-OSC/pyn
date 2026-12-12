@@ -55,7 +55,7 @@ field here means what it means there.
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
 and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock, locked_count}` (`locked_count` on folders only). `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
 `{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity, ref}`. `RecentActivity` is
-`{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
+`{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, pull?, detail, times?}`, passed on as the server sent it (see
 [Recent activity](concepts/repositories.md#recent-activity)).
 
 ### `status`

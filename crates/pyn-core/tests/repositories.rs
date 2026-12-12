@@ -1092,3 +1092,10 @@ async fn a_forks_audit_entry_names_only_a_public_source() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn pull_activity_shares_the_audit_order() {
+    let audit = Arc::new(MemoryAuditStore::new());
+    let meta = Arc::new(MemoryMetadataStore::new().with_audit_ids(&audit));
+    pyn_core::contract::pull_activity_shares_the_audit_order(meta, audit).await;
+}

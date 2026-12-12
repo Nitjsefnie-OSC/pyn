@@ -1,10 +1,11 @@
-//! Recent repository activity: the repository audit events a reader may see, grouped into kinds.
+//! Recent repository activity: the repository audit events a reader may see and pull request changes, grouped into kinds.
 
 use std::fmt;
 use std::str::FromStr;
 
 use crate::audit::{AuditAction, AuditEvent};
 use crate::error::{PynError, Result};
+use crate::pull::PullActivity;
 use crate::repo::RepoRecord;
 use crate::types::UserId;
 
@@ -15,15 +16,17 @@ pub enum ActivityKind {
     Tag,
     Lock,
     Access,
+    Pull,
 }
 
 impl ActivityKind {
-    pub const ALL: [ActivityKind; 5] = [
+    pub const ALL: [ActivityKind; 6] = [
         Self::Push,
         Self::Branch,
         Self::Tag,
         Self::Lock,
         Self::Access,
+        Self::Pull,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -33,9 +36,11 @@ impl ActivityKind {
             Self::Tag => "tag",
             Self::Lock => "lock",
             Self::Access => "access",
+            Self::Pull => "pull",
         }
     }
 
+    /// The audit actions of the kind; none for `Pull`, which is read from the pull requests themselves.
     pub fn actions(self) -> &'static [AuditAction] {
         use AuditAction::*;
         match self {
@@ -52,6 +57,7 @@ impl ActivityKind {
                 TeamAccessRemoved,
                 BaseRoleChanged,
             ],
+            Self::Pull => &[],
         }
     }
 
@@ -96,12 +102,28 @@ pub struct ActivityQuery {
     pub limit: usize,
 }
 
+#[derive(Debug, Clone)]
+pub enum ActivityEvent {
+    Audit(AuditEvent),
+    Pull(PullActivity),
+}
+
+impl ActivityEvent {
+    /// Unique across both, and what `ActivityQuery::before` takes.
+    pub fn id(&self) -> i64 {
+        match self {
+            Self::Audit(e) => e.id,
+            Self::Pull(p) => p.id,
+        }
+    }
+}
+
 /// One event, with the repository it happened in as that repository is now.
 #[derive(Debug, Clone)]
 pub struct Activity {
     pub repo: RepoRecord,
     pub kind: ActivityKind,
-    pub event: AuditEvent,
+    pub event: ActivityEvent,
     /// The caller reads the repository only because it is public, so the actor is not theirs to see.
     pub outsider: bool,
 }

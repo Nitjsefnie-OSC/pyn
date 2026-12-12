@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use pyn_object::ObjectId;
 
+use crate::audit::Actor;
 use crate::error::{PynError, Result};
 use crate::review::{ReviewState, ReviewStore};
 use crate::types::{RepoId, UserId};
@@ -127,6 +128,57 @@ pub struct PullEvent {
     pub subject: Option<UserId>,
 }
 
+/// What an activity entry says happened to a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullActivityAction {
+    Opened,
+    Reviewed(ReviewState),
+    Merged,
+    Closed,
+    Reopened,
+}
+
+impl PullActivityAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "pull_opened",
+            Self::Reviewed(_) => "pull_reviewed",
+            Self::Merged => "pull_merged",
+            Self::Closed => "pull_closed",
+            Self::Reopened => "pull_reopened",
+        }
+    }
+
+    /// The action of a stored pull request event; `None` for one the activity feed leaves out.
+    pub fn of(kind: PullEventKind, review: Option<ReviewState>) -> Option<Self> {
+        match kind {
+            PullEventKind::Reviewed => review.map(Self::Reviewed),
+            PullEventKind::Merged => Some(Self::Merged),
+            PullEventKind::Closed => Some(Self::Closed),
+            PullEventKind::Reopened => Some(Self::Reopened),
+            PullEventKind::Comment
+            | PullEventKind::ReviewDismissed
+            | PullEventKind::ReviewRequested
+            | PullEventKind::ReviewRequestRemoved => None,
+        }
+    }
+}
+
+/// One pull request change as the activity feed lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullActivity {
+    /// Shares the order of audit event ids.
+    pub id: i64,
+    pub repo: RepoId,
+    pub at: DateTime<Utc>,
+    pub actor: UserId,
+    pub acting_admin: Option<UserId>,
+    pub action: PullActivityAction,
+    pub number: u64,
+    /// The pull request's title now.
+    pub title: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewPull {
     pub title: String,
@@ -135,6 +187,8 @@ pub struct NewPull {
     pub base: String,
     pub head: String,
     pub author: UserId,
+    /// The administrator opening it as `author` in an access session.
+    pub acting_admin: Option<UserId>,
     pub now: DateTime<Utc>,
 }
 
@@ -224,7 +278,7 @@ pub trait PullStore: ReviewStore {
         repo: &RepoId,
         number: u64,
         transition: PullTransition,
-        actor: &UserId,
+        actor: Actor<'_>,
         now: DateTime<Utc>,
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest>;
@@ -247,6 +301,15 @@ pub trait PullStore: ReviewStore {
         after: Option<u64>,
         limit: usize,
     ) -> Result<Vec<PullEvent>>;
+
+    /// What happened to the pull requests of `repos`, newest first, the ids below `before` when given. Ids come from the
+    /// audit log's sequence, so the two can be read as one list; changes stored without such an id are left out.
+    async fn pull_activity(
+        &self,
+        repos: &[RepoId],
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<PullActivity>>;
 
     /// Points the pull requests that name branch `from` at `to`.
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()>;

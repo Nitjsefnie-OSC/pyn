@@ -1,9 +1,10 @@
 //! The in-memory pull request store.
 
 use super::*;
+use crate::audit::Actor;
 use crate::pull::{
-    NewPull, PullChange, PullEdit, PullEvent, PullEventBuilder, PullEventKind, PullFilter,
-    PullRequest, PullState, PullStore, PullTransition,
+    NewPull, PullActivity, PullActivityAction, PullChange, PullEdit, PullEvent, PullEventBuilder,
+    PullEventKind, PullFilter, PullRequest, PullState, PullStore, PullTransition,
 };
 use crate::sync::Locked;
 
@@ -12,6 +13,8 @@ pub(super) struct PullData {
     pulls: Vec<PullRequest>,
     events: Vec<PullEvent>,
     next_event: u64,
+    /// Oldest first; titles are filled in when read.
+    activity: Vec<PullActivity>,
     pub(super) reviews: super::reviews::ReviewData,
 }
 
@@ -29,6 +32,9 @@ impl PullData {
         for e in &mut self.events {
             swap(&mut e.actor);
             e.subject.iter_mut().for_each(swap);
+        }
+        for a in &mut self.activity {
+            swap(&mut a.actor);
         }
         self.reviews.rename_user(&swap);
     }
@@ -87,6 +93,27 @@ impl PullData {
         event
     }
 
+    /// Lists a change in the activity feed under `id`.
+    pub(super) fn note(
+        &mut self,
+        (id, repo): (i64, &RepoId),
+        number: u64,
+        action: PullActivityAction,
+        actor: Actor<'_>,
+        at: DateTime<Utc>,
+    ) {
+        self.activity.push(PullActivity {
+            id,
+            repo: repo.clone(),
+            at,
+            actor: actor.user.clone(),
+            acting_admin: actor.acting_admin.cloned(),
+            action,
+            number,
+            title: String::new(),
+        });
+    }
+
     fn open_twin(&self, base: &str, head: &str, except: u64) -> Option<u64> {
         self.pulls
             .iter()
@@ -139,6 +166,18 @@ impl PullStore for MemoryMetadataStore {
             self.outbox.queue(&[build(PullChange::Opened(&pull))?])?;
         }
         data.pulls.push(pull.clone());
+        let actor = Actor {
+            user: &pull.author,
+            acting_admin: new.acting_admin.as_ref(),
+        };
+        let id = self.activity_ids.next();
+        data.note(
+            (id, repo),
+            pull.number,
+            PullActivityAction::Opened,
+            actor,
+            new.now,
+        );
         Ok(pull)
     }
 
@@ -214,7 +253,7 @@ impl PullStore for MemoryMetadataStore {
         repo: &RepoId,
         number: u64,
         transition: PullTransition,
-        actor: &UserId,
+        actor: Actor<'_>,
         now: DateTime<Utc>,
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
@@ -260,7 +299,7 @@ impl PullStore for MemoryMetadataStore {
                 next.state = PullState::Merged;
                 next.closed_at = Some(now);
                 next.merged_at = Some(now);
-                next.merged_by = Some(actor.clone());
+                next.merged_by = Some(actor.user.clone());
                 next.merge_commit = commit;
                 next.frozen = Some((base, head));
             }
@@ -275,7 +314,11 @@ impl PullStore for MemoryMetadataStore {
             self.outbox.queue(&[build(change)?])?;
         }
         *data.find(number)? = next;
-        data.push_event(number, kind, actor, now, None, commit);
+        data.push_event(number, kind, actor.user, now, None, commit);
+        if let Some(action) = PullActivityAction::of(kind, None) {
+            let id = self.activity_ids.next();
+            data.note((id, repo), number, action, actor, now);
+        }
         Ok(view)
     }
 
@@ -316,6 +359,34 @@ impl PullStore for MemoryMetadataStore {
             .filter(|e| e.number == number && after.is_none_or(|a| e.id > a))
             .take(limit)
             .cloned()
+            .collect())
+    }
+
+    async fn pull_activity(
+        &self,
+        repos: &[RepoId],
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<PullActivity>> {
+        let st = self.state.locked();
+        let mut found: Vec<_> = repos
+            .iter()
+            .filter_map(|r| st.pulls.get(r))
+            .flat_map(|d| d.activity.iter().map(move |a| (d, a)))
+            .filter(|(_, a)| before.is_none_or(|b| a.id < b))
+            .collect();
+        found.sort_by_key(|(_, a)| std::cmp::Reverse(a.id));
+        Ok(found
+            .into_iter()
+            .take(limit)
+            .map(|(d, a)| PullActivity {
+                title: d
+                    .pulls
+                    .iter()
+                    .find(|p| p.number == a.number)
+                    .map_or_else(String::new, |p| p.title.clone()),
+                ..a.clone()
+            })
             .collect())
     }
 

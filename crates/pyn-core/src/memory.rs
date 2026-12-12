@@ -1173,11 +1173,28 @@ impl Outbox {
 pub struct MemoryMetadataStore {
     state: Mutex<State>,
     outbox: Outbox,
+    activity_ids: IdSequence,
+}
+
+/// Increasing ids from 1; clones share the sequence.
+#[derive(Default, Clone)]
+struct IdSequence(Arc<std::sync::atomic::AtomicI64>);
+
+impl IdSequence {
+    fn next(&self) -> i64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
 }
 
 impl MemoryMetadataStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Numbers pull request activity in the sequence of `audit`'s events, as stores of one database do.
+    pub fn with_audit_ids(mut self, audit: &MemoryAuditStore) -> Self {
+        self.activity_ids = audit.ids.clone();
+        self
     }
 
     /// Queues the events of repository changes in `hooks`, under the lock that makes the change.
@@ -6293,6 +6310,7 @@ impl AccessStore for MemoryAccessStore {
 #[derive(Default)]
 pub struct MemoryAuditStore {
     events: Mutex<Vec<(String, AuditEvent)>>,
+    ids: IdSequence,
 }
 
 impl MemoryAuditStore {
@@ -6326,9 +6344,7 @@ impl MemoryAuditStore {
 impl AuditStore for MemoryAuditStore {
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
         let mut events = self.events.locked();
-        let id = i64::try_from(events.len())
-            .map_err(|_| PynError::Storage("audit log full".into()))?
-            + 1;
+        let id = self.ids.next();
         let key = scope.key();
         let previous = events
             .iter()

@@ -1,10 +1,13 @@
 //! Pull requests every `MetadataStore` must satisfy, through `RepoService`.
 
-use super::{Harness, Store, harness, path, put_on, user, who};
+use super::{Audit, Harness, Store, harness, other_repo, path, put_on, user, who};
 use crate::access::{Permission, Principal};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome};
-use crate::pull::{PullEdit, PullEventKind, PullFilter, PullState};
-use crate::service::{MergePull, OpenPull};
+use crate::pull::{
+    NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullState, PullTransition,
+};
+use crate::review::ReviewState;
+use crate::service::{MergePull, OpenPull, SubmitReview};
 use crate::{PynError, RevisionId};
 
 fn limited(name: &str, permissions: &[Permission]) -> Principal {
@@ -732,4 +735,170 @@ pub async fn deleting_a_repository_removes_its_pull_requests(store: Store) {
             .unwrap()
             .is_empty()
     );
+}
+
+pub async fn pull_activity_lists_changes_newest_first_without_comments(store: Store) {
+    let h = with_branch(store.clone()).await;
+    let here = h.svc.repo().clone();
+    let alice = writer("alice");
+    let as_admin = Principal {
+        acting_admin: Some(user("root")),
+        ..writer("alice")
+    };
+    h.svc.open_pull(&as_admin, open("f")).await.unwrap();
+    h.svc.comment_pull(&alice, 1, "hello").await.unwrap();
+    for (who, state, body) in [
+        (writer("bob"), ReviewState::RequestChanges, "fix it"),
+        (
+            Principal {
+                acting_admin: Some(user("root")),
+                ..writer("bob")
+            },
+            ReviewState::Approve,
+            "",
+        ),
+    ] {
+        let review = SubmitReview {
+            state,
+            body: body.into(),
+            comments: Vec::new(),
+            commit: None,
+        };
+        h.svc.submit_review(&who, 1, review).await.unwrap();
+    }
+    h.svc.close_pull(&as_admin, 1).await.unwrap();
+    h.svc.reopen_pull(&alice, 1).await.unwrap();
+    let renamed = PullEdit {
+        title: Some("Renamed".into()),
+        ..PullEdit::default()
+    };
+    h.svc.edit_pull(&alice, 1, renamed).await.unwrap();
+    h.svc
+        .merge_pull(&writer("bob"), 1, MergePull::default())
+        .await
+        .unwrap();
+
+    let all = store
+        .pulls()
+        .pull_activity(std::slice::from_ref(&here), None, 100)
+        .await
+        .unwrap();
+    let seen: Vec<_> = all
+        .iter()
+        .map(|a| {
+            (
+                a.action,
+                a.actor.as_str(),
+                a.acting_admin.as_ref().map(|u| u.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (PullActivityAction::Merged, "bob", None),
+            (PullActivityAction::Reopened, "alice", None),
+            (PullActivityAction::Closed, "alice", Some("root")),
+            (
+                PullActivityAction::Reviewed(ReviewState::Approve),
+                "bob",
+                Some("root")
+            ),
+            (
+                PullActivityAction::Reviewed(ReviewState::RequestChanges),
+                "bob",
+                None
+            ),
+            (PullActivityAction::Opened, "alice", Some("root")),
+        ]
+    );
+    assert!(
+        all.iter()
+            .all(|a| (a.number, a.title.as_str()) == (1, "Renamed") && a.repo == here)
+    );
+    assert!(all.windows(2).all(|p| p[0].id > p[1].id));
+
+    let other = other_repo(&h);
+    put_on(&other, "main", "alice", &path("Source/a.txt"), "a\n", None).await;
+    branch_at(&other, "g").await;
+    put_on(&other, "g", "alice", &path("Source/b.txt"), "b\n", None).await;
+    other.svc.open_pull(&alice, open("g")).await.unwrap();
+    let both = [here.clone(), other.svc.repo().clone()];
+    let (mut before, mut paged) = (None, Vec::new());
+    loop {
+        let page = store.pulls().pull_activity(&both, before, 2).await.unwrap();
+        assert!(page.len() <= 2);
+        let Some(last) = page.last() else { break };
+        before = Some(last.id);
+        paged.extend(page);
+    }
+    assert_eq!(paged.len(), 7);
+    assert_eq!(paged[0].repo, both[1]);
+    assert_eq!(paged[1..], all);
+    let none = store.pulls().pull_activity(&[], None, 10).await.unwrap();
+    assert!(none.is_empty());
+}
+
+/// One order over audit events and pull request changes, even when every one has the same time.
+pub async fn pull_activity_shares_the_audit_order(store: Store, audit: Audit) {
+    let h = with_branch(store.clone()).await;
+    let repo = h.svc.repo().clone();
+    let scope = crate::AuditScope::Repo(repo.clone());
+    let now = chrono::DateTime::UNIX_EPOCH;
+    let alice = user("alice");
+    let tag = || crate::NewAuditEvent {
+        at: now,
+        actor: alice.clone(),
+        acting_admin: None,
+        action: crate::AuditAction::TagCreated,
+        path: None,
+        detail: String::new(),
+        times: Default::default(),
+    };
+    audit.record(&scope, tag()).await.unwrap();
+    let new = NewPull {
+        title: "t".into(),
+        body: String::new(),
+        draft: false,
+        base: "main".into(),
+        head: "f".into(),
+        author: alice.clone(),
+        acting_admin: None,
+        now,
+    };
+    store.pulls().create_pull(&repo, new, None).await.unwrap();
+    audit.record(&scope, tag()).await.unwrap();
+    let head = h.svc.head_of("f").await.unwrap().unwrap();
+    let close = PullTransition::Close { base: head, head };
+    store
+        .pulls()
+        .transition_pull(&repo, 1, close, (&alice).into(), now, None)
+        .await
+        .unwrap();
+    audit.record(&scope, tag()).await.unwrap();
+
+    let query = crate::AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let events = audit.list(&scope, &query).await.unwrap();
+    let pulls = store
+        .pulls()
+        .pull_activity(std::slice::from_ref(&repo), None, 10)
+        .await
+        .unwrap();
+    let mut merged: Vec<_> = events.iter().map(|e| (e.id, "audit")).collect();
+    merged.extend(pulls.iter().map(|p| (p.id, p.action.as_str())));
+    merged.sort_unstable();
+    assert_eq!(
+        merged.iter().map(|(_, what)| *what).collect::<Vec<_>>(),
+        ["audit", "pull_opened", "audit", "pull_closed", "audit"]
+    );
+    assert!(merged.windows(2).all(|p| p[0].0 < p[1].0));
+    let older = store
+        .pulls()
+        .pull_activity(&[repo], Some(events[1].id), 10)
+        .await
+        .unwrap();
+    assert_eq!(older.len(), 1, "an audit id is a cursor here too");
 }

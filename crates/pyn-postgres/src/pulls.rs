@@ -3,11 +3,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::pull::{
-    NewPull, PullChange, PullEdit, PullEvent, PullEventBuilder, PullEventKind, PullFilter,
-    PullRequest, PullState, PullStore, PullTransition,
+    NewPull, PullActivity, PullActivityAction, PullChange, PullEdit, PullEvent, PullEventBuilder,
+    PullEventKind, PullFilter, PullRequest, PullState, PullStore, PullTransition,
 };
 use pyn_core::review::ReviewState;
-use pyn_core::{ObjectId, PynError, RepoId, Result, UserId};
+use pyn_core::{Actor, ObjectId, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -81,6 +81,53 @@ fn event_from(row: &PgRow) -> Result<PullEvent> {
             .map(|s| ReviewState::parse(&s))
             .transpose()?,
         subject: row.get::<Option<String>, _>("subject").map(UserId::new),
+    })
+}
+
+/// Per repository, each half takes at most a page off the end of its (repo, feed_id) index.
+const PULL_ACTIVITY: &str = "SELECT f.*, p.title FROM (
+         SELECT e.* FROM unnest($1::text[]) AS r (repo)
+         CROSS JOIN LATERAL (
+             (SELECT feed_id, repo, number, 'opened' AS kind, author AS actor, acting_admin,
+                     created_at AS at, NULL::text AS review_state
+                FROM pull_requests
+               WHERE repo = r.repo AND feed_id IS NOT NULL AND feed_id < $2
+               ORDER BY feed_id DESC LIMIT $3)
+             UNION ALL
+             (SELECT feed_id, repo, number, kind, actor, acting_admin, at, review_state
+                FROM pull_events
+               WHERE repo = r.repo AND feed_id IS NOT NULL AND feed_id < $2
+                 AND kind IN ('reviewed', 'merged', 'closed', 'reopened')
+               ORDER BY feed_id DESC LIMIT $3)
+         ) e
+         ORDER BY e.feed_id DESC LIMIT $3
+     ) f
+     JOIN pull_requests p ON p.repo = f.repo AND p.number = f.number
+     ORDER BY f.feed_id DESC";
+
+fn activity_from(row: &PgRow) -> Result<PullActivity> {
+    let kind: String = row.get("kind");
+    let action = if kind == "opened" {
+        PullActivityAction::Opened
+    } else {
+        let review = row
+            .get::<Option<String>, _>("review_state")
+            .map(|s| ReviewState::parse(&s))
+            .transpose()?;
+        PullActivityAction::of(PullEventKind::parse(&kind)?, review)
+            .ok_or_else(|| PynError::Storage(format!("pull event {kind:?} is not activity")))?
+    };
+    Ok(PullActivity {
+        id: row.get("feed_id"),
+        repo: RepoId::new(row.get::<String, _>("repo")),
+        at: row.get("at"),
+        actor: UserId::new(row.get::<String, _>("actor")),
+        acting_admin: row
+            .get::<Option<String>, _>("acting_admin")
+            .map(UserId::new),
+        action,
+        number: stored(row.get::<i64, _>("number"), "number")?,
+        title: row.get("title"),
     })
 }
 
@@ -175,8 +222,8 @@ impl PullStore for PgMetadataStore {
         .map_err(db)?;
         let inserted = sqlx::query(
             "INSERT INTO pull_requests
-                 (repo, number, title, body, state, draft, base, head, author, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $9)",
+                 (repo, number, title, body, state, draft, base, head, author, created_at, updated_at, acting_admin)
+             VALUES ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $9, $10)",
         )
         .bind(repo.as_str())
         .bind(number)
@@ -187,6 +234,7 @@ impl PullStore for PgMetadataStore {
         .bind(&new.head)
         .bind(new.author.as_str())
         .bind(new.now)
+        .bind(new.acting_admin.as_ref().map(UserId::as_str))
         .execute(&mut *tx)
         .await;
         if let Err(e) = inserted {
@@ -302,7 +350,7 @@ impl PullStore for PgMetadataStore {
         repo: &RepoId,
         number: u64,
         transition: PullTransition,
-        actor: &UserId,
+        actor: Actor<'_>,
         now: DateTime<Utc>,
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
@@ -358,7 +406,7 @@ impl PullStore for PgMetadataStore {
                 .bind(repo.as_str())
                 .bind(key(number))
                 .bind(now)
-                .bind(actor.as_str())
+                .bind(actor.user.as_str())
                 .bind(commit.map(|c| c.to_hex()))
                 .bind(base.to_hex())
                 .bind(head.to_hex())
@@ -377,14 +425,16 @@ impl PullStore for PgMetadataStore {
             });
         }
         sqlx::query(
-            "INSERT INTO pull_events (repo, number, kind, actor, at, commit_id) VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO pull_events (repo, number, kind, actor, at, commit_id, acting_admin)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(repo.as_str())
         .bind(column(number, "pull number")?)
         .bind(kind.as_str())
-        .bind(actor.as_str())
+        .bind(actor.user.as_str())
         .bind(now)
         .bind(commit.map(|c| c.to_hex()))
+        .bind(actor.acting_admin.map(UserId::as_str))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -452,6 +502,25 @@ impl PullStore for PgMetadataStore {
         .await
         .map_err(db)?;
         rows.iter().map(event_from).collect()
+    }
+
+    async fn pull_activity(
+        &self,
+        repos: &[RepoId],
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<PullActivity>> {
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(PULL_ACTIVITY)
+            .bind(repos.iter().map(RepoId::as_str).collect::<Vec<_>>())
+            .bind(before.unwrap_or(i64::MAX))
+            .bind(row_limit(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter().map(activity_from).collect()
     }
 
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()> {

@@ -310,6 +310,7 @@ impl RepoService {
                 number,
                 NewReview {
                     reviewer: who.user.clone(),
+                    acting_admin: who.acting_admin.clone(),
                     state: req.state,
                     body,
                     commit: diff.head_commit,

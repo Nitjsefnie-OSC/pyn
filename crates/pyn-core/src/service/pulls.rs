@@ -107,6 +107,7 @@ impl RepoService {
                     base,
                     head: req.head,
                     author: who.user.clone(),
+                    acting_admin: who.acting_admin.clone(),
                     now: self.clock.now(),
                 },
                 events.as_deref(),
@@ -358,7 +359,7 @@ impl RepoService {
                 &self.repo,
                 number,
                 PullTransition::Close { base, head },
-                &who.user,
+                who.into(),
                 self.clock.now(),
                 events.as_deref(),
             )
@@ -393,7 +394,7 @@ impl RepoService {
                 &self.repo,
                 number,
                 PullTransition::Reopen,
-                &who.user,
+                who.into(),
                 self.clock.now(),
                 events.as_deref(),
             )
@@ -484,7 +485,7 @@ impl RepoService {
                     head,
                     commit: report.commit,
                 },
-                &who.user,
+                who.into(),
                 self.clock.now(),
                 events.as_deref(),
             )

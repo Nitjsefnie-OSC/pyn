@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::access::needs;
-use crate::activity::{Activity, ActivityKind, ActivityQuery};
+use crate::activity::{Activity, ActivityEvent, ActivityKind, ActivityQuery};
 use crate::audit::AuditQuery;
 use crate::watch::WatchLevel;
 
@@ -13,7 +13,9 @@ fn shows(kind: ActivityKind, who: &Identity, record: &RepoRecord, held: &Princip
             return held.has(Permission::ViewAudit) || held.has(Permission::ManageUsers);
         }
         ActivityKind::Lock => needs::LOCKS_READ,
-        ActivityKind::Push | ActivityKind::Branch | ActivityKind::Tag => needs::CONTENTS_READ,
+        ActivityKind::Push | ActivityKind::Branch | ActivityKind::Tag | ActivityKind::Pull => {
+            needs::CONTENTS_READ
+        }
     };
     record.visibility == Visibility::Public || who.require_grant(need).is_ok()
 }
@@ -48,6 +50,7 @@ impl Repositories {
             None => ActivityKind::ALL.to_vec(),
         };
         let mut scopes: HashMap<Vec<ActivityKind>, Vec<AuditScope>> = HashMap::new();
+        let mut with_pulls = Vec::new();
         let candidates = if every {
             self.meta.list_repos(query.owner.as_ref()).await?
         } else {
@@ -77,6 +80,9 @@ impl Repositories {
             }
             let mut shown = kinds.clone();
             shown.retain(|k| shows(*k, who, &record, &held));
+            if shown.contains(&ActivityKind::Pull) {
+                with_pulls.push(record.id.clone());
+            }
             scopes
                 .entry(shown)
                 .or_default()
@@ -87,6 +93,18 @@ impl Repositories {
             repos.insert(record.id.clone(), record);
         }
         let mut found = Vec::new();
+        if !with_pulls.is_empty() {
+            let pulls = self
+                .meta
+                .pulls()
+                .pull_activity(&with_pulls, query.before, query.limit)
+                .await?;
+            found.extend(
+                pulls
+                    .into_iter()
+                    .map(|p| (p.repo.clone(), ActivityKind::Pull, ActivityEvent::Pull(p))),
+            );
+        }
         for (shown, scopes) in scopes {
             let actions: Vec<_> = shown
                 .iter()
@@ -101,19 +119,21 @@ impl Repositories {
                 limit: query.limit,
                 ..AuditQuery::default()
             };
-            found.extend(self.audit.list_across(&scopes, &audit).await?);
+            for (scope, event) in self.audit.list_across(&scopes, &audit).await? {
+                if let (AuditScope::Repo(id), Some(kind)) = (scope, ActivityKind::of(event.action))
+                {
+                    found.push((id, kind, ActivityEvent::Audit(event)));
+                }
+            }
         }
-        found.sort_by_key(|(_, e)| std::cmp::Reverse(e.id));
+        found.sort_by_key(|(_, _, e)| std::cmp::Reverse(e.id()));
         found.truncate(query.limit);
         Ok(found
             .into_iter()
-            .filter_map(|(scope, event)| {
-                let AuditScope::Repo(id) = scope else {
-                    return None;
-                };
+            .filter_map(|(id, kind, event)| {
                 Some(Activity {
                     repo: repos.get(&id)?.clone(),
-                    kind: ActivityKind::of(event.action)?,
+                    kind,
                     outsider: outsiders.contains(&id),
                     event,
                 })

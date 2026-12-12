@@ -590,6 +590,7 @@ struct RepoAddress {
         api::AuditEntry,
         api::AuditPage,
         api::ActivityKind,
+        api::ActivityPull,
         api::RecentActivity,
         api::RecentActivityPage,
         api::CheckinRequest,

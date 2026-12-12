@@ -4325,7 +4325,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "only this kind: push, branch, tag, lock or access",
+            "description": "only this kind: push, branch, tag, lock, access or pull",
             "required": false,
             "schema": {
               "type": "string"
@@ -4354,7 +4354,7 @@
         ],
         "responses": {
           "200": {
-            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; a token sees push, branch and tag events of a private repository only with `contents:read`, and lock events only with `locks:read`; no actor in a public repository where the caller holds no role",
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; a token sees push, branch, tag and pull request events of a private repository only with `contents:read`, and lock events only with `locks:read`; no actor in a public repository where the caller holds no role",
             "content": {
               "application/json": {
                 "schema": {
@@ -21611,8 +21611,35 @@
           "branch",
           "tag",
           "lock",
-          "access"
+          "access",
+          "pull"
         ]
+      },
+      "ActivityPull": {
+        "type": "object",
+        "description": "The pull request of an activity entry.",
+        "required": [
+          "number",
+          "title"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "review_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The verdict of a `pull_reviewed` entry: `comment`, `approve` or `request_changes`; absent for the others."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its title now."
+          }
+        }
       },
       "AddAccountRequest": {
         "type": "object",
@@ -28367,14 +28394,14 @@
           },
           "action": {
             "type": "string",
-            "description": "The audit action, such as `checkin` or `branch_created`."
+            "description": "The audit action, such as `checkin` or `branch_created`, or what happened to the pull request."
           },
           "actor": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and\n`acting_admin`, in a public repository where the caller has no role (one they watch)."
+            "description": "The name the event was recorded with, or for a `pull` entry the account's name now. Member-only: absent, with\n`actor_current`, `actor_public` and `acting_admin`, in a public repository where the caller has no role (one they\nwatch)."
           },
           "actor_current": {
             "type": [
@@ -28404,7 +28431,7 @@
           "id": {
             "type": "integer",
             "format": "int64",
-            "description": "The audit event id; pass the last one as `before` for older entries."
+            "description": "Unique across every kind and decreasing down the list: the audit event id, or for a `pull` entry an id of the same\nsequence that names no audit event. Pass the last one as `before` for older entries."
           },
           "kind": {
             "$ref": "#/components/schemas/ActivityKind"
@@ -28422,6 +28449,17 @@
               "null"
             ],
             "description": "The file the event is about, for push and lock events."
+          },
+          "pull": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivityPull",
+                "description": "The pull request a `pull` entry is about; absent for every other kind."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "times": {
             "type": "object",

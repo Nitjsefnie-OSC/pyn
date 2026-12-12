@@ -253,6 +253,36 @@ pub(crate) trait Identified {
     fn set_identity(&mut self, who: Option<api::PublicIdentity>);
 }
 
+impl<T: Named> Named for &mut T {
+    fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
+        (**self).written()
+    }
+    fn set_current(&mut self, now: Option<String>) {
+        (**self).set_current(now);
+    }
+    fn set_public(&mut self, who: Option<api::PublicIdentity>) {
+        (**self).set_public(who);
+    }
+}
+
+impl<T: Identified> Identified for &mut T {
+    fn user(&self) -> UserId {
+        (**self).user()
+    }
+    fn set_identity(&mut self, who: Option<api::PublicIdentity>) {
+        (**self).set_identity(who);
+    }
+}
+
+impl Identified for api::RecentActivity {
+    fn user(&self) -> UserId {
+        UserId::new(self.actor.as_deref().unwrap_or_default())
+    }
+    fn set_identity(&mut self, who: Option<api::PublicIdentity>) {
+        self.actor_public = who;
+    }
+}
+
 impl Identified for api::Lock {
     fn user(&self) -> UserId {
         UserId::new(self.owner.as_deref().unwrap_or_default())

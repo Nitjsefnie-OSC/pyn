@@ -2394,22 +2394,38 @@ pub enum ActivityKind {
     /// `member_added`, `member_removed`, `role_changed`, `role_permissions_changed`, `team_access_set`,
     /// `team_access_removed`, `base_role_changed`; only where the caller holds `view_audit` or `manage_users`.
     Access,
+    /// `pull_opened`, `pull_reviewed`, `pull_merged`, `pull_closed`, `pull_reopened`; the entry carries `pull`. A token
+    /// sees them in a private repository only with `contents:read`.
+    Pull,
+}
+
+/// The pull request of an activity entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ActivityPull {
+    pub number: u64,
+    /// Its title now.
+    pub title: String,
+    /// The verdict of a `pull_reviewed` entry: `comment`, `approve` or `request_changes`; absent for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_state: Option<String>,
 }
 
 /// One event in a repository the caller can read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RecentActivity {
-    /// The audit event id; pass the last one as `before` for older entries.
+    /// Unique across every kind and decreasing down the list: the audit event id, or for a `pull` entry an id of the same
+    /// sequence that names no audit event. Pass the last one as `before` for older entries.
     pub id: i64,
     pub at: DateTime<Utc>,
     /// The repository's owner and name now.
     pub owner: String,
     pub name: String,
     pub kind: ActivityKind,
-    /// The audit action, such as `checkin` or `branch_created`.
+    /// The audit action, such as `checkin` or `branch_created`, or what happened to the pull request.
     pub action: String,
-    /// The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and
-    /// `acting_admin`, in a public repository where the caller has no role (one they watch).
+    /// The name the event was recorded with, or for a `pull` entry the account's name now. Member-only: absent, with
+    /// `actor_current`, `actor_public` and `acting_admin`, in a public repository where the caller has no role (one they
+    /// watch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     /// The actor's name now, when it differs from `actor`.
@@ -2423,6 +2439,9 @@ pub struct RecentActivity {
     pub acting_admin: Option<String>,
     /// The file the event is about, for push and lock events.
     pub path: Option<String>,
+    /// The pull request a `pull` entry is about; absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<ActivityPull>,
     pub detail: String,
     /// Times the event names, by name, for clients to format; absent when none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -356,8 +356,8 @@ pub struct MemberChangedData {
     pub owner_id: String,
     pub repo: String,
     pub repo_id: String,
-    /// `member_added`, `role_changed`, `role_permissions_changed`, `team_access_set`, `team_access_removed` or
-    /// `base_role_changed`.
+    /// `member_added`, `member_removed`, `role_changed`, `role_permissions_changed`, `team_access_set`,
+    /// `team_access_removed` or `base_role_changed`.
     pub change: String,
     pub detail: String,
     pub actor: String,

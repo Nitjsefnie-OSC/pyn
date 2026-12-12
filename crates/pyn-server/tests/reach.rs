@@ -1022,6 +1022,7 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("PUT", "/roles/{role}", "repo_scoped:administration:write"),
     ("GET", "/members", "repo_scoped:members:write"),
     ("PUT", "/members/{user}", "repo_scoped:members:write"),
+    ("DELETE", "/members/{user}", "repo_scoped:members:write"),
     ("GET", "/teams", "repo_scoped:members:write"),
     ("PUT", "/teams/{team}", "repo_scoped:members:write"),
     ("DELETE", "/teams/{team}", "repo_scoped:members:write"),

@@ -30,8 +30,8 @@ that releases locks also raises `lock.forced` for each, in the step that applies
 ## `member.changed`
 
 Who may do what in the repository changed. Provisional: `change` is the kind and `detail` the audit log's text for it, not a
-structured record. `change` is `member_added`, `role_changed`, `role_permissions_changed`, `team_access_set`,
-`team_access_removed` or `base_role_changed`; it is also raised when deleting a team drops its access. It is queued in the
+structured record. `change` is `member_added`, `member_removed`, `role_changed`, `role_permissions_changed`,
+`team_access_set`, `team_access_removed` or `base_role_changed`; it is also raised when deleting a team drops its access. It is queued in the
 transaction of the change, so a refused change raises nothing. It names people, so accounts
 [watching](../repositories.md#watching) the repository never receive it; every other event here, and the lock events, reach
 watchers whose level wants them (`all`, or `locks` for the lock events only). Creating a repository, which makes its creator

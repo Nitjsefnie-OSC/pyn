@@ -20,6 +20,7 @@ pyn member [OPTIONS] <COMMAND>
 
 - [`pyn member list`](#pyn-member-list)
 - [`pyn member set`](#pyn-member-set)
+- [`pyn member remove`](#pyn-member-remove)
 
 ## pyn member list
 
@@ -43,3 +44,17 @@ pyn member set [OPTIONS] <USER> <ROLE>
 
 - `<USER>`
 - `<ROLE>`: `reader`, `writer`, `maintainer` or `admin`.
+
+## pyn member remove
+
+Take an account's direct role away; access through a team or the organization stays.
+
+### Usage
+
+```text
+pyn member remove [OPTIONS] <USER>
+```
+
+### Arguments
+
+- `<USER>`

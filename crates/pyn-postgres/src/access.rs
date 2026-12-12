@@ -696,6 +696,66 @@ impl AccessStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
+    async fn replace_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        expected: Option<Role>,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let query = match expected {
+            Some(old) => sqlx::query(
+                "UPDATE memberships SET role = $3 WHERE repo = $1 AND user_id = $2 AND role = $4",
+            )
+            .bind(repo.as_str())
+            .bind(user.as_str())
+            .bind(role.as_str())
+            .bind(old.as_str()),
+            None => sqlx::query(
+                "INSERT INTO memberships (repo, user_id, role) VALUES ($1, $2, $3)
+                 ON CONFLICT (repo, user_id) DO NOTHING",
+            )
+            .bind(repo.as_str())
+            .bind(user.as_str())
+            .bind(role.as_str()),
+        };
+        if query.execute(&mut *tx).await.map_err(db)?.rows_affected() == 0 {
+            return Ok(false);
+        }
+        self.queue_membership(&mut tx, events, expected.map(|r| r.as_str().to_string()))
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
+    }
+
+    async fn remove_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        expected: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let removed =
+            sqlx::query("DELETE FROM memberships WHERE repo = $1 AND user_id = $2 AND role = $3")
+                .bind(repo.as_str())
+                .bind(user.as_str())
+                .bind(expected.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?
+                .rows_affected();
+        if removed == 0 {
+            return Ok(false);
+        }
+        self.queue_membership(&mut tx, events, Some(expected.as_str().to_string()))
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
+    }
+
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
         let role: Option<String> =
             sqlx::query_scalar("SELECT role FROM memberships WHERE repo = $1 AND user_id = $2")

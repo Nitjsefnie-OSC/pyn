@@ -533,7 +533,7 @@ reads the repositories' [audit logs](access/audit.md#audit), so it adds no store
   public repository the caller only watches names no actor (see [visibility](#visibility)).
 - **Which events.** Grouped into a `kind`: `push` (`checkin`, `delete`, `restore`: one entry per file version, so a push of
   several files shows several), `branch` (`branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`), `tag`
-  (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `role_changed`,
+  (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `member_removed`, `role_changed`,
   `role_permissions_changed`, `team_access_set`, `team_access_removed`, `base_role_changed`). Access changes show only where
   the caller holds `view_audit` or `manage_users`; everything else needs only read access. A fine-grained token sees a
   private repository's `push`, `branch` and `tag` events only with `contents:read` and its `lock` events only with `locks:read`,

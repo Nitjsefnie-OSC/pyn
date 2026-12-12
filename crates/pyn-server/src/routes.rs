@@ -1162,6 +1162,11 @@ fn table() -> Vec<Entry> {
             Reach::RepoScoped(need(Members, Write)),
             repo_api::set_member,
         ),
+        delete(
+            "/v1/repos/{owner}/{name}/members/{user}",
+            Reach::RepoScoped(need(Members, Write)),
+            repo_api::remove_repo_member,
+        ),
         get(
             "/v1/repos/{owner}/{name}/teams",
             Reach::RepoScoped(need(Members, Write)),

@@ -2391,8 +2391,8 @@ pub enum ActivityKind {
     Tag,
     /// `checkout` (a lock taken), `release`, `force_unlock`.
     Lock,
-    /// `member_added`, `role_changed`, `role_permissions_changed`, `team_access_set`, `team_access_removed`,
-    /// `base_role_changed`; only where the caller holds `view_audit` or `manage_users`.
+    /// `member_added`, `member_removed`, `role_changed`, `role_permissions_changed`, `team_access_set`,
+    /// `team_access_removed`, `base_role_changed`; only where the caller holds `view_audit` or `manage_users`.
     Access,
 }
 

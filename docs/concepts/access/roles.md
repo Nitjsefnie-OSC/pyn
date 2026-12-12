@@ -69,14 +69,14 @@ What someone may do in a repository is decided by one function in the server: th
 4. The repository's [base role](#base-role), for any member of the organization that owns it.
 
 The account that owns a personal repository always holds `admin` on it, whatever its stored role (so a repository cannot
-be left without anyone to manage it); setting a lesser role on the owner is `409 last_admin`.
+be left without anyone to manage it); setting a lesser role on the owner, or removing it, is `409 last_admin`.
 
 A token or session then narrows the result, and reading a [public repository](../repositories.md#visibility) needs no role at
 all. Every lookup (the repository's `me`, the repository list, token creation, role checks) uses this one function. Being a
 plain organization member grants nothing by itself unless the repository has a base role; a direct grant on an
 organization's repository goes only to a member of that organization (see
 [organizations](../repositories.md#organizations)). The repository list (`GET /v1/repos`) includes those reached through a
-team or a base role. Nothing caches a role: it is read on every request, so adding or removing a team member, changing a
+team or a base role. Nothing caches a role: it is read on every request, so removing a direct role, adding or removing a team member, changing a
 team grant or a base role, leaving the organization or demoting an organization owner applies at once, to tokens as well.
 
 `GET /v1/repos/{owner}/{name}/roles` lists what each role grants and is for members only: someone who can merely read a
@@ -87,7 +87,19 @@ team grant or a base role, leaving the organization or demoting an organization 
 `role` is the effective role and `source` is what decides it: `direct`, `team`, `org_owner` or `base` (on a tie, direct
 comes first, then team, then owner, then base). With a base role every member of the organization is listed. The teams that hold roles are listed at `GET /v1/repos/{owner}/{name}/teams`.
 
-On the command line, `pyn member list` prints these as `ROLE SOURCE USER`, `pyn repo base-role <owner>/<repo> [<role>|none]`
+`PUT /v1/repos/{owner}/{name}/members/{user}` gives a direct role and `DELETE` on the same route takes it away. Both need
+`manage_users`; changing or removing a role also needs every permission it grants (an organization owner and a server
+administrator are exempt, and so is anyone changing their own). `DELETE` answers `204`, also when the person holds no direct role, and `404 user_not_found` for an
+unknown account (on an organization's repository `409 user_not_org_member`, for an unknown account and for one outside the
+organization alike, as giving a role does). Both answer `409 role_changed`, and change nothing, when the person's role changed
+while the request was checked. It is recorded as `member_removed` and raises [`member.changed`](../events/changes.md#memberchanged).
+A role the person has through a team, as an organization owner or as the base role stays in force. Someone with `manage_users` may
+remove their own role.
+
+Their live locks stay, as they do when someone leaves a team or the organization: without the `lock` permission the former holder can neither renew
+nor release them, so each one ends when its lease does or when someone with `force_unlock` removes it.
+
+On the command line, `pyn member set <user> <role>` and `pyn member remove <user>` do the same, `pyn member list` prints the list as `ROLE SOURCE USER`, `pyn repo base-role <owner>/<repo> [<role>|none]`
 shows or sets the base role, and `pyn team access [<owner>/<repo>]` lists the
 teams. Teams are managed with `pyn team ...` (see [teams](../repositories.md#teams)). Who may create repositories in an organization is managed with `pyn org policy ...` (see
 [repository creation policy](../repositories.md#repository-creation-policy)).

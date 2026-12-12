@@ -10665,7 +10665,7 @@
           {
             "name": "action",
             "in": "query",
-            "description": "checkout, release, checkin, delete, restore, force_unlock, member_added, role_changed, role_permissions_changed, team_access_set, team_access_removed, token_created, token_revoked, repo_created, repo_updated, repo_storage_cap_changed, repo_deleted, invite_created, invite_revoked, policy_changed, mode_converted or version_stranded",
+            "description": "checkout, release, checkin, delete, restore, force_unlock, member_added, member_removed, role_changed, role_permissions_changed, team_access_set, team_access_removed, token_created, token_revoked, repo_created, repo_updated, repo_storage_cap_changed, repo_deleted, invite_created, invite_revoked, policy_changed, mode_converted or version_stranded",
             "required": false,
             "schema": {
               "type": "string"
@@ -13970,7 +13970,79 @@
             }
           },
           "409": {
-            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role",
+            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member; role_changed: the person's role changed while this was checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:members:write"
+      },
+      "delete": {
+        "tags": [
+          "Repository access"
+        ],
+        "summary": "Remove a user's direct role in a repository",
+        "operationId": "remove_repo_member",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "the member's user name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removing the role of someone who holds no direct one changes nothing; access through a team or the organization stays, and so do the person's live locks until they are released, forced or lapse"
+          },
+          "403": {
+            "description": "needs manage_users and every permission of the role being removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found or user_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "last_admin: the owner of a personal repository always holds admin; user_not_org_member: on an organization's repository, the person holds no direct role and is no member of the organization, whether or not the account exists; role_changed: the role changed while this was checked",
             "content": {
               "application/json": {
                 "schema": {

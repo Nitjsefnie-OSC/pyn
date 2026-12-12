@@ -59,6 +59,7 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
     ("DELETE", "/invites/{id}", Err("access")),
     ("PUT", "/roles/{role}", Err("access")),
     ("PUT", "/members/{user}", Err("access")),
+    ("DELETE", "/members/{user}", Err("access")),
     ("PUT", "/teams/{team}", Err("access")),
     ("DELETE", "/teams/{team}", Err("access")),
     ("PUT", "/base-role", Err("access")),

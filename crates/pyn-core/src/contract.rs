@@ -9481,6 +9481,39 @@ pub async fn organization_repository_creation_resolves_owner_base_and_rules(stor
     assert!(matches!(err, PynError::InvalidRepoName(_)), "{err}");
 }
 
+pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: Access) {
+    let (repo, bob) = (RepoId::new("role-race"), user("bob"));
+    store.ensure_user(&bob, at(0)).await.unwrap();
+    let held = async || store.role_of(&repo, &bob).await.unwrap();
+    for (expected, role, done, left) in [
+        (Some(Role::Reader), Role::Admin, false, None),
+        (None, Role::Reader, true, Some(Role::Reader)),
+        (None, Role::Admin, false, Some(Role::Reader)),
+        (Some(Role::Writer), Role::Admin, false, Some(Role::Reader)),
+        (Some(Role::Reader), Role::Writer, true, Some(Role::Writer)),
+    ] {
+        let replaced = store
+            .replace_role_with_events(&repo, &bob, expected, role, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (replaced, held().await),
+            (done, left),
+            "{expected:?} to {role}"
+        );
+    }
+    for _ in 0..10 {
+        store.set_role(&repo, &bob, Role::Reader).await.unwrap();
+        let (promoted, removed) = tokio::join!(
+            store.replace_role_with_events(&repo, &bob, Some(Role::Reader), Role::Admin, None),
+            store.remove_role_with_events(&repo, &bob, Role::Reader, None),
+        );
+        let (promoted, removed) = (promoted.unwrap(), removed.unwrap());
+        assert!(promoted != removed, "exactly one sees the reader role");
+        assert_eq!(held().await, promoted.then_some(Role::Admin));
+    }
+}
+
 pub async fn creation_rules_are_validated_audited_and_dropped_with_their_subject(store: Access) {
     use CreationEffect::{Allow, Deny};
     use CreationScope::{Both, Private, Public};
@@ -12106,6 +12139,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_is_replaced_only_while_it_grants_what_was_expected);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_direct_role_is_replaced_only_while_it_is_the_one_expected);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; creation_rules_are_validated_audited_and_dropped_with_their_subject);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_members_stop_at_the_cap);

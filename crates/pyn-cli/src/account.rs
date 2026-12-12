@@ -143,21 +143,7 @@ fn preferences(api: &Api, comment_order: Option<String>) -> Result<()> {
 }
 
 fn route(address: &str, tail: &str) -> String {
-    format!("/v1/me/emails/{}{tail}", encode(address))
-}
-
-/// Percent-encodes everything but the characters an address can carry in a path segment untouched.
-fn encode(address: &str) -> String {
-    let mut out = String::new();
-    for b in address.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'@' | b'+' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
+    format!("/v1/me/emails/{}{tail}", crate::address::encode(address))
 }
 
 fn rename(api: &Api, new_name: &str, yes: bool, password_stdin: bool) -> Result<()> {

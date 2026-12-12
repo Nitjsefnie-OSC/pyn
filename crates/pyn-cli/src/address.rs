@@ -29,6 +29,28 @@ pub fn normalize_server(text: &str) -> Result<String> {
     }
 }
 
+/// `text` as one segment of a request path. `.` and `..` are refused: a URL drops them even when percent-encoded.
+pub fn segment(text: &str) -> Result<String> {
+    if matches!(text, "" | "." | "..") {
+        bail!("{text:?} is not a name");
+    }
+    Ok(encode(text))
+}
+
+/// Percent-encodes every byte that could end a path segment or change its meaning.
+pub fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'@' | b'+' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Splits `owner/name`, refusing anything else.
 pub fn split_repo(text: &str) -> Result<(&str, &str)> {
     match text.split_once('/') {

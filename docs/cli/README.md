@@ -383,6 +383,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`member`](member.md) | `pyn member <COMMAND>` | List or change who has which role. |
 | [`member list`](member.md#pyn-member-list) | `pyn member list` |  |
 | [`member set`](member.md#pyn-member-set) | `pyn member set <USER> <ROLE>` | Give an existing account a role; register new people with `pyn user add` or an invitation. |
+| [`member remove`](member.md#pyn-member-remove) | `pyn member remove <USER>` | Take an account's direct role away; access through a team or the organization stays. |
 | [`role`](role.md) | `pyn role <COMMAND>` | List or change what each role grants. |
 | [`role list`](role.md#pyn-role-list) | `pyn role list` |  |
 | [`role set`](role.md#pyn-role-set) | `pyn role set --permissions <PERMISSIONS>... <ROLE>` | Replace what a role grants. |

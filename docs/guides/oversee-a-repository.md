@@ -27,7 +27,8 @@ By default each role includes the one above it in this table:
 
 Someone's role is the highest of: a direct grant, a team's grant, the organization's base role, and `admin` for an owner
 of the owning organization. The `SOURCE` column says which one decides it. Give a person a role with
-`pyn member set <user> <role>`. The exact rules are in [roles and permissions](../concepts/access/roles.md).
+`pyn member set <user> <role>` and take it away with `pyn member remove <user>`: what a team or the organization gives them
+stays, and so do the locks they hold (see below for removing one). The exact rules are in [roles and permissions](../concepts/access/roles.md).
 
 ## Force-release a lock
 

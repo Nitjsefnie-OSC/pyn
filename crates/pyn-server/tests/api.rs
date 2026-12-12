@@ -2175,6 +2175,100 @@ async fn member_role_and_token_changes_are_audited_without_secrets() {
     }
 }
 
+#[tokio::test]
+async fn a_direct_role_is_removed_and_the_persons_locks_stay() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let alice = register_and_sign_in(&app, "alice").await;
+    let bob = register_and_sign_in(&app, "bob").await;
+    let carol = register_and_sign_in(&app, "carol").await;
+    create_repo(&app, &alice, "game").await;
+    let base = "/v1/repos/alice/game";
+    let member = |who: &str| format!("{base}/members/{who}");
+    let refusal = async |uri: &str, tok: &str| {
+        let r = send(&app, "DELETE", uri, tok, None).await;
+        let status = r.status().as_u16();
+        (status, body_json::<api::ErrorBody>(r).await.code)
+    };
+    for (who, role) in [("bob", "writer"), ("carol", "maintainer")] {
+        let body = Some(serde_json::json!({"role": role}));
+        let r = send(&app, "PUT", &member(who), &alice, body).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    let lock = || Some(serde_json::json!({"path": "Content/b.bin"}));
+    let r = send(&app, "POST", &format!("{base}/checkout"), &bob, lock()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    assert_eq!(refusal(&member("bob"), &carol).await.0, 403);
+    let body = Some(serde_json::json!({"permissions": ["read", "manage_users"]}));
+    let r = send(
+        &app,
+        "PUT",
+        &format!("{base}/roles/maintainer"),
+        &alice,
+        body,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    for who in ["bob", "alice"] {
+        assert_eq!(
+            refusal(&member(who), &carol).await,
+            (403, "forbidden".into()),
+            "{who} holds more than carol or owns the repository"
+        );
+    }
+    assert_eq!(
+        refusal(&member("alice"), &alice).await,
+        (409, "last_admin".into())
+    );
+    assert_eq!(
+        refusal(&member("ghost"), &alice).await,
+        (404, "user_not_found".into())
+    );
+
+    for _ in 0..2 {
+        let r = send(&app, "DELETE", &member("bob"), &alice, None).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    for (uri, body) in [
+        ("renew", Some(serde_json::json!({"paths": []}))),
+        ("release", lock()),
+    ] {
+        let r = send(&app, "POST", &format!("{base}/{uri}"), &bob, body).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    let r = send(&app, "GET", &format!("{base}/locks"), &alice, None).await;
+    let locks = body_json::<api::LockPage>(r).await.locks;
+    assert_eq!(locks.len(), 1);
+    assert_eq!(locks[0].owner.as_deref(), Some("bob"));
+    let r = send(
+        &app,
+        "POST",
+        &format!("{base}/force-unlock"),
+        &alice,
+        Some(serde_json::json!({"path": "Content/b.bin", "reason": "bob left"})),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = send(&app, "DELETE", &member("carol"), &carol, None).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT, "leaving is allowed");
+    let uri = format!("{base}/audit?action=member_removed");
+    let r = send(&app, "GET", &uri, &alice, None).await;
+    let seen: Vec<_> = body_json::<api::AuditPage>(r)
+        .await
+        .entries
+        .into_iter()
+        .map(|e| (e.actor, e.detail))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("carol".into(), "carol removed (was maintainer)".into()),
+            ("alice".into(), "bob removed (was writer)".to_string()),
+        ]
+    );
+}
+
 async fn register_and_sign_in(app: &axum::Router, name: &str) -> String {
     let r = app
         .clone()

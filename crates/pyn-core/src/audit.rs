@@ -35,6 +35,7 @@ pub enum AuditAction {
     Restore,
     ForceUnlock,
     MemberAdded,
+    MemberRemoved,
     RoleChanged,
     RolePermissionsChanged,
     TokenCreated,
@@ -149,13 +150,14 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 117] = [
+    pub const ALL: [AuditAction; 118] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
         AuditAction::Restore,
         AuditAction::ForceUnlock,
         AuditAction::MemberAdded,
+        AuditAction::MemberRemoved,
         AuditAction::RoleChanged,
         AuditAction::RolePermissionsChanged,
         AuditAction::TokenCreated,
@@ -277,6 +279,7 @@ impl AuditAction {
             Self::Restore => "restore",
             Self::ForceUnlock => "force_unlock",
             Self::MemberAdded => "member_added",
+            Self::MemberRemoved => "member_removed",
             Self::RoleChanged => "role_changed",
             Self::RolePermissionsChanged => "role_permissions_changed",
             Self::TokenCreated => "token_created",

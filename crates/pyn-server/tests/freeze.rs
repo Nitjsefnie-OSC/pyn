@@ -412,6 +412,12 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             Some(json!({"role": "reader"})),
         ),
         case(
+            "remove_repo_member",
+            "DELETE",
+            format!("{repo}/members/dave"),
+            None,
+        ),
+        case(
             "set_role",
             "PUT",
             format!("{repo}/roles/reader"),

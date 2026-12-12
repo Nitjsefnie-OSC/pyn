@@ -175,6 +175,28 @@ fn a_team_is_granted_and_revoked_a_role_and_member_list_shows_the_source() {
         ]
     );
 
+    for _ in 0..2 {
+        env.ok(
+            &home,
+            "alice",
+            &["member", "remove", "carol", "--repo", "acme/game"],
+        );
+    }
+    let members = cell_rows(&env.ok(&home, "alice", &["member", "list", "--repo", "acme/game"]));
+    assert_eq!(members.len(), 3, "{members:?}");
+    for name in ["../../game", "..", ".", "x/../..", "bob?x=1", "%2e%2e"] {
+        let on = ["--repo", "acme/game"];
+        env.fails(&home, "alice", &["member", "remove", name, on[0], on[1]]);
+        let set = ["member", "set", name, "reader", on[0], on[1]];
+        env.fails(&home, "alice", &set);
+    }
+    let members = cell_rows(&env.ok(&home, "alice", &["member", "list", "--repo", "acme/game"]));
+    assert_eq!(
+        members.len(),
+        3,
+        "the repository and its members are untouched"
+    );
+
     let out = env.ok(&home, "alice", &["team", "revoke", "acme/art", "acme/game"]);
     assert!(
         out.contains("acme/art no longer has a role on acme/game"),

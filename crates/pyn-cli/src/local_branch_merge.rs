@@ -339,7 +339,7 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
             .update_checked(&local, was, &theirs)
             .context(moved)?;
         if let Some(ours) = ours {
-            forwarded::note(&store, &here, (&ours, &theirs), &source.label(), earlier)?;
+            forwarded::note(&store, &here, (&ours, &theirs), earlier)?;
         }
         let from = ours.map_or_else(String::new, |o| short(&o.to_hex()).to_string());
         println!("Updating {from}..{}\nFast-forward", short(&theirs.to_hex()));

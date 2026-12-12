@@ -761,3 +761,57 @@ fn a_moved_server_branch_can_be_merged_again_without_an_upstream() {
     assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
     assert_eq!(published(&env, &direct, "Source/a.cpp"), "theirs\n");
 }
+
+/// The arguments of the `pyn merge` a refusal names.
+fn merge_argument(refused: &str) -> String {
+    let merge = recovery(refused)
+        .into_iter()
+        .find(|c| c.first() == Some(&"merge"))
+        .unwrap_or_else(|| panic!("no merge named: {refused}"));
+    merge[1].to_string()
+}
+
+#[test]
+fn the_merge_a_refused_fast_forward_names_is_the_noted_commit() {
+    let (env, ws, direct) = forwarded();
+    let noted = head(&env, &ws);
+    write(&direct, "Source/a.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    env.ok(&direct, "alice", &["switch", "feature"]);
+    write(&direct, "Source/b.cpp", "feature moved\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/b.cpp", "-m", "feature moves"],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    let refused = env.fails(&ws, "alice", &["push"]);
+    let named = merge_argument(&refused);
+    assert_ne!(named, "feature", "{refused}");
+    assert!(noted.starts_with(&named), "{named} is not {noted}");
+    recover(&env, &ws, &refused);
+    assert_eq!(read(&ws, "Content/m.umap"), "map two");
+    assert_eq!(read(&ws, "Source/b.cpp"), "bee\n");
+}
+
+#[test]
+fn the_hint_to_set_an_upstream_says_what_the_branch_then_follows() {
+    let (env, ws, direct) = forwarded_without_upstream();
+    write(&direct, "Source/a.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    let refused = env.fails(&ws, "alice", &["push", "origin", "main"]);
+    assert!(
+        refused.contains("--set-upstream-to=origin/main"),
+        "{refused}"
+    );
+    assert!(refused.contains("then follows origin/main"), "{refused}");
+}

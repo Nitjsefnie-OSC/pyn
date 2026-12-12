@@ -16,8 +16,6 @@ pub struct Forward {
     pub destination: String,
     from: String,
     to: String,
-    /// What was merged, as it can be merged again.
-    pub source: String,
     /// The identity of the ref file the fast-forward wrote.
     stamp: String,
 }
@@ -68,7 +66,6 @@ pub fn note(
     store: &LocalStore,
     branch: &str,
     (from, to): (&ObjectId, &ObjectId),
-    source: &str,
     before: Option<Forward>,
 ) -> Result<()> {
     let Some(stamp) = stamp(store, branch) else {
@@ -87,7 +84,6 @@ pub fn note(
             destination,
             from,
             to: to.to_hex(),
-            source: source.to_string(),
             stamp,
         },
     );

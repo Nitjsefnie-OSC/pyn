@@ -293,10 +293,8 @@ fn move_to(
         .refs()
         .update_checked(&local_ref(branch), Expect::Id(tip), &base)
         .context("the local branch moved while rebasing; run the command again")?;
-    if let Some(source) = source
-        && ancestors(store.repo(), &base)?.contains(&tip)
-    {
-        forwarded::note(store, branch, (&tip, &base), source, earlier)?;
+    if source.is_some() && ancestors(store.repo(), &base)?.contains(&tip) {
+        forwarded::note(store, branch, (&tip, &base), earlier)?;
     }
     println!("Successfully rebased and updated refs/heads/{branch}.");
     Ok(())

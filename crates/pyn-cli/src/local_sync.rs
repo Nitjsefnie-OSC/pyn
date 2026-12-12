@@ -1542,11 +1542,15 @@ fn push_branch(
         && !store.ancestors(Some(tip))?.contains(&p)
     {
         if let Some(forward) = &forward {
-            eprintln!(
-                "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
-                 fast-forward changed; to merge on top of them instead, {}.",
-                merge_again(store, (local, branch), current, &forward.source)?
-            );
+            let noted = forward.to().ok().map(|to| to.to_hex());
+            let steps =
+                noted.and_then(|to| merge_again(store, (local, branch), current, short(&to)).ok());
+            if let Some(steps) = steps {
+                eprintln!(
+                    "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
+                     fast-forward changed; to merge on top of them instead, {steps}."
+                );
+            }
         }
         return Err(explain_push(
             ApiError {
@@ -1559,15 +1563,18 @@ fn push_branch(
             branch,
         ));
     }
-    let stored = store.on_server()?;
-    let held = outgoing.commits.iter().all(|c| stored.contains(c));
+    // Walks the server's history, so only where a note stands or a hint is built.
+    let held = || -> Result<bool> {
+        let stored = store.on_server()?;
+        Ok(outgoing.commits.iter().all(|c| stored.contains(c)))
+    };
     // Only exactly what fast-forward merges made, from a commit the server's head holds, goes as the server's own
     // merge, with its rules; anything else is pushed and needs the locks.
     if let Some(forward) = &forward
         && let (from, to) = (forward.from()?, forward.to()?)
         && to == tip
         && let Some(head) = on_server
-        && held
+        && held()?
         && store.ancestors(Some(head))?.contains(&from)
     {
         check_resolved(ws, store, &outgoing, branch)?;
@@ -1583,13 +1590,17 @@ fn push_branch(
         check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     }
     let upstream = store.upstream(local)?;
-    let again = match on_server {
-        Some(_) if held && upstream.is_none_or(|up| up == branch) => Some(format!(
-            "hint: The server already has these commits, so merging them onto its head can publish them: {}, then \
-             push again.",
-            merge_again(store, (local, branch), current, short(&tip.to_hex()))?
-        )),
-        _ => None,
+    let again = || -> Result<Option<String>> {
+        match on_server {
+            Some(_) if upstream.as_deref().is_none_or(|up| up == branch) && held()? => {
+                Ok(Some(format!(
+                    "hint: The server already has these commits, so merging them onto its head can publish them: {}, \
+                     then push again.",
+                    merge_again(store, (local, branch), current, short(&tip.to_hex()))?
+                )))
+            }
+            _ => Ok(None),
+        }
     };
     check_locks(
         backend,
@@ -1597,7 +1608,7 @@ fn push_branch(
         &outgoing,
         (local, branch),
         on_server,
-        again.as_deref(),
+        &again,
     )?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
@@ -1629,7 +1640,11 @@ fn push_branch(
         }
     }
     .map_err(|e| {
-        let again = again.filter(|_| is_code(&e, "lock_required"));
+        let again = if is_code(&e, "lock_required") {
+            again().ok().flatten()
+        } else {
+            None
+        };
         match (explain_push(e, branch).downcast::<LockRejected>(), again) {
             (Ok(refused), Some(again)) => LockRejected(format!("{refused}\n{again}")).into(),
             (Ok(refused), None) => refused.into(),
@@ -1669,7 +1684,7 @@ fn merge_again(
     // `pyn reset` reaches the server's head only on a branch that follows it.
     if store.upstream(local)?.as_deref() != Some(branch) {
         steps.push_str(&format!(
-            "`pyn branch --set-upstream-to=origin/{branch} {local}`, then "
+            "`pyn branch --set-upstream-to=origin/{branch} {local}` (the branch then follows origin/{branch}), then "
         ));
     }
     steps.push_str(&format!(
@@ -2020,7 +2035,7 @@ fn check_locks(
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
     at: Option<ObjectId>,
-    again: Option<&str>,
+    again: &dyn Fn() -> Result<Option<String>>,
 ) -> Result<()> {
     let writes = store.outgoing_writes(outgoing)?;
     let paths: BTreeSet<&str> = writes
@@ -2081,9 +2096,8 @@ fn check_locks(
         _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
     };
     // Someone else's lock refuses the merge too.
-    let again = again
-        .filter(|_| !others)
-        .map_or_else(String::new, |a| format!("\n{a}"));
+    let again = if others { None } else { again().ok().flatten() };
+    let again = again.map_or_else(String::new, |a| format!("\n{a}"));
     Err(LockRejected(format!(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
     ))

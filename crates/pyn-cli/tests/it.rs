@@ -257,6 +257,8 @@ mod local_read;
 // Driven by `/bin/sh` editor scripts.
 #[cfg(unix)]
 mod local_rebase;
+#[cfg(unix)]
+mod local_reflog;
 mod local_revert;
 mod local_store;
 mod local_sync;

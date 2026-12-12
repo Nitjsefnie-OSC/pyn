@@ -3,6 +3,8 @@
 
 pub mod gitfix;
 pub mod real;
+#[cfg(unix)]
+pub mod twin;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

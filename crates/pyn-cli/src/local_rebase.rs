@@ -12,30 +12,27 @@ use crate::backend::Backend;
 use crate::git_home::RebaseArgs;
 use crate::git_home::editor::{self, Which};
 use crate::git_home::todo::{self, Cmd, Commits, Flag, Item};
+use crate::local_branches::DETACHED;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Move, Op, Rewrite};
 use crate::local_pick::{ancestors, walk};
+use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
 use crate::local_sync::Rejected;
-use crate::local_sync::local_ref;
 use crate::merging;
 use crate::snapshot::short;
 use crate::workspace::Workspace;
-use crate::{autostash, branch, forwarded, local_switch};
+use crate::{autostash, branch, forwarded, local_switch, local_tags};
 
 /// Names commits of the local store for the sheet: a hash, `HEAD~N` or a branch.
 struct Named<'a> {
     store: &'a LocalStore,
-    own: String,
+    branch: String,
 }
 
 impl Commits for Named<'_> {
     fn find(&self, spec: &str) -> Option<ObjectId> {
-        let full = match spec.strip_prefix("HEAD") {
-            Some(rest) => format!("{}{rest}", self.own),
-            None => spec.to_string(),
-        };
-        let id = self.store.repo().resolve(&full).ok()?;
+        let id = local_tags::resolve_target(self.store, &self.branch, spec).ok()?;
         self.store.repo().commit(&id).ok().map(|_| id)
     }
 
@@ -131,7 +128,7 @@ fn refuse_unbuilt(args: &RebaseArgs) -> Result<()> {
         (
             "--fork-point",
             args.fork_point,
-            "the upstream's reflog is not kept",
+            "it rebases onto the upstream as it is now",
         ),
         (
             "--update-refs",
@@ -221,7 +218,7 @@ fn edit_todo(ws: &Workspace, store: &LocalStore) -> Result<()> {
         }
         let names = Named {
             store,
-            own: format!("refs/heads/{branch}"),
+            branch: branch.to_string(),
         };
         let mut text = todo::sheet(&names, todo, true)?;
         text.push_str(&todo::edit_help(false));
@@ -287,16 +284,24 @@ fn move_to(
     ws.check_collisions(incoming.keys())?;
     local_switch::bring_to(backend, ws, store, &base)?;
     let earlier = forwarded::standing(store, branch);
-    store
-        .repo()
-        .refs()
-        .update_checked(&local_ref(branch), Expect::Id(tip), &base)
-        .context("the local branch moved while rebasing; run the command again")?;
+    let (from, onto) = (source.map_or("HEAD", String::as_str), base.to_hex());
+    let mut moves = vec![(base, format!("rebase (start): checkout {from}"))];
+    if branch != DETACHED {
+        let back = format!("rebase (finish): returning to refs/heads/{branch}");
+        moves.push((base, back));
+    }
+    let reason = Reason::head_only(moves).with_own(
+        tip,
+        vec![(
+            base,
+            format!("rebase (finish): refs/heads/{branch} onto {onto}"),
+        )],
+    );
+    store.move_branch((branch, "rebasing"), Expect::Id(tip), &base, reason)?;
     if source.is_some() && ancestors(store.repo(), &base)?.contains(&tip) {
         forwarded::note(store, branch, (&tip, &base), earlier)?;
     }
     println!("Successfully rebased and updated refs/heads/{branch}.");
-    store.note_unreached(&tip);
     Ok(())
 }
 
@@ -347,7 +352,7 @@ fn start(
     }
     let names = Named {
         store,
-        own: format!("refs/heads/{branch}"),
+        branch: branch.clone(),
     };
     let named = |spec: &Option<String>, what: &str, default: Option<ObjectId>| match spec {
         Some(s) => names
@@ -420,6 +425,10 @@ fn start(
     }
     let moves = guard.moves(&names, items)?;
     enter(backend, ws, &branch)?;
+    let start = match args.onto.as_ref().or(args.upstream.as_ref()) {
+        Some(typed) => typed.clone(),
+        None => base.to_hex(),
+    };
     local_merge::begin_rewrite(
         backend,
         ws,
@@ -428,6 +437,7 @@ fn start(
         Rewrite {
             moves,
             base,
+            start,
             tip,
             published: published.unwrap_or(tip),
             no_ff: args.no_ff,

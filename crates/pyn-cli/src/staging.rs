@@ -863,7 +863,6 @@ pub fn amend(
     };
     restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
-    store.note_unreached(&tip);
     Ok(())
 }
 

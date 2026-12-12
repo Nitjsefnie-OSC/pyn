@@ -298,10 +298,10 @@ switch the workspace is clean.
 ### Detached HEAD
 
 In a workspace with the [local store](workspace.md#the-local-store), `pyn switch --detach [<commit>]`, `pyn checkout --detach
-[<commit>]` and `pyn checkout <commit>` (a hash, a tag, `origin/<branch>`, `HEAD~N`) bring the files to that commit and leave HEAD on it
+[<commit>]` and `pyn checkout <commit>` (a hash, a tag, `origin/<branch>`, `HEAD~N`, `HEAD@{N}`) bring the files to that commit and leave HEAD on it
 with no branch, as in git. `pyn status` says `HEAD detached at <id>` and `pyn branch` lists `* (HEAD detached at <id>)`;
 `--show-current` prints nothing. `pyn commit`, `reset`, `merge`, `cherry-pick` and `rebase` move only HEAD. The commit is kept
 in the store under the reserved name `HEAD`, so no local branch can be called that in any spelling (`head`, `Head/x`). `pyn push` without a branch, `pull` and `update`
 refuse while detached. Leaving for a branch or another commit warns, with the id to keep, when no branch or tag holds the
-detached commits; `pyn switch -c <name>` first keeps them. A workspace without the local store has no detached HEAD:
+detached commits; `pyn switch -c <name>` first keeps them, and the [reflog](workspace.md#the-reflog) still names them. A workspace without the local store has no detached HEAD:
 `pyn checkout <commit>` is refused; use `pyn checkout -b <name> <commit>` or `pyn update --revision <commit>`.

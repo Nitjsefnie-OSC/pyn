@@ -699,29 +699,20 @@ fn settings_are_replaced_whole_and_through_a_link() {
 }
 
 #[test]
-fn a_commit_nothing_leads_to_any_more_is_named() {
+fn a_dropped_commit_is_in_the_reflog_and_a_detached_one_is_named_when_left() {
     let s = Solo::new();
     s.commit("a.txt", "1\n", "one");
     let two = s.commit("a.txt", "2\n", "two");
     let short = |id: &str| id[..10].to_string();
 
-    // A branch or a tag that holds the commit keeps the command quiet.
-    s.ok(&["tag", "keep"]);
-    assert!(
-        !s.all(&["reset", "--hard", "--yes", "HEAD~1"])
-            .contains(&short(&two))
-    );
-    s.ok(&["reset", "--hard", "--yes", &two]);
-    s.ok(&["tag", "-d", "keep"]);
-    assert!(
-        s.all(&["reset", "--hard", "--yes", "HEAD~1"])
-            .contains(&short(&two))
-    );
-    s.ok(&["reset", "--hard", "--yes", &two]);
-    assert!(
-        s.all(&["commit", "--amend", "-m", "second"])
-            .contains(&short(&two))
-    );
+    // As in git the command says nothing of the commit it drops, which the reflog has.
+    let said = s.all(&["reset", "--hard", "--yes", "HEAD~1"]);
+    assert!(!said.contains(&short(&two)), "{said}");
+    s.ok(&["reset", "--hard", "--yes", "HEAD@{1}"]);
+    assert_eq!(s.head(), two);
+    let said = s.all(&["commit", "--amend", "-m", "second"]);
+    assert!(!said.contains(&short(&two)), "{said}");
+    assert_eq!(s.log("H", &["-n", "1", "HEAD@{1}"]), [two]);
 
     // From one detached commit to another, then to a branch.
     s.ok(&["checkout", "HEAD~0"]);
@@ -738,10 +729,12 @@ fn a_commit_nothing_leads_to_any_more_is_named() {
     );
     s.ok(&["switch", "main"]);
 
-    // A rebase and a forced rename drop a tip too.
     s.ok(&["switch", "-c", "topic", "HEAD~1"]);
     let topic = s.commit("c.txt", "c\n", "topic");
-    assert!(s.all(&["rebase", "main"]).contains(&short(&topic)));
+    assert!(!s.all(&["rebase", "main"]).contains(&short(&topic)));
+    assert_eq!(s.log("H", &["-n", "1", "topic@{1}"]), [topic]);
+
+    // A forced rename takes the log of the branch it replaces, so that tip is named.
     let topic = s.head();
     s.ok(&["switch", "main"]);
     s.ok(&["branch", "other"]);

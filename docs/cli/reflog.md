@@ -1,12 +1,12 @@
 ---
 title: "pyn reflog"
-description: "Show, check and prune the reflog (a git repository only)."
+description: "Show, check and prune the reflog: where `HEAD` and each branch have been."
 audience: user
 ---
 
 # pyn reflog
 
-Show, check and prune the reflog (a git repository only).
+Show, check and prune the reflog: where `HEAD` and each branch have been.
 
 See also: [Commits, branches and reset](../concepts/git/commits-and-branches.md).
 

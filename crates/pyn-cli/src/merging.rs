@@ -342,7 +342,7 @@ pub(crate) struct MergeState {
     pub(crate) local: Option<crate::local_merge::LocalOp>,
 }
 
-fn state_path(ws: &Workspace) -> PathBuf {
+pub(crate) fn state_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only").join("state").join("merge.toml")
 }
 
@@ -358,6 +358,15 @@ pub(crate) fn load(ws: &Workspace) -> Result<Option<MergeState>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether the record at `path` is of a rebase, during which the branch counts as unmoved.
+pub(crate) fn rebasing_at(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<MergeState>(&text).ok())
+        .and_then(|state| state.local)
+        .is_some_and(|op| op.rebases())
 }
 
 pub(crate) fn save(ws: &Workspace, state: &MergeState) -> Result<()> {

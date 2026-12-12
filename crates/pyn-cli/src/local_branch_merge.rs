@@ -12,8 +12,9 @@ use crate::backend::Backend;
 use crate::client::Api;
 use crate::git_home::clean_message;
 use crate::local_commit::{author, require_identity, signature};
+use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
-use crate::local_sync::{Joined, Judge, Rejected, local_ref};
+use crate::local_sync::{Joined, Judge, Rejected};
 use crate::merging::MergeArgs;
 use crate::snapshot::{self, short};
 use crate::workspace::Workspace;
@@ -61,6 +62,8 @@ fn source_of(
     spec: &str,
 ) -> Result<(ObjectId, Source)> {
     let current = branch::name(Some(ws));
+    let named = local_switch::before(store, spec.to_string());
+    let spec = named.as_str();
     if let Some(tip) = store.tip(spec).ok().flatten() {
         return Ok((tip, Source::Local(spec.to_string())));
     }
@@ -71,7 +74,11 @@ fn source_of(
     }
     if local_tags::expand(store, spec)?.is_some() {
         let id = local_switch::resolve(store, ws, spec)?;
-        return Ok((id, Source::Tag(spec.to_string())));
+        let source = match spec.contains("@{") {
+            true => Source::Commit(spec.to_string()),
+            false => Source::Tag(spec.to_string()),
+        };
+        return Ok((id, source));
     }
     let found = branch::find(api, spec);
     if matches!(found, Ok(Some(_))) {
@@ -316,8 +323,6 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     let before = files_of(&store, ours)?;
-    let local = local_ref(&here);
-    let moved = "the local branch moved while merging; run the command again";
     let was = ours.map_or(Expect::Absent, Expect::Id);
 
     if forward && (!args.no_ff || ours.is_none()) {
@@ -333,11 +338,8 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         }
         local_switch::bring_to(backend, ws, &store, &theirs)?;
         let earlier = forwarded::standing(&store, &here);
-        store
-            .repo()
-            .refs()
-            .update_checked(&local, was, &theirs)
-            .context(moved)?;
+        let why = format!("merge {spec}: Fast-forward");
+        store.move_branch((&here, "merging"), was, &theirs, Reason::new(&theirs, &why))?;
         if let Some(ours) = ours {
             forwarded::note(&store, &here, (&ours, &theirs), earlier)?;
         }
@@ -437,11 +439,8 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         clean_message(&[message]),
     )?;
     local_switch::bring_to(backend, ws, &store, &tip)?;
-    store
-        .repo()
-        .refs()
-        .update_checked(&local, was, &tip)
-        .context(moved)?;
+    let why = format!("merge {spec}: Merge made by the 'ort' strategy.");
+    store.move_branch((&here, "merging"), was, &tip, Reason::new(&tip, &why))?;
     println!("Merge made by the 'ort' strategy.");
     print_paths(&before, &joined.files);
     hint();

@@ -5,10 +5,11 @@ use std::path::Path;
 use crate::route::route;
 use crate::transport::Method;
 use anyhow::Result;
+use pyn_object::ObjectId;
 use pyn_proto as api;
 
 use crate::backend::Backend;
-use crate::client::Api;
+use crate::client::{Api, ApiError};
 use crate::local_store::LocalStore;
 use crate::log_filter::CommitFilter;
 use crate::paging::Pager;
@@ -39,6 +40,15 @@ impl PynServer {
     /// The store that answers everything, when no server is connected.
     fn alone(&self) -> Option<&LocalStore> {
         self.store.as_ref().filter(|s| s.standalone())
+    }
+
+    /// The commit of the local store that `id` starts, when `refused` says the server has none by it.
+    fn kept(&self, id: &str, refused: &anyhow::Error) -> Option<(&LocalStore, ObjectId)> {
+        let unknown = refused
+            .downcast_ref::<ApiError>()
+            .is_some_and(|e| e.code == "commit_not_found");
+        let store = self.store.as_ref().filter(|_| unknown)?;
+        Some((store, store.repo().resolve(id).ok()?))
     }
 
     /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it.
@@ -143,8 +153,13 @@ impl Backend for PynServer {
             return local_view::commit(store, id);
         }
         let api = &self.api;
-        api.send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?))?
-            .json()
+        match api.send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?)) {
+            Ok(reply) => reply.json(),
+            Err(e) => match self.kept(id, &e) {
+                Some((store, id)) => local_view::commit(store, &id.to_hex()),
+                None => Err(e),
+            },
+        }
     }
 
     fn snapshot(&self, commit: Option<&str>) -> Result<(Option<String>, Vec<api::SnapshotEntry>)> {
@@ -171,7 +186,17 @@ impl Backend for PynServer {
             if let Some(a) = pager.cursor() {
                 req = req.query(&[("after", a)]);
             }
-            let page: api::SnapshotPage = api.send(req)?.json()?;
+            let reply = match api.send(req) {
+                Ok(reply) => reply,
+                Err(e) => match commit.and_then(|c| self.kept(c, &e)) {
+                    Some((store, id)) => {
+                        let entries = local_switch::entries_at(self, store, &id)?;
+                        return Ok((Some(id.to_hex()), entries));
+                    }
+                    None => return Err(e),
+                },
+            };
+            let page: api::SnapshotPage = reply.json()?;
             let more = pager.advance(page.entries.len(), page.next_after)?;
             all.extend(page.entries);
             if !more {

@@ -908,11 +908,15 @@ fn reset_takes_origin_main_and_leaves_the_merge_recoverable() {
 
     let out = env.ok(&ws, "alice", &["reset", "--hard", "--yes", "origin/main"]);
     assert!(out.contains("0 local commit(s)"), "{out}");
-    assert!(out.contains("still in the store"), "{out}");
     assert_eq!(git(&ws, &["rev-parse", "main"]), theirs);
     assert_eq!(read(&ws, "Source/a.cpp"), "ONE\ntwo\nthree\n");
     assert_eq!(read(&ws, "Source/b.cpp"), "bee");
-    assert_eq!(git(&ws, &["cat-file", "-t", merge.trim()]), "commit\n");
+    let dropped = env.ok(
+        &ws,
+        "alice",
+        &["show", "--no-patch", "--format=%H", "HEAD@{1}"],
+    );
+    assert_eq!(dropped, merge);
     let status = env.ok(&ws, "alice", &["status"]);
     assert!(!status.contains("local commit"), "{status}");
 }

@@ -46,6 +46,11 @@ pub struct RefUpdate {
 pub trait RefObserver: Send + Sync {
     /// Returns false to refuse a `Prepared` transaction; the answer to the other states is ignored.
     fn transaction(&self, state: TxState, updates: &[RefUpdate]) -> bool;
+
+    /// Like `transaction`, for a `HEAD` that is made to name `target`.
+    fn head_points_to(&self, _state: TxState, _target: &str) -> bool {
+        true
+    }
 }
 
 /// Loose refs, `packed-refs` and `HEAD` for one repository (and one worktree).
@@ -248,31 +253,89 @@ impl RefStore {
         let parent = path.parent().ok_or_else(|| invalid("ref name", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let lock = lock_path(&path);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        let mut file = create_lock(&lock)?;
+        // Written in full before anyone is told, so that only the rename can fail after that.
         let result = self.check_expect(name, expect).and_then(|()| {
-            let new = content.strip_prefix("ref: ").map_or_else(
-                || ObjectId::from_hex(self.algorithm, content.trim()).ok(),
-                |_| None,
-            );
-            let mut publish = || {
-                file.write_all(content.as_bytes())
-                    .and_then(|()| file.sync_all())
-                    .and_then(|()| fs::rename(&lock, &path))
-                    .map_err(io_at(&path))
+            let written = file.write_all(content.as_bytes());
+            written
+                .and_then(|()| file.sync_all())
+                .map_err(io_at(&lock))?;
+            let publish = || {
+                if path.is_dir() {
+                    remove_empty_tree(&path);
+                }
+                fs::rename(&lock, &path).map_err(io_at(&path))
             };
-            match new {
-                Some(id) => self.transaction(&self.updates_for(name, Some(id)), publish),
-                None => publish(),
+            match content.trim().strip_prefix("ref: ") {
+                Some(target) if name == "HEAD" => self.repoint(target, publish),
+                Some(_) => publish(),
+                None => {
+                    let new = ObjectId::from_hex(self.algorithm, content.trim()).ok();
+                    self.transaction(&self.updates_for(name, new), publish)
+                }
             }
         });
         if result.is_err() {
             let _ = fs::remove_file(&lock);
         }
         result
+    }
+
+    /// Runs `publish`, which makes `HEAD` name `target`, telling the observer before and after.
+    fn repoint(&self, target: &str, publish: impl FnOnce() -> Result<()>) -> Result<()> {
+        let Some(observer) = &self.observer else {
+            return publish();
+        };
+        let done = match observer.head_points_to(TxState::Prepared, target) {
+            true => publish(),
+            false => Err(Error::Vetoed),
+        };
+        let state = match done {
+            Ok(()) => TxState::Committed,
+            Err(_) => TxState::Aborted,
+        };
+        observer.head_points_to(state, target);
+        done
+    }
+
+    /// Writes what the ref holds to `file`, for [`RefStore::put_back`].
+    pub fn keep(&self, name: &str, file: PathBuf) -> Result<Kept> {
+        let was = self.resolve(name)?;
+        if let Some(id) = &was {
+            fs::write(&file, format!("{id}\n")).map_err(io_at(&file))?;
+        }
+        Ok(Kept {
+            name: name.to_owned(),
+            file: was.map(|_| file),
+        })
+    }
+
+    /// Puts a ref that is at `now` back to what was kept of it. A full disk does not prevent that: it takes a rename.
+    pub fn put_back(&self, kept: &Kept, now: &ObjectId) -> Result<()> {
+        let path = self.dir_for(&kept.name).join(&kept.name);
+        let lock = lock_path(&path);
+        let locked = match create_lock(&lock) {
+            Err(Error::Io { source, .. }) if source.kind() != std::io::ErrorKind::AlreadyExists => {
+                false
+            }
+            taken => taken.map(|_| true)?,
+        };
+        let done = self
+            .check_expect(&kept.name, Expect::Id(*now))
+            .and_then(|()| {
+                match &kept.file {
+                    Some(file) => fs::rename(file, &path),
+                    None => fs::remove_file(&path),
+                }
+                .map_err(io_at(&path))
+            });
+        if locked {
+            let _ = fs::remove_file(&lock);
+        }
+        if let Some(parent) = path.parent() {
+            self.prune_empty_dirs(&self.common_dir.join("refs"), parent);
+        }
+        done
     }
 
     fn check_expect(&self, name: &str, expect: Expect) -> Result<()> {
@@ -299,11 +362,7 @@ impl RefStore {
         let parent = path.parent().ok_or_else(|| invalid("ref name", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let lock = lock_path(&path);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        create_lock(&lock)?;
         let result = self.check_expect(name, expect).and_then(|()| {
             self.transaction(&self.updates_for(name, None), || {
                 match fs::remove_file(&path) {
@@ -354,11 +413,7 @@ impl RefStore {
             kept.push_str(line);
         }
         let lock = lock_path(&path);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        let mut file = create_lock(&lock)?;
         let result = file
             .write_all(kept.as_bytes())
             .and_then(|()| file.sync_all())
@@ -385,6 +440,21 @@ impl RefStore {
     }
 }
 
+/// What a ref was before a move that may have to be undone; a file that is left goes with this.
+#[derive(Debug)]
+pub struct Kept {
+    name: String,
+    file: Option<PathBuf>,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
 /// What a ref must hold when a write or delete gets the lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expect {
@@ -393,8 +463,44 @@ pub enum Expect {
     Id(ObjectId),
 }
 
+/// Removes `dir` and the folders in it when no file is left there, as a deleted `a/b` leaves in the way of `a`.
+pub(crate) fn remove_empty_tree(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            remove_empty_tree(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
 pub(crate) fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", path.display()))
+}
+
+/// Creates the lock file `path`, waiting as long as git does (100 ms) for whoever holds it.
+pub(crate) fn create_lock(path: &Path) -> Result<fs::File> {
+    let mut tries = 0;
+    loop {
+        let error = match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => return Ok(file),
+            Err(e) => e,
+        };
+        let taken = error.kind() == std::io::ErrorKind::AlreadyExists;
+        // Windows refuses like this while a lock file that was just removed is still going.
+        let going = cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied;
+        tries += 1;
+        if tries < 20 && (taken || going) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        }
+        return Err(io_at(path)(match taken {
+            true => std::io::Error::new(
+                error.kind(),
+                "another command holds this lock; if none is running, remove the file",
+            ),
+            false => error,
+        }));
+    }
 }
 
 pub(crate) fn walk(dir: &Path, name: &str, out: &mut Vec<String>) -> Result<()> {
@@ -494,6 +600,72 @@ mod tests {
         ] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    struct Notes(std::sync::Mutex<Vec<(TxState, String)>>);
+
+    impl RefObserver for Notes {
+        fn transaction(&self, state: TxState, updates: &[RefUpdate]) -> bool {
+            let name = updates.first().map(|u| u.name.clone()).unwrap_or_default();
+            self.0.lock().unwrap().push((state, name));
+            true
+        }
+
+        fn head_points_to(&self, state: TxState, target: &str) -> bool {
+            self.0.lock().unwrap().push((state, target.to_string()));
+            target != "refs/heads/refused"
+        }
+    }
+
+    #[test]
+    fn an_observer_hears_how_a_move_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let mut refs = RefStore::new(path.clone(), path, Algorithm::Sha1);
+        let notes = Arc::new(Notes(Default::default()));
+        refs.set_observer(notes.clone());
+        let id = ObjectId::from_hex(Algorithm::Sha1, &"a".repeat(40)).unwrap();
+        // A folder with a file in it stands where the ref goes.
+        let folder = dir.path().join("refs").join("heads").join("taken");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("x"), "").unwrap();
+        assert!(refs.update("refs/heads/taken", &id).is_err());
+        assert!(!folder.with_extension("lock").exists());
+        refs.set_symbolic("HEAD", "refs/heads/side").unwrap();
+        assert!(refs.set_symbolic("HEAD", "refs/heads/refused").is_err());
+        assert_eq!(
+            refs.head().unwrap(),
+            Ref::Symbolic("refs/heads/side".into())
+        );
+        let heard = std::mem::take(&mut *notes.0.lock().unwrap());
+        let states: Vec<TxState> = heard.into_iter().map(|(state, _)| state).collect();
+        use TxState::{Aborted, Committed, Prepared};
+        assert_eq!(
+            states,
+            [Prepared, Aborted, Prepared, Committed, Prepared, Aborted]
+        );
+    }
+
+    #[test]
+    fn a_ref_is_put_back_unless_it_moved_on() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let refs = RefStore::new(path.clone(), path.clone(), Algorithm::Sha1);
+        let [a, b] =
+            ["a", "b"].map(|c| ObjectId::from_hex(Algorithm::Sha1, &c.repeat(40)).unwrap());
+        refs.update("refs/heads/one", &a).unwrap();
+        for (name, was) in [("refs/heads/one", Some(a)), ("refs/heads/d/new", None)] {
+            let kept = refs.keep(name, path.join("undo")).unwrap();
+            refs.update(name, &b).unwrap();
+            assert!(refs.put_back(&kept, &a).is_err());
+            assert_eq!(refs.resolve(name).unwrap(), Some(b));
+            refs.put_back(&kept, &b).unwrap();
+            assert_eq!(refs.resolve(name).unwrap(), was);
+        }
+        assert!(!path.join("undo").exists());
+        assert!(!path.join("refs").join("heads").join("d").exists());
     }
 
     #[test]

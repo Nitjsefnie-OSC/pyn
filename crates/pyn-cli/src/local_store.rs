@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use pyn_git::{ConfigFile, Expect};
 use pyn_gitwork::{Entry, Pathspec, Repo};
 use pyn_object::{
     Algorithm, Commit, FileMode, Kind, ObjectId, Signature, TreeEntry, encode_tree, hash_object,
@@ -13,6 +15,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::branch;
+use crate::local_refs::{Reason, Recorder};
 use crate::localfile;
 use crate::standalone;
 use crate::workspace::{FileState, Workspace};
@@ -59,6 +62,7 @@ impl<T: Backend + ?Sized> Remote for T {
 
 pub struct LocalStore {
     repo: Repo,
+    pub(crate) recorder: Arc<Recorder>,
     standalone: bool,
 }
 
@@ -177,13 +181,30 @@ impl LocalStore {
         if !settings.local_store_on() || !Self::path(ws).join("HEAD").is_file() {
             return None;
         }
-        let repo = Repo::open(&Self::path(ws), None, None).ok()?;
+        let (repo, recorder) = Self::open_repo(ws).ok()?;
         let store = Self {
             standalone: settings.repo.is_none() && standalone::marked(repo.config()),
             repo,
+            recorder,
         };
         let _ = store.adopt_upstreams();
+        let _ = store.follow_if_idle();
         Some(store)
+    }
+
+    fn open_repo(ws: &Workspace) -> Result<(Repo, Arc<Recorder>)> {
+        let path = Self::path(ws);
+        let mut repo = Repo::open(&path, None, None)?;
+        let settings = ws.settings();
+        let origin = format!(
+            "clone: from {}/{}",
+            settings.server.unwrap_or_default().trim_end_matches('/'),
+            settings.repo.unwrap_or_default()
+        );
+        let origin = pyn_gittransport::redact_text(&origin);
+        let recorder = Recorder::new(path, ws, origin);
+        repo.observe_refs(recorder.clone());
+        Ok((repo, recorder))
     }
 
     /// The store, created empty on the branch if the workspace has none yet.
@@ -198,8 +219,14 @@ impl LocalStore {
         let path = Self::path(ws);
         pyn_git::init(&path, true, ALGORITHM, branch)
             .with_context(|| format!("creating {}", path.display()))?;
+        let file = path.join("config");
+        let mut config = ConfigFile::read(&file)?;
+        config.set("core", None, "logallrefupdates", "true")?;
+        config.write(&file)?;
+        let (repo, recorder) = Self::open_repo(ws)?;
         let store = Self {
-            repo: Repo::open(&path, None, None)?,
+            repo,
+            recorder,
             standalone: false,
         };
         store.adopt_upstreams()?;
@@ -288,15 +315,25 @@ impl LocalStore {
         let tracking = format!("refs/remotes/{REMOTE}/{server}");
         let local_ref = format!("refs/heads/{local}");
         let previous = refs.resolve(&tracking)?;
-        refs.update(&tracking, tip)?;
         let current = refs.resolve(&local_ref)?;
+        refs.set_symbolic("HEAD", &local_ref)?;
+        self.move_ref(&tracking, Expect::Any, tip, self.fetched(previous, tip)?)?;
         if current.is_none() {
-            refs.update(&local_ref, tip)?;
+            self.move_ref(
+                &local_ref,
+                Expect::Any,
+                tip,
+                Reason::new(tip, &self.recorder.origin),
+            )?;
             self.set_upstream(local, Some(server))?;
         } else if current == previous && self.upstream(local)?.as_deref() == Some(server) {
-            refs.update(&local_ref, tip)?;
+            self.move_ref(
+                &local_ref,
+                Expect::Any,
+                tip,
+                Reason::new(tip, "pull: Fast-forward"),
+            )?;
         }
-        refs.set_symbolic("HEAD", &local_ref)?;
         Ok(())
     }
 

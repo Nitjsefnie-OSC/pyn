@@ -180,7 +180,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`bisect`](bisect.md) | `pyn bisect [ARGS]...` | Find the commit that introduced a change by binary search, as `git bisect` (a git repository only). |
 | [`blame`](blame.md) | `pyn blame [ARGS]...` | Show what commit last changed each line of a file, as `git blame` (a git repository only). |
 | [`annotate`](annotate.md) | `pyn annotate [ARGS]...` | Like `blame`, in `git annotate`'s layout (a git repository only). |
-| [`reflog`](reflog.md) | `pyn reflog [-n <MAX_COUNT>] [NAME] [COMMAND]` | Show, check and prune the reflog (a git repository only). |
+| [`reflog`](reflog.md) | `pyn reflog [-n <MAX_COUNT>] [NAME] [COMMAND]` | Show, check and prune the reflog: where `HEAD` and each branch have been. |
 | [`reflog show`](reflog.md#pyn-reflog-show) | `pyn reflog show [-n <MAX_COUNT>] [NAME]` | Show a ref's reflog, newest first (the default). |
 | [`reflog list`](reflog.md#pyn-reflog-list) | `pyn reflog list` | List the refs that have a reflog. |
 | [`reflog exists`](reflog.md#pyn-reflog-exists) | `pyn reflog exists <NAME>` | Exit with status 1 unless the full ref name has a reflog. |

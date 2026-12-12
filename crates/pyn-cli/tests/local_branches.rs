@@ -656,6 +656,51 @@ fn a_change_of_case_renames_the_branch_and_keeps_its_commits() {
     }
 }
 
+/// Why each entry of a reflog was made, newest first.
+fn whys(env: &Env, ws: &Path, name: &str) -> Vec<String> {
+    let log = env.ok(ws, "alice", &["reflog", name]);
+    log.lines()
+        .map(|l| l.split_once("}: ").map_or("", |(_, why)| why).to_string())
+        .collect()
+}
+
+#[test]
+fn a_rename_takes_the_log_along_to_every_kind_of_name() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    env.ok(&ws, "alice", &["commit", "--amend", "-m", "amended"]);
+    let tip = git(&ws, &["rev-parse", "topic"]);
+    env.ok(&ws, "alice", &["branch", "dir/only", "main"]);
+    // Another spelling, a folder that is not there, a folder of its own name and back, and over another branch.
+    let names = ["Topic", "feature/x", "feature/x/y", "feature", "dir/only"];
+    let (mut old, mut count) = ("topic", 3);
+    for new in names {
+        env.ok(&ws, "alice", &["branch", "-M", new]);
+        let log = whys(&env, &ws, new);
+        let line = format!("Branch: renamed refs/heads/{old} to refs/heads/{new}");
+        assert_eq!(log[0], line);
+        count += 1;
+        assert_eq!(log.len(), count, "{new}: {log:?}");
+        assert_eq!(whys(&env, &ws, "HEAD")[0], line);
+        assert_eq!(git(&ws, &["rev-parse", "HEAD"]), tip);
+        old = new;
+    }
+    let dropped = git(&ws, &["log", "-g", "--format=%s", "dir/only"]);
+    assert!(dropped.contains("second\n"), "{dropped}");
+    assert_eq!(branches(&env, &ws), ["* dir/only", "  main"]);
+    env.ok(&ws, "alice", &["branch", "-D", "main"]);
+    let logs = env.ok(&ws, "alice", &["reflog", "list"]);
+    assert_eq!(
+        logs.lines().collect::<Vec<_>>(),
+        ["HEAD", "refs/heads/dir/only", "refs/remotes/origin/main"]
+    );
+    let logs = store(&ws).join("logs").join("refs");
+    assert!(!logs.join("heads").join("main").exists());
+    let staged = std::fs::read_dir(logs.join("renaming"));
+    assert_eq!(staged.into_iter().flatten().count(), 0);
+}
+
 #[test]
 fn another_spelling_never_reaches_the_branch_the_workspace_is_on() {
     let (env, ws) = seeded();

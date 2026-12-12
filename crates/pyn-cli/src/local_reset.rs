@@ -8,6 +8,7 @@ use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
+use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
 use crate::local_sync::api_mode;
 use crate::snapshot::{self, Base, short};
@@ -166,16 +167,17 @@ fn pick(
     ws: &Workspace,
     text: &str,
     tip: ObjectId,
-    chain: &[ObjectId],
+    (chain, published): (&[ObjectId], Option<ObjectId>),
 ) -> Result<ObjectId> {
+    let stored = |hash: &str| {
+        let found = store.repo().resolve(hash);
+        found.map_err(|_| anyhow::anyhow!("{text} is not a commit of this repository"))
+    };
     let id = match snapshot::parse_commit(text) {
         Some(found) => {
             let start = match &found.base {
                 Base::Head => tip,
-                Base::Hash(h) if store.standalone() => store
-                    .repo()
-                    .resolve(h)
-                    .map_err(|_| anyhow::anyhow!("{text} is not a commit of this repository"))?,
+                Base::Hash(h) if store.standalone() => stored(h)?,
                 Base::Hash(h) => {
                     let hits: Vec<&ObjectId> = chain
                         .iter()
@@ -183,9 +185,7 @@ fn pick(
                         .collect();
                     match hits.as_slice() {
                         [one] => **one,
-                        _ => {
-                            bail!("{text} is not an unpublished local commit or the published tip")
-                        }
+                        _ => stored(h)?,
                     }
                 }
             };
@@ -197,7 +197,12 @@ fn pick(
             )
         })?,
     };
-    if !store.standalone() && !chain.contains(&id) {
+    // A commit on no branch, such as one the reflog names, fits when it builds on the published tip.
+    let builds_on = |p| anyhow::Ok(store.ancestors(Some(id))?.contains(&p));
+    if !store.standalone()
+        && !chain.contains(&id)
+        && !published.map(builds_on).transpose()?.unwrap_or(false)
+    {
         bail!(
             "{text} is not an unpublished local commit or the published tip; only those can be reset to"
         );
@@ -222,8 +227,10 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let chain = candidates(&store, tip, store.published(&branch)?)?;
-    let target = pick(&store, ws, commit.unwrap_or("HEAD"), tip, &chain)?;
+    let published = store.published(&branch)?;
+    let chain = candidates(&store, tip, published)?;
+    let typed = commit.unwrap_or("HEAD");
+    let target = pick(&store, ws, typed, tip, (&chain, published))?;
     if kind == Kind::Hard && !args.yes {
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             bail!(
@@ -371,10 +378,10 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             },
         );
     }
-    store.move_tip(&branch, tip, target)?;
+    let why = format!("reset: moving to {}", commit.unwrap_or("HEAD"));
+    store.move_tip(&branch, tip, target, Reason::new(&target, &why))?;
     ws.save_state(&state)?;
     index.save(ws)?;
-    store.note_unreached(&tip);
     let at = short(&target.to_hex()).to_string();
     if store.standalone() {
         println!("Branch '{branch}' is now at {at}");

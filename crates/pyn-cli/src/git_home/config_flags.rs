@@ -196,6 +196,16 @@ pub(crate) fn effective(local: Option<PathBuf>) -> Result<Config> {
     Ok(config)
 }
 
+/// [`effective`] without the files that cannot be read, for what must not fail because of them.
+pub(crate) fn effective_readable(local: &Path) -> Config {
+    let mut config = Config::default();
+    let local = std::iter::once(local.to_path_buf());
+    for path in system_file().into_iter().chain(global_files()).chain(local) {
+        config.extend(Config::read(&path).unwrap_or_default());
+    }
+    config
+}
+
 pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
     let actions = [f.list, f.get, f.get_all, f.add, f.unset, f.unset_all];
     if actions.iter().filter(|a| **a).count() > 1 {

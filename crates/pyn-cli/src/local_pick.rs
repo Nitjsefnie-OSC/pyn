@@ -15,7 +15,7 @@ use crate::local_merge::{self, Op};
 use crate::local_store::LocalStore;
 use crate::staging::Index;
 use crate::workspace::Workspace;
-use crate::{branch, merging};
+use crate::{branch, local_tags, merging};
 
 /// Apply the changes of existing commits as new commits on the current branch.
 #[derive(Args, Debug, Default)]
@@ -306,15 +306,8 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
         None if store.standalone() => tip,
         None => bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first"),
     };
-    let own = format!("refs/heads/{branch}");
     let resolve = |s: &str| -> Result<ObjectId> {
-        let full = match s.strip_prefix("HEAD") {
-            Some(rest) => format!("{own}{rest}"),
-            None => s.to_string(),
-        };
-        store
-            .repo()
-            .resolve(&full)
+        local_tags::resolve_target(&store, &branch, s)
             .map_err(|_| anyhow::anyhow!("bad revision '{s}'"))
     };
     let picks = select(

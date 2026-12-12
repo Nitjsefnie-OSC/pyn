@@ -49,7 +49,9 @@ fn is_rev(arg: &str, cwd: &Path, tags: &[String]) -> bool {
     let base = &arg[..arg.find(['~', '^']).unwrap_or(arg.len())];
     arg.starts_with('^')
         || arg.contains("..")
-        || ((snapshot::parse_commit(arg).is_some() || tags.iter().any(|t| t == base))
+        || ((snapshot::parse_commit(arg).is_some()
+            || tags.iter().any(|t| t == base)
+            || local_tags::is_marked(cwd, arg))
             && !cwd.join(arg).exists())
 }
 
@@ -79,11 +81,13 @@ pub fn too_many_paths(path: Option<&str>, args: &GitLogArgs, cwd: &Path) -> bool
 /// A tag leads to its commit, which must be published: the listing is the server's.
 fn resolve(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
     if let Some(named) = local_tags::expand_at(cwd, text)? {
-        return snapshot::resolve(backend, &named.rev).map_err(|_| {
-            anyhow::anyhow!(
+        let id = snapshot::resolve(backend, &named.rev)?;
+        if !local_tags::listed_at(backend, cwd, &id)? {
+            bail!(
                 "'{text}' names an unpublished local commit; `pyn log` revisions read the server's history, so push first"
-            )
-        });
+            );
+        }
+        return Ok(id);
     }
     snapshot::resolve(backend, if text.is_empty() { "HEAD" } else { text })
 }

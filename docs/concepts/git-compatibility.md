@@ -22,7 +22,7 @@ Divergence rules:
    never does something else. Where a `fatal:` message explains the refusal (for example a commit named to `diff --cached` on a pyn server), the table says so.
 3. **A command pyn cannot run says so.** A name pyn has no command for, a git one such as `archive` or `notes` included,
    prints `pyn: '<cmd>' is not a pyn command. See 'pyn --help'.` and exits `1`, as git does for an unknown command. A command
-   that needs a git repository refuses in a pyn server workspace: `stash`, `reflog` and `clean` (and `rebase` without a local
+   that needs a git repository refuses in a pyn server workspace: `stash` and `clean` (and `rebase` without a local
    store) print `pyn: '<cmd>' is a git command pyn does not support yet; see docs/concepts/git-compatibility.md.` (`1`),
    `grep`, `blame`, `annotate`, `lfs`, `worktree` and `submodule` say that this is not a git repository (`1`), and the
    inspection, maintenance and patch commands and `bisect` fail with `fatal: not a git repository (or any of the parent

@@ -11,38 +11,36 @@ use super::stage::local_offset_minutes;
 pub(super) const BRANCHES: &str = "refs/heads/";
 pub(super) const TAGS: &str = "refs/tags/";
 
-enum LogPolicy {
-    Never,
-    Default,
-    Always,
+/// Who a reflog line names: the committer identity, or the login name when git has none.
+pub(crate) fn log_identity(config: &pyn_git::Config) -> Signature {
+    if let Ok(Some(who)) = super::stage::identity_in(config, "committer") {
+        return who;
+    }
+    let user = super::stage::env("USER").unwrap_or_else(|| "unknown".into());
+    Signature {
+        email: format!("{user}@localhost").into_bytes(),
+        name: user.into_bytes(),
+        time: chrono::Utc::now().timestamp(),
+        offset_minutes: local_offset_minutes(),
+    }
+}
+
+/// Whether `core.logAllRefUpdates` asks for a reflog of `name`; unset, a bare repository keeps none.
+pub(crate) fn logs_ref(config: &pyn_git::Config, name: &str, bare: bool) -> bool {
+    const KEY: &str = "core.logallrefupdates";
+    match config.get(KEY) {
+        Some(v) if v.eq_ignore_ascii_case("always") => true,
+        None if bare => false,
+        None => pyn_git::logged_by_default(name),
+        Some(_) => {
+            !matches!(config.get_bool(KEY), Ok(Some(false))) && pyn_git::logged_by_default(name)
+        }
+    }
 }
 
 impl GitHome {
     pub(super) fn zero_id(&self) -> ObjectId {
         ObjectId::zero(self.repo.algorithm())
-    }
-
-    /// Who a reflog line names: the committer identity, or the login name when git has none.
-    fn log_identity(&self) -> Signature {
-        if let Ok(who) = super::stage::identity(self, "committer") {
-            return who;
-        }
-        let user = super::stage::env("USER").unwrap_or_else(|| "unknown".into());
-        Signature {
-            email: format!("{user}@localhost").into_bytes(),
-            name: user.into_bytes(),
-            time: chrono::Utc::now().timestamp(),
-            offset_minutes: local_offset_minutes(),
-        }
-    }
-
-    fn log_policy(&self) -> LogPolicy {
-        match self.repo.config().get("core.logallrefupdates") {
-            Some(v) if v.eq_ignore_ascii_case("always") => LogPolicy::Always,
-            Some(_) if !self.repo.bool_setting("core.logallrefupdates", true) => LogPolicy::Never,
-            None if self.is_bare() => LogPolicy::Never,
-            _ => LogPolicy::Default,
-        }
     }
 
     /// Appends a reflog line for `name`; the file is created where git would create it, or always with `force`.
@@ -54,21 +52,11 @@ impl GitHome {
         message: &str,
         force: bool,
     ) -> Result<()> {
-        let create = force
-            || match self.log_policy() {
-                LogPolicy::Never => false,
-                LogPolicy::Always => true,
-                LogPolicy::Default => {
-                    name == "HEAD"
-                        || ["refs/heads/", "refs/remotes/", "refs/notes/"]
-                            .iter()
-                            .any(|p| name.starts_with(p))
-                }
-            };
+        let create = force || logs_ref(self.repo.config(), name, self.is_bare());
         let entry = ReflogEntry {
             old: old.copied().unwrap_or_else(|| self.zero_id()),
             new: *new,
-            who: self.log_identity(),
+            who: log_identity(self.repo.config()),
             message: message.to_string(),
         };
         self.repo.refs().append_reflog(name, &entry, create)?;

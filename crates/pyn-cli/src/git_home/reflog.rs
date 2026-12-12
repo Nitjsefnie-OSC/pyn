@@ -1,10 +1,11 @@
-//! `pyn reflog` on a git repository: show, list, check, expire and delete the reflog lines every ref move leaves.
+//! `pyn reflog` on a git repository and on a workspace's local store: show, list, check, expire and delete the reflog lines every ref move leaves.
 
 use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use pyn_git::{Expect, Ref, ReflogEntry};
+use pyn_git::{Config, Expect, Ref, ReflogEntry};
+use pyn_gitwork::{DETACHED_REF, Repo};
 use pyn_object::ObjectId;
 
 use super::log_match::parse_date;
@@ -84,7 +85,52 @@ struct DeleteArgs {
     selectors: Vec<String>,
 }
 
+impl ReflogArgs {
+    /// Whether the configured age limits decide what is kept.
+    pub(crate) fn reads_limits(&self) -> bool {
+        matches!(self.action, Some(ReflogAction::Expire(_)))
+    }
+}
+
+type Shorten<'a> = Box<dyn Fn(&ObjectId) -> Result<String> + 'a>;
+type SetRef<'a> = Box<dyn Fn(&str, Expect, &ObjectId) -> Result<()> + 'a>;
+
+/// The repository whose reflogs are read and pruned, and what differs between a git repository and a local store.
+pub(crate) struct Logs<'a> {
+    pub repo: &'a Repo,
+    pub config: &'a Config,
+    pub short: Shorten<'a>,
+    /// Sets a ref that is as expected, without a reflog line.
+    pub set: SetRef<'a>,
+}
+
 pub fn reflog(git: &GitHome, args: ReflogArgs) -> Result<()> {
+    run(&Logs::of(git), args)
+}
+
+/// `pyn reflog` over the logs of a workspace's local store.
+pub(crate) fn on_store(logs: &Logs<'_>, args: ReflogArgs) -> Result<()> {
+    run(logs, args)
+}
+
+impl<'a> Logs<'a> {
+    fn of(git: &'a GitHome) -> Logs<'a> {
+        Logs {
+            repo: &git.repo,
+            config: git.config(),
+            short: Box::new(|id| Ok(git.repo.abbreviate(id)?)),
+            set: Box::new(|name, expect, id| {
+                Ok(git.repo.refs().update_checked(name, expect, id)?)
+            }),
+        }
+    }
+
+    fn zero_id(&self) -> ObjectId {
+        ObjectId::zero(self.repo.algorithm())
+    }
+}
+
+fn run(git: &Logs<'_>, args: ReflogArgs) -> Result<()> {
     match args.action {
         None => show(git, &args.show),
         Some(ReflogAction::Show(s)) => show(git, &s),
@@ -108,7 +154,7 @@ fn exit_255(e: anyhow::Error) -> anyhow::Error {
     Exits(255, crate::fatal_message(&e)).into()
 }
 
-fn show(git: &GitHome, args: &ShowArgs) -> Result<()> {
+fn show(git: &Logs<'_>, args: &ShowArgs) -> Result<()> {
     let typed = args.name.as_deref().unwrap_or("HEAD");
     let Some(full) = git.repo.expand_ref_name(typed)? else {
         bail!("ambiguous argument '{typed}': unknown revision or path not in the working tree");
@@ -125,11 +171,12 @@ fn show(git: &GitHome, args: &ShowArgs) -> Result<()> {
         .iter()
         .rev()
         .enumerate()
+        .filter(|(_, entry)| entry.new != git.zero_id())
         .take(args.max_count.unwrap_or(usize::MAX))
     {
         out.push_str(&format!(
             "{} {shown}@{{{n}}}: {}\n",
-            git.repo.abbreviate(&entry.new)?,
+            (git.short)(&entry.new)?,
             entry.message
         ));
     }
@@ -138,7 +185,7 @@ fn show(git: &GitHome, args: &ShowArgs) -> Result<()> {
 }
 
 /// Every ref with a reflog, `HEAD` first.
-fn logged_refs(git: &GitHome) -> Result<Vec<String>> {
+fn logged_refs(git: &Logs<'_>) -> Result<Vec<String>> {
     let mut names = Vec::new();
     if git.repo.refs().has_reflog("HEAD") {
         names.push("HEAD".to_string());
@@ -158,7 +205,7 @@ fn logged_refs(git: &GitHome) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn list(git: &GitHome) -> Result<()> {
+fn list(git: &Logs<'_>) -> Result<()> {
     let mut out = String::new();
     for name in logged_refs(git)? {
         out.push_str(&name);
@@ -184,12 +231,12 @@ pub(super) fn limit(text: &str) -> Result<i64> {
     }
 }
 
-fn configured_limit(git: &GitHome, key: &str, default: &str) -> Result<i64> {
-    limit(git.config().get(key).unwrap_or(default))
+fn configured_limit(git: &Logs<'_>, key: &str, default: &str) -> Result<i64> {
+    limit(git.config.get(key).unwrap_or(default))
 }
 
 /// The commits reachable from where `name` points; for `HEAD`, from every ref.
-fn tips_reach(git: &GitHome, name: &str) -> Result<HashSet<ObjectId>> {
+fn tips_reach(git: &Logs<'_>, name: &str) -> Result<HashSet<ObjectId>> {
     let mut tips = Vec::new();
     if name == "HEAD" {
         for (_, id) in git.repo.refs().list("refs/")? {
@@ -204,63 +251,73 @@ fn tips_reach(git: &GitHome, name: &str) -> Result<HashSet<ObjectId>> {
         let Ok(commit) = git.repo.resolve(&tip.to_hex()) else {
             continue;
         };
-        reach.extend(git.reachable(&commit)?);
+        let mut queue = vec![commit];
+        while let Some(id) = queue.pop() {
+            if reach.insert(id) {
+                queue.extend(git.repo.commit(&id)?.parents);
+            }
+        }
     }
     Ok(reach)
 }
 
-/// Applies `decide` to each line oldest first, prints and writes the outcome as the options ask.
+/// Applies `decide` to each line and its number `n` in `<ref>@{n}`, oldest first, prints and writes the outcome as the options ask.
 fn apply(
-    git: &GitHome,
+    git: &Logs<'_>,
     name: &str,
     prune: &Prune,
     mut decide: impl FnMut(usize, &ReflogEntry) -> Result<bool>,
 ) -> Result<()> {
-    let log = git.repo.refs().read_reflog(name)?;
-    let mut kept: Vec<ReflogEntry> = Vec::new();
-    let mut last = git.zero_id();
-    for (i, entry) in log.iter().enumerate() {
-        if decide(i, entry)? {
-            if prune.verbose {
-                eprintln!("keep {}", entry.message);
-            }
+    let mut reset = None;
+    // A local store keeps a detached `HEAD` in a ref of its own.
+    let held = match git.repo.refs().head()? {
+        Ref::Symbolic(target) if name == "HEAD" && target == DETACHED_REF => DETACHED_REF,
+        _ => name,
+    };
+    git.repo.refs().edit_reflog(name, |log| -> Result<_> {
+        let mut kept: Vec<ReflogEntry> = Vec::new();
+        let mut last = git.zero_id();
+        for (i, entry) in log.iter().enumerate() {
             let mut line = entry.clone();
             if prune.rewrite {
                 line.old = last;
             }
-            last = line.new;
-            kept.push(line);
-        } else if prune.verbose {
-            let word = if prune.dry_run {
-                "would prune"
-            } else {
-                "prune"
-            };
-            eprintln!("{word} {}", entry.message);
+            if decide(log.len() - 1 - i, &line)? {
+                if prune.verbose {
+                    eprintln!("keep {}", entry.message);
+                }
+                last = line.new;
+                kept.push(line);
+            } else if prune.verbose {
+                let word = if prune.dry_run {
+                    "would prune"
+                } else {
+                    "prune"
+                };
+                eprintln!("{word} {}", entry.message);
+            }
         }
-    }
-    if prune.dry_run || kept.len() == log.len() && !prune.rewrite {
-        return Ok(());
-    }
-    git.repo.refs().replace_reflog(name, &kept)?;
-    let top_pruned =
-        log.len() > kept.len() && kept.last().map(|k| k.new) != log.last().map(|l| l.new);
-    if prune.updateref && top_pruned && kept.last().is_some() && !is_symbolic(git, name)? {
-        set_value(git, name, &last)?;
+        if prune.dry_run || kept.len() == log.len() && !prune.rewrite {
+            return Ok(None);
+        }
+        let top_pruned =
+            log.len() > kept.len() && kept.last().map(|k| k.new) != log.last().map(|l| l.new);
+        if prune.updateref && top_pruned && kept.last().is_some() && !is_symbolic(git, held)? {
+            reset = git.repo.refs().resolve(held)?.map(|at| (at, last));
+        }
+        Ok(Some(kept))
+    })?;
+    if let Some((at, last)) = reset {
+        (git.set)(held, Expect::Id(at), &last)?;
     }
     Ok(())
 }
 
-fn is_symbolic(git: &GitHome, name: &str) -> Result<bool> {
-    Ok(name == "HEAD" && matches!(git.repo.git().refs().head()?, Ref::Symbolic(_)))
+fn is_symbolic(git: &Logs<'_>, name: &str) -> Result<bool> {
+    Ok(name == "HEAD" && matches!(git.repo.refs().head()?, Ref::Symbolic(_)))
 }
 
-fn set_value(git: &GitHome, name: &str, id: &ObjectId) -> Result<()> {
-    git.repo.refs().update_checked(name, Expect::Any, id)?;
-    Ok(())
-}
-
-fn expand(git: &GitHome, typed: &str) -> Result<String> {
+fn expand(git: &Logs<'_>, typed: &str) -> Result<String> {
     match git.repo.expand_ref_name(typed)? {
         Some(full) => Ok(full),
         None if git.repo.refs().has_reflog(typed) => Ok(typed.to_string()),
@@ -268,7 +325,7 @@ fn expand(git: &GitHome, typed: &str) -> Result<String> {
     }
 }
 
-fn expire(git: &GitHome, args: ExpireArgs) -> Result<()> {
+fn expire(git: &Logs<'_>, args: ExpireArgs) -> Result<()> {
     let total = match &args.expire {
         Some(t) => limit(t)?,
         None => configured_limit(git, "gc.reflogexpire", "90.days.ago")?,
@@ -286,16 +343,16 @@ fn expire(git: &GitHome, args: ExpireArgs) -> Result<()> {
             .collect::<Result<Vec<_>>>()?
     };
     for name in names {
-        let reach = if unreachable > total {
-            Some(tips_reach(git, &name)?)
-        } else {
-            None
-        };
+        let mut reach = None;
         let outside = |id: &ObjectId, reach: &HashSet<ObjectId>| {
             *id != git.zero_id() && git.repo.commit(id).is_ok() && !reach.contains(id)
         };
         apply(git, &name, &args.prune, |_, e| {
             let time = e.who.time;
+            // Found out under the lock of the log, so that what moves meanwhile is not taken for unreachable.
+            if reach.is_none() && (total..unreachable).contains(&time) {
+                reach = Some(tips_reach(git, &name)?);
+            }
             let expired = time < total
                 || time < unreachable
                     && match &reach {
@@ -311,7 +368,7 @@ fn expire(git: &GitHome, args: ExpireArgs) -> Result<()> {
 /// `reflog expire --all` with the configured limits, as `gc` runs it.
 pub(super) fn expire_all(git: &GitHome) -> Result<()> {
     expire(
-        git,
+        &Logs::of(git),
         ExpireArgs {
             expire: None,
             expire_unreachable: None,
@@ -327,7 +384,7 @@ pub(super) fn expire_all(git: &GitHome) -> Result<()> {
     )
 }
 
-fn delete(git: &GitHome, args: DeleteArgs) -> Result<()> {
+fn delete(git: &Logs<'_>, args: DeleteArgs) -> Result<()> {
     let mut picked = Vec::new();
     for selector in &args.selectors {
         let parsed = selector
@@ -338,15 +395,14 @@ fn delete(git: &GitHome, args: DeleteArgs) -> Result<()> {
             bail!("not a reflog: {selector}");
         };
         let full = if typed.is_empty() {
-            git.head_target()?.unwrap_or_else(|| "HEAD".into())
+            git.repo.current_log()?
         } else {
             expand(git, typed)?
         };
         picked.push((full, n));
     }
     for (name, n) in picked {
-        let len = git.repo.refs().read_reflog(&name)?.len();
-        apply(git, &name, &args.prune, |i, _| Ok(len - 1 - i != n))?;
+        apply(git, &name, &args.prune, |back, _| Ok(back != n))?;
     }
     Ok(())
 }

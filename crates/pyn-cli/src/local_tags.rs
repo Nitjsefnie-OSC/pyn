@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use pyn_git::Expect;
-use pyn_object::{Kind, Tag};
+use pyn_object::{Kind, ObjectId, Tag};
 
 use crate::backend::Backend;
 use crate::branch;
@@ -30,11 +30,7 @@ fn open(ws: Option<&Workspace>) -> Result<LocalStore> {
 }
 
 /// `HEAD` means the workspace branch's local tip here, not whatever the store's own HEAD names.
-pub(crate) fn resolve_target(
-    store: &LocalStore,
-    branch: &str,
-    spec: &str,
-) -> Result<pyn_object::ObjectId> {
+pub(crate) fn resolve_target(store: &LocalStore, branch: &str, spec: &str) -> Result<ObjectId> {
     let split = spec.find(['~', '^']).unwrap_or(spec.len());
     let spec = match spec.split_at_checked(split) {
         Some(("HEAD" | "@", steps)) => format!("refs/heads/{branch}{steps}"),
@@ -108,10 +104,37 @@ fn create(
     Ok(())
 }
 
+/// The commit `text` names when it is a ref with an `@{...}` suffix, such as `HEAD@{1}`; none for anything else.
+fn marked(store: &LocalStore, text: &str) -> Result<Option<ObjectId>> {
+    let Some((base, _)) = text.split_once("@{") else {
+        return Ok(None);
+    };
+    let repo = store.repo();
+    if !base.is_empty() && repo.expand_ref_name(base)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(repo.resolve(text)?))
+}
+
+/// Whether `text` has an `@{...}` suffix on the name of a ref of the store around `cwd`.
+pub fn is_marked(cwd: &std::path::Path, text: &str) -> bool {
+    text.split_once("@{").is_some_and(|(base, _)| {
+        store_at(cwd).is_some_and(|s| {
+            base.is_empty() || matches!(s.repo().expand_ref_name(base), Ok(Some(_)))
+        })
+    })
+}
+
 /// The commit a tag name leads, if `text` starts with a tag of the local store; with no server, a branch name too.
 pub fn expand(store: &LocalStore, text: &str) -> Result<Option<Named>> {
     let split = text.find(['~', '^']).unwrap_or(text.len());
     let (base, steps) = text.split_at(split);
+    if let Some(id) = marked(store, text)? {
+        return Ok(Some(Named {
+            rev: id.to_hex(),
+            annotation: None,
+        }));
+    }
     if matches!(base, "" | "HEAD" | "@") || git_home::check_name(base).is_err() {
         return Ok(None);
     }
@@ -196,6 +219,27 @@ pub fn names(cwd: &std::path::Path) -> Vec<String> {
     };
     tags.chain(branches.into_iter().map(|(name, _)| name))
         .collect()
+}
+
+/// Whether the server has the commit `id`, or none is needed. It is asked about one that no remote-tracking branch
+/// leads to: its branch may have been deleted there.
+pub fn listed_at(backend: &dyn Backend, cwd: &std::path::Path, id: &str) -> Result<bool> {
+    let Some(store) = store_at(cwd).filter(|s| !s.standalone()) else {
+        return Ok(true);
+    };
+    let commit = crate::local_store::parse_id(id)?;
+    if store.on_server()?.contains(&commit) {
+        return Ok(true);
+    }
+    let api = backend.pyn_server("log")?;
+    let route = api.repo_route(crate::route::route("/commits/{}", &[&id]))?;
+    match api.send(api.get(&route)) {
+        Ok(_) => Ok(true),
+        Err(e) => match e.downcast_ref::<crate::client::ApiError>() {
+            Some(refused) if refused.code == "commit_not_found" => Ok(false),
+            _ => Err(e),
+        },
+    }
 }
 
 /// [`expand`] for the workspace around `cwd`.

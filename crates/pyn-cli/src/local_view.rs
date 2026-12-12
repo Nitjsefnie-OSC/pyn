@@ -380,6 +380,14 @@ pub fn commit_trees(
     Ok((old, new, changed_paths(store, commit)?))
 }
 
+/// The commit of the store that `hash` starts and the server does not have, such as one a reset dropped.
+fn on_no_branch(store: &LocalStore, hash: &str) -> Result<Option<ObjectId>> {
+    Ok(match store.repo().resolve(hash) {
+        Ok(id) if !store.on_server()?.contains(&id) => Some(id),
+        _ => None,
+    })
+}
+
 /// The commit `text` names when it starts at an unpublished commit: `HEAD` while the branch has local commits, or a
 /// hash of one on any local branch. `None` leaves it to the server.
 pub fn resolve(store: &LocalStore, branch: &str, text: &str) -> Result<Option<ObjectId>> {
@@ -411,7 +419,10 @@ pub fn resolve(store: &LocalStore, branch: &str, text: &str) -> Result<Option<Ob
                     break;
                 }
             }
-            hit
+            match hit {
+                Some(hit) => Some(hit),
+                None => on_no_branch(store, h)?,
+            }
         }
     };
     let Some(start) = start else {

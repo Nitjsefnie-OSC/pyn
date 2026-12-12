@@ -11,6 +11,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::git_home::clean_message;
+use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode};
 use crate::restore_notes::{self, Header};
 use crate::workspace::{Settings, Workspace};
@@ -53,6 +54,12 @@ impl Change {
 
 fn local_ref(branch: &str) -> String {
     format!("refs/heads/{branch}")
+}
+
+/// The reflog message of a commit: what made it and the first line of its message.
+pub(crate) fn logged(action: &str, message: &[u8]) -> String {
+    let text = String::from_utf8_lossy(message);
+    format!("{action}: {}", text.lines().next().unwrap_or_default())
 }
 
 fn clean(text: &str) -> Vec<u8> {
@@ -201,16 +208,22 @@ impl LocalStore {
             }))
     }
 
-    /// Points the local branch at `to`, if it still is at `from`.
-    pub(crate) fn move_tip(&self, branch: &str, from: ObjectId, to: ObjectId) -> Result<()> {
+    /// Points the local branch at `to`, if it still is at `from`, recorded as `reason`.
+    pub(crate) fn move_tip(
+        &self,
+        branch: &str,
+        from: ObjectId,
+        to: ObjectId,
+        reason: Reason,
+    ) -> Result<()> {
         // Writing a ref where it already is would end the fast-forward noted for it (`forwarded`).
-        if from == to {
+        if from == to && local_ref(branch) == pyn_gitwork::DETACHED_REF && !reason.chained {
             return Ok(());
         }
-        self.repo()
-            .refs()
-            .update_checked(&local_ref(branch), Expect::Id(from), &to)
-            .context("the local branch moved while resetting; run the command again")
+        if from == to {
+            return self.log_head(&reason);
+        }
+        self.move_branch((branch, "resetting"), Expect::Id(from), &to, reason)
     }
 
     /// Records the staged changes as one commit on the local branch; `None` when they change nothing.
@@ -225,16 +238,24 @@ impl LocalStore {
     ) -> Result<Option<Made>> {
         let parent = self.tip(branch)?;
         let parent_tree = self.tree_of(parent)?;
-        self.record(branch, parent, (parent_tree, parent_tree), staged, |tree| {
-            Commit {
+        let action = match parent {
+            Some(_) => "commit",
+            None => "commit (initial)",
+        };
+        self.record(
+            (branch, action),
+            parent,
+            (parent_tree, parent_tree),
+            staged,
+            |tree| Commit {
                 tree,
                 parents: parent.into_iter().collect(),
                 author: author.clone(),
                 committer: who.clone(),
                 extra_headers: headers,
                 message: clean_message(&[message.to_string()]),
-            }
-        })
+            },
+        )
     }
 
     /// Replaces the unpublished tip `tip` with a commit of its tree and `staged` on the same parents, keeping its
@@ -251,7 +272,7 @@ impl LocalStore {
         let old = self.repo().commit(&tip)?;
         let parent_tree = self.tree_of(old.parents.first().copied())?;
         self.record(
-            branch,
+            (branch, "commit (amend)"),
             Some(tip),
             (Some(old.tree), parent_tree),
             staged,
@@ -295,10 +316,11 @@ impl LocalStore {
     }
 
     /// Writes the commit `make` builds on the tree `base` plus `staged` and moves the branch to it from `from`; `None`
-    /// when that tree equals `parent_tree` (or is empty with no parent) and the commit merges nothing.
+    /// when that tree equals `parent_tree` (or is empty with no parent) and the commit merges nothing. The reflog calls
+    /// it `action`.
     fn record(
         &self,
-        branch: &str,
+        (branch, action): (&str, &str),
         from: Option<ObjectId>,
         (base, parent_tree): (Option<ObjectId>, Option<ObjectId>),
         staged: &[Staged],
@@ -346,9 +368,8 @@ impl LocalStore {
         let id = hash_object(ALGORITHM, Kind::Commit, &body)?;
         objects.write(Kind::Commit, &body)?;
         let expect = from.map_or(Expect::Absent, Expect::Id);
-        repo.refs()
-            .update_checked(&local_ref(branch), expect, &id)
-            .context("the local branch moved while committing; run the command again")?;
+        let reason = Reason::new(&id, &logged(action, &record.message));
+        self.move_branch((branch, "committing"), expect, &id, reason)?;
         let changed = repo
             .diff_trees(parent_tree.as_ref(), Some(&tree), &Pathspec::default())?
             .len();

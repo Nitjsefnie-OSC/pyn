@@ -388,7 +388,7 @@ pub fn keep(ws: &Workspace, store: &LocalStore) -> Result<()> {
 fn keep_branch(store: &LocalStore, id: &ObjectId) -> Result<String> {
     let name = format!("autostash-{}", short(&id.to_hex()));
     if store.tip(&name)?.is_none() {
-        store.create_branch(&name, id)?;
+        store.create_branch(&name, id, &id.to_hex())?;
     }
     Ok(name)
 }

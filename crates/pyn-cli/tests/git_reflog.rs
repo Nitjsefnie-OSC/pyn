@@ -859,3 +859,21 @@ fn stash_variants() {
     pair.same(&["reset", "--hard"]);
     pair.same(&["stash", "drop"]);
 }
+
+#[test]
+fn stashes_do_not_expire_with_the_reflogs() {
+    let mut pair = Pair::build("sha1", history);
+    for dir in [pair.git.clone(), pair.pyn.clone()] {
+        write(&dir, "a", "dirty\n");
+    }
+    pair.same(&["stash"]);
+    // The entry is years old, so each of these would take it like any other line.
+    pair.same(&["reflog", "expire", "--all"]);
+    pair.same(&["reflog", "expire", "--expire=never", "--all"]);
+    pair.env
+        .ok(&pair.pyn, &["rev-parse", "--verify", "stash@{0}"]);
+    let gc = pair.env.pyn(&pair.pyn, &["gc"]);
+    assert!(gc.status.success(), "{}", text(&gc.stderr));
+    pair.env.ok(&pair.pyn, &["stash", "pop"]);
+    assert_eq!(fs::read_to_string(pair.pyn.join("a")).unwrap(), "dirty\n");
+}

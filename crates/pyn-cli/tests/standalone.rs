@@ -1089,3 +1089,41 @@ fn the_unborn_branch_takes_a_new_case_and_never_the_name_head() {
     s.ok(&["switch", "main"]);
     assert_eq!(s.log("s", &[]), ["two", "one"]);
 }
+
+#[test]
+fn a_stash_with_no_server_takes_every_change_and_gives_it_back() {
+    let s = Solo::new();
+    s.ok(&["add", "."]);
+    s.commit("a.txt", "1\n2\n3\n", "one");
+    s.commit("docs/gone.txt", "g\n", "two");
+    s.write("a.txt", "staged\n2\n3\n");
+    s.write("src/new.txt", "new\n");
+    s.ok(&["add", "a.txt", "src/new.txt"]);
+    s.write("a.txt", "staged\n2\nedited\n");
+    s.write("notes/own.txt", "untracked\n");
+    fs::remove_file(s.w.join("docs").join("gone.txt")).unwrap();
+    let before = s.ok(&["status", "--porcelain"]);
+
+    s.ok(&["stash", "push", "-u", "-m", "half done"]);
+    assert_eq!(s.ok(&["status", "--porcelain"]), "");
+    assert_eq!(s.read("a.txt"), "1\n2\n3\n");
+    assert_eq!(s.read("docs/gone.txt"), "g\n");
+    assert!(!s.w.join("notes").exists() && !s.w.join("src").exists());
+    let listed = s.ok(&["stash", "list"]);
+    assert_eq!(listed, "stash@{0}: On main: half done\n");
+
+    s.ok(&["stash", "pop", "--index"]);
+    assert_eq!(s.ok(&["status", "--porcelain"]), before);
+    assert_eq!(s.read("a.txt"), "staged\n2\nedited\n");
+    assert_eq!(s.read("src/new.txt"), "new\n");
+    assert_eq!(s.read("notes/own.txt"), "untracked\n");
+    assert_eq!(s.ok(&["stash", "list"]), "");
+
+    // A conflict keeps the entry.
+    s.ok(&["stash", "-u"]);
+    s.commit("a.txt", "other\n2\n3\n", "three");
+    assert_eq!(s.fails(&["stash", "pop"]).0, 1);
+    assert!(s.read("a.txt").contains("<<<<<<< Updated upstream"));
+    assert_eq!(s.ok(&["stash", "list"]).lines().count(), 1);
+    s.ok(&["stash", "drop"]);
+}

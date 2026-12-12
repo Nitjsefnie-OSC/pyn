@@ -258,7 +258,11 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         };
     }
     merging::refuse_during_merge(ws, "rebase")?;
-    if autostash::wanted(&store, args.autostash, args.no_autostash)? {
+    if autostash::wanted(
+        &store,
+        (args.autostash, args.no_autostash),
+        "rebase.autoStash",
+    )? {
         autostash::put_aside(backend, ws, &store)?;
     } else if let Some(why) = autostash::unclean(ws)? {
         return Err(Rejected(format!("error: cannot rebase: {why}")).into());

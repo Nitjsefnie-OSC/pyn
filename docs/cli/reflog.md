@@ -8,7 +8,7 @@ audience: user
 
 Show, check and prune the reflog: where `HEAD` and each branch have been.
 
-See also: [Commits, branches and reset](../concepts/git/commits-and-branches.md).
+See also: [The reflog](../concepts/workspace.md#the-reflog), [Reflogs on a git home](../concepts/git/inspection.md#reflogs).
 
 ## Usage
 

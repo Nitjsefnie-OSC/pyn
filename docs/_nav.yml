@@ -25,6 +25,7 @@
     - concepts/repositories.md
     - concepts/workspace.md
     - concepts/commits.md
+    - concepts/stash.md
     - concepts/branches.md
     - concepts/merging.md
     - concepts/diff.md

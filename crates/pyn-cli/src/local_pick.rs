@@ -245,7 +245,7 @@ pub(crate) fn revert_message(
 pub(crate) fn require_nothing_staged(ws: &Workspace, command: &str) -> Result<()> {
     if !Index::load(ws)?.entries.is_empty() {
         bail!(
-            "you have staged changes; commit them or take them out with `pyn restore --staged` before you {command}"
+            "you have staged changes; commit or stash them, or take them out with `pyn restore --staged`, before you {command}"
         );
     }
     Ok(())

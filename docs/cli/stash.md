@@ -1,14 +1,14 @@
 ---
 title: "pyn stash"
-description: "Save, list and restore local changes (a git repository only)."
+description: "Save uncommitted changes, list them and put them back."
 audience: user
 ---
 
 # pyn stash
 
-Save, list and restore local changes (a git repository only).
+Save uncommitted changes, list them and put them back.
 
-See also: [Stash and choosing hunks](../concepts/git/stash-and-hunks.md).
+See also: [Stash](../concepts/stash.md), [Stash and choosing hunks on a git home](../concepts/git/stash-and-hunks.md).
 
 ## Usage
 
@@ -25,6 +25,8 @@ pyn stash [OPTIONS] [-- <PATHS>...]
 
 - `-u, --include-untracked`: Stash untracked files too (they are removed from the work tree).
 - `-m, --message <MESSAGE>`: The stash's message.
+- `-S, --staged`: Stash only what is staged (a pyn workspace only).
+- `-q, --quiet`: Print nothing but errors.
 - `-k, --keep-index`: Keep the staged changes in the index and work tree.
 - `--no-keep-index`: Take the staged changes out of the index too (with `--patch` they stay unless this is given).
 - `-p, --patch`: Choose the hunks to stash, one at a time.
@@ -51,7 +53,7 @@ Save the local changes (the default).
 ### Usage
 
 ```text
-pyn stash push [OPTIONS] [-- <PATHS>...]
+pyn stash push [OPTIONS] [PATHS]...
 ```
 
 ### Arguments
@@ -62,6 +64,8 @@ pyn stash push [OPTIONS] [-- <PATHS>...]
 
 - `-u, --include-untracked`: Stash untracked files too (they are removed from the work tree).
 - `-m, --message <MESSAGE>`: The stash's message.
+- `-S, --staged`: Stash only what is staged (a pyn workspace only).
+- `-q, --quiet`: Print nothing but errors.
 - `-k, --keep-index`: Keep the staged changes in the index and work tree.
 - `--no-keep-index`: Take the staged changes out of the index too (with `--patch` they stay unless this is given).
 - `-p, --patch`: Choose the hunks to stash, one at a time.
@@ -95,6 +99,7 @@ pyn stash pop [OPTIONS] [STASH]
 ### Options
 
 - `--index`: Restore the staged state too.
+- `-q, --quiet`: Print nothing but errors.
 
 ## pyn stash apply
 
@@ -113,6 +118,7 @@ pyn stash apply [OPTIONS] [STASH]
 ### Options
 
 - `--index`: Restore the staged state too.
+- `-q, --quiet`: Print nothing but errors.
 
 ## pyn stash drop
 
@@ -127,6 +133,10 @@ pyn stash drop [OPTIONS] [STASH]
 ### Arguments
 
 - `[<STASH>]`
+
+### Options
+
+- `-q, --quiet`: Print nothing but errors.
 
 ## pyn stash clear
 

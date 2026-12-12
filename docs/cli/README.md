@@ -143,12 +143,12 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
 | [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [--server] [NAMES]...` | Create, list and delete tags; on a pyn server they stay in the local store and are never pushed. |
-| [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save, list and restore local changes (a git repository only). |
-| [`stash push`](stash.md#pyn-stash-push) | `pyn stash push [-u] [-m <MESSAGE>] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...]` | Save the local changes (the default). |
+| [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save uncommitted changes, list them and put them back. |
+| [`stash push`](stash.md#pyn-stash-push) | `pyn stash push [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [PATHS]...` | Save the local changes (the default). |
 | [`stash list`](stash.md#pyn-stash-list) | `pyn stash list` | List the stashes, newest first. |
-| [`stash pop`](stash.md#pyn-stash-pop) | `pyn stash pop [--index] [STASH]` | Apply a stash and drop it (the newest if none is named). |
-| [`stash apply`](stash.md#pyn-stash-apply) | `pyn stash apply [--index] [STASH]` | Apply a stash and keep it. |
-| [`stash drop`](stash.md#pyn-stash-drop) | `pyn stash drop [STASH]` | Remove a stash. |
+| [`stash pop`](stash.md#pyn-stash-pop) | `pyn stash pop [--index] [-q] [STASH]` | Apply a stash and drop it (the newest if none is named). |
+| [`stash apply`](stash.md#pyn-stash-apply) | `pyn stash apply [--index] [-q] [STASH]` | Apply a stash and keep it. |
+| [`stash drop`](stash.md#pyn-stash-drop) | `pyn stash drop [-q] [STASH]` | Remove a stash. |
 | [`stash clear`](stash.md#pyn-stash-clear) | `pyn stash clear` | Remove every stash. |
 | [`stash show`](stash.md#pyn-stash-show) | `pyn stash show [-u] [--only-untracked] [-U <N>] [--stat[=<WIDTHS>] \| --raw] [--shortstat] [OPTIONS] [STASH]...` | Show what a stash changed. |
 | [`stash branch`](stash.md#pyn-stash-branch) | `pyn stash branch [NAME] [STASH]` | Create a branch at the commit a stash was made on, apply the stash there and drop it. |

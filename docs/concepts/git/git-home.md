@@ -51,9 +51,10 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
 - **Kept:** every branch, and every commit with its author, committer, times, parents, message and signature, the trees and the
   content of every file. The server's SHA-256 ids are kept, so the result is a SHA-256 repository (`extensions.objectformat`) and
   signatures stay valid; a SHA-1 git home is rehashed on the way to a server, see [Moving to a pyn server](#moving-to-a-pyn-server). Local commits the server lacks, and the local tags,
-  come along from the local store; a branch that has diverged from the server's is refused (`pull` or `rebase` first).
+  come along from the local store; a branch that has diverged from the server's is refused (`pull` or `rebase` first), and so
+  are [stashes](../stash.md) (put them back or drop them first).
 - **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
-  modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, and the record of which
+  modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, the reflog, and the record of which
   revision each file is at. The server's [tags](../branches.md#tags) are not copied. Files that were read-only because of
   the exclusive mode become writable.
 - **Ignore rules:** `.pyn/ignore` becomes `.gitignore`, to be committed. A `.gitignore` already there is not changed: rules

@@ -46,6 +46,7 @@ mod local_pick;
 mod local_rebase;
 mod local_refs;
 mod local_reset;
+mod local_stash;
 mod local_store;
 mod local_switch;
 mod local_sync;
@@ -266,7 +267,7 @@ enum Branching {
     Pr(pr::PrCommand),
     /// Create, list and delete tags; on a pyn server they stay in the local store and are never pushed.
     Tag(git_home::TagArgs),
-    /// Save, list and restore local changes (a git repository only).
+    /// Save uncommitted changes, list them and put them back.
     Stash(git_home::StashArgs),
     /// Manage linked work trees of a repository (a git repository only).
     Worktree(git_home::WorktreeArgs),
@@ -2061,7 +2062,7 @@ macro_rules! needs_git_repository {
 /// Ends a command only a git repository has, before anything asks for a server.
 fn refuse_off_git(command: &Command) {
     match command {
-        Command::Branching(Branching::Stash(_)) => {
+        Command::Branching(Branching::Stash(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("stash"));
             std::process::exit(1);
         }
@@ -2691,7 +2692,8 @@ fn run(cli: Cli) -> Result<()> {
             cli.command,
             Command::Syncing(Syncing::Fetch(_) | Syncing::Pull(_))
                 | Command::Workspaces(Workspaces::Update { .. })
-        );
+        )
+        || matches!(&cli.command, Command::Branching(Branching::Stash(args)) if args.writes());
     if let Some(store) = store.as_ref().filter(|_| moves_branches) {
         store
             .recover_renames()
@@ -2735,7 +2737,6 @@ fn run(cli: Cli) -> Result<()> {
             | Workspaces::LsRemote(_)
             | Workspaces::Bundle(_),
         )
-        | Command::Branching(Branching::Stash(_))
         | Command::Branching(Branching::Worktree(_))
         | Command::Branching(Branching::Submodule(_))
         | Command::Branching(Branching::Clean(_))
@@ -3185,7 +3186,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Syncing(Syncing::Pull(mut args)) => {
             let local = ws.as_ref().is_some_and(|w| w.settings().local_store_on());
             let rebase = local && args.take_rebase();
-            let autostash = match rebase {
+            let autostash = match local {
                 true => args.take_autostash(),
                 false => (false, false),
             };
@@ -3193,7 +3194,7 @@ fn run(cli: Cli) -> Result<()> {
             require_bare(&args, "pull");
             let w = in_workspace("pull")?;
             if local {
-                local_sync::pull(&backend, w, rebase.then_some(autostash), control)?;
+                local_sync::pull(&backend, w, rebase, autostash, control)?;
             } else if control.is_some() {
                 bail!("there is no pull to conclude: this workspace has no local commits to merge");
             } else {
@@ -3236,6 +3237,9 @@ fn run(cli: Cli) -> Result<()> {
             local_pick::revert(&backend, in_workspace("revert")?, args)?;
         }
         Command::Branching(Branching::Tag(args)) => local_tags::run(&backend, ws.as_ref(), args)?,
+        Command::Branching(Branching::Stash(args)) => {
+            local_stash::stash(&backend, in_workspace("stash")?, &cwd, args)?
+        }
         Command::Branching(Branching::Reflog(args)) => {
             local_refs::reflog(in_workspace("reflog")?, args)?
         }

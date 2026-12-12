@@ -9,6 +9,7 @@ use pyn_gitwork::{DETACHED_REF, Repo};
 use pyn_object::ObjectId;
 
 use super::log_match::parse_date;
+use super::stash_list::STASH;
 use super::{Exits, GitHome, commands::emit};
 
 /// Show and prune the reflog.
@@ -114,7 +115,7 @@ pub(crate) fn on_store(logs: &Logs<'_>, args: ReflogArgs) -> Result<()> {
 }
 
 impl<'a> Logs<'a> {
-    fn of(git: &'a GitHome) -> Logs<'a> {
+    pub(super) fn of(git: &'a GitHome) -> Logs<'a> {
         Logs {
             repo: &git.repo,
             config: git.config(),
@@ -198,8 +199,8 @@ fn logged_refs(git: &Logs<'_>) -> Result<Vec<String>> {
         .map(|(name, _)| name)
         .filter(|n| git.repo.refs().has_reflog(n))
         .collect();
-    if git.repo.refs().has_reflog("refs/stash") {
-        rest.insert("refs/stash".into());
+    if git.repo.refs().has_reflog(STASH) {
+        rest.insert(STASH.into());
     }
     names.extend(rest);
     Ok(names)
@@ -343,6 +344,13 @@ fn expire(git: &Logs<'_>, args: ExpireArgs) -> Result<()> {
             .collect::<Result<Vec<_>>>()?
     };
     for name in names {
+        // As in git a stash only goes by age when that is asked for: its log is the only list there is.
+        let kept = |limit: i64, given: &Option<String>| match name == STASH && given.is_none() {
+            true => 0,
+            false => limit,
+        };
+        let total = kept(total, &args.expire);
+        let unreachable = kept(unreachable, &args.expire_unreachable);
         let mut reach = None;
         let outside = |id: &ObjectId, reach: &HashSet<ObjectId>| {
             *id != git.zero_id() && git.repo.commit(id).is_ok() && !reach.contains(id)

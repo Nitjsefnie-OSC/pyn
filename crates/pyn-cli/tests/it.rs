@@ -260,6 +260,8 @@ mod local_rebase;
 #[cfg(unix)]
 mod local_reflog;
 mod local_revert;
+#[cfg(unix)]
+mod local_stash;
 mod local_store;
 mod local_sync;
 mod local_tags;

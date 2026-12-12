@@ -196,7 +196,8 @@ with a log. `reflog exists <full-ref>` is silent and exits `1` when the ref has 
 as the earlier one left it). `--rewrite` makes each kept line start where the one before it ended and `--updateref` points a
 non-symbolic ref at the newest kept line when the newest was removed. `--verbose` prints `keep`, `prune` or `would prune` and
 the message per line to standard error. Not built: `show --all`, other `log` options (`--format`, `--date`), and the per-ref
-`gc.<pattern>.reflogExpire` settings.
+`gc.<pattern>.reflogExpire` settings. The log of `refs/stash` is the list of stashes,
+which only goes by age when one is given on the command line.
 
 ## Config flag forms
 

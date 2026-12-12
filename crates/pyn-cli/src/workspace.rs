@@ -497,13 +497,13 @@ impl Workspace {
             above.push(part);
             match std::fs::symlink_metadata(&dir) {
                 Ok(m) if m.is_dir() => {}
+                Ok(_) if removed.contains(above.join("/").as_str()) => break,
                 Ok(m) if m.file_type().is_symlink() => {
                     bail!(
                         "refusing to write through {}: it is a symbolic link",
                         dir.display()
                     )
                 }
-                Ok(_) if removed.contains(above.join("/").as_str()) => break,
                 Ok(_) => bail!("{} is not a folder", dir.display()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),

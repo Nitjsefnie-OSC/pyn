@@ -1,5 +1,5 @@
 //! The same steps in a pyn repository with no server and in a real git one, to compare the state they end in. Both use
-//! SHA-256, one identity and one clock, so equal commits have equal ids.
+//! SHA-256 (see [`Twin::sha1`]), one identity and one clock, so equal commits have equal ids.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -29,6 +29,15 @@ impl Default for Twin {
 
 impl Twin {
     pub fn new() -> Self {
+        Self::with_format("sha256")
+    }
+
+    /// Git stashes nothing in a SHA-256 repository before 2.45, so there the ids differ.
+    pub fn sha1() -> Self {
+        Self::with_format("sha1")
+    }
+
+    fn with_format(format: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = pyn_git::canonicalize(tmp.path()).unwrap();
         for dir in ["home", "cfg", "pyn", "git"] {
@@ -42,7 +51,8 @@ impl Twin {
             clock: Cell::new(1_700_000_000),
             sheet: std::cell::RefCell::new("true".into()),
         };
-        twin.git_ok(&["init", "-q", "--object-format=sha256", "-b", "main"]);
+        let format = format!("--object-format={format}");
+        twin.git_ok(&["init", "-q", &format, "-b", "main"]);
         twin.pyn_ok(&["init"]);
         // Only the pyn repository has a `.pyn`, which a real one would commit.
         fs::create_dir_all(twin.pyn.join(".pyn/local_only")).unwrap();
@@ -116,8 +126,8 @@ impl Twin {
         text(&out.stdout)
     }
 
-    /// A step both tools take, a second after the last one; they must end with the same exit code, which it returns.
-    pub fn both(&self, args: &[&str]) -> i32 {
+    /// Runs a step in both, a second after the last one: (pyn, git).
+    fn run_both(&self, args: &[&str]) -> (Output, Output) {
         self.clock.set(self.clock.get() + 1);
         let own: Vec<&str> = args
             .iter()
@@ -126,7 +136,12 @@ impl Twin {
                 other => vec![other],
             })
             .collect();
-        let (pyn, git) = (self.run_pyn(&own), self.run_git(args));
+        (self.run_pyn(&own), self.run_git(args))
+    }
+
+    /// A step both tools take; they must end with the same exit code, which it returns.
+    pub fn both(&self, args: &[&str]) -> i32 {
+        let (pyn, git) = self.run_both(args);
         assert_eq!(
             pyn.status.code(),
             git.status.code(),
@@ -147,6 +162,18 @@ impl Twin {
     /// A step that both tools stop in.
     pub fn stops(&self, args: &[&str]) {
         assert_ne!(self.both(args), 0, "{args:?}");
+    }
+
+    /// A step that both tools refuse, pyn with `code`; git's own code for a refusal differs between its versions.
+    pub fn refuses(&self, args: &[&str], code: i32) {
+        let (pyn, git) = self.run_both(args);
+        assert!(!git.status.success(), "git {args:?}: {}", text(&git.stdout));
+        assert_eq!(
+            pyn.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            text(&pyn.stderr)
+        );
     }
 
     /// Writes a file in both work trees.

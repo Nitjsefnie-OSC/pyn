@@ -19,6 +19,7 @@ use crate::autostash;
 use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
+use crate::local_store::LocalStore;
 use crate::localfile;
 use crate::lock_view::LockView;
 use crate::snapshot::short;
@@ -282,8 +283,6 @@ impl MergeArgs {
                 "--no-allow-unrelated-histories",
                 self.no_allow_unrelated_histories,
             ),
-            ("--autostash", self.autostash),
-            ("--no-autostash", self.no_autostash),
             ("--verify-signatures", self.verify_signatures),
             ("--no-verify-signatures", self.no_verify_signatures),
             ("--quit", self.quit),
@@ -715,21 +714,38 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
              or give it up with `pyn merge --abort`"
         );
     }
+    refuse_during_merge(ws, "merge")?;
     let Some(spec) = args.source.clone() else {
         bail!("specify a branch to merge; see `pyn branch`");
     };
     let here = branch::name(Some(ws));
+    let local = LocalStore::open(ws);
+    let aside = match &local {
+        Some(store) => {
+            let flags = (args.autostash, args.no_autostash);
+            autostash::wanted(store, flags, "merge.autoStash")?
+        }
+        None if args.autostash || args.no_autostash => {
+            crate::usage_error("`pyn merge --autostash` needs the local store")
+        }
+        None => false,
+    };
     let index = Index::load(ws)?;
-    if !index.entries.is_empty() {
+    if !index.entries.is_empty() && !aside {
         bail!(
-            "you have staged changes; commit them or take them out with `pyn restore --staged` before you merge"
+            "you have staged changes; commit or stash them, or take them out with `pyn restore --staged`, before you \
+             merge"
         );
     }
     if !args.more_sources.is_empty() {
         bail!("a pyn server merges one branch at a time; name one");
     }
     if ws.settings().local_store_on() {
-        return crate::local_branch_merge::run(backend, api, ws, &args);
+        let merged = crate::local_branch_merge::run(backend, api, ws, &args, aside);
+        return match local.filter(|_| aside) {
+            Some(store) => autostash::settle(merged, autostash::put_back(backend, ws, &store)),
+            None => merged,
+        };
     }
     let source = branch::start_point(backend, api, &spec)?;
     let fast_forward = if args.no_ff {

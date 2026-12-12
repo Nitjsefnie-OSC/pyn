@@ -109,7 +109,8 @@ impl Index {
                 version: INDEX_VERSION,
                 entries: self.entries.clone(),
             })?;
-            std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+            crate::platform::write_whole(&path, text.as_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
         }
         self.prune(ws)
     }

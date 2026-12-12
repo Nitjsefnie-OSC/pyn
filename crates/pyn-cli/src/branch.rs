@@ -1034,9 +1034,10 @@ pub(crate) fn plan(
 }
 
 pub(crate) fn remove_empty_parents(ws: &Workspace, path: &str) {
+    let here = std::env::current_dir().unwrap_or_default();
     let mut dir = ws.abs(path);
     while dir.pop() && dir != ws.root && dir.starts_with(&ws.root) {
-        if std::fs::remove_dir(&dir).is_err() {
+        if here.starts_with(&dir) || std::fs::remove_dir(&dir).is_err() {
             break;
         }
     }

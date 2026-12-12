@@ -1117,18 +1117,19 @@ fn guard_changes(
     }
     Err(Rejected(format!(
         "error: your local changes to the following files would be overwritten by pull:\n\t{}\n\
-         commit them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
+         commit or stash them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
         hit.join("\n\t")
     ))
     .into())
 }
 
-/// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` (whether `--autostash` and
-/// `--no-autostash` were given) replay the local commits. A conflict leaves the merge or rebase in progress.
+/// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` replay the local commits;
+/// `autostash` is whether `--autostash` and `--no-autostash` were given. A conflict leaves the merge or rebase in progress.
 pub fn pull(
     backend: &dyn Backend,
     ws: &Workspace,
-    rebase: Option<(bool, bool)>,
+    rebase: bool,
+    autostash: (bool, bool),
     control: Option<Control>,
 ) -> Result<()> {
     if control.is_some() {
@@ -1140,17 +1141,21 @@ pub fn pull(
         Some(Control::Skip) => return local_merge::skip(backend, ws),
         None => merging::refuse_during_merge(ws, "pull")?,
     }
-    let aside = match (rebase, LocalStore::open(ws)) {
-        (Some((on, off)), Some(store)) => autostash::wanted(&store, on, off)?,
-        _ => false,
+    let key = match rebase {
+        true => "rebase.autoStash",
+        false => "merge.autoStash",
     };
-    if rebase.is_some() && !aside {
+    let aside = match LocalStore::open(ws) {
+        Some(store) => autostash::wanted(&store, autostash, key)?,
+        None => false,
+    };
+    if rebase && !aside {
         if let Some(why) = autostash::unclean(ws)? {
             bail!("cannot pull with rebase: {why}");
         }
     } else if !aside && !Index::load(ws)?.entries.is_empty() {
         bail!(
-            "you have staged changes; commit them or take them out with `pyn restore --staged` before you pull"
+            "you have staged changes; commit or stash them, or take them out with `pyn restore --staged`, before you pull"
         );
     }
     let (_, pinned) = fetch_for(backend, ws, true)?;
@@ -1159,7 +1164,7 @@ pub fn pull(
     if aside {
         autostash::put_aside(backend, ws, &store)?;
     }
-    let result = integrate(backend, ws, (&store, &branch), rebase.is_some(), pinned);
+    let result = integrate(backend, ws, (&store, &branch), rebase, pinned);
     match aside {
         true => autostash::settle(result, autostash::put_back(backend, ws, &store)),
         false => result,

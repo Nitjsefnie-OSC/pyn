@@ -348,7 +348,7 @@ pub fn revision_rows(
         .collect())
 }
 
-fn tree_of(store: &LocalStore, tree: Option<ObjectId>) -> Result<Tree> {
+pub(crate) fn tree_of(store: &LocalStore, tree: Option<ObjectId>) -> Result<Tree> {
     let mut out = Tree::new();
     for (path, e) in store.repo().flatten(tree.as_ref(), &Pathspec::default())? {
         out.insert(

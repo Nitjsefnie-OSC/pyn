@@ -385,6 +385,17 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
             "a merge is in progress; conclude it with `pyn commit` or give it up with `pyn merge --abort` first",
         );
     }
+    if crate::autostash::exists(ws) {
+        fatal(crate::autostash::WAITING);
+    }
+    if let Some(store) = LocalStore::open(ws)
+        && !super::stash_list::is_empty(store.repo())?
+    {
+        fatal(
+            "there are stashes, which the conversion does not carry over; put them back with `pyn stash pop` or drop them with \
+             `pyn stash clear` first",
+        );
+    }
     super::to_pyn::refuse_unexpected(&ws.dir, &OWN_PATHS)?;
     confirm(ws, args.yes);
     let ignores = restore_ignore::plan(&ws.root, &ws.dir)?;

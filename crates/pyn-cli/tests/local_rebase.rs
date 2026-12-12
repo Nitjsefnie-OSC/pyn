@@ -938,7 +938,7 @@ fn uncommitted_changes_stop_a_rebase_before_anything_moves() {
                 assert!(err.contains(word), "{args:?}: {err}");
             }
             assert!(
-                err.contains("--autostash") && !err.contains("pyn stash"),
+                err.contains("--autostash") && err.contains("stash them"),
                 "{err}"
             );
             assert_eq!(picture(&env, &ws), before, "{args:?}");
@@ -1037,37 +1037,27 @@ fn an_autostash_is_on_disk_while_the_editor_is_open() {
     env.ok(&ws, "alice", &["switch", "-c", "x"]);
 }
 
+/// The content of `path` in the newest stash, which must be the only one.
+fn stashed(env: &Env, ws: &Path, path: &str) -> String {
+    let listed = env.ok(ws, "alice", &["stash", "list"]);
+    assert_eq!(listed, "stash@{0}: autostash\n");
+    git(ws, &["show", &format!("stash@{{0}}:{path}")])
+}
+
 #[test]
-fn an_autostash_that_does_not_apply_is_kept_as_a_branch() {
+fn an_autostash_that_does_not_apply_is_kept_as_a_stash() {
     let (env, ws) = with_lines();
-    write(&ws, "Source/m.cpp", "Z1\nl2\nl3\nl4\nl5\n");
-    let out = env.run(
-        &ws,
-        "alice",
-        &["rebase", "--autostash", "--onto", "HEAD~1", "HEAD"],
-    );
+    let edited = "Z1\nl2\nl3\nl4\nl5\n";
+    write(&ws, "Source/m.cpp", edited);
+    let args = ["rebase", "--autostash", "--onto", "HEAD~1", "HEAD"];
+    let out = env.run(&ws, "alice", &args);
     assert!(out.status.success(), "{}", stdout(&out));
-    let said = stdout(&out);
-    assert!(read(&ws, "Source/m.cpp").contains("<<<<<<<"), "{said}");
-    let name = said
-        .split(|c: char| c.is_whitespace() || c == '`' || c == '\'')
-        .find(|w| w.starts_with("autostash-"))
-        .unwrap_or_else(|| panic!("{said}"))
-        .to_string();
-    assert!(env.ok(&ws, "alice", &["branch"]).contains(&name));
+    assert!(read(&ws, "Source/m.cpp").contains("<<<<<<<"));
+    assert_eq!(stashed(&env, &ws, "Source/m.cpp"), edited);
     env.ok(&ws, "alice", &["reset", "--hard", "--yes"]);
-    env.ok(&ws, "alice", &["switch", &name]);
-    assert_eq!(read(&ws, "Source/m.cpp"), "Z1\nl2\nl3\nl4\nl5\n");
-    env.ok(&ws, "alice", &["switch", "main"]);
-    assert!(
-        !env.run(&ws, "alice", &["cherry-pick", &name])
-            .status
-            .success()
-    );
-    write(&ws, "Source/m.cpp", "Z1\nl2\nl3\nl4\nl5\n");
-    env.ok(&ws, "alice", &["add", "Source/m.cpp"]);
-    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
-    env.ok(&ws, "alice", &["branch", "-D", &name]);
+    env.ok(&ws, "alice", &["stash", "branch", "there"]);
+    assert_eq!(read(&ws, "Source/m.cpp"), edited);
+    assert_eq!(env.ok(&ws, "alice", &["stash", "list"]), "");
 }
 
 #[test]
@@ -1101,17 +1091,14 @@ fn an_autostash_holds_staged_new_and_deleted_files_and_the_setting_turns_it_on()
 }
 
 #[test]
-fn quit_keeps_the_autostash_as_a_branch_and_leaves_the_files() {
+fn quit_keeps_the_autostash_as_a_stash_and_leaves_the_files() {
     let (env, ws) = with_lines();
     write(&ws, "Source/m.cpp", M_EDITED);
     env.run(&ws, "alice", &["rebase", "--autostash", "-x", "false"]);
     let held = read(&ws, "Source/m.cpp");
-    let out = env.ok(&ws, "alice", &["rebase", "--quit"]);
+    env.ok(&ws, "alice", &["rebase", "--quit"]);
     assert_eq!(read(&ws, "Source/m.cpp"), held);
-    assert!(
-        env.ok(&ws, "alice", &["branch"]).contains("autostash-"),
-        "{out}"
-    );
+    assert_eq!(stashed(&env, &ws, "Source/m.cpp"), M_EDITED);
 }
 
 #[test]
@@ -1172,16 +1159,6 @@ fn a_staged_new_file_missing_from_the_folder_comes_back_staged() {
     assert_eq!(git(&ws, &["show", "main:Source/z.cpp"]), "only copy\n");
 }
 
-/// The branch an autostash that did not apply is kept on.
-fn kept_branch(env: &Env, ws: &Path) -> String {
-    let listed = env.ok(ws, "alice", &["branch"]);
-    let found = listed.lines().find(|l| l.contains("autostash-"));
-    found
-        .unwrap_or_else(|| panic!("{listed}"))
-        .trim()
-        .to_string()
-}
-
 #[test]
 fn a_link_both_sides_changed_gets_no_markers() {
     use std::os::unix::fs::symlink;
@@ -1200,16 +1177,15 @@ fn a_link_both_sides_changed_gets_no_markers() {
     let args = ["rebase", "--autostash", "--onto", "HEAD~1", "HEAD"];
     env.ok(&ws, "alice", &args);
     let target = std::fs::read_link(&link).unwrap();
-    assert_eq!(target, Path::new("mine"));
-    let kept = kept_branch(&env, &ws);
-    assert_eq!(git(&ws, &["show", &format!("{kept}:link")]), "mine");
+    assert_eq!(target, Path::new("one"), "the other side, as in git");
+    assert_eq!(stashed(&env, &ws, "link"), "mine");
     // Nothing is left to finish.
     env.fails(&ws, "alice", &["rebase", "--abort"]);
     env.ok(&ws, "alice", &["switch", "-c", "free"]);
 }
 
 #[test]
-fn a_new_file_below_what_is_now_a_file_stays_on_the_branch() {
+fn a_new_file_below_what_is_now_a_file_stays_in_the_stash() {
     let (env, ws) = with_local();
     commit_local(&env, &ws, "docs", "a file\n", "docs is a file");
     env.ok(&ws, "alice", &["rm", "docs"]);
@@ -1220,11 +1196,7 @@ fn a_new_file_below_what_is_now_a_file_stays_on_the_branch() {
     let args = ["rebase", "--autostash", "--onto", "HEAD~2", "HEAD"];
     env.ok(&ws, "alice", &args);
     assert_eq!(read(&ws, "docs"), "a file\n");
-    let kept = kept_branch(&env, &ws);
-    assert_eq!(
-        git(&ws, &["show", &format!("{kept}:docs/new.txt")]),
-        "new\n"
-    );
+    assert_eq!(stashed(&env, &ws, "docs/new.txt"), "new\n");
     env.ok(&ws, "alice", &["switch", "-c", "free"]);
 }
 
@@ -1285,11 +1257,9 @@ fn what_cannot_be_put_back_can_still_be_kept() {
     );
     assert_eq!(read(&ws, "Source/m.cpp"), "since\n");
     env.ok(&ws, "alice", &["rebase", "--quit"]);
-    let kept = kept_branch(&env, &ws);
-    assert_eq!(
-        git(&ws, &["show", &format!("{kept}:Source/m.cpp")]),
-        M_EDITED
-    );
+    assert_eq!(read(&ws, "Source/m.cpp"), "since\n");
+    assert_eq!(stashed(&env, &ws, "Source/m.cpp"), M_EDITED);
+    env.ok(&ws, "alice", &["switch", "-c", "free"]);
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -1362,9 +1332,18 @@ fn changes_left_aside_by_a_failure_are_named_in_its_error() {
         assert_eq!(edited(), want);
     };
 
-    // Half way through putting them aside.
+    // Half way through putting them aside, what already went is put back at once.
     set_mode(&shut, 0o555);
-    says_so(&env.run(&ws, "alice", &["rebase", "--autostash", "HEAD~1"]));
+    let out = env.run(&ws, "alice", &["rebase", "--autostash", "HEAD~1"]);
+    set_mode(&shut, 0o755);
+    let said = stdout(&out);
+    assert!(
+        !out.status.success() && said.contains("shut/b.txt"),
+        "{said}"
+    );
+    assert_eq!(edited(), want);
+    assert!(!said.contains("still put aside"), "{said}");
+    env.fails(&ws, "alice", &["rebase", "--abort"]);
 
     // The rebase fails, and then so does putting them back.
     let body = format!("chmod 555 '{}'; exit 1", shut.display());

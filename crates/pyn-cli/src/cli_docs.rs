@@ -108,10 +108,13 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "stash",
-        &[(
-            "Stash and choosing hunks",
-            "concepts/git/stash-and-hunks.md",
-        )],
+        &[
+            ("Stash", "concepts/stash.md"),
+            (
+                "Stash and choosing hunks on a git home",
+                "concepts/git/stash-and-hunks.md",
+            ),
+        ],
     ),
     (
         "worktree",
@@ -146,10 +149,13 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "reflog",
-        &[(
-            "Commits, branches and reset",
-            "concepts/git/commits-and-branches.md",
-        )],
+        &[
+            ("The reflog", "concepts/workspace.md#the-reflog"),
+            (
+                "Reflogs on a git home",
+                "concepts/git/inspection.md#reflogs",
+            ),
+        ],
     ),
     ("lfs", &[("Git LFS", "concepts/git/lfs.md")]),
     (

@@ -1,8 +1,6 @@
 //! Git commands pyn has no equivalent for yet: a clear message instead of a usage error.
 
-const GIT_ONLY: &[&str] = &[
-    "fetch", "pull", "push", "tag", "stash", "reflog", "rebase", "clean",
-];
+const GIT_ONLY: &[&str] = &["fetch", "pull", "push", "tag", "rebase", "clean"];
 
 /// The commands a git home or a pyn server workspace has, so anywhere else refuses before parsing their arguments.
 pub const REFUSED_OFF_GIT: &[&str] = &["fetch", "pull", "push"];
@@ -29,6 +27,10 @@ pub fn message(name: &str) -> String {
     if name == "grep" {
         "pyn: 'grep' searches a git repository, and this is not one; see docs/concepts/git-compatibility.md."
             .into()
+    } else if name == "stash" || name == "reflog" {
+        format!(
+            "pyn: '{name}' works inside a repository, and this is not one; see 'pyn init --help'."
+        )
     } else if name == "worktree" {
         "pyn: 'worktree' manages a git repository's work trees, and this is not one; see docs/concepts/git-compatibility.md."
             .into()

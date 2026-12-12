@@ -18,7 +18,7 @@ use crate::local_sync::{Joined, Judge, Rejected};
 use crate::merging::MergeArgs;
 use crate::snapshot::{self, short};
 use crate::workspace::Workspace;
-use crate::{branch, forwarded, local_merge, local_switch, local_tags};
+use crate::{autostash, branch, forwarded, local_merge, local_switch, local_tags};
 
 /// How deep the bases of a criss-cross merge are merged, as the server does.
 const MAX_BASE_DEPTH: u8 = 4;
@@ -297,7 +297,14 @@ fn print_preview(
     }
 }
 
-pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -> Result<()> {
+/// `aside` puts uncommitted changes aside first, once it is known that there is something to merge.
+pub fn run(
+    backend: &dyn Backend,
+    api: &Api,
+    ws: &Workspace,
+    args: &MergeArgs,
+    aside: bool,
+) -> Result<()> {
     let spec = args
         .source
         .as_deref()
@@ -335,6 +342,9 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
                 &BTreeSet::new(),
             );
             return Ok(());
+        }
+        if aside {
+            autostash::put_aside(backend, ws, &store)?;
         }
         local_switch::bring_to(backend, ws, &store, &theirs)?;
         let earlier = forwarded::standing(&store, &here);
@@ -383,6 +393,9 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         return Ok(());
     }
     require_identity(&store)?;
+    if aside {
+        autostash::put_aside(backend, ws, &store)?;
+    }
     let message = if args.message.is_empty() {
         source.message(&here)
     } else {

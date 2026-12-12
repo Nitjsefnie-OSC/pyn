@@ -554,15 +554,11 @@ name a later commit to rewrite only the newest ones. Published history is never 
 - **A clean start.** As in git, a rebase does not start over uncommitted changes of tracked files: unstaged edits, deletions
   or staged changes are refused with exit `1` before anything moves, also when the branch is already up to date. Untracked
   files do not matter, unless an incoming file would take their place. `pyn pull --rebase` follows the same rule before it
-  fetches (exit `128`). Commit the changes, or pass `--autostash`.
+  fetches (exit `128`). Commit or [stash](stash.md) the changes, or pass `--autostash`.
 - **Autostash.** `--autostash` (or `rebase.autoStash = true` in the git configuration; `--no-autostash` overrides it) puts
-  those changes aside and applies them over the result when the rebase ends or is aborted. They are written to the local store,
-  and named in `.pyn/local_only/state/autostash`, before any file changes, so an interrupted command or a closed editor does not
-  lose them: `pyn status` then says so, and `pyn rebase --abort` puts them back. Edits come back unstaged, as in git, and new
-  files staged. A text file that does not merge gets conflict markers, a binary file or a link is left as you had it, and
-  one whose path the rebase put something else in the way of is left out; in each case the changes as they were stay on a branch named
-  `autostash-<id>`, which the command prints: `pyn switch` to it to see the files as they were, `pyn cherry-pick` it to apply
-  them as a commit, or drop it with `pyn branch -D`. `--quit` keeps them on such a branch instead of applying them.
+  those changes aside as a [stash](stash.md#autostash) and applies them over the result when the rebase ends or is aborted.
+  Edits come back unstaged, as in git, and new files staged. Changes that do not apply stay on the list of stashes, and so do
+  all of them after `--quit`.
 - **Edits made while it is stopped.** `--continue` refuses while tracked files have edits that are not staged, and `--abort`
   discards them, as in git.
 - **`--no-ff` and `<branch>`.** `--no-ff` replays commits even when they already follow their parent, which makes new commits

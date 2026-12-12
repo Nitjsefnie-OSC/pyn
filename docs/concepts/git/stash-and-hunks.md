@@ -21,7 +21,7 @@ leave other changes unstaged, restore untracked files that do not already exist,
 (`Dropped <name> (<id>)`, the name as typed or `refs/stash@{N}`). A conflict, or local changes to a file the stash touches, keeps the stash. `drop` and `clear`
 remove entries. `stash push -p` is described in [Choosing hunks](#choosing-hunks).
 
-`stash push -- <paths>` stashes only the named paths (pathspecs, see [Pathspecs](files.md#pathspecs), relative to where you stand): the stash's work tree
+`stash push <paths>` (or `stash -- <paths>`) stashes only the named paths (pathspecs, see [Pathspecs](files.md#pathspecs), relative to where you stand): the stash's work tree
 is the index with those paths taken from the work tree, and only they are put back to `HEAD`, with no `ORIG_HEAD` or `HEAD`
 reflog line (a whole-tree stash writes both). A name that matches nothing in the index fails with `error: pathspec '...' did not
 match any file(s) known to git` (`1`), before anything is saved; with `-u` a name must match a tracked or untracked file, and git's

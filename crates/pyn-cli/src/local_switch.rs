@@ -454,7 +454,7 @@ pub(crate) fn go(
             message.push_str(&format!("\t{path} ({why})\n"));
         }
         message.push_str(
-            "commit them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
+            "commit or stash them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
         bail!(message);
     }
@@ -548,7 +548,7 @@ pub(crate) fn bring_to(
             .collect();
         return Err(Rejected(format!(
             "error: your local changes to the following files would be overwritten by merge:\n{}\n\
-             commit them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed",
+             commit or stash them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed",
             list.join("\n")
         ))
         .into());
@@ -661,7 +661,7 @@ pub(crate) fn create_and_go(
     let (_, conflicts) = branch::plan(ws, &state, &index, &snap)?;
     if !conflicts.is_empty() && !force {
         bail!(
-            "local changes would be overwritten by the switch; commit them or discard them with --force; nothing was changed"
+            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed"
         );
     }
     let new = &store.create_branch(new, &at, start.unwrap_or("HEAD"))?;

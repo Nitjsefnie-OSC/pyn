@@ -10,7 +10,7 @@ use pyn_git::{Appended, Expect, Ref, RefObserver, RefStore, RefUpdate, ReflogEnt
 use pyn_gitwork::DETACHED_REF;
 use pyn_object::ObjectId;
 
-use crate::git_home;
+use crate::git_home::{self, stash_list::STASH};
 use crate::local_branches::{HEADS, RENAMING};
 use crate::local_store::{ALGORITHM, LocalStore};
 use crate::merging;
@@ -32,13 +32,17 @@ pub fn reflog(ws: &Workspace, args: git_home::ReflogArgs) -> Result<()> {
         true => git_home::effective_config(Some(file))?,
         false => git_home::effective_readable(&file),
     };
-    let logs = git_home::Logs {
+    git_home::reflog_on_store(&logs(&store, &config), args)
+}
+
+/// The store's reflogs for the code the git home shares.
+pub(crate) fn logs<'a>(store: &'a LocalStore, config: &'a pyn_git::Config) -> git_home::Logs<'a> {
+    git_home::Logs {
         repo: store.repo(),
-        config: &config,
+        config,
         short: Box::new(|id| Ok(short(&id.to_hex()).to_string())),
         set: Box::new(|name, expect, id| store.move_ref(name, expect, id, Reason::default())),
-    };
-    git_home::reflog_on_store(&logs, args)
+    }
 }
 
 /// Reflog lines in order: where each move ends and why it was made.
@@ -137,10 +141,11 @@ impl Recorder {
         })
     }
 
-    /// Whether the store keeps a log of `name`; as after `git init` it does unless its own settings say otherwise.
+    /// Whether the store keeps a log of `name`; as after `git init` it does unless its own settings say otherwise. The log
+    /// of `refs/stash` is the list of stashes.
     fn logs(&self, name: &str) -> bool {
-        let own = pyn_git::Config::read(&self.config).unwrap_or_default();
-        git_home::logs_ref(&own, name, false)
+        let own = || pyn_git::Config::read(&self.config).unwrap_or_default();
+        name == STASH || git_home::logs_ref(&own(), name, false)
     }
 
     /// Appends `moves` to the log of `name`, the first from `from`; all of them or none.

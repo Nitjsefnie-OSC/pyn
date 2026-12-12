@@ -6,15 +6,17 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use pyn_git::{Expect, Index, IndexEntry, ReflogEntry};
+use pyn_git::{Expect, Index, IndexEntry};
 use pyn_gitwork::{Entry, Head, Kind, Pathspec, fs_path};
 use pyn_object::{Commit, FileMode, Kind as ObjectKind, ObjectId};
 
 use super::patch_mode::{self, StashPatch};
+use super::reflog::Logs;
 use super::stage::{
     Entries, OpenIndex, entries_of, identity, index_of, put_entry, raw_mode, refuse_in_progress,
     remove_entry, stage_file, stat_fields, untracked_files, write_tree,
 };
+use super::stash_list::{self, INDEX_CONFLICT, KEPT, STASH, Saved, stash_parent, write_commits};
 use super::strategy::Settings;
 use super::switch::{subject, switch_to_new};
 use super::treemerge::{Labels, Merge, Resolved, Worktree, merge_trees_with};
@@ -22,9 +24,6 @@ use super::worktree::{
     Blocked, Mode, check_writes, in_the_way, move_tree, remove_entry_file, write_bytes, write_entry,
 };
 use super::{GitHome, Refused, convert, path_string};
-
-const STASH: &str = "refs/stash";
-const INDEX_CONFLICT: &str = "conflicts in index. Try without --index.";
 
 /// Save, list and restore local changes.
 #[derive(Debug, Args)]
@@ -34,49 +33,93 @@ pub struct StashArgs {
     action: Option<StashAction>,
     #[command(flatten)]
     push: PushArgs,
+    /// Stash only what these pathspecs match.
+    #[arg(last = true)]
+    paths: Vec<String>,
 }
 
 impl StashArgs {
     /// Fills in the pathspecs a `--pathspec-from-file` names, for `stash push`.
     pub fn expand_pathspec_file(&mut self) -> anyhow::Result<()> {
         let push = match &mut self.action {
-            Some(StashAction::Push(push)) => push,
-            None => &mut self.push,
+            Some(StashAction::Push(named)) => {
+                named.push.paths = std::mem::take(&mut named.paths);
+                &mut named.push
+            }
+            None => {
+                self.push.paths = std::mem::take(&mut self.paths);
+                &mut self.push
+            }
             Some(_) => return Ok(()),
         };
         let conflict = push.patch.then_some("--patch");
         push.pathspec_file.expand(&mut push.paths, conflict)
     }
+
+    /// Whether this changes more than what it prints.
+    pub(crate) fn writes(&self) -> bool {
+        !matches!(self.action, Some(StashAction::List | StashAction::Show(_)))
+    }
+
+    /// What was asked for, a bare `stash` being a push. Call after [`Self::expand_pathspec_file`].
+    pub(crate) fn into_action(self) -> StashAction {
+        let bare = NamedPush {
+            push: self.push,
+            paths: Vec::new(),
+        };
+        self.action.unwrap_or(StashAction::Push(bare))
+    }
+}
+
+impl NamedPush {
+    pub(crate) fn args(&self) -> &PushArgs {
+        &self.push
+    }
 }
 
 #[derive(Debug, Args, Default)]
-pub(super) struct PushArgs {
+pub(crate) struct PushArgs {
     /// Stash untracked files too (they are removed from the work tree).
     #[arg(short = 'u', long)]
-    pub(super) include_untracked: bool,
+    pub(crate) include_untracked: bool,
     /// The stash's message.
     #[arg(short = 'm', long)]
-    pub(super) message: Option<String>,
+    pub(crate) message: Option<String>,
+    /// Stash only what is staged (a pyn workspace only).
+    #[arg(short = 'S', long)]
+    pub(crate) staged: bool,
+    /// Print nothing but errors.
+    #[arg(short = 'q', long)]
+    pub(crate) quiet: bool,
     /// Keep the staged changes in the index and work tree.
     #[arg(short = 'k', long)]
-    pub(super) keep_index: bool,
+    pub(crate) keep_index: bool,
     /// Take the staged changes out of the index too (with `--patch` they stay unless this is given).
     #[arg(long, conflicts_with = "keep_index")]
-    pub(super) no_keep_index: bool,
+    pub(crate) no_keep_index: bool,
     /// Choose the hunks to stash, one at a time.
     #[arg(short = 'p', long)]
-    pub(super) patch: bool,
-    /// Stash only what these pathspecs match.
-    #[arg(last = true)]
-    pub(super) paths: Vec<String>,
+    pub(crate) patch: bool,
+    /// The pathspecs given, from wherever the command takes them.
+    #[arg(skip)]
+    pub(crate) paths: Vec<String>,
     #[command(flatten)]
-    pub(super) pathspec_file: crate::pathspec::PathspecFile,
+    pub(crate) pathspec_file: crate::pathspec::PathspecFile,
+}
+
+/// The options of `stash push`, whose paths need no `--` before them.
+#[derive(Debug, Args)]
+pub(crate) struct NamedPush {
+    #[command(flatten)]
+    push: PushArgs,
+    /// Stash only what these pathspecs match.
+    paths: Vec<String>,
 }
 
 #[derive(Debug, Subcommand)]
-enum StashAction {
+pub(crate) enum StashAction {
     /// Save the local changes (the default).
-    Push(PushArgs),
+    Push(NamedPush),
     /// List the stashes, newest first.
     List,
     /// Apply a stash and drop it (the newest if none is named).
@@ -84,6 +127,9 @@ enum StashAction {
         /// Restore the staged state too.
         #[arg(long)]
         index: bool,
+        /// Print nothing but errors.
+        #[arg(short, long)]
+        quiet: bool,
         stash: Option<String>,
     },
     /// Apply a stash and keep it.
@@ -91,10 +137,18 @@ enum StashAction {
         /// Restore the staged state too.
         #[arg(long)]
         index: bool,
+        /// Print nothing but errors.
+        #[arg(short, long)]
+        quiet: bool,
         stash: Option<String>,
     },
     /// Remove a stash.
-    Drop { stash: Option<String> },
+    Drop {
+        /// Print nothing but errors.
+        #[arg(short, long)]
+        quiet: bool,
+        stash: Option<String>,
+    },
     /// Remove every stash.
     Clear {
         #[arg(hide = true)]
@@ -124,120 +178,41 @@ enum StashAction {
 }
 
 pub fn stash(git: &GitHome, cwd: &Path, args: StashArgs) -> Result<()> {
-    match args.action {
-        None => push(git, cwd, args.push),
-        Some(StashAction::Push(p)) => push(git, cwd, p),
-        Some(StashAction::List) => list(git),
-        Some(StashAction::Pop { index, stash }) => apply(git, stash.as_deref(), true, index),
-        Some(StashAction::Apply { index, stash }) => apply(git, stash.as_deref(), false, index),
-        Some(StashAction::Drop { stash }) => drop_entry(git, stash.as_deref()),
-        Some(StashAction::Clear { extra }) if !extra.is_empty() => {
+    let logs = Logs::of(git);
+    match args.into_action() {
+        StashAction::Push(p) => push(git, cwd, p.push),
+        StashAction::List => stash_list::list(&git.repo),
+        StashAction::Pop {
+            index,
+            quiet,
+            stash,
+        } => apply(git, stash.as_deref(), true, (index, quiet)),
+        StashAction::Apply {
+            index,
+            quiet,
+            stash,
+        } => apply(git, stash.as_deref(), false, (index, quiet)),
+        StashAction::Drop { quiet, stash } => {
+            stash_list::drop_named(&logs, stash.as_deref(), quiet)
+        }
+        StashAction::Clear { extra } if !extra.is_empty() => {
             Err(Refused("git stash clear with arguments is unimplemented".into()).into())
         }
-        Some(StashAction::Clear { .. }) => clear(git),
-        Some(StashAction::Show(a)) => super::stash_show::show(git, a),
-        Some(StashAction::Branch { name: None, .. }) => {
+        StashAction::Clear { .. } => stash_list::clear(&git.repo),
+        StashAction::Show(a) => super::stash_show::show(git, a),
+        StashAction::Branch { name: None, .. } => {
             Err(Refused("No branch name specified".into()).into())
         }
-        Some(StashAction::Branch {
+        StashAction::Branch {
             name: Some(name),
             stash,
-        }) => branch(git, &name, stash.as_deref()),
-        Some(StashAction::Create { message }) => create_only(git, &message),
-        Some(StashAction::Store {
+        } => branch(git, &name, stash.as_deref()),
+        StashAction::Create { message } => create_only(git, &message),
+        StashAction::Store {
             message,
             quiet: _,
             commit,
-        }) => store(git, message.as_deref(), &commit),
-    }
-}
-
-/// The stashes, newest first, with the commit each names.
-fn entries(git: &GitHome) -> Result<Vec<ReflogEntry>> {
-    let mut log = git.repo.refs().read_reflog(STASH)?;
-    log.reverse();
-    Ok(log)
-}
-
-fn list(git: &GitHome) -> Result<()> {
-    for (n, e) in entries(git)?.iter().enumerate() {
-        println!("stash@{{{n}}}: {}", e.message);
-    }
-    Ok(())
-}
-
-/// A stash a command line names: its position when it is on the list, and the typed name.
-pub(super) struct Located {
-    pub(super) n: Option<usize>,
-    pub(super) id: ObjectId,
-    pub(super) name: String,
-}
-
-/// Resolves `stash@{N}`, `N`, the newest (none given) or any stash-like commit.
-pub(super) fn locate(git: &GitHome, name: Option<&str>) -> Result<Located> {
-    let all = entries(git)?;
-    let (n, label, bare) = match name {
-        None if all.is_empty() => {
-            eprintln!("No stash entries found.");
-            std::process::exit(1);
-        }
-        None => (0, "refs/stash@{0}".to_string(), false),
-        Some(s) => {
-            let braced = s
-                .strip_prefix("stash@{")
-                .and_then(|r| r.strip_suffix('}'))
-                .and_then(|n| n.parse::<usize>().ok());
-            match (braced, s.parse::<usize>()) {
-                (Some(n), _) => (n, s.to_string(), false),
-                (None, Ok(n)) => (n, format!("refs/stash@{{{n}}}"), true),
-                _ => return stash_like(git, s),
-            }
-        }
-    };
-    match all.get(n) {
-        Some(e) => Ok(Located {
-            n: Some(n),
-            id: e.new,
-            name: label,
-        }),
-        None if all.is_empty() => Err(Refused(format!("{label} is not a valid reference")).into()),
-        None => bail!(
-            "log for '{}' only has {} entries",
-            if bare { "refs/stash" } else { "stash" },
-            all.len()
-        ),
-    }
-}
-
-/// A stash commit's parent: 0 is the base, 1 the saved index.
-pub(super) fn stash_parent(stash: &Commit, n: usize) -> Result<ObjectId> {
-    stash
-        .parents
-        .get(n)
-        .copied()
-        .context("the stash entry is not a stash-like commit")
-}
-
-fn stash_like(git: &GitHome, spec: &str) -> Result<Located> {
-    let Ok(id) = git.repo.resolve(spec) else {
-        return Err(Refused(format!("{spec} is not a valid reference")).into());
-    };
-    match git.repo.commit(&id) {
-        Ok(c) if c.parents.len() >= 2 => Ok(Located {
-            n: None,
-            id,
-            name: spec.to_string(),
-        }),
-        _ => bail!("'{spec}' is not a stash-like commit"),
-    }
-}
-
-/// The position and commit a stash argument names, which must be on the list.
-fn find(git: &GitHome, name: Option<&str>) -> Result<Located> {
-    let found = locate(git, name)?;
-    match found.n {
-        Some(_) => Ok(found),
-        None => Err(Refused(format!("'{}' is not a stash reference", found.name)).into()),
+        } => store(git, message.as_deref(), &commit),
     }
 }
 
@@ -248,37 +223,24 @@ fn branch_label(git: &GitHome) -> Result<String> {
     })
 }
 
-fn commit_with(
-    git: &GitHome,
-    tree: ObjectId,
-    parents: Vec<ObjectId>,
-    message: String,
-) -> Result<ObjectId> {
-    let record = Commit {
-        tree,
-        parents,
-        author: identity(git, "author")?,
-        committer: identity(git, "committer")?,
-        extra_headers: Vec::new(),
-        message: message.into_bytes(),
-    };
-    Ok(git
-        .repo
-        .objects()
-        .write(ObjectKind::Commit, &record.encode(git.algorithm())?)?)
-}
-
 fn tree_of_entries(git: &GitHome, entries: Entries, version: u32) -> Result<ObjectId> {
     write_tree(git, &index_of(version, entries))
 }
 
 fn push(git: &GitHome, cwd: &Path, args: PushArgs) -> Result<()> {
+    if args.staged {
+        crate::usage_error(
+            "`pyn stash push --staged` is not built for a git repository yet; name the files: `pyn stash push -- <path>`",
+        );
+    }
     if args.patch && args.include_untracked {
         eprintln!("Can't use --patch and --include-untracked or --all at the same time");
         std::process::exit(1);
     }
     let scope = Scope::of(git, cwd, &args.paths)?;
-    if let Some((_, message)) = save_in(git, &args, &scope, true, false)? {
+    if let Some((_, message)) = save_in(git, &args, &scope, true, args.quiet)?
+        && !args.quiet
+    {
         println!("Saved working directory and index state {message}");
     }
     Ok(())
@@ -459,31 +421,26 @@ fn create(
         None => work_tree,
     };
     let branch = branch_label(git)?;
-    let base = format!(
-        "{branch}: {} {}",
-        git.repo.abbreviate(&head)?,
-        subject(git, &head)?
-    );
-    let index_commit = commit_with(git, index_tree, vec![head], format!("index on {base}\n"))?;
-    let mut parents = vec![head, index_commit];
-    if !untracked.is_empty() {
+    let untracked_tree = if untracked.is_empty() {
+        None
+    } else {
         let mut entries = Entries::new();
         for path in &untracked {
             entries.insert((path.clone(), 0), stage_file(git, path, None)?);
         }
-        let tree = tree_of_entries(git, entries, version)?;
-        parents.push(commit_with(
-            git,
-            tree,
-            Vec::new(),
-            format!("untracked files on {base}\n"),
-        )?);
-    }
-    let message = match &args.message {
-        Some(m) => format!("On {branch}: {m}"),
-        None => format!("WIP on {base}"),
+        Some(tree_of_entries(git, entries, version)?)
     };
-    let commit = commit_with(git, work_tree, parents, message.clone())?;
+    let saved = Saved {
+        head,
+        index: index_tree,
+        work: work_tree,
+        untracked: untracked_tree,
+        branch: &branch,
+        at: &format!("{} {}", git.repo.abbreviate(&head)?, subject(git, &head)?),
+        message: args.message.as_deref(),
+    };
+    let by = (identity(git, "author")?, identity(git, "committer")?);
+    let (commit, message) = write_commits(&git.repo, &saved, by)?;
     Ok(Some(Created {
         patched,
         commit,
@@ -659,38 +616,46 @@ pub(super) fn commit_tree(git: &GitHome, id: &ObjectId) -> Result<ObjectId> {
     Ok(git.repo.commit(id)?.tree)
 }
 
-fn apply(git: &GitHome, name: Option<&str>, pop: bool, index: bool) -> Result<()> {
+fn apply(git: &GitHome, name: Option<&str>, pop: bool, (index, quiet): (bool, bool)) -> Result<()> {
     let found = if pop {
-        find(git, name)?
+        stash_list::find(&git.repo, name)?
     } else {
-        locate(git, name)?
+        stash_list::locate(&git.repo, name)?
     };
-    apply_and_report(git, &found.id, index, pop)?;
-    match (pop, found.n) {
-        (true, Some(n)) => drop_at(git, n, &found.name),
-        _ => Ok(()),
+    apply_and_report(git, &found.id, index, (pop, quiet))?;
+    match pop {
+        true => stash_list::drop_found(&Logs::of(git), &found, quiet),
+        false => Ok(()),
     }
 }
 
 /// Applies a stash and prints the status; a conflict or a blocked apply ends the command.
-fn apply_and_report(git: &GitHome, id: &ObjectId, index: bool, pop: bool) -> Result<()> {
+fn apply_and_report(
+    git: &GitHome,
+    id: &ObjectId,
+    index: bool,
+    (pop, quiet): (bool, bool),
+) -> Result<()> {
     let applied = apply_stash(git, id, index);
     if pop
         && let Err(e) = &applied
         && e.downcast_ref::<Refused>()
             .is_some_and(|r| r.0 == INDEX_CONFLICT)
     {
-        println!("The stash entry is kept in case you need it again.");
+        println!("{KEPT}");
     }
     match applied? {
         Applying::Blocked(blocked) => blocked.report("merge", "merge", 1),
         Applying::Conflicted => {
             if pop {
-                println!("The stash entry is kept in case you need it again.");
+                println!("{KEPT}");
             }
             std::process::exit(1);
         }
         Applying::Clean => {}
+    }
+    if quiet {
+        return Ok(());
     }
     match git
         .repo
@@ -711,7 +676,7 @@ fn apply_and_report(git: &GitHome, id: &ObjectId, index: bool, pop: bool) -> Res
 }
 
 fn branch(git: &GitHome, name: &str, stash: Option<&str>) -> Result<()> {
-    let found = locate(git, stash)?;
+    let found = stash_list::locate(&git.repo, stash)?;
     let base = stash_parent(&git.repo.commit(&found.id)?, 0)?;
     if let Err(e) = switch_to_new(git, name, &base) {
         match e.downcast_ref::<Refused>() {
@@ -720,9 +685,9 @@ fn branch(git: &GitHome, name: &str, stash: Option<&str>) -> Result<()> {
         }
         std::process::exit(1);
     }
-    apply_and_report(git, &found.id, true, false)?;
+    apply_and_report(git, &found.id, true, (false, false))?;
     match found.n {
-        Some(n) => drop_at(git, n, &found.name),
+        Some(_) => stash_list::drop_found(&Logs::of(git), &found, false),
         None => Ok(()),
     }
 }
@@ -1049,51 +1014,10 @@ fn staged_index(git: &GitHome, version: u32, merged: &Merge) -> Result<Index> {
     Ok(index_of(version, entries))
 }
 
-/// Removes entry `n` (0 is the newest) and rewrites the reflog chain, as `git stash drop` does.
-fn drop_at(git: &GitHome, n: usize, label: &str) -> Result<()> {
-    let mut log = git.repo.refs().read_reflog(STASH)?;
-    let at = log.len() - 1 - n;
-    let gone = log.remove(at);
-    let mut previous = git.zero_id();
-    for e in &mut log {
-        e.old = previous;
-        previous = e.new;
-    }
-    match log.last() {
-        Some(top) => {
-            let top = top.new;
-            git.repo.refs().update_checked(STASH, Expect::Any, &top)?;
-            git.repo.refs().write_reflog(STASH, &log)?;
-        }
-        None => {
-            git.repo.refs().delete(STASH, Expect::Any)?;
-            git.repo.refs().write_reflog(STASH, &[])?;
-        }
-    }
-    println!("Dropped {label} ({})", gone.new);
-    Ok(())
-}
-
-fn drop_entry(git: &GitHome, name: Option<&str>) -> Result<()> {
-    let found = find(git, name)?;
-    let n = found
-        .n
-        .with_context(|| format!("'{}' is not a stash reference", found.name))?;
-    drop_at(git, n, &found.name)
-}
-
-fn clear(git: &GitHome) -> Result<()> {
-    if git.repo.refs().resolve(STASH)?.is_some() {
-        git.repo.refs().delete(STASH, Expect::Any)?;
-    }
-    git.repo.refs().write_reflog(STASH, &[])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pyn_object::{Algorithm, Signature};
+    use pyn_object::{Algorithm, Commit, Signature};
 
     #[test]
     fn a_stash_ref_on_a_root_commit_is_refused() {

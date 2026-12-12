@@ -174,6 +174,8 @@ the merge in the local store, as git does, and nothing reaches the server until 
 work as below, and the default message is git's (`Merge branch 'topic'`, ` into <branch>` unless the branch is `main` or
 `master`).
 
+- Staged changes, and edits to a file the merge changes, stop it; `--autostash` (or `merge.autoStash` in the git
+  configuration) puts them aside and back, see [Stash](stash.md#autostash).
 - A **fast-forward** moves the local branch and writes the files.
 - Otherwise the files are merged per path by the rules above and a **merge commit** is made. Several merge bases are merged
   into a virtual one. Unrelated histories are not refused, and a deletion against an edit can be resolved either way.

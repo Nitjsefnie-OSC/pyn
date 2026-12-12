@@ -2685,6 +2685,17 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
+    let moves_branches = records(&cli.command)
+        || matches!(
+            cli.command,
+            Command::Syncing(Syncing::Fetch(_) | Syncing::Pull(_))
+                | Command::Workspaces(Workspaces::Update { .. })
+        );
+    if let Some(store) = store.as_ref().filter(|_| moves_branches) {
+        store
+            .recover_renames()
+            .context("a branch rename was interrupted and the branch could not be brought back")?;
+    }
     let backend = backend.with_store(store, branch::name(ws.as_ref()));
     let rp = |p: &str| -> Result<String> {
         match &ws {

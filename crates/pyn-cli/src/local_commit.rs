@@ -151,7 +151,10 @@ fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
 impl LocalStore {
     /// The local branch's tip, if it has one.
     pub fn tip(&self, branch: &str) -> Result<Option<ObjectId>> {
-        Ok(self.repo().refs().resolve(&local_ref(branch))?)
+        match self.repo().refs().resolve(&local_ref(branch))? {
+            None => self.renaming_tip(branch),
+            found => Ok(found),
+        }
     }
 
     /// The tip of the server branch the local branch follows as of the last fetch; for a branch that follows none, the

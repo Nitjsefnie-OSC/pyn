@@ -743,12 +743,12 @@ pub fn switch_command(
                 create_and_go(backend, ws, &store, (&new, start.as_deref()), args.force)
             }
             (None, Some(target)) => {
-                let Some(found) = find_target(backend, api, ws, &store, &target)? else {
+                let Some((name, found)) = find_target(backend, api, ws, &store, &target)? else {
                     bail!(
                         "invalid reference: {target}; `pyn switch` takes a branch (see `pyn branch`)"
                     );
                 };
-                go_local(backend, ws, &store, (&target, &found), (args.force, false))
+                go_local(backend, ws, &store, (&name, &found), (args.force, false))
             }
             (None, None) => bail!("missing branch name; see `pyn branch`"),
         };
@@ -868,8 +868,8 @@ pub fn checkout_command(
     };
     match before.as_slice() {
         [] => bail!("missing branch name; see `pyn branch`"),
-        [target] if let (Some(store), Some(found)) = (store.as_ref(), found.as_ref()) => {
-            crate::local_switch::go(backend, ws, store, (target, found), (force, false))
+        [_] if let (Some(store), Some((name, found))) = (store.as_ref(), found.as_ref()) => {
+            crate::local_switch::go(backend, ws, store, (name, found), (force, false))
         }
         [target] if store.is_none() && find(api, target)?.is_some() => {
             go(backend, api, ws, target, force)

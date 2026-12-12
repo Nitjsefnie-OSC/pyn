@@ -850,6 +850,23 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_made_while_its_branch_is_renamed_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let fake = chain();
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        let refs = store.repo.refs();
+        let made = parse_id(&fake.commits[1].id).unwrap();
+        let commits_meanwhile = |_: &str| Ok(refs.update("refs/heads/main", &made)?);
+        store
+            .rename_branch(("main", "other"), None, false, commits_meanwhile)
+            .unwrap_err();
+        assert_eq!(refs.resolve("refs/heads/main").unwrap(), Some(made));
+        assert!(refs.resolve("refs/heads/other").unwrap().is_none());
+    }
+
+    #[test]
     fn a_local_branch_with_its_own_commits_is_not_moved() {
         let dir = tempfile::tempdir().unwrap();
         let ws = workspace(dir.path());

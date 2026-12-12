@@ -618,3 +618,293 @@ fn a_detached_head_names_its_commit_in_json_and_logs_only_its_own_history() {
     let table = env.ok(&ws, "alice", &["log", "Source/a.cpp"]);
     assert!(!table.contains(&newer[..10]), "{table}");
 }
+
+fn branches(env: &Env, ws: &Path) -> Vec<String> {
+    let listed = env.ok(ws, "alice", &["branch"]);
+    listed.lines().map(str::to_string).collect()
+}
+
+/// Whether the disk under `ws` takes two spellings of a name for one file, as on macOS and Windows.
+fn folds_case(ws: &Path) -> bool {
+    ws.join(".PYN").exists()
+}
+
+#[test]
+fn a_change_of_case_renames_the_branch_and_keeps_its_commits() {
+    for flag in ["-m", "-M"] {
+        let (env, ws) = seeded();
+        commit(&env, &ws, "Source/a.cpp", "two", "second");
+        let tip = git(&ws, &["rev-parse", "HEAD"]);
+        env.ok(&ws, "alice", &["branch", flag, "Main"]);
+        assert_eq!(branches(&env, &ws), ["* Main"], "{flag}");
+        assert_eq!(git(&ws, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(git(&ws, &["symbolic-ref", "HEAD"]), "refs/heads/Main\n");
+        assert!(config(&ws).contains("[branch \"Main\"]"), "{}", config(&ws));
+        assert!(
+            !config(&ws).contains("[branch \"main\"]"),
+            "{}",
+            config(&ws)
+        );
+        commit(&env, &ws, "Source/a.cpp", "three", "third");
+        assert_eq!(git(&ws, &["log", "--format=%s", "-2"]), "third\nsecond\n");
+
+        // Another branch than the current one.
+        env.ok(&ws, "alice", &["branch", "Topic/One"]);
+        env.ok(&ws, "alice", &["branch", flag, "Topic/One", "topic/one"]);
+        assert_eq!(branches(&env, &ws), ["* Main", "  topic/one"], "{flag}");
+        env.ok(&ws, "alice", &["switch", "topic/one"]);
+    }
+}
+
+#[test]
+fn another_spelling_never_reaches_the_branch_the_workspace_is_on() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    let tip = git(&ws, &["rev-parse", "HEAD"]);
+    env.ok(&ws, "alice", &["branch", "other"]);
+    env.fails(&ws, "alice", &["branch", "-D", "MAIN"]);
+    env.fails(&ws, "alice", &["branch", "-M", "MAIN", "x"]);
+    env.fails(&ws, "alice", &["branch", "-m", "MAIN", "x"]);
+    if folds_case(&ws) {
+        env.ok(&ws, "alice", &["switch", "other"]);
+        env.ok(&ws, "alice", &["switch", "MAIN"]);
+        env.fails(&ws, "alice", &["branch", "-M", "other", "MAIN"]);
+        env.fails(&ws, "alice", &["branch", "MAIN"]);
+        env.fails(&ws, "alice", &["switch", "-c", "MAIN"]);
+    } else {
+        env.fails(&ws, "alice", &["switch", "MAIN"]);
+        env.ok(&ws, "alice", &["branch", "-M", "other", "MAIN"]);
+        env.ok(&ws, "alice", &["branch", "-m", "MAIN", "other"]);
+    }
+    assert_eq!(branches(&env, &ws), ["* main", "  other"]);
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn no_branch_is_called_head_in_any_case() {
+    let (env, ws) = seeded();
+    server_branch(&env, "head");
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    for name in ["head", "Head", "HEAD", "head/x"] {
+        for args in [
+            &["branch", name][..],
+            &["branch", "-m", name],
+            &["branch", "-m", "topic", name],
+            &["branch", "-M", "topic", name],
+            &["switch", "-c", name],
+            &["checkout", "-b", name],
+        ] {
+            let err = env.fails(&ws, "alice", args);
+            assert!(err.contains("not a valid branch name"), "{args:?}: {err}");
+        }
+    }
+    env.ok(&ws, "alice", &["fetch"]);
+    env.fails(&ws, "alice", &["switch", "head"]);
+    assert_eq!(branches(&env, &ws), ["* main", "  topic"]);
+    env.ok(
+        &ws,
+        "alice",
+        &["switch", "-c", "upstream-head", "origin/head"],
+    );
+}
+
+#[test]
+fn a_branch_already_called_head_survives_a_detached_checkout() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    let tip = git(&ws, &["rev-parse", "main"]);
+    git(&ws, &["update-ref", "refs/heads/head", "main"]);
+    let first = git(&ws, &["rev-parse", "main~1"]).trim().to_string();
+    let detached = env.run(&ws, "alice", &["checkout", &first]);
+    assert_eq!(detached.status.success(), !folds_case(&ws));
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(git(&ws, &["rev-parse", "refs/heads/head"]), tip);
+    env.ok(&ws, "alice", &["branch", "-m", "head", "kept"]);
+    assert_eq!(branches(&env, &ws), ["  kept", "* main"]);
+    env.ok(&ws, "alice", &["checkout", &first]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+}
+
+#[test]
+fn a_rename_never_touches_a_branch_that_was_not_named() {
+    let (env, ws) = seeded();
+    for name in ["side", "side.renaming", "renaming"] {
+        env.ok(&ws, "alice", &["switch", "-c", name]);
+        commit(&env, &ws, "Source/a.cpp", name, name);
+    }
+    let tip = git(&ws, &["rev-parse", "side.renaming"]);
+    env.ok(&ws, "alice", &["branch", "-m", "side", "Side"]);
+    assert_eq!(
+        branches(&env, &ws),
+        ["  Side", "  main", "* renaming", "  side.renaming"]
+    );
+    assert_eq!(git(&ws, &["rev-parse", "side.renaming"]), tip);
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+}
+
+#[test]
+fn a_rename_that_fails_leaves_the_branch_and_what_it_follows() {
+    let (env, ws) = seeded();
+    server_branch(&env, "a/b");
+    env.ok(&ws, "alice", &["switch", "a/b"]);
+    commit(&env, &ws, "Source/a.cpp", "work", "work");
+    let tip = git(&ws, &["rev-parse", "a/b"]);
+    // A branch that stands where the new name needs a folder.
+    if !folds_case(&ws) {
+        env.ok(&ws, "alice", &["branch", "A", "main"]);
+        for flag in ["-m", "-M"] {
+            env.fails(&ws, "alice", &["branch", flag, "a/b", "A/b"]);
+            assert_eq!(branches(&env, &ws), ["  A", "* a/b", "  main"]);
+        }
+    }
+    env.fails(&ws, "alice", &["branch", "-m", "a/b", "A/b.lock"]);
+    assert_eq!(git(&ws, &["rev-parse", "a/b"]), tip);
+    assert!(config(&ws).contains("[branch \"a/b\"]"), "{}", config(&ws));
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+    commit(&env, &ws, "Source/a.cpp", "more", "more");
+    assert_eq!(git(&ws, &["log", "--format=%s", "-2"]), "more\nwork\n");
+}
+
+#[test]
+fn a_rename_cut_off_half_way_keeps_the_branch() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "work", "work");
+    let tip = git(&ws, &["rev-parse", "main"]).trim().to_string();
+    git(&ws, &["update-ref", "refs/renaming/main", &tip]);
+    if !folds_case(&ws) {
+        // Another branch that differs only in case is not the one being renamed.
+        git(&ws, &["update-ref", "refs/heads/MAIN", "main~1"]);
+    }
+    git(&ws, &["update-ref", "-d", "refs/heads/main"]);
+    commit(&env, &ws, "Source/a.cpp", "more", "more");
+    assert_eq!(
+        git(&ws, &["log", "--format=%s", "-2", "main"]),
+        "more\nwork\n"
+    );
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+}
+
+#[test]
+fn branches_whose_folders_differ_in_case_can_be_switched_to_again() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["branch", "Feature/x"]);
+    server_branch(&env, "feature/y");
+    env.ok(&ws, "alice", &["switch", "feature/y"]);
+    let listed = if folds_case(&ws) {
+        "Feature/y"
+    } else {
+        "feature/y"
+    };
+    let here = || env.ok(&ws, "alice", &["branch", "--show-current"]);
+    assert_eq!(here(), format!("{listed}\n"));
+    commit(&env, &ws, "Source/a.cpp", "why", "why");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["switch", "Feature/x"]);
+    for name in ["feature/y", listed] {
+        env.ok(&ws, "alice", &["switch", name]);
+        assert_eq!(here(), format!("{listed}\n"), "{name}");
+        assert_eq!(read(&ws, "Source/a.cpp"), "why");
+        env.ok(&ws, "alice", &["checkout", "main"]);
+    }
+    assert!(config(&ws).contains(&format!("[branch \"{listed}\"]")));
+    env.ok(&ws, "alice", &["switch", "-c", "feature/z"]);
+    let now = here();
+    assert!(branches(&env, &ws).contains(&format!("* {}", now.trim())));
+    env.ok(&ws, "alice", &["branch", "-m", "Feature/w"]);
+    let now = here();
+    assert!(branches(&env, &ws).contains(&format!("* {}", now.trim())));
+}
+
+#[test]
+fn a_forced_rename_that_is_refused_leaves_the_branch_it_would_replace() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    let tip = git(&ws, &["rev-parse", "main"]);
+    git(&ws, &["update-ref", "refs/heads/head", "main"]);
+    let err = env.fails(&ws, "alice", &["branch", "-M", "topic", "head"]);
+    assert!(err.contains("not a valid branch name"), "{err}");
+    assert_eq!(git(&ws, &["rev-parse", "refs/heads/head"]), tip);
+    env.ok(&ws, "alice", &["branch", "-m", "head", "kept"]);
+    env.fails(&ws, "alice", &["branch", "-M", "nosuch", "kept"]);
+    assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+
+    // Writing the name fails: a lock that another command left.
+    let lock = store(&ws).join("refs").join("heads").join("kept.lock");
+    std::fs::write(&lock, "").unwrap();
+    env.fails(&ws, "alice", &["branch", "-M", "topic", "kept"]);
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+    // It fails later, with the name already written: the settings cannot be.
+    let lock = store(&ws).join("config.lock");
+    std::fs::write(&lock, "").unwrap();
+    env.fails(&ws, "alice", &["branch", "-M", "topic", "kept"]);
+    env.fails(&ws, "alice", &["branch", "-m", "main", "trunk"]);
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(
+        git(&ws, &["rev-parse", "kept", "main"]),
+        format!("{tip}{tip}")
+    );
+    assert_eq!(branches(&env, &ws), ["  kept", "* main", "  topic"]);
+}
+
+/// The store as a killed rename of `main` leaves it: the commit only under the helper ref.
+fn cut_off(ws: &Path) -> String {
+    let tip = git(ws, &["rev-parse", "main"]).trim().to_string();
+    git(ws, &["update-ref", "refs/renaming/main", &tip]);
+    git(ws, &["update-ref", "-d", "refs/heads/main"]);
+    tip
+}
+
+#[test]
+fn a_killed_rename_is_read_through_and_repaired_by_the_next_change() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "work", "work");
+    let tip = cut_off(&ws);
+    assert!(env.ok(&ws, "alice", &["log", "--commits"]).contains("work"));
+    let status = env.ok(&ws, "alice", &["--json", "status"]);
+    assert_eq!(json(&status)["head"], tip.as_str());
+    env.ok(&ws, "alice", &["diff"]);
+    assert_eq!(git(&ws, &["for-each-ref", "refs/heads"]), "", "only read");
+    assert_eq!(branches(&env, &ws), ["* main"]);
+    commit(&env, &ws, "Source/a.cpp", "more", "more");
+    assert_eq!(
+        git(&ws, &["log", "--format=%s", "-2", "main"]),
+        "more\nwork\n"
+    );
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+
+    // What cannot be repaired is said, and nothing new is started.
+    let tip = cut_off(&ws);
+    let lock = store(&ws).join("refs").join("heads").join("main.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::write(ws.join("Source/a.cpp"), "again").unwrap();
+    let err = env.fails(&ws, "alice", &["commit", "-am", "again"]);
+    assert!(err.contains("rename was interrupted"), "{err}");
+    std::fs::remove_file(&lock).unwrap();
+    env.ok(&ws, "alice", &["commit", "-am", "again"]);
+    assert_eq!(git(&ws, &["rev-parse", "main~1"]).trim(), tip);
+}
+
+#[test]
+fn a_rename_that_is_still_running_is_waited_for() {
+    let (env, ws) = seeded();
+    let tip = cut_off(&ws);
+    let lock = std::fs::File::create(store(&ws).join("renaming.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut other = env.spawn(&ws, "alice", &["branch", "topic"]);
+    assert!(
+        env.ok(&ws, "alice", &["log", "--commits"])
+            .contains(&tip[..10])
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(other.try_wait().unwrap().is_none(), "it waits");
+    assert_eq!(git(&ws, &["for-each-ref", "refs/heads"]), "");
+    git(&ws, &["update-ref", "refs/heads/main", &tip]);
+    git(&ws, &["update-ref", "-d", "refs/renaming/main"]);
+    drop(lock);
+    assert!(other.wait().unwrap().success());
+    assert_eq!(branches(&env, &ws), ["* main", "  topic"]);
+}

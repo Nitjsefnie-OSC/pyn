@@ -1073,3 +1073,26 @@ fn a_rebase_with_no_server_keeps_uncommitted_changes() {
     assert_eq!(s.log("s", &[]), ["topic", "two", "keep", "one"]);
     assert_eq!(s.changed(), ["k.txt", "new.txt"]);
 }
+
+#[test]
+fn the_unborn_branch_takes_a_new_case_and_never_the_name_head() {
+    let s = Solo::new();
+    for args in [
+        &["branch", "-m", "head"][..],
+        &["branch", "-M", "Head"],
+        &["switch", "-c", "HEAD/x"],
+    ] {
+        assert_eq!(s.fails(args).0, 128, "{args:?}");
+        assert_eq!(s.branch(), "main");
+    }
+    s.ok(&["branch", "-m", "Main"]);
+    let first = s.commit("a.txt", "1\n", "one");
+    assert_eq!(s.ok(&["branch"]).trim(), "* Main");
+    s.commit("a.txt", "2\n", "two");
+    s.ok(&["branch", "-M", "main"]);
+    assert_eq!(s.ok(&["branch"]).trim(), "* main");
+    assert_eq!(s.log("s", &[]), ["two", "one"]);
+    s.ok(&["checkout", &first]);
+    s.ok(&["switch", "main"]);
+    assert_eq!(s.log("s", &[]), ["two", "one"]);
+}

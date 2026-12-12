@@ -333,8 +333,8 @@ fn start(
         Some(target) => target.clone(),
         None => branch::name(Some(ws)),
     };
-    if store.tip(&branch)?.is_none() {
-        // `-`, or a branch only the server has.
+    if store.exact_tip(&branch)?.is_none() {
+        // `-`, another spelling, or a branch only the server has.
         enter(backend, ws, &branch)?;
         branch = branch::name(Some(ws));
     }

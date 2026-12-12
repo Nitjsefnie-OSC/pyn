@@ -332,19 +332,22 @@ pub(crate) async fn my_locks(
 }
 
 #[utoipa::path(get, tag = "Locks", summary = "Count the locks you hold", path = "/v1/me/locks/summary",
-    responses((status = 200, body = api::MyLockSummary, description = "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the hour"),
+    responses((status = 200, body = api::MyLockSummary, description = "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the server's `lock.expiring` lead, with the lead in minutes; `expiring_within_hour` is deprecated"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_lock_summary(
     State(s): State<AppState>,
     AnyCaller(who): AnyCaller,
 ) -> ApiResult<Json<api::MyLockSummary>> {
-    let (held, expiring_within_hour) = s
+    let counts = s
         .repos
         .lock_counts_of(&who, chrono::Duration::hours(1))
         .await?;
     Ok(Json(api::MyLockSummary {
-        held,
-        expiring_within_hour,
+        held: counts.held,
+        expiring_within_hour: counts.ending_within,
+        expiring_soon: counts.expiring_soon,
+        expiring_lead_minutes: u32::try_from(s.repos.lock_expiring_lead().num_minutes())
+            .unwrap_or(u32::MAX),
     }))
 }
 

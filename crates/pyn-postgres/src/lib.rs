@@ -2064,6 +2064,29 @@ impl MetadataStore for PgMetadataStore {
             .collect()
     }
 
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+    ) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM locks
+             WHERE owner = $1 AND repo = ANY($2)
+               AND expires_at > COALESCE($3::timestamptz, now())
+               AND expires_at <= COALESCE($3::timestamptz, now()) + make_interval(secs => $4)",
+        )
+        .bind(owner.as_str())
+        .bind(repos.iter().map(RepoId::as_str).collect::<Vec<_>>())
+        .bind(self.bound_now(now))
+        .bind(seconds(lead))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(n, "expiring locks")
+    }
+
     async fn warn_expiring_lock_with_events(
         &self,
         repo: &RepoId,

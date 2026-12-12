@@ -199,6 +199,16 @@ pub trait MetadataStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// How many of `owner`'s live leases in `repos` end within `lead` of `now`: the condition of `expiring_locks`, whether
+    /// or not the warning was claimed.
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: DateTime<Utc>,
+        lead: Duration,
+    ) -> Result<u64>;
+
     /// Claims the warning for the path's live lease if it ends within `lead` of `now` and is unclaimed, queueing
     /// `Expiring` in the same transaction. A renewal that moves the lease, or a new lock, makes it claimable again;
     /// exactly one caller sees each lease.

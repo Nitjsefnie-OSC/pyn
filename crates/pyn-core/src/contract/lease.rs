@@ -3,7 +3,7 @@
 
 use chrono::Duration;
 
-use super::{Store, harness, harness_with, limited_service, path, user};
+use super::{Store, harness, harness_with, limited_service, other_repo, path, user};
 use crate::clock::Clock;
 use crate::{PynError, RepoId};
 
@@ -257,5 +257,52 @@ pub async fn a_new_lock_on_a_warned_path_can_be_warned_again(store: Store) {
             .unwrap()
             .is_some(),
         "the same expiry on a new lock is a new lease"
+    );
+}
+
+pub async fn expiring_locks_of_a_person_are_counted_as_the_warning_finds_them(store: Store) {
+    let h = harness(store.clone());
+    let other = other_repo(&h);
+    let repos = [h.svc.repo().clone(), other.svc.repo().clone()];
+    let (a, b) = (path("Content/a.umap"), path("Content/b.umap"));
+    let alice = user("alice");
+    let lead = Duration::minutes(30);
+    let lock = h.svc.checkout(&a, &alice, None).await.unwrap();
+    other.svc.checkout(&a, &alice, None).await.unwrap();
+    h.svc.checkout(&b, &user("bob"), None).await.unwrap();
+    let count = async |repos: &[RepoId], now| {
+        store
+            .count_expiring_locks_of(&alice, repos, now, lead)
+            .await
+            .unwrap()
+    };
+    let edge = lock.expires_at - lead;
+    let micro = Duration::microseconds(1);
+    for (now, expected) in [
+        (edge - micro, 0),
+        (edge, 1),
+        (lock.expires_at - micro, 1),
+        (lock.expires_at, 0),
+    ] {
+        assert_eq!(count(&repos[..1], now).await, expected, "{now}");
+        let warned = store.expiring_locks(now, lead, 100).await.unwrap();
+        let mine = warned
+            .iter()
+            .filter(|(r, l)| *r == repos[0] && l.owner == alice)
+            .count();
+        assert_eq!(mine as u64, expected, "the warning agrees at {now}");
+    }
+    assert_eq!(count(&repos, edge).await, 2);
+    assert_eq!(count(&[], edge).await, 0);
+
+    store
+        .warn_expiring_lock_with_events(&repos[0], &a, edge, lead, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        count(&repos[..1], edge).await,
+        1,
+        "a warned lease still counts"
     );
 }

@@ -680,19 +680,25 @@ async fn my_lock_counts_match_the_list_and_count_leases_ending_within_the_window
         )
         .await
         .unwrap();
-    let hour = Duration::hours(1);
-    assert_eq!(w.repos.lock_counts_of(&alice, hour).await.unwrap(), (2, 0));
+    let counts = async |who: &Identity| {
+        let c = w
+            .repos
+            .lock_counts_of(who, Duration::hours(1))
+            .await
+            .unwrap();
+        (c.held, c.ending_within, c.expiring_soon)
+    };
+    assert_eq!(counts(&alice).await, (2, 0, 0));
     w.clock
-        .advance(first.expires_at - first.acquired_at - Duration::hours(2) - Duration::minutes(30));
+        .advance(first.expires_at - first.acquired_at - Duration::hours(2) - Duration::minutes(45));
     assert_eq!(
-        w.repos.lock_counts_of(&alice, hour).await.unwrap(),
-        (2, 1),
-        "only the first lease ends within the hour"
+        counts(&alice).await,
+        (2, 1, 0),
+        "the first lease ends within the hour but not within the lead"
     );
-    assert_eq!(
-        w.repos.lock_counts_of(&session("bob"), hour).await.unwrap(),
-        (0, 0)
-    );
+    w.clock.advance(Duration::minutes(15));
+    assert_eq!(counts(&alice).await, (2, 1, 1), "the lead itself counts");
+    assert_eq!(counts(&session("bob")).await, (0, 0, 0));
 }
 
 #[tokio::test]

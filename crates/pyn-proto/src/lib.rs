@@ -95,8 +95,14 @@ pub struct RepoLockSummary {
 pub struct MyLockSummary {
     /// The caller's live locks.
     pub held: u64,
-    /// Of `held`, the leases that end within the hour.
+    /// Deprecated: use `expiring_soon`. Of `held`, the leases that end within the hour, whatever the server's lead is.
+    #[schema(deprecated)]
     pub expiring_within_hour: u64,
+    /// Of `held`, the leases that end within `expiring_lead_minutes`.
+    pub expiring_soon: u64,
+    /// How long before its end a lease counts as expiring soon: the server's `lock.expiring` lead
+    /// (`PYN_LOCK_EXPIRING_MINUTES`), or 30 when the server raises no such event.
+    pub expiring_lead_minutes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -624,8 +624,10 @@ the audit event as usual. A lock in a repository the caller can no longer read i
 
 Counts come without the list, for badges that must not page through everything:
 
-- `GET /v1/me/locks/summary` answers `{held, expiring_within_hour}`: how many locks `GET /v1/me/locks` lists in all, and how
-  many of those leases end within the next hour.
+- `GET /v1/me/locks/summary` answers `{held, expiring_soon, expiring_lead_minutes, expiring_within_hour}`: how many locks
+  `GET /v1/me/locks` lists in all, how many of those leases end within the server's `lock.expiring` lead
+  (`PYN_LOCK_EXPIRING_MINUTES`, 30 minutes when that is `0`), and the lead in minutes for wording it. A lease counts from the
+  moment the event is due for it. `expiring_within_hour` counts a fixed hour and is deprecated.
 - `GET /v1/repos/{owner}/{name}/locks/summary` answers `{live}`, the repository's live lock count, readable like the lock
   list.
 

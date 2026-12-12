@@ -1406,6 +1406,23 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(out)
     }
 
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+    ) -> Result<u64> {
+        let st = self.state.locked();
+        Ok(st
+            .locks
+            .iter()
+            .filter(|((r, _), l)| {
+                l.owner == *owner && repos.contains(r) && live(l, now) && l.expires_at <= now + lead
+            })
+            .count() as u64)
+    }
+
     async fn warn_expiring_lock_with_events(
         &self,
         repo: &RepoId,

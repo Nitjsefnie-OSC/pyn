@@ -4066,6 +4066,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cap_shorter_than_the_lease_shortens_the_first_lease);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_expiring_lease_is_claimed_once_per_lease);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_new_lock_on_a_warned_path_can_be_warned_again);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expiring_locks_of_a_person_are_counted_as_the_warning_finds_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expired_lease_frees_the_file);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expired_holder_cannot_check_in);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; exclusive_checkin_requires_the_lock);
@@ -5310,6 +5311,18 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::Lock>> {
         self.inner.list_locks(repo, now).await
+    }
+
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+    ) -> crate::Result<u64> {
+        self.inner
+            .count_expiring_locks_of(owner, repos, now, lead)
+            .await
     }
 
     async fn list_locks_of(

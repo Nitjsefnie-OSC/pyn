@@ -98,6 +98,16 @@ pub const DEFAULT_BRANCH_STALE_DAYS: u32 = 90;
 /// How long before a lease ends `lock.expiring` is raised.
 pub const DEFAULT_LOCK_EXPIRING_MINUTES: u32 = 30;
 
+/// A person's live locks in the repositories they can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockCounts {
+    pub held: u64,
+    /// Of `held`, those ending within the window asked for.
+    pub ending_within: u64,
+    /// Of `held`, those ending within the `lock.expiring` lead.
+    pub expiring_soon: u64,
+}
+
 pub struct Repositories {
     meta: Arc<dyn MetadataStore>,
     objects: Arc<dyn ObjectBackend>,
@@ -1118,15 +1128,26 @@ impl Repositories {
         }))
     }
 
-    /// How many live locks `locks_of` lists in all, and how many of those leases end within `within`.
-    pub async fn lock_counts_of(&self, who: &Identity, within: Duration) -> Result<(u64, u64)> {
+    /// How many live locks `locks_of` lists in all, how many of those leases end within `within`, and how many within the
+    /// `lock.expiring` lead.
+    pub async fn lock_counts_of(&self, who: &Identity, within: Duration) -> Result<LockCounts> {
         let now = self.clock.now();
         let all = self.readable_locks_of(who).await?;
         let ending = all
             .iter()
             .filter(|(_, l)| l.expires_at - now < within)
             .count();
-        Ok((all.len() as u64, ending as u64))
+        let repos: HashSet<_> = all.iter().map(|(r, _)| r.id.clone()).collect();
+        let repos: Vec<_> = repos.into_iter().collect();
+        let expiring_soon = self
+            .meta
+            .count_expiring_locks_of(&who.user, &repos, now, self.lock_expiring_lead())
+            .await?;
+        Ok(LockCounts {
+            held: all.len() as u64,
+            ending_within: ending as u64,
+            expiring_soon,
+        })
     }
 
     /// The caller's live locks in the repositories they can read and the credential covers, in no order.

@@ -204,8 +204,8 @@ pub use repo_policy::{
 };
 pub use repositories::{
     CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
-    ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts, Repositories,
-    StarState,
+    ForcedReleases, LockCounts, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts,
+    Repositories, StarState,
 };
 pub use resource_owner::{
     MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,

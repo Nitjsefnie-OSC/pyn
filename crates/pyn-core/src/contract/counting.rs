@@ -195,6 +195,19 @@ impl MetadataStore for CountingStore {
         self.inner.list_locks(repo, now).await
     }
 
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+    ) -> crate::Result<u64> {
+        self.count();
+        self.inner
+            .count_expiring_locks_of(owner, repos, now, lead)
+            .await
+    }
+
     async fn list_locks_of(
         &self,
         owner: &UserId,

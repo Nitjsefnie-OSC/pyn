@@ -7049,7 +7049,15 @@ async fn a_lock_list_narrows_to_one_path_and_summaries_count_without_the_list() 
     let r = send(&app, "GET", "/v1/me/locks/summary", &alice, None).await;
     assert_eq!(r.status(), StatusCode::OK);
     let mine: api::MyLockSummary = body_json(r).await;
-    assert_eq!((mine.held, mine.expiring_within_hour), (2, 0));
+    assert_eq!(
+        mine,
+        api::MyLockSummary {
+            held: 2,
+            expiring_within_hour: 0,
+            expiring_soon: 0,
+            expiring_lead_minutes: 30,
+        }
+    );
     let r = app
         .clone()
         .oneshot(anonymous_get("/v1/me/locks/summary"))

@@ -288,6 +288,7 @@ mod server_tags;
 mod snapshots;
 mod staging;
 mod stale_edit_lock;
+mod standalone;
 mod starter_policy;
 mod status;
 mod status_short;

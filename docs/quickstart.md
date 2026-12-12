@@ -1,10 +1,50 @@
 ---
-title: "Quickstart: time to first lock"
-description: "Ten minutes from nothing to two people and a lock: a server with Docker, a small sample project, and the second person refused."
+title: "Quickstart"
+description: "Start on your own with no server, or go from nothing to two people and a lock in ten minutes: a server with Docker, a small sample project, and the second person refused."
 audience: user
 ---
 
-# Quickstart: time to first lock
+# Quickstart
+
+Two ways to start: [on your own](#on-your-own-no-server), with nothing but the `pyn` command, or
+[with a server](#with-a-server-time-to-first-lock), to see two people and a lock.
+
+## On your own: no server
+
+[Install the `pyn` command](install-cli.md). Version control for one person needs nothing else: no server, no account and no
+network. Tell `pyn` who you are, once, and start a repository:
+
+<!-- smoke: solo -->
+```bash
+pyn config --global user.name "Sol Reyes"
+pyn config --global user.email sol@example.com
+pyn init notes && cd notes
+printf 'Moonlight\n\nAct one: the lighthouse.\n' > story.txt
+pyn add .
+pyn commit -m "First draft"
+```
+
+Try an idea on a branch, change the original meanwhile, and merge the two:
+
+<!-- smoke: solo -->
+```bash
+pyn switch -c shorter
+printf 'Moonlight\n\nAct one: the harbour.\n' > story.txt
+pyn commit -am "Move it to the harbour"
+pyn switch main
+printf 'Cast: Ana, Ben.\n' > cast.txt
+pyn add cast.txt
+pyn commit -m "Add the cast"
+pyn merge shorter
+pyn log --oneline
+pyn status
+```
+
+Everything is in the folder: `pyn diff`, `pyn show`, `pyn rebase`, `pyn tag` and the rest work the same way, and
+[working with no server](concepts/workspace.md#working-with-no-server) lists them. Locks are the one thing a single computer
+cannot give; they need a server, which is the rest of this page.
+
+## With a server: time to first lock
 
 Ten minutes from nothing to the moment that shows what PYN is for: one person holds the lock on an image, a second person is
 refused, and both keep working on the text files around it. It runs a server on one computer with Docker and uses the `pyn`
@@ -17,11 +57,11 @@ macOS on Apple silicon and Windows (x86_64); on Windows the server needs WSL2 wi
 The two people are called `ana` and `ben` here; use any names. Both can be on the same computer: Ben gets a second terminal
 with a configuration folder of his own.
 
-The commands on this page are run by CI against a real server as these two users on every change
+The commands on this page, the ones above included, are run by CI on every change, these against a real server as the two users
 ([`scripts/smoke-release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/smoke-release.sh)), so what each step
 prints is what you should see.
 
-## 1. Start a server
+### 1. Start a server
 
 ```bash
 mkdir pyn && cd pyn
@@ -45,13 +85,13 @@ command line in step 5. Open sign-up suits a trial on one computer; for a server
 independently, so the commands look up the newest release of each (see [compatibility](deployment/compose.md#compatibility)). Every step is explained in
 [Getting started](getting-started.md#1-find-the-release).
 
-## 2. Install the `pyn` command
+### 2. Install the `pyn` command
 
 Download the CLI archive for the computer from the [releases page](https://github.com/avalon-initiative/pyn/releases)
 (`pyn-cli-<tag>-linux-x86_64.tar.gz`, `linux-arm64`, `macos-arm64`, or `pyn-cli-<tag>-windows-x86_64.zip`), check it against the published checksum, unpack it and put
 `pyn` on the `PATH`. [Getting started](getting-started.md#6-install-the-pyn-command) has the exact commands.
 
-## 3. Sign in and choose what is exclusive
+### 3. Sign in and choose what is exclusive
 
 Point `pyn` at the server and sign in as Ana (it asks for her password):
 
@@ -86,7 +126,7 @@ well-known binary kinds (images, models, audio, engine assets, archives) exclusi
 team's choice, not a file type: the `.tscn` scene is text and still exclusive here
 ([shared and exclusive paths](concepts/shared-and-exclusive.md)).
 
-## 4. Add the sample project and take the first locks
+### 4. Add the sample project and take the first locks
 
 Clone the new repository (it holds only the policy so far) and fill it with a small game project: three text files and two binary assets. The binaries are
 random bytes standing in for a real image and sound.
@@ -127,7 +167,7 @@ pyn locks
 `pyn locks` lists who holds what and how long the lease has left (8 hours by default, so an abandoned lock never blocks a file
 forever).
 
-## 5. A second person is refused
+### 5. A second person is refused
 
 In a second terminal, Ben gets a configuration folder of his own (on his own computer he would skip the `export`), signs up and
 signs in:
@@ -170,7 +210,7 @@ pyn commit -a -m "Add jump"
 pyn push
 ```
 
-## 6. Hand the file over
+### 6. Hand the file over
 
 Ana decides not to change the image after all and gives the lock back without publishing anything:
 

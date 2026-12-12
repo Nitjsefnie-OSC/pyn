@@ -77,6 +77,17 @@ pub fn owner_of(repos: &[String]) -> Result<String> {
     Ok(first.to_string())
 }
 
+/// Whether a new token would be for the current repository: none is named and the access is for selected ones.
+pub fn takes_current_repo(mode: Option<&str>, repos: &[String], perms: &[String]) -> bool {
+    repos.is_empty()
+        && match mode {
+            Some(m) => m == "selected",
+            None => perms
+                .iter()
+                .any(|p| p.split_once(':').is_some_and(|(r, _)| is_repository(r))),
+        }
+}
+
 /// Repository access and the resource owner (`None`: the server defaults to the caller).
 pub fn access(
     mode: Option<&str>,

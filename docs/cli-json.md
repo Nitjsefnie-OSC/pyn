@@ -100,6 +100,8 @@ then those of the default branch.
 `collisions` lists the [paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file) among the files read, as
 `CollisionGroup` (see `audit --collisions`), and is empty when there are none.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
+In a repository [with no server](concepts/workspace.md#working-with-no-server) `lock` is always null, `revision` null,
+`exclusive_read_only` false and `unpublished_commits` 0, and `mode` is what `.pyn/pyn.toml` in the folder declares.
 
 ### `version --check`
 
@@ -174,7 +176,8 @@ when the revision was made, null for an unpublished commit and for revisions tha
 shows `revision` only for a path whose newest revision is exclusive ([hashes and revision
 numbers](concepts/commits.md#commit-hashes-and-revision-numbers)).
 
-Like the other documents, `branch --json` and `log --json` need a pyn server: a git repository refuses them (exit 129).
+Like `status --json`, they need a pyn repository, with or without a server: a git repository refuses them (exit 129). With
+no server `log --json` lists the whole history and `published` is false throughout.
 
 ## `locks --watch`
 

@@ -915,8 +915,14 @@ pub(super) fn env(name: &str) -> Option<String> {
 
 /// The author or committer: `GIT_<ROLE>_*`, then `<role>.name` and `<role>.email`, then `user.*`.
 pub(super) fn identity(git: &GitHome, role: &str) -> Result<Signature> {
+    identity_in(git.repo.config(), role)?.context(
+        "unable to determine who you are; set user.name and user.email in the git configuration",
+    )
+}
+
+/// [`identity`] from `config`; `None` when it and the environment name nobody.
+pub(crate) fn identity_in(config: &pyn_git::Config, role: &str) -> Result<Option<Signature>> {
     let upper = role.to_ascii_uppercase();
-    let config = git.repo.config();
     let pick = |var: &str, key: &str| {
         env(&format!("GIT_{upper}_{var}"))
             .or_else(|| config.get(&format!("{role}.{key}")).map(str::to_string))
@@ -930,20 +936,23 @@ pub(super) fn identity(git: &GitHome, role: &str) -> Result<Signature> {
         .map(|e| clean_ident(&e))
         .unwrap_or_default();
     if name.is_empty() || email.is_empty() {
-        bail!(
-            "unable to determine who you are; set user.name and user.email in the git configuration"
-        );
+        return Ok(None);
     }
-    let (time, offset_minutes) = match env(&format!("GIT_{upper}_DATE")) {
-        Some(d) => parse_date(&d)?,
-        None => (chrono::Utc::now().timestamp(), local_offset_minutes()),
-    };
-    Ok(Signature {
+    let (time, offset_minutes) = identity_date(role)?;
+    Ok(Some(Signature {
         name: name.into_bytes(),
         email: email.into_bytes(),
         time,
         offset_minutes,
-    })
+    }))
+}
+
+/// The time and offset of `GIT_<ROLE>_DATE`, else now.
+pub(crate) fn identity_date(role: &str) -> Result<(i64, i32)> {
+    match env(&format!("GIT_{}_DATE", role.to_ascii_uppercase())) {
+        Some(d) => parse_date(&d),
+        None => Ok((chrono::Utc::now().timestamp(), local_offset_minutes())),
+    }
 }
 
 /// Git's `whitespace` cleanup for a message given with `-m`: trailing blanks off every line, no leading or

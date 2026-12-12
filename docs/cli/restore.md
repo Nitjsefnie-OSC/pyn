@@ -20,13 +20,13 @@ pyn restore [OPTIONS] [ARGS]...
 
 ## Arguments
 
-- `[<ARGS>...]`: A path and its older revision (or use --source), or with --staged the paths to unstage.
+- `[<ARGS>...]`: A path and its older revision (or use --source), or with --staged the paths to unstage. With no server, the paths to put back to the last commit.
 
 ## Options
 
 - `--pathspec-from-file <FILE>`: Read the pathspecs from this file (`-` for standard input) instead of the command line, one per line.
 - `--pathspec-file-nul`: Separate the pathspecs in that file with NUL and read them as written, without quoting.
-- `-s, --source <SOURCE>`: The older revision to restore from, as in `git restore --source`; in a git repository, a commit.
+- `-s, --source <SOURCE>`: The older revision to restore from, as in `git restore --source`; in a git repository or with no server, a commit.
 - `-S, --staged`: Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
 - `-W, --worktree`: Restore the work tree files (with --staged, both); on a pyn server only in a workspace with local commits.
 - `--ours`: Take the current branch's version of unmerged paths (a git repository only).

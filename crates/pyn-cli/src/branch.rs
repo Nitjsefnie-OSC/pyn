@@ -167,6 +167,9 @@ fn where_line(ws: &Workspace) -> String {
 pub fn print_header(ws: Option<&Workspace>) {
     if let Some(ws) = ws {
         println!("{}", where_line(ws));
+        if LocalStore::open(ws).is_some_and(|s| s.unborn(&name(Some(ws))).unwrap_or(false)) {
+            println!("No commits yet");
+        }
     }
 }
 
@@ -825,10 +828,10 @@ pub fn checkout_command(
         }
         let source = match before.as_slice() {
             [] => None,
-            [one] => Some(one.as_str()),
+            [one] => Some(named_commit(ws, one)?),
             _ => bail!("`pyn checkout <commit> -- <paths>` takes one commit"),
         };
-        return restore_paths(backend, ws, cwd, source, &paths, yes, rp);
+        return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
     }
     let store = LocalStore::open(ws);
     if detach {
@@ -892,6 +895,15 @@ pub fn checkout_command(
         ),
         _ => bail!("`pyn checkout` takes one branch; name files after `--`"),
     }
+}
+
+/// `spec` with the name of a tag of the local store, or with no server a branch, replaced by its commit.
+pub(crate) fn named_commit(ws: &Workspace, spec: &str) -> Result<String> {
+    let named = match LocalStore::open(ws) {
+        Some(store) => crate::local_tags::expand(&store, spec)?,
+        None => None,
+    };
+    Ok(named.map_or_else(|| spec.to_string(), |n| n.rev))
 }
 
 /// What each path needs, and the paths whose local changes are in the way with why.
@@ -1112,7 +1124,7 @@ pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::Fi
 }
 
 /// Puts files back: to the revision the workspace has, or to the one `source` (a branch or commit) has.
-fn restore_paths(
+pub(crate) fn restore_paths(
     backend: &dyn Backend,
     ws: &Workspace,
     cwd: &Path,
@@ -1223,6 +1235,16 @@ fn restore_paths(
         confirm_discard(why, &lost)?;
     }
     for (entry, revision, _) in &targets {
+        // Revision 0 is content no server has a revision of.
+        if *revision == 0 {
+            let content = match &snap {
+                Some(s) => s.iter().find(|e| e.path == entry.path).map(|e| &e.content),
+                None => state.get(&entry.path).map(|k| &k.hash),
+            };
+            let content = content.with_context(|| format!("{} is not tracked", entry.path))?;
+            sync::place_blob(backend, ws, entry, content, &me)?;
+            continue;
+        }
         sync::fetch(backend, ws, entry, *revision, &me)?;
     }
     Ok(())

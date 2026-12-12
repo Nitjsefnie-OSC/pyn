@@ -9,8 +9,9 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::commit_format::subject_and_body;
 use crate::diff::{self, Blob, Source, Tree};
-use crate::local_store::{LocalStore, file_mode};
+use crate::local_store::{Files, LocalStore, file_mode};
 use crate::local_sync::api_mode;
+use crate::log_filter::CommitFilter;
 use crate::snapshot::{self, Base, short};
 use crate::time;
 
@@ -61,9 +62,84 @@ fn unpublished_chain(store: &LocalStore, branch: &str) -> Result<Vec<ObjectId>> 
     Ok(out)
 }
 
+/// The commit `id` (or a unique abbreviation of it) names in the store.
+pub fn commit(store: &LocalStore, id: &str) -> Result<api::Commit> {
+    api_commit(store, &store.repo().resolve(id)?)
+}
+
+/// Whether the store answers `log` for `branch` on its own: no server is connected, or HEAD is detached.
+pub fn holds_all(store: Option<&LocalStore>, branch: &str) -> bool {
+    store.is_some_and(|s| s.standalone() || branch == crate::local_branches::DETACHED)
+}
+
+/// What `log` was asked to list: at most `limit` commits or rows that `narrow` keeps.
+#[derive(Clone, Copy)]
+pub struct Wanted<'a> {
+    pub narrow: &'a CommitFilter,
+    pub limit: usize,
+}
+
+/// Up to `limit` commits of a repository with no server reachable from the branch that `narrow` keeps, newest first.
+fn whole_history(store: &LocalStore, branch: &str, wanted: Wanted<'_>) -> Result<Vec<ObjectId>> {
+    let CommitFilter {
+        author,
+        since,
+        until,
+        grep,
+        path,
+        from,
+        to,
+    } = wanted.narrow;
+    let start = match from {
+        Some(from) => Some(store.repo().resolve(from)?),
+        None => store.tip(branch)?,
+    };
+    let hidden = match to {
+        Some(to) => store.reach(vec![store.repo().resolve(to)?])?,
+        None => Default::default(),
+    };
+    let date = |text: &Option<String>| -> Result<Option<i64>> {
+        Ok(match text {
+            Some(t) => Some(DateTime::parse_from_rfc3339(t)?.timestamp()),
+            None => None,
+        })
+    };
+    let (since, until) = (date(since)?, date(until)?);
+    let has = |text: &[u8], part: &Option<String>| {
+        part.as_ref().is_none_or(|p| {
+            let text = String::from_utf8_lossy(text).to_lowercase();
+            text.contains(&p.to_lowercase())
+        })
+    };
+    let spec = Pathspec::new(path.iter().map(String::as_str));
+    let mut log = store.repo().log_hiding(start.as_slice(), hidden, spec)?;
+    let mut out = Vec::new();
+    while out.len() < wanted.limit
+        && let Some(entry) = log.next_entry()?
+    {
+        let who = &entry.commit.author;
+        if (has(&who.name, author) || has(&who.email, author))
+            && since.is_none_or(|t| who.time >= t)
+            && until.is_none_or(|t| who.time <= t)
+            && has(&entry.commit.message, grep)
+        {
+            out.push(entry.id);
+        }
+    }
+    Ok(out)
+}
+
 /// The commits `log` lists for `branch`, newest first, with whether the server has each: the unpublished ones, or
 /// for a detached HEAD the whole first-parent history from its commit.
-fn history_chain(store: &LocalStore, branch: &str) -> Result<Vec<(ObjectId, bool)>> {
+fn history_chain(
+    store: &LocalStore,
+    branch: &str,
+    wanted: Wanted<'_>,
+) -> Result<Vec<(ObjectId, bool)>> {
+    if store.standalone() {
+        let ids = whole_history(store, branch, wanted)?;
+        return Ok(ids.into_iter().map(|id| (id, false)).collect());
+    }
     if branch != crate::local_branches::DETACHED {
         return Ok(unpublished_chain(store, branch)?
             .into_iter()
@@ -100,20 +176,27 @@ fn changed_paths(store: &LocalStore, c: &api::Commit) -> Result<Vec<String>> {
 }
 
 /// The commits `log` lists locally for `branch` (see `history_chain`), newest first, with whether the server has each.
-pub fn log_commits(store: &LocalStore, branch: &str) -> Result<Vec<(api::Commit, bool)>> {
-    history_chain(store, branch)?
+pub fn log_commits(
+    store: &LocalStore,
+    branch: &str,
+    wanted: Wanted<'_>,
+) -> Result<Vec<(api::Commit, bool)>> {
+    history_chain(store, branch, wanted)?
         .iter()
+        .take(wanted.limit)
         .map(|(id, published)| Ok((api_commit(store, id)?, *published)))
         .collect()
 }
 
 /// The rows of `log --commits` for the unpublished commits, newest first.
-pub fn log_rows(store: &LocalStore, branch: &str) -> Result<Vec<Vec<String>>> {
-    history_chain(store, branch)?
+pub fn log_rows(store: &LocalStore, branch: &str, wanted: Wanted<'_>) -> Result<Vec<Vec<String>>> {
+    history_chain(store, branch, wanted)?
         .iter()
+        .take(wanted.limit)
         .map(|(id, published)| {
             let c = api_commit(store, id)?;
-            let mark = if *published { "" } else { " (local)" };
+            let marked = !*published && !store.standalone();
+            let mark = if marked { " (local)" } else { "" };
             Ok(vec![
                 format!("{}{mark}", short(&c.id)),
                 c.author.name.clone(),
@@ -154,14 +237,31 @@ pub struct LocalRevision {
     pub published: bool,
 }
 
-/// The changed paths of the unpublished commits that `scope` selects, newest commit first.
-pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<Vec<LocalRevision>> {
+/// The changed paths of the listed commits that `scope` selects, newest commit first and at most `limit`. In a
+/// repository with no server a merge lists only what differs from each of its parents.
+pub fn revisions(
+    store: &LocalStore,
+    branch: &str,
+    scope: &LogScope,
+    (from, limit): (Option<&str>, usize),
+) -> Result<Vec<LocalRevision>> {
     let matcher = match scope {
         LogScope::Repo(Some(f)) => Some(filter_matcher(f)?),
         _ => None,
     };
     let mut out = Vec::new();
-    for (id, published) in history_chain(store, branch)? {
+    let narrow = CommitFilter {
+        from: from.map(str::to_string),
+        ..CommitFilter::default()
+    };
+    let wanted = Wanted {
+        narrow: &narrow,
+        limit: usize::MAX,
+    };
+    for (id, published) in history_chain(store, branch, wanted)? {
+        if out.len() >= limit {
+            break;
+        }
         let c = api_commit(store, &id)?;
         let parent = match c.parents.first() {
             Some(p) => store.tree_of(Some(crate::local_store::parse_id(p)?))?,
@@ -172,10 +272,22 @@ pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<V
             store
                 .repo()
                 .diff_trees(parent.as_ref(), Some(&tree), &Pathspec::default())?;
+        let others = match c.parents.get(1..) {
+            Some(rest) if store.standalone() => rest
+                .iter()
+                .map(|p| files_at(store, p))
+                .collect::<Result<_>>()?,
+            _ => Vec::new(),
+        };
         for d in changes {
+            if others.iter().any(|f| f.get(&d.path).copied() == d.new) {
+                continue;
+            }
             let path = String::from_utf8_lossy(&d.path).into_owned();
             let wanted = match scope {
-                LogScope::Path(p) => path == *p,
+                LogScope::Path(p) => {
+                    path == *p || (store.standalone() && is_under(&path, p.trim_end_matches('/')))
+                }
                 LogScope::Repo(_) => matcher.as_ref().is_none_or(|m| m.is_match(&path)),
             };
             if wanted {
@@ -191,6 +303,16 @@ pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<V
     Ok(out)
 }
 
+fn is_under(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn files_at(store: &LocalStore, commit: &str) -> Result<Files> {
+    let tree = store.tree_of(Some(crate::local_store::parse_id(commit)?))?;
+    Ok(store.repo().flatten(tree.as_ref(), &Pathspec::default())?)
+}
+
 /// The rows of the revisions view for the unpublished commits, one per changed path, newest first.
 /// Each row carries the message body. Rows start with the short commit id and `local` in the `REV` column; the
 /// repository view adds the path last.
@@ -198,15 +320,22 @@ pub fn revision_rows(
     store: &LocalStore,
     branch: &str,
     scope: &LogScope,
+    view: (Option<&str>, usize),
 ) -> Result<Vec<(Vec<String>, String)>> {
-    Ok(revisions(store, branch, scope)?
+    Ok(revisions(store, branch, scope, view)?
         .into_iter()
+        .take(view.1)
         .map(|r| {
             let (first, body) = subject_and_body(&r.commit.message);
             let deleted = if r.deleted { " (deleted)" } else { "" };
             let mut row = vec![
                 short(&r.commit.id).to_string(),
-                if r.published { "-" } else { "local" }.to_string(),
+                if r.published || store.standalone() {
+                    "-"
+                } else {
+                    "local"
+                }
+                .to_string(),
                 r.commit.author.name.clone(),
                 time::local(r.commit.created_at),
                 format!("{first}{deleted}"),
@@ -254,6 +383,11 @@ pub fn commit_trees(
 /// The commit `text` names when it starts at an unpublished commit: `HEAD` while the branch has local commits, or a
 /// hash of one on any local branch. `None` leaves it to the server.
 pub fn resolve(store: &LocalStore, branch: &str, text: &str) -> Result<Option<ObjectId>> {
+    if store.standalone() {
+        return crate::local_tags::resolve_target(store, branch, text)
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("not a valid object name: '{text}'"));
+    }
     let Some(found) = snapshot::parse_commit(text) else {
         return Ok(None);
     };

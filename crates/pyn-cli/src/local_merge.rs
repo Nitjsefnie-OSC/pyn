@@ -15,7 +15,7 @@ use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::git_home::meld;
 use crate::git_home::todo::{Cmd, Flag, Item};
-use crate::local_commit::signature;
+use crate::local_commit::{author, signature};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
     Conflict, Joined, Judge, Rejected, Step, api_mode, dirty_paths, local_ref, my_locks,
@@ -838,7 +838,7 @@ fn replay(
         let record = Commit {
             tree,
             parents: vec![run.tip],
-            author: replayed_author(run.op, who, commit.author),
+            author: replayed_author(store, run.op, who, commit.author)?,
             committer: who.clone(),
             extra_headers: restores,
             message,
@@ -893,11 +893,16 @@ fn replayed_message(op: Op, origin: bool, id: &ObjectId, message: Vec<u8>) -> Ve
 }
 
 /// A revert is the reverting person's change; anything else keeps its author.
-fn replayed_author(op: Op, who: &Signature, author: Signature) -> Signature {
+fn replayed_author(
+    store: &LocalStore,
+    op: Op,
+    who: &Signature,
+    original: Signature,
+) -> Result<Signature> {
     if op == Op::Revert {
-        who.clone()
+        author(store, who)
     } else {
-        author
+        Ok(original)
     }
 }
 
@@ -1094,6 +1099,7 @@ fn proceed(
                 merging::clear(ws)?;
                 Index::default().save(ws)?;
                 let _ = std::fs::remove_dir_all(meld_dir(ws));
+                store.note_unreached(&done.orig);
                 if done.op == Op::Rewrite {
                     println!("Successfully rebased and updated refs/heads/{branch}.");
                     unstash(backend, ws, store, &done.stash, (done.tip, done.onto))?;
@@ -1322,7 +1328,7 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
             let record = Commit {
                 tree,
                 parents: vec![orig, theirs],
-                author: who.clone(),
+                author: author(&store, &who)?,
                 committer: who,
                 extra_headers: Vec::new(),
                 message: clean_message(&[message.unwrap_or(state.message)]),
@@ -1414,7 +1420,7 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
                 let record = Commit {
                     tree,
                     parents: vec![tip],
-                    author: replayed_author(op.op, &who, picked.author),
+                    author: replayed_author(&store, op.op, &who, picked.author)?,
                     committer: who.clone(),
                     extra_headers: restores,
                     message,

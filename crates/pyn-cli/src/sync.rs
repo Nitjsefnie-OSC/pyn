@@ -71,6 +71,21 @@ pub fn fetch(
     placed(ws, entry, &target, (revision, hash), me)
 }
 
+/// Writes the content `id` of the local store as the file of `entry`.
+pub fn place_blob(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    entry: &api::FileEntry,
+    id: &str,
+    me: &str,
+) -> Result<()> {
+    let bytes = backend.blob(id, None)?;
+    let target = ws.dest_with_parents(&entry.path)?;
+    set_read_only(&target, false)?;
+    ws.write_file(&entry.path, &bytes)?;
+    placed(ws, entry, &target, (0, id.to_string()), me).map(drop)
+}
+
 /// The state of a file just written to `target`, once its mode and read-only bit are applied.
 fn placed(
     ws: &Workspace,
@@ -424,7 +439,10 @@ pub fn status(
     let merged = crate::merging::merged_cleanly(ws);
     let merge_removed = crate::merging::removed_by_merge(ws);
     let me = backend.whoami()?;
+    let alone = crate::standalone::is(ws);
     let unpublished = match LocalStore::open(ws) {
+        // Every commit is local, so it says nothing about a file.
+        Some(_) if alone => Unpublished::default(),
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?,
         None => Unpublished::default(),
     };
@@ -455,6 +473,9 @@ pub fn status(
         }
     }
     let policy = match LocalStore::open(ws) {
+        Some(_) if alone => std::fs::read_to_string(ws.dir.join("pyn.toml"))
+            .ok()
+            .and_then(|text| crate::policy::Policy::parse(&text)),
         Some(store) if adds || !unpublished.paths.is_empty() => {
             store.policy_at_tip(&crate::branch::name(Some(ws)))?
         }
@@ -476,6 +497,7 @@ pub fn status(
         (0, 0, 0, 0, 0, 0);
     let (mut mine, mut theirs) = (0, 0);
     let (mut needs_lock, mut blocked, mut needs_resolve) = (0, 0, 0);
+    let mut exclusive = false;
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut json_files: Vec<serde_json::Value> = Vec::new();
     for path in paths {
@@ -637,7 +659,7 @@ pub fn status(
                 Some(Change::Added | Change::Modified)
             );
         let local_mode = match &policy {
-            Some(p) if local_only && entry.is_none_or(|e| e.revision.is_none()) => {
+            Some(p) if alone || (local_only && entry.is_none_or(|e| e.revision.is_none())) => {
                 Some(mode_name(p.mode_for(path)))
             }
             _ => None,
@@ -651,7 +673,8 @@ pub fn status(
         let changed = states.iter().any(|s| {
             matches!(*s, "modified" | "deleted_locally" | "local_commit") || staged_entry.is_some()
         });
-        if mode == "exclusive" && changed {
+        exclusive |= mode == "exclusive";
+        if mode == "exclusive" && changed && !alone {
             match entry.and_then(|e| e.lock.as_ref()) {
                 Some(l) if l.held_by(&me) => {}
                 Some(l) => {
@@ -731,7 +754,7 @@ pub fn status(
             "detached": crate::branch::is_detached(Some(ws)),
             "files": json_files,
             "collisions": colliding,
-            "exclusive_read_only": ws.exclusive_read_only(),
+            "exclusive_read_only": !alone && ws.exclusive_read_only(),
             "counts": {
                 "staged": staged, "modified": modified, "behind": behind, "ahead": ahead,
                 "unmerged": unmerged.len(), "new": new, "untracked": untracked,
@@ -748,6 +771,26 @@ pub fn status(
         println!(
             "Your branch is based on 'origin/{up}', but the upstream is gone.\n  (use \"pyn branch --unset-upstream\" to fix this up)"
         );
+    }
+    if alone {
+        if rows.is_empty() {
+            println!("nothing to commit, working tree clean");
+        } else {
+            println!(
+                "{}",
+                table::render(&["MODE", "STAGED", "STATE", "PATH"], &without_server(rows))
+            );
+            let unmerged = match unmerged.len() {
+                0 => String::new(),
+                n => format!("{n} unmerged, "),
+            };
+            println!("{staged} staged, {modified} modified, {unmerged}{untracked} untracked");
+        }
+        if exclusive {
+            println!("exclusive rules take effect once this repository is on a server");
+        }
+        crate::collisions::print(&colliding);
+        return Ok(());
     }
     if rows.is_empty() {
         println!("everything is up to date");
@@ -788,6 +831,19 @@ pub fn status(
     print_unpublished(&unpublished);
     crate::collisions::print(&colliding);
     Ok(())
+}
+
+/// The status rows without the columns only a server fills: the revision and the lock.
+fn without_server(rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    rows.into_iter()
+        .map(|row| {
+            row.into_iter()
+                .enumerate()
+                .filter(|(n, _)| !matches!(n, 1 | 4))
+                .map(|(_, cell)| cell)
+                .collect()
+        })
+        .collect()
 }
 
 fn print_unpublished(unpublished: &Unpublished) {

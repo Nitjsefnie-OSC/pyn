@@ -11,7 +11,7 @@ use pyn_object::{Commit, Kind, ObjectId, Signature};
 use crate::backend::Backend;
 use crate::client::Api;
 use crate::git_home::clean_message;
-use crate::local_commit::signature;
+use crate::local_commit::{author, require_identity, signature};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
 use crate::local_sync::{Joined, Judge, Rejected, local_ref};
 use crate::merging::MergeArgs;
@@ -214,7 +214,7 @@ fn single_base(
             store,
             &joined.files,
             vec![merged, *next],
-            &nobody,
+            (&nobody, &nobody),
             b"virtual base\n".to_vec(),
         )?;
     }
@@ -225,7 +225,7 @@ fn commit(
     store: &LocalStore,
     files: &Files,
     parents: Vec<ObjectId>,
-    who: &Signature,
+    (author, who): (&Signature, &Signature),
     message: Vec<u8>,
 ) -> Result<ObjectId> {
     let (tree, trees) = build_trees(files)?;
@@ -236,7 +236,7 @@ fn commit(
     let record = Commit {
         tree,
         parents,
-        author: who.clone(),
+        author: author.clone(),
         committer: who.clone(),
         extra_headers: Vec::new(),
         message,
@@ -380,6 +380,7 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         print_preview(spec, &here, outcome, (&before, &joined.files), &conflicts);
         return Ok(());
     }
+    require_identity(&store)?;
     let message = if args.message.is_empty() {
         source.message(&here)
     } else {
@@ -391,7 +392,8 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         }
     }
     // An older server takes a merge only once it holds the merged commits.
-    let unpublished = !store.on_server()?.contains(&theirs)
+    let unpublished = !store.standalone()
+        && !store.on_server()?.contains(&theirs)
         && !crate::packed::capabilities(api).is_some_and(|c| c.push_side_commits);
     let hint = || {
         if unpublished {
@@ -431,7 +433,7 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         &store,
         &joined.files,
         vec![ours, theirs],
-        &who,
+        (&author(&store, &who)?, &who),
         clean_message(&[message]),
     )?;
     local_switch::bring_to(backend, ws, &store, &tip)?;

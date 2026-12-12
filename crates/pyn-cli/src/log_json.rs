@@ -8,8 +8,8 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::commit_format::subject_and_body;
 use crate::local_store::LocalStore;
-use crate::local_view::{self, LogScope};
-use crate::log_filter::CommitFilter;
+use crate::local_view::{self, LogScope, Wanted};
+use crate::log_filter::{CommitFilter, reads_store};
 use crate::paging::Pager;
 use crate::pyn_server;
 use crate::workspace::Workspace;
@@ -36,7 +36,9 @@ pub fn print(
     limit: Option<usize>,
     at: Option<&str>,
 ) -> Result<()> {
-    let store = ws.and_then(LocalStore::open).filter(|_| at.is_none());
+    let store = ws
+        .and_then(LocalStore::open)
+        .filter(|s| at.is_none() || s.standalone());
     let here = branch::name(ws);
     let entries = match path {
         Some(path) => path_entries(backend, store.as_ref(), &here, path, limit, at)?,
@@ -46,6 +48,22 @@ pub fn print(
     Ok(())
 }
 
+/// The full id of the commit `at` (a branch, tag or commit) names, for `--ref`.
+pub fn commit_at(backend: &dyn Backend, store: Option<&LocalStore>, at: &str) -> Result<String> {
+    if let Some(store) = store.filter(|s| s.standalone()) {
+        return Ok(store
+            .repo()
+            .resolve(at)
+            .map_err(|_| anyhow::anyhow!("not a valid object name: '{at}'"))?
+            .to_hex());
+    }
+    let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
+    match target.commit {
+        Some(commit) => Ok(commit),
+        None => bail!("{at} has no commits yet"),
+    }
+}
+
 fn commit_entries(
     backend: &dyn Backend,
     store: Option<&LocalStore>,
@@ -53,24 +71,24 @@ fn commit_entries(
     limit: usize,
     at: Option<&str>,
 ) -> Result<Vec<Value>> {
+    let mut narrow = CommitFilter::default();
+    if let Some(at) = at {
+        narrow.from = Some(commit_at(backend, store, at)?);
+    }
+    let local = reads_store(store, &narrow);
+    let wanted = Wanted {
+        narrow: &narrow,
+        limit,
+    };
     let mut out: Vec<Value> = match store {
-        Some(store) => local_view::log_commits(store, here)?
+        Some(store) if local => local_view::log_commits(store, here, wanted)?
             .iter()
             .map(|(c, published)| commit_entry(c, *published))
             .collect(),
-        None => Vec::new(),
+        _ => Vec::new(),
     };
-    out.truncate(limit);
-    if here == crate::local_branches::DETACHED && store.is_some() {
+    if local && local_view::holds_all(store, here) {
         return Ok(out);
-    }
-    let mut narrow = CommitFilter::default();
-    if let Some(at) = at {
-        let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
-        let Some(commit) = target.commit else {
-            bail!("{at} has no commits yet");
-        };
-        narrow.from = Some(commit);
     }
     let mut pager = Pager::new("commit");
     while out.len() < limit {
@@ -93,8 +111,13 @@ fn path_entries(
     at: Option<&str>,
 ) -> Result<Vec<Value>> {
     let max = limit.unwrap_or(usize::MAX);
+    let from = match (store, at) {
+        (Some(_), Some(at)) => Some(commit_at(backend, store, at)?),
+        _ => None,
+    };
+    let view = (from.as_deref(), max);
     let mut out: Vec<Value> = match store {
-        Some(store) => local_view::revisions(store, here, &LogScope::Path(path))?
+        Some(store) => local_view::revisions(store, here, &LogScope::Path(path), view)?
             .iter()
             .map(|r| {
                 json!({
@@ -113,8 +136,7 @@ fn path_entries(
         None => Vec::new(),
     };
     out.truncate(max);
-    let detached = here == crate::local_branches::DETACHED && store.is_some();
-    if out.len() < max && !detached {
+    if out.len() < max && !local_view::holds_all(store, here) {
         let revs = match at {
             Some(at) => {
                 pyn_server::path_history_at(backend.pyn_server("log --ref")?, path, Some(at))?

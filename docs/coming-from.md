@@ -16,7 +16,10 @@ pyn uses git's command names, flags and exit codes wherever it has an equivalent
 difference is listed in [git compatibility](concepts/git-compatibility.md). What pyn adds is `lock`, `unlock`, `locks`, `policy`,
 leases, and organizations and teams.
 
-A repository has one home: a pyn server, or git. In a git repository pyn behaves as git (through its own implementation: git does
+To start something new on your own, `pyn init` works like `git init`: a local repository with
+[no server](concepts/workspace.md#working-with-no-server).
+
+A repository has one home: pyn (with a server, or on its own), or git. In a git repository pyn behaves as git (through its own implementation: git does
 not need to be installed), and the commands that only a server provides say so.
 
 | Goal | How |

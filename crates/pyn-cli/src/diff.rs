@@ -194,8 +194,12 @@ pub fn tree_of_state(state: &BTreeMap<String, FileState>) -> Tree {
             let blob = Blob {
                 hash: k.hash.clone(),
                 mode: file_mode(k.file_mode),
-                source: Source::Remote {
-                    revision: k.revision,
+                source: if k.revision == 0 && !k.legacy {
+                    Source::Object { id: k.hash.clone() }
+                } else {
+                    Source::Remote {
+                        revision: k.revision,
+                    }
                 },
             };
             (p.clone(), blob)

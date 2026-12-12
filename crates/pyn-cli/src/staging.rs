@@ -640,6 +640,11 @@ pub fn commit(
     take: Take<'_>,
     flags: &GitCommitArgs,
 ) -> Result<()> {
+    if let Some(store) = LocalStore::open(ws).filter(LocalStore::standalone) {
+        // Known before anything is staged or an editor opens.
+        let who = local_commit::signature(backend, Some(ws))?;
+        local_commit::author_given(&store, &who, flags)?;
+    }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     if index.entries.is_empty() {
@@ -808,15 +813,19 @@ pub fn amend(
     let Some(tip) = store.tip(&branch)? else {
         bail!("there is no commit to amend on branch '{branch}'");
     };
-    if store.unpublished(&branch)?.ahead == 0 {
+    if !store.standalone() && store.unpublished(&branch)?.ahead == 0 {
         bail!(
             "the tip of '{branch}' ({}) is published, and published commits are immutable; make a new commit instead",
             crate::snapshot::short(&tip.to_hex())
         );
     }
+    let old = store.repo().commit(&tip)?;
+    if store.standalone() {
+        local_commit::signature(backend, Some(ws))?;
+        flags.server_author(&old.author)?;
+    }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
-    let old = store.repo().commit(&tip)?;
     let old_message = String::from_utf8_lossy(&old.message)
         .trim_end_matches('\n')
         .to_string();
@@ -853,7 +862,9 @@ pub fn amend(
         std::process::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
+    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
+    store.note_unreached(&tip);
+    Ok(())
 }
 
 /// `pyn commit` with `local_store` on: records the selected changes in the local store and publishes nothing.
@@ -876,7 +887,7 @@ fn commit_local(
         );
     }
     let who = local_commit::signature(backend, Some(ws))?;
-    let author = flags.server_author(&who)?;
+    let author = local_commit::author_given(store, &who, flags)?;
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {

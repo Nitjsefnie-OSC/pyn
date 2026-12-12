@@ -9,7 +9,7 @@ use clap::Args;
 use crate::client::Api;
 use crate::repo_tool::{self, RepoTool};
 use crate::workspace::{Settings, Workspace, resolve};
-use crate::{RepoCommand, address, credentials, git_home, http_transport, userconfig};
+use crate::{RepoCommand, address, credentials, git_home, http_transport, standalone, userconfig};
 
 /// The starter policy; a test keeps it equal to the server's `DEFAULT_INITIAL_POLICY`.
 pub(crate) const POLICY: &str = r#"# Collaboration policy: which paths are shared (merged, edited concurrently) and which are exclusive
@@ -185,7 +185,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         Some(d) => cwd.join(d),
         None => cwd.to_path_buf(),
     };
-    let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
+    let yours = Settings::load(&userconfig::path()?).context("the user settings cannot be read")?;
     let server = resolve(remote.server, None, yours.server.as_ref(), None);
     let create = decide(args, server.as_deref(), remote.repo.as_deref())?;
     if git_home::is_tracked(&target)? || target.join(".pyn").exists() {
@@ -207,6 +207,9 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
     std::fs::write(ws.dir.join("pyn.toml"), POLICY)
         .with_context(|| format!("writing {}", ws.dir.join("pyn.toml").display()))?;
     repo_tool::set(&ws, RepoTool::Pyn)?;
+    if server.is_none() {
+        standalone::start(&ws)?;
+    }
     println!("Initialized empty pyn repository in {}", ws.dir.display());
     if let (Create::Yes, Some(server), Some(repo)) = (create, server, remote.repo) {
         create_on_server(

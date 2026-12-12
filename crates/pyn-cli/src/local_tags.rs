@@ -108,7 +108,7 @@ fn create(
     Ok(())
 }
 
-/// The commit a tag name leads, if `text` starts with a tag of the local store.
+/// The commit a tag name leads, if `text` starts with a tag of the local store; with no server, a branch name too.
 pub fn expand(store: &LocalStore, text: &str) -> Result<Option<Named>> {
     let split = text.find(['~', '^']).unwrap_or(text.len());
     let (base, steps) = text.split_at(split);
@@ -117,7 +117,14 @@ pub fn expand(store: &LocalStore, text: &str) -> Result<Option<Named>> {
     }
     let full = git_home::tag_ref(base);
     let Some(id) = store.repo().refs().resolve(&full)? else {
-        return Ok(None);
+        let tip = match store.standalone() {
+            true => store.tip(base)?,
+            false => None,
+        };
+        return Ok(tip.map(|tip| Named {
+            rev: format!("{}{steps}", tip.to_hex()),
+            annotation: None,
+        }));
     };
     let commit = store.repo().resolve(&full)?;
     let object = store.repo().objects().read(&id)?;
@@ -173,16 +180,21 @@ fn store_at(cwd: &std::path::Path) -> Option<LocalStore> {
     Workspace::discover(cwd).as_ref().and_then(LocalStore::open)
 }
 
-/// The tag names of the workspace around `cwd`, none outside one with a local store.
+/// The names `expand_at` takes: the tags of the workspace around `cwd` and, with no server, its branches.
 pub fn names(cwd: &std::path::Path) -> Vec<String> {
     let Some(store) = store_at(cwd) else {
         return Vec::new();
     };
     let listed = store.repo().refs().list(TAGS);
-    listed
+    let tags = listed
         .into_iter()
         .flatten()
-        .filter_map(|(full, _)| Some(full.strip_prefix(TAGS)?.to_string()))
+        .filter_map(|(full, _)| Some(full.strip_prefix(TAGS)?.to_string()));
+    let branches = match store.standalone() {
+        true => store.heads().unwrap_or_default(),
+        false => Vec::new(),
+    };
+    tags.chain(branches.into_iter().map(|(name, _)| name))
         .collect()
 }
 

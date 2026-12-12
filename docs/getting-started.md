@@ -6,6 +6,11 @@ audience: operator
 
 # Getting started
 
+**Working on your own?** You need no server: [install the `pyn` command](install-cli.md), run `pyn init` in a folder and
+commit. The [quickstart](quickstart.md#on-your-own-no-server) has the first commands and
+[working with no server](concepts/workspace.md#working-with-no-server) the details. A server is for sharing the work,
+locking files and the web app, and the rest of this page sets one up.
+
 Run a pyn server from a release, set it up in the browser and connect the `pyn` command to it. The quickest way is the
 installer script, which asks what you want, checks the host and does the rest. The numbered steps further down are what
 it does, so you can also follow them by hand.

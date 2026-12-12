@@ -71,6 +71,9 @@ else's work. Rows in the compatibility table marked *planned* are the roadmap.
 
 New to version control? [Start here](https://docs.pynlab.cloud/server/latest/start-here/) explains it in plain language. Ready to try it? The [quickstart](https://docs.pynlab.cloud/server/latest/quickstart) goes from nothing to two people and a lock in about ten minutes. Coming from another tool: [git, Perforce or Unity Version Control](https://docs.pynlab.cloud/server/latest/coming-from); building a game: [engines](https://docs.pynlab.cloud/server/latest/engines).
 
+Working on your own? No server is needed: install the `pyn` command, run `pyn init` in a folder and commit. Branches,
+merges, rebases and tags all work locally ([quickstart](https://docs.pynlab.cloud/server/latest/quickstart)).
+
 To run a release on a server (an Ubuntu or Debian host or LXC is easiest), fetch and run the installer:
 
 ```bash

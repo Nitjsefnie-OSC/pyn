@@ -824,7 +824,7 @@ impl LocalStore {
             return Ok(conflict("deleted on one side", false, None));
         };
         let name = String::from_utf8_lossy(path).into_owned();
-        if !judge.shared(&name)? {
+        if !self.standalone() && !judge.shared(&name)? {
             return Ok(if judge.locked(&name)? {
                 Step::Kept(if mine_is_theirs { theirs } else { ours })
             } else {

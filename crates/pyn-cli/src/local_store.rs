@@ -14,6 +14,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::localfile;
+use crate::standalone;
 use crate::workspace::{FileState, Workspace};
 
 /// A pyn server's object ids are SHA-256.
@@ -58,6 +59,7 @@ impl<T: Backend + ?Sized> Remote for T {
 
 pub struct LocalStore {
     repo: Repo,
+    standalone: bool,
 }
 
 pub(crate) type Files = BTreeMap<Vec<u8>, Entry>;
@@ -171,12 +173,15 @@ impl LocalStore {
 
     /// The store of a workspace that has the setting on and a store on disk.
     pub fn open(ws: &Workspace) -> Option<Self> {
-        if !ws.settings().local_store_on() || !Self::path(ws).join("HEAD").is_file() {
+        let settings = ws.settings();
+        if !settings.local_store_on() || !Self::path(ws).join("HEAD").is_file() {
             return None;
         }
-        let store = Repo::open(&Self::path(ws), None, None)
-            .ok()
-            .map(|repo| Self { repo })?;
+        let repo = Repo::open(&Self::path(ws), None, None).ok()?;
+        let store = Self {
+            standalone: settings.repo.is_none() && standalone::marked(repo.config()),
+            repo,
+        };
         let _ = store.adopt_upstreams();
         Some(store)
     }
@@ -189,12 +194,13 @@ impl LocalStore {
         }
     }
 
-    fn create(ws: &Workspace, branch: &str) -> Result<Self> {
+    pub(crate) fn create(ws: &Workspace, branch: &str) -> Result<Self> {
         let path = Self::path(ws);
         pyn_git::init(&path, true, ALGORITHM, branch)
             .with_context(|| format!("creating {}", path.display()))?;
         let store = Self {
             repo: Repo::open(&path, None, None)?,
+            standalone: false,
         };
         store.adopt_upstreams()?;
         Ok(store)
@@ -202,6 +208,11 @@ impl LocalStore {
 
     pub(crate) fn repo(&self) -> &Repo {
         &self.repo
+    }
+
+    /// Whether this is the store of a repository with no server, which holds the whole history.
+    pub fn standalone(&self) -> bool {
+        self.standalone
     }
 
     pub(crate) fn has(&self, id: &ObjectId) -> Result<bool> {

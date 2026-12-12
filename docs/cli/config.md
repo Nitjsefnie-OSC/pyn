@@ -42,6 +42,7 @@ pyn config [OPTIONS] [KEY_VALUE]...
 - [`pyn config list`](#pyn-config-list)
 - [`pyn config get`](#pyn-config-get)
 - [`pyn config set`](#pyn-config-set)
+- [`pyn config unset`](#pyn-config-unset)
 
 ## pyn config init
 
@@ -101,6 +102,25 @@ pyn config set [OPTIONS] <KEY> <VALUE>
 
 - `<KEY>`
 - `<VALUE>`
+
+### Options
+
+- `--global`
+- `--local`
+
+## pyn config unset
+
+Remove one setting of this workspace or git repository (--local, the default), or of your user with --global.
+
+### Usage
+
+```text
+pyn config unset [OPTIONS] <KEY>
+```
+
+### Arguments
+
+- `<KEY>`
 
 ### Options
 

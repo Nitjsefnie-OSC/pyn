@@ -17,7 +17,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 
 ## Using pyn
 
-- [Quickstart: time to first lock, two people and a sample project in about ten minutes](quickstart.md)
+- [Quickstart: on your own with no server, or two people and a first lock in about ten minutes](quickstart.md)
 - [Downloads: the `pyn` command, the server and the web app for each platform](downloads.md)
 - [Install the `pyn` command: install, check, update and remove it, and point it at a server](install-cli.md)
 - [Shared and exclusive paths: the idea on one page](concepts/shared-and-exclusive.md)

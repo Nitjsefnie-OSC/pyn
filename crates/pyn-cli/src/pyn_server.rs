@@ -12,21 +12,33 @@ use crate::client::Api;
 use crate::local_store::LocalStore;
 use crate::log_filter::CommitFilter;
 use crate::paging::Pager;
-use crate::transfer;
+use crate::{local_switch, local_view, standalone, transfer};
 
 pub struct PynServer {
     api: Api,
     store: Option<LocalStore>,
+    /// The workspace's branch, whose tip is `HEAD` in a repository with no server.
+    branch: String,
 }
 
 impl PynServer {
     pub fn new(api: Api) -> Self {
-        Self { api, store: None }
+        Self {
+            api,
+            store: None,
+            branch: String::new(),
+        }
     }
 
-    pub fn with_store(mut self, store: Option<LocalStore>) -> Self {
+    pub fn with_store(mut self, store: Option<LocalStore>, branch: String) -> Self {
         self.store = store;
+        self.branch = branch;
         self
+    }
+
+    /// The store that answers everything, when no server is connected.
+    fn alone(&self) -> Option<&LocalStore> {
+        self.store.as_ref().filter(|s| s.standalone())
     }
 
     /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it.
@@ -57,6 +69,9 @@ impl Backend for PynServer {
     }
 
     fn whoami(&self) -> Result<String> {
+        if self.alone().is_some() {
+            return Ok(String::new());
+        }
         let api = &self.api;
         let me: api::Account = api.send(api.get("/v1/me"))?.json()?;
         Ok(me.user)
@@ -69,10 +84,16 @@ impl Backend for PynServer {
     }
 
     fn list_files(&self) -> Result<Vec<api::FileEntry>> {
+        if self.alone().is_some() {
+            return Ok(Vec::new());
+        }
         self.api.list_files()
     }
 
     fn exclusive_read_only(&self) -> Result<Option<bool>> {
+        if self.alone().is_some() {
+            return Ok(None);
+        }
         let api = &self.api;
         let repo: api::RepoInfo = api.send(api.get(&api.repo_route("")?))?.json()?;
         Ok(Some(repo.exclusive_read_only))
@@ -83,6 +104,9 @@ impl Backend for PynServer {
     }
 
     fn head_commit(&self) -> Result<Option<String>> {
+        if let Some(store) = self.alone() {
+            return Ok(store.tip(&self.branch)?.map(|id| id.to_hex()));
+        }
         let api = &self.api;
         let page: api::CommitPage = api
             .send(api.on_branch(api.get(&api.repo_route("/commits")?).query(&[("limit", 1)])))?
@@ -115,12 +139,26 @@ impl Backend for PynServer {
     }
 
     fn commit(&self, id: &str) -> Result<api::Commit> {
+        if let Some(store) = self.alone() {
+            return local_view::commit(store, id);
+        }
         let api = &self.api;
         api.send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?))?
             .json()
     }
 
     fn snapshot(&self, commit: Option<&str>) -> Result<(Option<String>, Vec<api::SnapshotEntry>)> {
+        if let Some(store) = self.alone() {
+            let id = match commit {
+                Some(c) => Some(store.repo().resolve(c)?),
+                None => store.tip(&self.branch)?,
+            };
+            let entries = match &id {
+                Some(id) => local_switch::entries_at(self, store, id)?,
+                None => Vec::new(),
+            };
+            return Ok((id.map(|id| id.to_hex()), entries));
+        }
         let api = &self.api;
         let mut all = Vec::new();
         let mut pager = Pager::new("snapshot");
@@ -163,6 +201,12 @@ impl Backend for PynServer {
     }
 
     fn object(&self, id: &str) -> Result<Vec<u8>> {
+        if self.alone().is_some() {
+            anyhow::bail!(
+                "the content {id} is not in the local store; {}",
+                standalone::ASK_AGAIN
+            );
+        }
         let api = &self.api;
         api.send(api.get(&api.repo_route(route("/objects/{}", &[&id]))?))?
             .bytes()

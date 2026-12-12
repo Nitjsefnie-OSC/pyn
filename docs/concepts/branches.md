@@ -296,6 +296,6 @@ In a workspace with the [local store](workspace.md#the-local-store), `pyn switch
 with no branch, as in git. `pyn status` says `HEAD detached at <id>` and `pyn branch` lists `* (HEAD detached at <id>)`;
 `--show-current` prints nothing. `pyn commit`, `reset`, `merge`, `cherry-pick` and `rebase` move only HEAD. The commit is kept
 in the store under the reserved name `HEAD`, so no branch can be called that. `pyn push` without a branch, `pull` and `update`
-refuse while detached. Leaving by a switch to a branch drops the detached commits and warns, naming the first one, when they
-are on no branch; `pyn switch -c <name>` first keeps them. A workspace without the local store has no detached HEAD:
+refuse while detached. Leaving for a branch or another commit warns, with the id to keep, when no branch or tag holds the
+detached commits; `pyn switch -c <name>` first keeps them. A workspace without the local store has no detached HEAD:
 `pyn checkout <commit>` is refused; use `pyn checkout -b <name> <commit>` or `pyn update --revision <commit>`.

@@ -18,7 +18,7 @@ pyn reset [OPTIONS] [REVS]... [-- <PATHS>...]
 
 ## Arguments
 
-- `[<REVS>...]`: A revision (a workspace: HEAD, HEAD~N, a hash, a tag or `origin/<branch>` naming an unpublished local commit or the last published one); default HEAD. On a git repository, paths may follow it.
+- `[<REVS>...]`: A revision (a workspace: HEAD, HEAD~N, a hash, a tag or `origin/<branch>` naming an unpublished local commit or the last published one; in a repository with no server any commit); default HEAD. On a git repository, paths may follow it.
 - `[<PATHS>...]`: Git repository: reset only the index entries of these paths.
 
 ## Options

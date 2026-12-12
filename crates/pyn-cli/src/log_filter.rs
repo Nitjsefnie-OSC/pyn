@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 
 use crate::backend::Backend;
 use crate::git_home::GitLogArgs;
+use crate::local_store::LocalStore;
 use crate::local_tags;
 use crate::snapshot;
 
@@ -36,6 +37,11 @@ impl CommitFilter {
         .filter_map(|(k, v)| v.as_deref().map(|v| (k, v)))
         .collect()
     }
+}
+
+/// Whether the store lists the commits: all it has with no server, the unpublished ones only when nothing narrows.
+pub fn reads_store(store: Option<&LocalStore>, narrow: &CommitFilter) -> bool {
+    store.is_some_and(|s| s.standalone() || *narrow == CommitFilter::default())
 }
 
 /// Whether `arg` reads as a revision (a range, `^rev` or a commit reference that is not a file here).

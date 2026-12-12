@@ -19,5 +19,5 @@ Read them in order:
 4. [A day with PYN](a-day-with-pyn.md): a picture tour of locking a file, handing it back, proposing a change and seeing who
    is working on what.
 
-When you want to try it, the [quickstart](../quickstart.md) gets two people and a locked file going in about ten minutes.
+When you want to try it, you can start [on your own](../quickstart.md#on-your-own-no-server) with no server, or the [quickstart](../quickstart.md) gets two people and a locked file going in about ten minutes.
 The [concepts](../concepts/README.md) pages hold the full detail.

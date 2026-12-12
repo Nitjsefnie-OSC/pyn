@@ -220,7 +220,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`bundle verify`](bundle.md#pyn-bundle-verify) | `pyn bundle verify [-q] <FILE>` | Check that a bundle is valid and that this repository has what it requires. |
 | [`bundle list-heads`](bundle.md#pyn-bundle-list-heads) | `pyn bundle list-heads <FILE> [REFNAMES]...` | List the refs a bundle holds. |
 | [`bundle unbundle`](bundle.md#pyn-bundle-unbundle) | `pyn bundle unbundle <FILE> [REFNAMES]...` | Store a bundle's objects in this repository and list its refs. |
-| [`status`](status.md) | `pyn status [--revision <REVISION>] [-s] [--porcelain[=<PORCELAIN>]] [-b] [OPTIONS] [PATHS]...` | Show what differs between this workspace and the server. |
+| [`status`](status.md) | `pyn status [--revision <REVISION>] [-s] [--porcelain[=<PORCELAIN>]] [-b] [OPTIONS] [PATHS]...` | Show what changed in this workspace, and what differs from the server when there is one. |
 | [`init`](init.md) | `pyn init [--create-on-server] [--no-create-on-server] [DIRECTORY]` | Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository). |
 | [`init-git`](init-git.md) | `pyn init-git [-b <NAME>] [--object-format <FORMAT>] [-q] [--bare] [--separate-git-dir <DIR>] [DIRECTORY]` | Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder. |
 | [`convert`](convert.md) | `pyn convert [--home <HOME>] [-y] [--exclusive <GLOB>...] [--default-branch <BRANCH>] [--default-from <BRANCH>]` | Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository. |
@@ -268,6 +268,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`config list`](config.md#pyn-config-list) | `pyn config list [--global \| --local]` | Show the settings that are set (the effective values unless --global or --local is given). |
 | [`config get`](config.md#pyn-config-get) | `pyn config get [--global \| --local] <KEY>` | Show one setting. |
 | [`config set`](config.md#pyn-config-set) | `pyn config set [--global \| --local] <KEY> <VALUE>` | Set one setting for this workspace or git repository (--local, the default), or for your user with --global. |
+| [`config unset`](config.md#pyn-config-unset) | `pyn config unset [--global \| --local] <KEY>` | Remove one setting of this workspace or git repository (--local, the default), or of your user with --global. |
 | [`whoami`](whoami.md) | `pyn whoami` | Show who you are signed in as and, in a repository, what you may do there. |
 | [`version`](version.md) | `pyn version [--check]` | Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists. |
 | [`profile`](profile.md) | `pyn profile <COMMAND>` | Show profiles, and edit your own display name, bio, links and avatar. |

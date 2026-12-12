@@ -97,7 +97,8 @@ fn init_creates_the_folder_and_the_workspace_files() {
         fs::read_to_string(target.join(".pyn/local_only/repo.toml")).unwrap(),
         "repo_tool = \"pyn\"\n"
     );
-    assert!(!target.join(".pyn/local_only/config.toml").exists());
+    let config = fs::read_to_string(target.join(".pyn/local_only/config.toml")).unwrap();
+    assert!(!config.contains("server") && !config.contains("repo"));
 }
 
 #[test]
@@ -141,12 +142,11 @@ fn status_and_config_work_without_a_server() {
     let w = rig.work();
     rig.ok(&w, &["init"]);
 
-    let status = rig.pyn(&w, &["status"]);
-    assert_eq!(status.status.code(), Some(128));
-    let err = text(&status.stderr);
-    assert!(err.contains("no server is set"), "{err}");
+    let status = rig.ok(&w, &["status"]);
+    assert!(status.contains(".pyn/pyn.toml"), "{status}");
 
-    assert_eq!(rig.ok(&w, &["config", "list", "--local"]), "no settings\n");
+    let local = rig.ok(&w, &["config", "list", "--local"]);
+    assert!(local.contains("local_store") && !local.contains("server"));
     rig.ok(&w, &["config", "set", "server", "http://localhost:1"]);
     assert_eq!(
         rig.ok(&w, &["config", "get", "server"]).trim(),

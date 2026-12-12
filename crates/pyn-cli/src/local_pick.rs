@@ -10,7 +10,7 @@ use pyn_object::ObjectId;
 
 use crate::backend::Backend;
 use crate::git_home::append_trailer;
-use crate::local_commit::signature;
+use crate::local_commit::{require_identity, signature};
 use crate::local_merge::{self, Op};
 use crate::local_store::LocalStore;
 use crate::staging::Index;
@@ -301,8 +301,10 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let Some(onto) = store.published(&branch)? else {
-        bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");
+    let onto = match store.published(&branch)? {
+        Some(onto) => onto,
+        None if store.standalone() => tip,
+        None => bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first"),
     };
     let own = format!("refs/heads/{branch}");
     let resolve = |s: &str| -> Result<ObjectId> {
@@ -337,6 +339,9 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
             .flatten(Some(&commit.tree), &Pathspec::default())?;
         pyn_gitwork::check_paths(files.keys().map(Vec::as_slice))?;
         ws.check_collisions(files.keys())?;
+    }
+    if op == Op::Revert {
+        require_identity(&store)?;
     }
     let who = signature(backend, Some(ws))?;
     local_merge::begin_pick(

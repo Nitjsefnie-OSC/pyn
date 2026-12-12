@@ -1,12 +1,12 @@
 ---
 title: "pyn status"
-description: "Show what differs between this workspace and the server."
+description: "Show what changed in this workspace, and what differs from the server when there is one."
 audience: user
 ---
 
 # pyn status
 
-Show what differs between this workspace and the server.
+Show what changed in this workspace, and what differs from the server when there is one.
 
 Takes `--json`: see [CLI JSON output](../cli-json.md#status) for the document it prints.
 

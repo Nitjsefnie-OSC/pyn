@@ -40,7 +40,8 @@ Divergence rules:
 8. **Listings are aligned tables** with the path or variable column last, not git's free-form blocks. This is a
    repository-wide difference: it keeps columns such as mode, lock and revision readable.
 
-9. **A repository has one home**: a pyn server or git. In a git repository pyn behaves as git, through its own
+9. **A repository has one home**: a pyn server or git (or neither yet: `pyn init` with no server starts a local pyn
+   repository, see [working with no server](workspace.md#working-with-no-server)). In a git repository pyn behaves as git, through its own
    implementation, and commands that act on the repository and only a pyn server provides refuse and say so; see [On a git home](git/git-home.md).
 
 Exit codes follow git: `0` success, `128` for a failure (message prefixed `fatal: `), `129` for a usage error such as

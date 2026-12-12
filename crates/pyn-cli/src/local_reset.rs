@@ -52,7 +52,7 @@ pub struct ResetArgs {
     pub(crate) no_recurse_submodules: bool,
 
     /// A revision (a workspace: HEAD, HEAD~N, a hash, a tag or `origin/<branch>` naming an unpublished local commit
-    /// or the last published one); default HEAD. On a git repository, paths may follow it.
+    /// or the last published one; in a repository with no server any commit); default HEAD. On a git repository, paths may follow it.
     pub(crate) revs: Vec<String>,
     /// Git repository: reset only the index entries of these paths.
     #[arg(last = true)]
@@ -161,16 +161,6 @@ fn candidates(
     Ok(out)
 }
 
-fn first_parent_line(store: &LocalStore, tip: ObjectId) -> Result<Vec<ObjectId>> {
-    let mut out = vec![];
-    let mut at = Some(tip);
-    while let Some(id) = at {
-        out.push(id);
-        at = store.repo().commit(&id)?.parents.first().copied();
-    }
-    Ok(out)
-}
-
 fn pick(
     store: &LocalStore,
     ws: &Workspace,
@@ -182,6 +172,10 @@ fn pick(
         Some(found) => {
             let start = match &found.base {
                 Base::Head => tip,
+                Base::Hash(h) if store.standalone() => store
+                    .repo()
+                    .resolve(h)
+                    .map_err(|_| anyhow::anyhow!("{text} is not a commit of this repository"))?,
                 Base::Hash(h) => {
                     let hits: Vec<&ObjectId> = chain
                         .iter()
@@ -203,7 +197,7 @@ fn pick(
             )
         })?,
     };
-    if !chain.contains(&id) {
+    if !store.standalone() && !chain.contains(&id) {
         bail!(
             "{text} is not an unpublished local commit or the published tip; only those can be reset to"
         );
@@ -378,19 +372,15 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         );
     }
     store.move_tip(&branch, tip, target)?;
-    if !first_parent_line(&store, tip)?.contains(&target) {
-        println!(
-            "The previous tip {} is still in the store; `pyn branch <name> {}` keeps it",
-            short(&tip.to_hex()),
-            short(&tip.to_hex())
-        );
-    }
     ws.save_state(&state)?;
     index.save(ws)?;
+    store.note_unreached(&tip);
+    let at = short(&target.to_hex()).to_string();
+    if store.standalone() {
+        println!("Branch '{branch}' is now at {at}");
+        return Ok(());
+    }
     let left = store.unpublished(&branch)?.ahead;
-    println!(
-        "Branch '{branch}' is now at {}; {left} local commit(s) are not yet published",
-        short(&target.to_hex())
-    );
+    println!("Branch '{branch}' is now at {at}; {left} local commit(s) are not yet published");
     Ok(())
 }

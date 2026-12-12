@@ -220,11 +220,12 @@ quickstart_pass() { # quickstart_pass URL ANA_PASSWORD PYN
   mkdir -p "$qs/blocks" "$qs/home"
   quickstart_blocks "$root/docs/quickstart.md" "$qs/blocks" >"$qs/manifest"
   [[ -s $qs/manifest ]] || fail "no marked blocks in docs/quickstart.md"
-  step "quickstart: $(wc -l <"$qs/manifest") blocks of docs/quickstart.md as ana and ben against $url"
+  step "quickstart: $(wc -l <"$qs/manifest") blocks of docs/quickstart.md, solo with no server, ana and ben against $url"
   while read -r n user code; do
     case $user in
       ana) password=$ana_password ;;
       ben) password=$ben_password ;;
+      solo) password= ;; # works with no server
       *) fail "quickstart block $n: unknown user $user" ;;
     esac
     mkdir -p "$qs/state-$user"

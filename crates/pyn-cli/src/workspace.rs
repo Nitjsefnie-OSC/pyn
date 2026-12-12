@@ -46,29 +46,6 @@ pub const SETTING_KEYS: [&str; 8] = [
     "allow_plaintext",
 ];
 
-/// Writes `text` beside the file and renames it into place; a symbolic link keeps leading to the file.
-fn replace_text(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.new", std::process::id()));
-    let new = path.with_file_name(name);
-    let written = (|| {
-        let mut out = std::fs::File::create(&new)?;
-        out.write_all(text.as_bytes())?;
-        out.sync_all()?;
-        drop(out);
-        if let Ok(old) = std::fs::metadata(&path) {
-            std::fs::set_permissions(&new, old.permissions())?;
-        }
-        crate::platform::replace_file(&new, &path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&new);
-    }
-    written
-}
-
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
@@ -87,7 +64,7 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        replace_text(path, &toml::to_string_pretty(self)?)
+        crate::platform::write_whole(path, toml::to_string_pretty(self)?.as_bytes())
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -343,7 +320,8 @@ impl Workspace {
             version: STATE_VERSION,
             files: files.clone(),
         })?;
-        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+        crate::platform::write_whole(&path, text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     fn read_only_cache_path(&self) -> PathBuf {

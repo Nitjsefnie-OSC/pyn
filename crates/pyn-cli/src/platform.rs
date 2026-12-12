@@ -67,6 +67,30 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// Writes `bytes` beside the file and renames them into place, so an interrupted write leaves the old file; a symbolic
+/// link keeps leading to the file.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.new", std::process::id()));
+    let new = path.with_file_name(name);
+    let written = (|| {
+        let mut out = std::fs::File::create(&new)?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        drop(out);
+        if let Ok(old) = std::fs::metadata(&path) {
+            std::fs::set_permissions(&new, old.permissions())?;
+        }
+        replace_file(&new, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

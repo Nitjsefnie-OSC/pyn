@@ -437,6 +437,8 @@ impl Env {
             .env("PYN_USER", user)
             .env("PYN_CONFIG_DIR", self.config.path())
             .env("TZ", tz)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("PYN_TOKEN")
             .env_remove("PYN_DIR")
             .env_remove("PYN_REPO")

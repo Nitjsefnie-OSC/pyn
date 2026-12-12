@@ -1,7 +1,7 @@
 //! `pyn rebase` in a `local_store` workspace: reorders, rewords, edits, squashes and drops the unpublished local
 //! commits (docs/concepts/commits.md). The replay and its record are `local_merge`'s; the sheet is the git home's.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result, anyhow, bail};
 use pyn_git::Expect;
@@ -13,14 +13,15 @@ use crate::git_home::RebaseArgs;
 use crate::git_home::editor::{self, Which};
 use crate::git_home::todo::{self, Cmd, Commits, Flag, Item};
 use crate::local_commit::signature;
-use crate::local_merge::{self, Move, Op, Rewrite, Stashed};
-use crate::local_pick::{ancestors, require_nothing_staged, walk};
+use crate::local_merge::{self, Move, Op, Rewrite};
+use crate::local_pick::{ancestors, walk};
 use crate::local_store::LocalStore;
+use crate::local_sync::Rejected;
 use crate::local_sync::local_ref;
 use crate::merging;
 use crate::snapshot::short;
 use crate::workspace::Workspace;
-use crate::{branch, forwarded, local_switch};
+use crate::{autostash, branch, forwarded, local_switch};
 
 /// Names commits of the local store for the sheet: a hash, `HEAD~N` or a branch.
 struct Named<'a> {
@@ -240,11 +241,17 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         );
     };
     if args.abort || args.continue_rebase || args.skip || args.quit || args.edit_todo {
+        if autostash::waiting(ws) && args.abort {
+            return autostash::put_back(backend, ws, &store);
+        }
+        if autostash::waiting(ws) && args.quit {
+            return autostash::keep(ws, &store);
+        }
         local_merge::require_op(ws, Op::Rewrite)?;
         return if args.abort {
             local_merge::abort(backend, ws)
         } else if args.quit {
-            local_merge::quit(backend, ws)
+            local_merge::quit(ws)
         } else if args.edit_todo {
             edit_todo(ws, &store)
         } else if args.skip {
@@ -254,23 +261,14 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         };
     }
     merging::refuse_during_merge(ws, "rebase")?;
-    require_nothing_staged(ws, "rebase")?;
-    let mut stash = BTreeMap::new();
-    if args.autostash
-        && let Some(tip) = store.tip(&branch::name(Some(ws)))?
-    {
-        stash = local_merge::stash_dirty(backend, ws, &store, tip)?;
+    if autostash::wanted(&store, args.autostash, args.no_autostash)? {
+        autostash::put_aside(backend, ws, &store)?;
+    } else if let Some(why) = autostash::unclean(ws)? {
+        return Err(Rejected(format!("error: cannot rebase: {why}")).into());
     }
-    let mut handed = false;
-    let result = start(backend, ws, &store, args, &stash, &mut handed);
-    if !handed && !stash.is_empty() && !merging::in_progress(ws) {
-        let branch = branch::name(Some(ws));
-        if let Some(tip) = store.tip(&branch)? {
-            let onto = store.published(&branch)?.unwrap_or(tip);
-            local_merge::unstash(backend, ws, &store, &stash, (tip, onto))?;
-        }
-    }
-    result
+    let result = start(backend, ws, &store, args);
+    // Nothing to replay, or a refusal; a run that ended or stopped has seen to it.
+    autostash::settle(result, autostash::put_back(backend, ws, &store))
 }
 
 /// A rebase with nothing to replay: the branch moves to the new base, as `pyn merge` fast-forwards.
@@ -324,14 +322,12 @@ fn enter(backend: &dyn Backend, ws: &Workspace, branch: &str) -> Result<()> {
     branch::switch_command(backend, Some(ws), switch)
 }
 
-/// Plans the rebase and runs it; `handed` says the autostash now belongs to the run.
+/// Plans the rebase and runs it.
 fn start(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     args: &RebaseArgs,
-    stash: &BTreeMap<String, Stashed>,
-    handed: &mut bool,
 ) -> Result<()> {
     let mut branch = match &args.branch {
         Some(target) => target.clone(),
@@ -435,10 +431,7 @@ fn start(
             tip,
             published: published.unwrap_or(tip),
             no_ff: args.no_ff,
-            stash: stash.clone(),
         },
         &who,
-    )?;
-    *handed = true;
-    Ok(())
+    )
 }

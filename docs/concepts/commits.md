@@ -551,10 +551,20 @@ name a later commit to rewrite only the newest ones. Published history is never 
   the files to where they were before the rebase, and `--quit` forgets the rebase and leaves the branch where the replay had
   got it. `--edit-todo` opens the editor on the commands still to do, at any stop, and applies the same checks as the first
   sheet. An `edit` whose commit conflicts stops for the conflict first, then again once it is resolved.
-- **Autostash.** `--autostash` puts the uncommitted changes of tracked files aside before the rebase and applies them over
-  the result when it ends (or is aborted or quit), merging them with what the rebase changed; a file that does not merge keeps
-  both sides with conflict markers and the command says so. Staged changes are still refused. The changes are kept in the local
-  store and in the rebase record, so a stop does not lose them.
+- **A clean start.** As in git, a rebase does not start over uncommitted changes of tracked files: unstaged edits, deletions
+  or staged changes are refused with exit `1` before anything moves, also when the branch is already up to date. Untracked
+  files do not matter, unless an incoming file would take their place. `pyn pull --rebase` follows the same rule before it
+  fetches (exit `128`). Commit the changes, or pass `--autostash`.
+- **Autostash.** `--autostash` (or `rebase.autoStash = true` in the git configuration; `--no-autostash` overrides it) puts
+  those changes aside and applies them over the result when the rebase ends or is aborted. They are written to the local store,
+  and named in `.pyn/local_only/state/autostash`, before any file changes, so an interrupted command or a closed editor does not
+  lose them: `pyn status` then says so, and `pyn rebase --abort` puts them back. Edits come back unstaged, as in git, and new
+  files staged. A text file that does not merge gets conflict markers, a binary file or a link is left as you had it, and
+  one whose path the rebase put something else in the way of is left out; in each case the changes as they were stay on a branch named
+  `autostash-<id>`, which the command prints: `pyn switch` to it to see the files as they were, `pyn cherry-pick` it to apply
+  them as a commit, or drop it with `pyn branch -D`. `--quit` keeps them on such a branch instead of applying them.
+- **Edits made while it is stopped.** `--continue` refuses while tracked files have edits that are not staged, and `--abort`
+  discards them, as in git.
 - **`--no-ff` and `<branch>`.** `--no-ff` replays commits even when they already follow their parent, which makes new commits
   with a new committer time. `<branch>` is `pyn switch <branch>` first, so it is refused while the current branch has unpublished
   commits.
@@ -568,8 +578,7 @@ name a later commit to rewrite only the newest ones. Published history is never 
   the combined message) and goes on, `--skip` drops it, and `--abort` (or `pyn merge --abort`) puts the files back and leaves the
   branch as it was. `pyn status` says `You are rebasing`, and `pull`, `reset`, `switch`, `update`, `cherry-pick`, `revert` and a
   second `rebase` are refused while it is in progress.
-- **Not built.** Staged changes, uncommitted edits to a file the commits change (without `--autostash`), and a workspace
-  without a fetched branch stop the command before anything changes. `pyn pull --rebase` ([above](#fetch-pull-and-push-with-a-local-store)) is the replay onto newly fetched commits.
+- **Not built.** A workspace without a fetched branch stops the command before anything changes. `pyn pull --rebase` ([above](#fetch-pull-and-push-with-a-local-store)) is the replay onto newly fetched commits.
 
 ## Command line
 

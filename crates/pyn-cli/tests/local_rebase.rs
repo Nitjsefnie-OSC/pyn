@@ -709,7 +709,7 @@ fn autostash_puts_uncommitted_changes_aside_and_back_over_the_result() {
     let out = interactive(&env, &ws, drop_top, &[]);
     assert!(!out.status.success());
     assert!(
-        stdout(&out).contains("would be overwritten"),
+        stdout(&out).contains("unstaged changes"),
         "{}",
         stdout(&out)
     );
@@ -904,4 +904,484 @@ fn a_rebase_onto_a_server_branch_ahead_fast_forwards_like_git() {
         git(&ws, &["rev-parse", "origin/main"]),
         git(&ws, &["rev-parse", "origin/feature"])
     );
+}
+
+const M_EDITED: &str = "L1\nl2\nl3\nl4\nX5\n";
+
+/// What the branch, the files and the staged changes are, to compare before and after a refusal.
+fn picture(env: &Env, ws: &Path) -> (String, String, String) {
+    (
+        head(ws),
+        read(ws, "Source/m.cpp"),
+        env.ok(ws, "alice", &["--json", "status"]),
+    )
+}
+
+#[test]
+fn uncommitted_changes_stop_a_rebase_before_anything_moves() {
+    let (env, ws) = with_lines();
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    // Up to date, forced, with a sheet, with a command and of another branch.
+    let commands = [
+        &["rebase"][..],
+        &["rebase", "--no-ff"],
+        &["rebase", "-x", "false"],
+        &["rebase", "--onto", "origin/main", "HEAD~1"],
+        &["rebase", "origin/main", "topic"],
+        &["pull", "--rebase"],
+    ];
+    let refused = |words: &[&str]| {
+        let before = picture(&env, &ws);
+        for args in commands {
+            let err = env.fails(&ws, "alice", args);
+            for word in words {
+                assert!(err.contains(word), "{args:?}: {err}");
+            }
+            assert!(
+                err.contains("--autostash") && !err.contains("pyn stash"),
+                "{err}"
+            );
+            assert_eq!(picture(&env, &ws), before, "{args:?}");
+            assert_eq!(
+                env.ok(&ws, "alice", &["branch", "--show-current"]),
+                "main\n"
+            );
+        }
+    };
+    write(&ws, "Source/m.cpp", M_EDITED);
+    refused(&["unstaged"]);
+    env.ok(&ws, "alice", &["add", "Source/m.cpp"]);
+    refused(&["staged changes"]);
+    write(&ws, "Source/m.cpp", "both\n");
+    refused(&["unstaged", "staged changes"]);
+    env.ok(&ws, "alice", &["restore", "--staged", "Source/m.cpp"]);
+    write(&ws, "Source/m.cpp", "L1\nl2\nl3\nl4\nl5\n");
+    std::fs::remove_file(ws.join("Source/b.cpp")).unwrap();
+    for args in commands {
+        env.fails(&ws, "alice", args);
+        assert!(!ws.join("Source/b.cpp").exists(), "{args:?}");
+    }
+    write(&ws, "Source/b.cpp", "b1\n");
+    // A file the repository does not know is no reason to refuse.
+    write(&ws, "notes.txt", "mine\n");
+    env.ok(&ws, "alice", &["rebase", "--no-ff"]);
+    env.ok(&ws, "alice", &["pull", "--rebase"]);
+    assert_eq!(read(&ws, "notes.txt"), "mine\n");
+}
+
+#[test]
+fn edits_made_before_a_rebase_survive_a_failed_command_and_its_skip_or_abort() {
+    for end in ["--skip", "--abort"] {
+        // A file no commit changes, so that no replayed commit is in the way of the edit.
+        let (env, ws) = with_seeded(&[("Source/k.cpp", "k\n")]);
+        write(&ws, "Source/k.cpp", "edited\n");
+        let out = env.run(&ws, "alice", &["rebase", "-x", "false"]);
+        assert!(!out.status.success());
+        env.run(&ws, "alice", &["rebase", end]);
+        assert_eq!(read(&ws, "Source/k.cpp"), "edited\n", "{end}");
+
+        let out = env.run(&ws, "alice", &["rebase", "--autostash", "-x", "false"]);
+        assert!(!out.status.success());
+        assert_eq!(read(&ws, "Source/k.cpp"), "k\n", "put aside");
+        for _ in 0..3 {
+            env.run(&ws, "alice", &["rebase", end]);
+        }
+        assert_eq!(read(&ws, "Source/k.cpp"), "edited\n", "{end}");
+        assert_eq!(subjects(&ws), "three\ntwo\none\n");
+    }
+}
+
+#[test]
+fn an_autostash_is_on_disk_while_the_editor_is_open() {
+    let (env, ws) = with_lines();
+    write(&ws, "Source/m.cpp", M_EDITED);
+    let tools = env.dir("tools");
+    let marker = tools.join("open");
+    let slow = script(
+        &tools,
+        "slow.sh",
+        &format!("touch '{}'; sleep 5", marker.display()),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pyn"))
+        .args(["rebase", "-i", "--autostash"])
+        .current_dir(&ws)
+        .env("PYN_SERVER", &env.url)
+        .env("PYN_USER", "alice")
+        .env("PYN_CONFIG_DIR", env.dir("empty"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_SEQUENCE_EDITOR", &slow)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while !marker.exists() {
+        assert!(child.try_wait().unwrap().is_none(), "it ended early");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_ne!(read(&ws, "Source/m.cpp"), M_EDITED);
+
+    // Nothing that could bury the changes runs before they are back.
+    for args in [
+        &["rebase", "--autostash"][..],
+        &["pull"],
+        &["switch", "-c", "x"],
+    ] {
+        let err = env.fails(&ws, "alice", args);
+        assert!(err.contains("pyn rebase --abort"), "{args:?}: {err}");
+    }
+    assert!(env.ok(&ws, "alice", &["status"]).contains("rebase --abort"));
+    env.ok(&ws, "alice", &["rebase", "--abort"]);
+    assert_eq!(read(&ws, "Source/m.cpp"), M_EDITED);
+    assert_eq!(subjects(&ws), "top\nthree\ntwo\none\n");
+    env.ok(&ws, "alice", &["switch", "-c", "x"]);
+}
+
+#[test]
+fn an_autostash_that_does_not_apply_is_kept_as_a_branch() {
+    let (env, ws) = with_lines();
+    write(&ws, "Source/m.cpp", "Z1\nl2\nl3\nl4\nl5\n");
+    let out = env.run(
+        &ws,
+        "alice",
+        &["rebase", "--autostash", "--onto", "HEAD~1", "HEAD"],
+    );
+    assert!(out.status.success(), "{}", stdout(&out));
+    let said = stdout(&out);
+    assert!(read(&ws, "Source/m.cpp").contains("<<<<<<<"), "{said}");
+    let name = said
+        .split(|c: char| c.is_whitespace() || c == '`' || c == '\'')
+        .find(|w| w.starts_with("autostash-"))
+        .unwrap_or_else(|| panic!("{said}"))
+        .to_string();
+    assert!(env.ok(&ws, "alice", &["branch"]).contains(&name));
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes"]);
+    env.ok(&ws, "alice", &["switch", &name]);
+    assert_eq!(read(&ws, "Source/m.cpp"), "Z1\nl2\nl3\nl4\nl5\n");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert!(
+        !env.run(&ws, "alice", &["cherry-pick", &name])
+            .status
+            .success()
+    );
+    write(&ws, "Source/m.cpp", "Z1\nl2\nl3\nl4\nl5\n");
+    env.ok(&ws, "alice", &["add", "Source/m.cpp"]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    env.ok(&ws, "alice", &["branch", "-D", &name]);
+}
+
+#[test]
+fn an_autostash_holds_staged_new_and_deleted_files_and_the_setting_turns_it_on() {
+    let (env, ws) = with_lines();
+    let config = env.dir("git").join("config");
+    std::fs::write(&config, "[rebase]\n\tautoStash = true\n").unwrap();
+    let vars = [("GIT_CONFIG_GLOBAL", config.to_str().unwrap())];
+    write(&ws, "Source/m.cpp", M_EDITED);
+    write(&ws, "Source/new.cpp", "new\n");
+    env.ok(&ws, "alice", &["add", "Source/m.cpp", "Source/new.cpp"]);
+    std::fs::remove_file(ws.join("Source/b.cpp")).unwrap();
+    let same = || {
+        assert_eq!(read(&ws, "Source/m.cpp"), M_EDITED);
+        assert_eq!(read(&ws, "Source/new.cpp"), "new\n");
+        assert!(!ws.join("Source/b.cpp").exists());
+        let status = env.ok(&ws, "alice", &["status"]);
+        for path in ["Source/m.cpp", "Source/new.cpp", "Source/b.cpp"] {
+            assert!(status.contains(path), "{path}: {status}");
+        }
+    };
+    for args in [&["rebase", "--no-ff"][..], &["pull", "--rebase"]] {
+        let out = env.run_with_vars(&ws, "alice", args, "UTC", &vars);
+        assert!(out.status.success(), "{args:?}: {}", stdout(&out));
+        same();
+        let off: Vec<&str> = args.iter().copied().chain(["--no-autostash"]).collect();
+        let out = env.run_with_vars(&ws, "alice", &off, "UTC", &vars);
+        assert!(!out.status.success(), "{off:?}");
+        same();
+    }
+}
+
+#[test]
+fn quit_keeps_the_autostash_as_a_branch_and_leaves_the_files() {
+    let (env, ws) = with_lines();
+    write(&ws, "Source/m.cpp", M_EDITED);
+    env.run(&ws, "alice", &["rebase", "--autostash", "-x", "false"]);
+    let held = read(&ws, "Source/m.cpp");
+    let out = env.ok(&ws, "alice", &["rebase", "--quit"]);
+    assert_eq!(read(&ws, "Source/m.cpp"), held);
+    assert!(
+        env.ok(&ws, "alice", &["branch"]).contains("autostash-"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_rebase_stopped_on_a_conflict_does_not_continue_over_unstaged_edits() {
+    let (env, ws) = with_lines();
+    commit_local(&env, &ws, "Source/m.cpp", "T1\nl2\nl3\nl4\nl5\n", "again");
+    env.run(&ws, "alice", &["rebase", "--onto", "HEAD~2", "HEAD~1"]);
+    assert!(read(&ws, "Source/m.cpp").contains("<<<<<<<"));
+    write(&ws, "Source/m.cpp", "done\nl2\nl3\nl4\nl5\n");
+    env.ok(&ws, "alice", &["add", "Source/m.cpp"]);
+    write(&ws, "Source/a.cpp", "stray\n");
+    for args in [&["rebase", "--continue"][..], &["commit", "-m", "x"]] {
+        let err = env.fails(&ws, "alice", args);
+        assert!(err.contains("Source/a.cpp"), "{err}");
+        assert_eq!(read(&ws, "Source/a.cpp"), "stray\n");
+    }
+    env.ok(&ws, "alice", &["rebase", "--abort"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "a1\n", "as in git");
+    assert_eq!(subjects(&ws), "again\ntop\nthree\ntwo\none\n");
+}
+
+#[test]
+fn an_autostash_goes_along_to_the_branch_named() {
+    let (env, ws) = with_seeded(&[("Source/k.cpp", "k\n")]);
+    env.ok(&ws, "alice", &["switch", "-c", "topic", "HEAD~1"]);
+    commit_local(&env, &ws, "Source/t.cpp", "t\n", "topic");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    write(&ws, "Source/k.cpp", "edited\n");
+    env.ok(&ws, "alice", &["rebase", "--autostash", "main", "topic"]);
+    assert_eq!(
+        env.ok(&ws, "alice", &["branch", "--show-current"]),
+        "topic\n"
+    );
+    assert_eq!(
+        git(&ws, &["log", "--format=%s", "-2", "topic"]),
+        "topic\nthree\n"
+    );
+    assert_eq!(read(&ws, "Source/k.cpp"), "edited\n");
+    // A branch that is not there leaves everything as it was.
+    env.fails(&ws, "alice", &["rebase", "--autostash", "main", "nosuch"]);
+    assert_eq!(read(&ws, "Source/k.cpp"), "edited\n");
+    assert_eq!(
+        env.ok(&ws, "alice", &["branch", "--show-current"]),
+        "topic\n"
+    );
+    env.ok(&ws, "alice", &["switch", "main"]);
+}
+
+#[test]
+fn a_staged_new_file_missing_from_the_folder_comes_back_staged() {
+    let (env, ws) = with_local();
+    write(&ws, "Source/z.cpp", "only copy\n");
+    env.ok(&ws, "alice", &["add", "Source/z.cpp"]);
+    std::fs::remove_file(ws.join("Source/z.cpp")).unwrap();
+    env.ok(&ws, "alice", &["rebase", "--autostash", "--no-ff"]);
+    assert_eq!(read(&ws, "Source/z.cpp"), "only copy\n");
+    env.ok(&ws, "alice", &["commit", "-m", "z"]);
+    assert_eq!(git(&ws, &["show", "main:Source/z.cpp"]), "only copy\n");
+}
+
+/// The branch an autostash that did not apply is kept on.
+fn kept_branch(env: &Env, ws: &Path) -> String {
+    let listed = env.ok(ws, "alice", &["branch"]);
+    let found = listed.lines().find(|l| l.contains("autostash-"));
+    found
+        .unwrap_or_else(|| panic!("{listed}"))
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn a_link_both_sides_changed_gets_no_markers() {
+    use std::os::unix::fs::symlink;
+    let (env, ws) = with_local();
+    let link = ws.join("link");
+    let point = |to: &str| {
+        let _ = std::fs::remove_file(&link);
+        symlink(to, &link).unwrap();
+    };
+    for (to, message) in [("one", "link"), ("two", "moved")] {
+        point(to);
+        env.ok(&ws, "alice", &["add", "link"]);
+        env.ok(&ws, "alice", &["commit", "-m", message]);
+    }
+    point("mine");
+    let args = ["rebase", "--autostash", "--onto", "HEAD~1", "HEAD"];
+    env.ok(&ws, "alice", &args);
+    let target = std::fs::read_link(&link).unwrap();
+    assert_eq!(target, Path::new("mine"));
+    let kept = kept_branch(&env, &ws);
+    assert_eq!(git(&ws, &["show", &format!("{kept}:link")]), "mine");
+    // Nothing is left to finish.
+    env.fails(&ws, "alice", &["rebase", "--abort"]);
+    env.ok(&ws, "alice", &["switch", "-c", "free"]);
+}
+
+#[test]
+fn a_new_file_below_what_is_now_a_file_stays_on_the_branch() {
+    let (env, ws) = with_local();
+    commit_local(&env, &ws, "docs", "a file\n", "docs is a file");
+    env.ok(&ws, "alice", &["rm", "docs"]);
+    env.ok(&ws, "alice", &["commit", "-m", "no docs"]);
+    commit_local(&env, &ws, "docs/old.txt", "old\n", "docs is a folder");
+    write(&ws, "docs/new.txt", "new\n");
+    env.ok(&ws, "alice", &["add", "docs/new.txt"]);
+    let args = ["rebase", "--autostash", "--onto", "HEAD~2", "HEAD"];
+    env.ok(&ws, "alice", &args);
+    assert_eq!(read(&ws, "docs"), "a file\n");
+    let kept = kept_branch(&env, &ws);
+    assert_eq!(
+        git(&ws, &["show", &format!("{kept}:docs/new.txt")]),
+        "new\n"
+    );
+    env.ok(&ws, "alice", &["switch", "-c", "free"]);
+}
+
+#[test]
+fn a_folder_replaced_by_a_file_is_put_aside_and_back() {
+    let (env, ws) = with_local();
+    commit_local(&env, &ws, "docs/old.txt", "old\n", "docs");
+    std::fs::remove_dir_all(ws.join("docs")).unwrap();
+    write(&ws, "docs", "now a file\n");
+    env.ok(&ws, "alice", &["add", "-A"]);
+    env.ok(&ws, "alice", &["rebase", "--autostash", "--no-ff"]);
+    assert_eq!(read(&ws, "docs"), "now a file\n");
+}
+
+#[test]
+fn changes_put_aside_by_an_older_pyn_come_back() {
+    for end in ["--abort", "--continue"] {
+        let (env, ws) = with_lines();
+        write(&ws, "Source/m.cpp", M_EDITED);
+        env.run(&ws, "alice", &["rebase", "--autostash", "-x", "false"]);
+        // As an older version recorded them: in the merge record alone, with a content id for each side.
+        let state = ws.join(".pyn/local_only/state");
+        let id = std::fs::read_to_string(state.join("autostash")).unwrap();
+        std::fs::remove_file(state.join("autostash")).unwrap();
+        let blob = |rev: &str| {
+            let spec = format!("{}{rev}:Source/m.cpp", id.trim());
+            git(&ws, &["rev-parse", &spec]).trim().to_string()
+        };
+        let side = |id: String| format!("{{ id = \"{id}\", mode = \"100644\" }}");
+        let record = state.join("merge.toml");
+        let mut text = std::fs::read_to_string(&record).unwrap();
+        text.push_str(&format!(
+            "\n[local.autostash.\"Source/m.cpp\"]\nbase = {}\nstash = {}\n",
+            side(blob("^")),
+            side(blob("")),
+        ));
+        std::fs::write(&record, text).unwrap();
+        let mut said = String::new();
+        for _ in 0..5 {
+            said.push_str(&stdout(&env.run(&ws, "alice", &["rebase", end])));
+        }
+        assert_eq!(read(&ws, "Source/m.cpp"), M_EDITED, "{end}: {said}");
+        assert_eq!(subjects(&ws), "top\nthree\ntwo\none\n", "{end}");
+    }
+}
+
+#[test]
+fn what_cannot_be_put_back_can_still_be_kept() {
+    let (env, ws) = with_lines();
+    write(&ws, "Source/m.cpp", M_EDITED);
+    env.run(&ws, "alice", &["rebase", "--autostash", "-x", "false"]);
+    std::fs::remove_file(ws.join(".pyn/local_only/state/merge.toml")).unwrap();
+    write(&ws, "Source/m.cpp", "since\n");
+    let err = env.fails(&ws, "alice", &["rebase", "--abort"]);
+    assert!(
+        err.contains("Source/m.cpp") && err.contains("--quit"),
+        "{err}"
+    );
+    assert_eq!(read(&ws, "Source/m.cpp"), "since\n");
+    env.ok(&ws, "alice", &["rebase", "--quit"]);
+    let kept = kept_branch(&env, &ws);
+    assert_eq!(
+        git(&ws, &["show", &format!("{kept}:Source/m.cpp")]),
+        M_EDITED
+    );
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    let perms = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+#[test]
+fn an_autostashed_mode_change_stays_an_uncommitted_change() {
+    let (env, ws) = with_seeded(&[("run.sh", "true\n")]);
+    set_mode(&ws.join("run.sh"), 0o755);
+    for args in [
+        &["rebase", "--autostash", "--no-ff", "HEAD~1"][..],
+        &["pull", "--rebase", "--autostash"],
+    ] {
+        env.ok(&ws, "alice", args);
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(status.contains("run.sh"), "{args:?}: {status}");
+    }
+    env.ok(&ws, "alice", &["commit", "-am", "executable"]);
+    let tree = git(&ws, &["ls-tree", "main", "run.sh"]);
+    assert!(tree.starts_with("100755"), "{tree}");
+}
+
+#[test]
+fn changes_that_cannot_be_put_aside_leave_no_rebase_behind() {
+    use std::os::unix::fs::symlink;
+    let (env, ws) = with_seeded(&[("docs/f.txt", "f\n")]);
+    let refused = || {
+        env.fails(&ws, "alice", &["rebase", "--autostash", "HEAD~1"]);
+        env.fails(&ws, "alice", &["pull", "--rebase", "--autostash"]);
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(!status.contains("interrupted"), "{status}");
+        env.ok(&ws, "alice", &["fetch"]);
+    };
+    // A folder that holds an untracked file, where a tracked file was.
+    std::fs::remove_file(ws.join("Source/a.cpp")).unwrap();
+    write(&ws, "Source/a.cpp/mine.txt", "mine\n");
+    refused();
+    assert_eq!(read(&ws, "Source/a.cpp/mine.txt"), "mine\n");
+    std::fs::remove_dir_all(ws.join("Source/a.cpp")).unwrap();
+    write(&ws, "Source/a.cpp", "a1\n");
+    // A link to another folder, where a tracked folder was.
+    write(&ws, "other/f.txt", "other\n");
+    std::fs::remove_dir_all(ws.join("docs")).unwrap();
+    symlink("other", ws.join("docs")).unwrap();
+    refused();
+    assert_eq!(read(&ws, "other/f.txt"), "other\n");
+    assert!(ws.join("docs").is_symlink());
+}
+
+#[test]
+fn changes_left_aside_by_a_failure_are_named_in_its_error() {
+    let (env, ws) = with_seeded(&[("a.txt", "a\n"), ("shut/b.txt", "b\n")]);
+    let shut = ws.join("shut");
+    let edited = || (read(&ws, "a.txt"), read(&ws, "shut/b.txt"));
+    let want = ("A\n".to_string(), "B\n".to_string());
+    write(&ws, "a.txt", "A\n");
+    write(&ws, "shut/b.txt", "B\n");
+    let says_so = |out: &std::process::Output| {
+        let said = stdout(out);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("still put aside"), "{said}");
+        assert!(
+            said.contains("--abort") && said.contains("--quit"),
+            "{said}"
+        );
+        set_mode(&shut, 0o755);
+        env.ok(&ws, "alice", &["rebase", "--abort"]);
+        assert_eq!(edited(), want);
+    };
+
+    // Half way through putting them aside.
+    set_mode(&shut, 0o555);
+    says_so(&env.run(&ws, "alice", &["rebase", "--autostash", "HEAD~1"]));
+
+    // The rebase fails, and then so does putting them back.
+    let body = format!("chmod 555 '{}'; exit 1", shut.display());
+    let shuts = script(&env.dir("tools"), "shuts.sh", &body);
+    let vars = [("GIT_SEQUENCE_EDITOR", shuts.as_str())];
+    says_so(&editor(&env, &ws, &vars, &["rebase", "-i", "--autostash"]));
+}
+
+#[test]
+fn the_record_of_the_files_is_replaced_whole_and_never_cut_short() {
+    let (env, ws) = with_seeded(&[("a.txt", "a\n")]);
+    let record = ws.join(".pyn").join("local_only").join("state");
+    let record = record.join("files.toml");
+    let before = std::fs::read_to_string(&record).unwrap();
+    let kept = ws.join("kept.toml");
+    std::fs::hard_link(&record, &kept).unwrap();
+    commit_local(&env, &ws, "a.txt", "b\n", "b");
+    assert_ne!(std::fs::read_to_string(&record).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), before);
 }

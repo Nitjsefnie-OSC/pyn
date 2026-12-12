@@ -32,7 +32,7 @@ use crate::staging::Index;
 use crate::stranded;
 use crate::transport::Method;
 use crate::workspace::{Workspace, hash_of, set_read_only};
-use crate::{localfile, merging, packed, sync, transfer};
+use crate::{autostash, localfile, merging, packed, sync, transfer};
 use pyn_pack::FrameKind;
 
 /// A refusal reported the way git reports one: the message, then exit status 1.
@@ -853,7 +853,9 @@ impl LocalStore {
         theirs: Entry,
         labels: (&str, &str),
     ) -> Result<Merged> {
-        if ours.mode != theirs.mode || base.is_some_and(|b| b.mode != ours.mode) {
+        // The target of a link is a path, not text to merge.
+        let link = ours.mode == FileMode::Symlink;
+        if link || ours.mode != theirs.mode || base.is_some_and(|b| b.mode != ours.mode) {
             return Ok(Merged::Whole);
         }
         let read = |entry: Option<Entry>| -> Result<Vec<u8>> {
@@ -1112,12 +1114,12 @@ fn guard_changes(
     .into())
 }
 
-/// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` replay the local commits.
-/// A conflict leaves the merge or rebase in progress, to be resolved and concluded or given up.
+/// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` (whether `--autostash` and
+/// `--no-autostash` were given) replay the local commits. A conflict leaves the merge or rebase in progress.
 pub fn pull(
     backend: &dyn Backend,
     ws: &Workspace,
-    rebase: bool,
+    rebase: Option<(bool, bool)>,
     control: Option<Control>,
 ) -> Result<()> {
     if control.is_some() {
@@ -1129,7 +1131,15 @@ pub fn pull(
         Some(Control::Skip) => return local_merge::skip(backend, ws),
         None => merging::refuse_during_merge(ws, "pull")?,
     }
-    if !Index::load(ws)?.entries.is_empty() {
+    let aside = match (rebase, LocalStore::open(ws)) {
+        (Some((on, off)), Some(store)) => autostash::wanted(&store, on, off)?,
+        _ => false,
+    };
+    if rebase.is_some() && !aside {
+        if let Some(why) = autostash::unclean(ws)? {
+            bail!("cannot pull with rebase: {why}");
+        }
+    } else if !aside && !Index::load(ws)?.entries.is_empty() {
         bail!(
             "you have staged changes; commit them or take them out with `pyn restore --staged` before you pull"
         );
@@ -1137,19 +1147,37 @@ pub fn pull(
     let (_, pinned) = fetch_for(backend, ws, true)?;
     let branch = branch::name(Some(ws));
     let store = LocalStore::open_or_create(ws, &branch)?;
+    if aside {
+        autostash::put_aside(backend, ws, &store)?;
+    }
+    let result = integrate(backend, ws, (&store, &branch), rebase.is_some(), pinned);
+    match aside {
+        true => autostash::settle(result, autostash::put_back(backend, ws, &store)),
+        false => result,
+    }
+}
+
+/// Brings the fetched commits into the local branch.
+fn integrate(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    (store, branch): (&LocalStore, &str),
+    rebase: bool,
+    pinned: Option<Pinned>,
+) -> Result<()> {
     // The listed files are those of the head just fetched only while it is still the fetched tip.
-    let pinned = pinned.filter(|p| store.published(&branch).ok().flatten() == Some(p.commit));
+    let pinned = pinned.filter(|p| store.published(branch).ok().flatten() == Some(p.commit));
     let update = || sync::update_pinned(backend, ws, &[], None, pinned.as_ref());
     if branch::is_detached(Some(ws)) {
         bail!("You are not currently on a branch; switch to one to pull into it");
     }
-    let Some(up) = store.upstream(&branch)? else {
+    let Some(up) = store.upstream(branch)? else {
         bail!(
             "There is no tracking information for the current branch.\n\
              hint: Set it with `pyn branch --set-upstream-to=origin/<branch> {branch}`, or publish the branch with `pyn push -u origin {branch}`"
         );
     };
-    let (Some(local), Some(theirs)) = (store.tip(&branch)?, store.published(&branch)?) else {
+    let (Some(local), Some(theirs)) = (store.tip(branch)?, store.published(branch)?) else {
         return update();
     };
     let reachable = store.ancestors(Some(local))?;
@@ -1164,8 +1192,8 @@ pub fn pull(
     ws.check_collisions(incoming.keys())?;
     let refs = store.repo().refs();
     if store.ancestors(Some(theirs))?.contains(&local) {
-        guard_changes(&store, ws, Some(local), theirs)?;
-        refs.update_checked(&local_ref(&branch), Expect::Id(local), &theirs)
+        guard_changes(store, ws, Some(local), theirs)?;
+        refs.update_checked(&local_ref(branch), Expect::Id(local), &theirs)
             .context("the local branch moved while pulling; run the command again")?;
         println!(
             "Updating {}..{}\nFast-forward",
@@ -1176,11 +1204,11 @@ pub fn pull(
     }
     let who = signature(backend, Some(ws))?;
     if rebase {
-        let Some(outgoing) = store.outgoing(&branch)? else {
+        let Some(outgoing) = store.outgoing(branch)? else {
             bail!("the local branch cannot be related to the fetched commits");
         };
-        guard_changes(&store, ws, outgoing.base, theirs)?;
-        return local_merge::begin_rebase(backend, ws, &store, &branch, outgoing, theirs, &who);
+        guard_changes(store, ws, outgoing.base, theirs)?;
+        return local_merge::begin_rebase(backend, ws, store, branch, outgoing, theirs, &who);
     }
     let bases = store.merge_bases(local, theirs)?;
     if bases.len() > 1 {
@@ -1192,7 +1220,7 @@ pub fn pull(
         .into());
     }
     let base = bases.first().copied();
-    guard_changes(&store, ws, base, theirs)?;
+    guard_changes(store, ws, base, theirs)?;
     let source = format!("origin/{up}");
     let joined = store.join_trees(backend, base, local, theirs, ("HEAD", &source))?;
     if !joined.tangled.is_empty() {
@@ -1204,7 +1232,7 @@ pub fn pull(
     }
     let api = backend.pyn_server("pull")?;
     let url = format!("{}/{}", api.base, api.repo.as_deref().unwrap_or_default());
-    let into = if matches!(branch.as_str(), "main" | "master") {
+    let into = if matches!(branch, "main" | "master") {
         String::new()
     } else {
         format!(" into {branch}")
@@ -1216,7 +1244,7 @@ pub fn pull(
             theirs,
             message,
         };
-        return local_merge::stop_merge(backend, ws, &store, &branch, stop, joined);
+        return local_merge::stop_merge(backend, ws, store, branch, stop, joined);
     }
     let (tree, trees) = build_trees(&joined.files)?;
     let repo = store.repo();
@@ -1234,14 +1262,14 @@ pub fn pull(
     let tip = repo
         .objects()
         .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
-    let merged = merged_files(&store, ws, local, theirs, tip)?;
-    refs.update_checked(&local_ref(&branch), Expect::Id(local), &tip)
+    let merged = merged_files(store, ws, local, theirs, tip)?;
+    refs.update_checked(&local_ref(branch), Expect::Id(local), &tip)
         .context("the local branch moved while pulling; run the command again")?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }
     println!("Merge made by the 'ort' strategy.");
-    write_merged(&store, ws, &merged)?;
+    write_merged(store, ws, &merged)?;
     update()
 }
 

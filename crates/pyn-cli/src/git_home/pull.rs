@@ -172,6 +172,14 @@ impl PullArgs {
         }
     }
 
+    /// `--autostash` and `--no-autostash` of a pull that rebases; clears both, like `take_rebase`.
+    pub fn take_autostash(&mut self) -> (bool, bool) {
+        (
+            std::mem::take(&mut self.autostash),
+            std::mem::take(&mut self.no_autostash),
+        )
+    }
+
     /// What was asked of a pull in progress; clears it, so that only the remaining options decide whether the command
     /// is bare.
     pub fn take_control(&mut self) -> Option<crate::local_merge::Control> {

@@ -597,6 +597,7 @@ pub(crate) fn create_and_go(
     (new, start): (&str, Option<&str>),
     force: bool,
 ) -> Result<()> {
+    merging::refuse_during_merge(ws, "switch")?;
     if start.is_none() && store.unborn(&branch::name(Some(ws)))? {
         store.point_unborn(ws, new)?;
         eprintln!("Switched to a new branch '{new}'");

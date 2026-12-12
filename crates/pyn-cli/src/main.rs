@@ -10,6 +10,7 @@ mod account;
 mod activity;
 mod address;
 mod admin;
+mod autostash;
 mod backend;
 mod branch;
 #[cfg(test)]
@@ -3173,11 +3174,15 @@ fn run(cli: Cli) -> Result<()> {
         Command::Syncing(Syncing::Pull(mut args)) => {
             let local = ws.as_ref().is_some_and(|w| w.settings().local_store_on());
             let rebase = local && args.take_rebase();
+            let autostash = match rebase {
+                true => args.take_autostash(),
+                false => (false, false),
+            };
             let control = args.take_control();
             require_bare(&args, "pull");
             let w = in_workspace("pull")?;
             if local {
-                local_sync::pull(&backend, w, rebase, control)?;
+                local_sync::pull(&backend, w, rebase.then_some(autostash), control)?;
             } else if control.is_some() {
                 bail!("there is no pull to conclude: this workspace has no local commits to merge");
             } else {

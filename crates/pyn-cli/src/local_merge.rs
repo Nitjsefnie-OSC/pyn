@@ -25,7 +25,7 @@ use crate::restore_notes;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
-use crate::{localfile, sync};
+use crate::{autostash, localfile, sync};
 
 /// What a pull that has stopped can be told to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,9 +126,9 @@ pub struct Sides {
     exclusive: bool,
 }
 
-/// A file `--autostash` put aside: what it was at the tip and what the working tree held.
+/// A file put aside: what it was at the tip and what the working tree held.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stashed {
+struct OldStash {
     base: Side,
     stash: Side,
 }
@@ -164,8 +164,13 @@ pub struct LocalOp {
     paused: bool,
     #[serde(default)]
     no_ff: bool,
-    #[serde(default)]
-    autostash: BTreeMap<String, Stashed>,
+    /// The changes put aside by a pyn that kept them only here.
+    #[serde(
+        default,
+        rename = "autostash",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    old_autostash: BTreeMap<String, OldStash>,
     /// A merge started by `pyn merge`, not by a pull.
     #[serde(default)]
     by_merge: bool,
@@ -264,7 +269,7 @@ fn id_of(hex: &str) -> Result<ObjectId> {
     parse_id(hex)
 }
 
-fn flat(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
+pub(crate) fn flat(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
     let tree = store.tree_of(commit)?;
     Ok(store
         .repo()
@@ -296,7 +301,7 @@ fn name(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
 
-fn write_trees(store: &LocalStore, files: &Files) -> Result<ObjectId> {
+pub(crate) fn write_trees(store: &LocalStore, files: &Files) -> Result<ObjectId> {
     let (tree, trees) = build_trees(files)?;
     for (_, body) in trees {
         store.repo().objects().write(Kind::Tree, &body)?;
@@ -306,7 +311,7 @@ fn write_trees(store: &LocalStore, files: &Files) -> Result<ObjectId> {
 
 /// Brings the working tree from `from` to `to`, with `working` bytes where given; only `force` paths may overwrite
 /// uncommitted changes and `editable` ones stay writable. Returns the paths written.
-fn materialize(
+pub(crate) fn materialize(
     store: &LocalStore,
     remote: &dyn Backend,
     ws: &Workspace,
@@ -391,8 +396,8 @@ fn materialize(
                         if !working.contains_key(key) {
                             known.hash = hash;
                             known.legacy = false;
+                            known.file_mode = mode;
                         }
-                        known.file_mode = mode;
                     }
                     None => {
                         state.insert(
@@ -562,7 +567,7 @@ pub fn record_merge(
         origin: false,
         paused: false,
         no_ff: false,
-        autostash: BTreeMap::new(),
+        old_autostash: BTreeMap::new(),
         by_merge,
     };
     let disk = flat(store, Some(stop.orig))?;
@@ -616,7 +621,6 @@ struct Run {
     total: usize,
     dropped: usize,
     no_ff: bool,
-    stash: BTreeMap<String, Stashed>,
 }
 
 impl Run {
@@ -631,7 +635,6 @@ impl Run {
             todo,
             dropped: 0,
             no_ff: false,
-            stash: BTreeMap::new(),
         }
     }
 
@@ -657,7 +660,7 @@ impl Run {
             dropped: self.dropped,
             paused,
             no_ff: self.no_ff,
-            autostash: self.stash.clone(),
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         }
     }
@@ -981,7 +984,6 @@ pub struct Rewrite {
     pub tip: ObjectId,
     pub published: ObjectId,
     pub no_ff: bool,
-    pub stash: BTreeMap<String, Stashed>,
 }
 
 /// Replays the commands over the base; a conflict leaves the rebase in progress.
@@ -1002,7 +1004,6 @@ pub fn begin_rewrite(
         rewrite.moves.into(),
     );
     run.no_ff = rewrite.no_ff;
-    run.stash = rewrite.stash;
     let disk = flat(store, Some(rewrite.tip))?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
 }
@@ -1102,7 +1103,7 @@ fn proceed(
                 store.note_unreached(&done.orig);
                 if done.op == Op::Rewrite {
                     println!("Successfully rebased and updated refs/heads/{branch}.");
-                    unstash(backend, ws, store, &done.stash, (done.tip, done.onto))?;
+                    autostash::put_back(backend, ws, store)?;
                 }
                 if done.op.replays() {
                     return Ok(());
@@ -1117,7 +1118,8 @@ fn proceed(
                         String::new()
                     }
                 );
-                return sync::update(backend, ws, &[], None);
+                let updated = sync::update(backend, ws, &[], None);
+                return autostash::settle(updated, autostash::put_back(backend, ws, store));
             }
             Replayed::Stopped {
                 run: stopped,
@@ -1220,7 +1222,27 @@ fn open(ws: &Workspace) -> Result<(LocalStore, MergeState, LocalOp)> {
         );
     };
     let store = LocalStore::open(ws).context("the local store is missing")?;
+    adopt_old_stash(ws, &store, &op)?;
     Ok((store, state, op))
+}
+
+/// Records the changes that an older pyn put aside as this one does, so that they come back the same way.
+fn adopt_old_stash(ws: &Workspace, store: &LocalStore, op: &LocalOp) -> Result<()> {
+    if op.old_autostash.is_empty() || autostash::exists(ws) {
+        return Ok(());
+    }
+    let tip = id_of(&op.orig)?;
+    let mut edited = flat(store, Some(tip))?;
+    for (path, old) in &op.old_autostash {
+        edited.insert(
+            path.clone().into_bytes(),
+            Entry {
+                mode: file_mode(old.stash.mode),
+                id: id_of(&old.stash.id)?,
+            },
+        );
+    }
+    autostash::record(ws, store, tip, &edited, autostash::nobody())
 }
 
 fn in_progress(ws: &Workspace) -> Result<Option<Op>> {
@@ -1276,6 +1298,9 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
     }
     let index = Index::load(ws)?;
     merging::check_resolved(&state, &index)?;
+    if matches!(op.op, Op::Rebase | Op::Rewrite) {
+        refuse_unstaged(ws, op.op.command())?;
+    }
     let exclusive: Vec<&String> = op
         .sides
         .iter()
@@ -1457,7 +1482,6 @@ fn run_of(op: &LocalOp, tip: ObjectId) -> Result<Run> {
         total: op.total,
         dropped: op.dropped,
         no_ff: op.no_ff,
-        stash: op.autostash.clone(),
     })
 }
 
@@ -1482,6 +1506,20 @@ fn discard_changes(
     Ok(files)
 }
 
+/// Stops a rebase from going on over edits that are not staged.
+fn refuse_unstaged(ws: &Workspace, command: &str) -> Result<()> {
+    let edited: Vec<String> = autostash::unstaged(ws)?.into_iter().collect();
+    if edited.is_empty() {
+        return Ok(());
+    }
+    Err(Rejected(format!(
+        "error: you have uncommitted changes that are not staged:\n\t{}\n\
+         stage them with `pyn add`, or put them back with `pyn checkout -- <path>`, then run `{command} --continue`",
+        edited.join("\n\t")
+    ))
+    .into())
+}
+
 /// `--continue` on a stop at `edit`, `break` or `exec`: the commits made since are kept and the rest is replayed.
 fn resume(
     backend: &dyn Backend,
@@ -1495,11 +1533,7 @@ fn resume(
             "you have staged changes in your working tree; commit them with `pyn commit`, or take them out with `pyn restore --staged`, then run `pyn rebase --continue` again"
         );
     }
-    if !dirty_paths(ws)?.is_empty() {
-        bail!(
-            "you have uncommitted changes; stage and commit them with `pyn add` and `pyn commit`, or put them back with `pyn checkout -- <path>`, then run `pyn rebase --continue` again"
-        );
-    }
+    refuse_unstaged(ws, op.op.command())?;
     let tip = store
         .tip(&state.branch)?
         .context("the rebase has no branch tip")?;
@@ -1576,8 +1610,13 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let at = store.tip(&state.branch)?;
     let back = flat(&store, Some(orig))?;
     let mut touched: BTreeSet<String> = state.paths.keys().cloned().collect();
+    let rebase = matches!(op.op, Op::Rebase | Op::Rewrite);
+    if rebase {
+        // The rebase started clean, so whatever changed since goes with it.
+        touched.extend(autostash::unstaged(ws)?);
+        touched.extend(Index::load(ws)?.entries.into_keys());
+    }
     let disk = if op.paused {
-        touched.extend(dirty_paths(ws)?);
         flat(&store, at)?
     } else {
         flat_tree(&store, &id_of(&op.result_tree)?)?
@@ -1598,7 +1637,7 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         (&force, &BTreeSet::new()),
     )?;
     let mut index = Index::load(ws)?;
-    if op.paused {
+    if rebase {
         index = Index::default();
     } else {
         index.entries.retain(|p, _| !touched.contains(p));
@@ -1616,17 +1655,11 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         op.name(),
         short(&op.orig)
     );
-    unstash(
-        backend,
-        ws,
-        &store,
-        &op.autostash,
-        (orig, id_of(&op.theirs)?),
-    )
+    autostash::put_back(backend, ws, &store)
 }
 
 /// Forgets the rebase in progress: the branch stays where the replay left it and the files are not touched.
-pub fn quit(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
+pub fn quit(ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     let at = store
         .tip(&state.branch)?
@@ -1639,7 +1672,7 @@ pub fn quit(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         short(&at.to_hex()),
         short(&op.orig)
     );
-    unstash(backend, ws, &store, &op.autostash, (at, id_of(&op.theirs)?))
+    autostash::keep(ws, &store)
 }
 
 /// Lets `edit` change the commands still to do; the numbering follows the new count.
@@ -1658,136 +1691,6 @@ pub fn edit_todo(
     op.todo = edited.iter().map(move_line).collect();
     state.local = Some(op);
     merging::save(ws, &state)
-}
-
-/// Puts the changed files of the working tree aside in the local store and restores them to what `tip` holds.
-pub fn stash_dirty(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    store: &LocalStore,
-    tip: ObjectId,
-) -> Result<BTreeMap<String, Stashed>> {
-    let files = flat(store, Some(tip))?;
-    let mut from = files.clone();
-    let mut stash = BTreeMap::new();
-    for path in dirty_paths(ws)? {
-        let key = path.clone().into_bytes();
-        let Some(base) = files.get(&key).copied() else {
-            continue;
-        };
-        let (mode, bytes) = localfile::read(&ws.abs(&path))?;
-        let id = store.repo().objects().write(Kind::Blob, &bytes)?;
-        from.insert(
-            key,
-            Entry {
-                mode: file_mode(mode),
-                id,
-            },
-        );
-        let Some(base) = side(Some(base))? else {
-            continue;
-        };
-        let stash_side = Side {
-            id: id.to_hex(),
-            mode,
-        };
-        stash.insert(
-            path,
-            Stashed {
-                base,
-                stash: stash_side,
-            },
-        );
-    }
-    if !stash.is_empty() {
-        let force: BTreeSet<String> = stash.keys().cloned().collect();
-        materialize(
-            store,
-            backend,
-            ws,
-            (&from, &files),
-            &BTreeMap::new(),
-            (&force, &BTreeSet::new()),
-        )?;
-        eprintln!("Created autostash: {} file(s) put aside.", stash.len());
-    }
-    Ok(stash)
-}
-
-fn entry_of(side: &Side) -> Result<Entry> {
-    Ok(Entry {
-        mode: file_mode(side.mode),
-        id: id_of(&side.id)?,
-    })
-}
-
-/// Puts the autostashed changes back over `tip`, merging them with what the rebase changed; a conflict leaves
-/// markers in the file. `onto` is the commit whose modes the server is asked about.
-pub fn unstash(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    store: &LocalStore,
-    stash: &BTreeMap<String, Stashed>,
-    (tip, onto): (ObjectId, ObjectId),
-) -> Result<()> {
-    if stash.is_empty() {
-        return Ok(());
-    }
-    let ours_files = flat(store, Some(tip))?;
-    let mut judge = Judge::new(backend, onto);
-    let mut to = ours_files.clone();
-    let mut working = BTreeMap::new();
-    let mut conflicted = Vec::new();
-    for (path, stashed) in stash {
-        let key = path.clone().into_bytes();
-        let (base, theirs) = (entry_of(&stashed.base)?, entry_of(&stashed.stash)?);
-        let ours = ours_files.get(&key).copied();
-        let step = store.join_path(
-            backend,
-            &mut judge,
-            &key,
-            (Some(base), ours, Some(theirs)),
-            true,
-            ("HEAD", "autostash"),
-        )?;
-        let (entry, bytes) = match step {
-            Step::Take(Some(entry)) | Step::Kept(Some(entry)) => {
-                let bytes = store.blob(backend, &entry.id.to_hex())?;
-                (entry, bytes)
-            }
-            Step::Conflict(c) => {
-                conflicted.push(path.as_str());
-                let bytes = match c.working {
-                    Some(marked) => marked,
-                    None => store.blob(backend, &theirs.id.to_hex())?,
-                };
-                (theirs, bytes)
-            }
-            Step::Take(None) | Step::Kept(None) => {
-                (theirs, store.blob(backend, &theirs.id.to_hex())?)
-            }
-        };
-        to.insert(key.clone(), entry);
-        working.insert(key, bytes);
-    }
-    let force: BTreeSet<String> = stash.keys().cloned().collect();
-    materialize(
-        store,
-        backend,
-        ws,
-        (&ours_files, &to),
-        &working,
-        (&force, &BTreeSet::new()),
-    )?;
-    if conflicted.is_empty() {
-        eprintln!("Applied autostash.");
-    } else {
-        eprintln!(
-            "Applying autostash resulted in conflicts.\nYour changes are in the working tree, with conflict markers in: {}",
-            conflicted.join(", ")
-        );
-    }
-    Ok(())
 }
 
 /// Takes one side of a conflicted path into the working tree, as `pyn checkout --ours|--theirs -- <path>`; in a
@@ -1851,7 +1754,7 @@ mod tests {
             origin: false,
             paused: false,
             no_ff: false,
-            autostash: BTreeMap::new(),
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         };
         let state = MergeState {
@@ -1909,7 +1812,7 @@ mod tests {
             origin: false,
             paused: false,
             no_ff: false,
-            autostash: BTreeMap::new(),
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         };
         assert!(op.header().contains("commit 2 of 3, 1 left"));
@@ -1931,7 +1834,7 @@ mod tests {
             origin: false,
             paused: false,
             no_ff: false,
-            autostash: BTreeMap::new(),
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         };
         assert!(op.header().contains("commit 0 of 1, 2 left"));

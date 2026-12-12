@@ -21,7 +21,15 @@ impl AccessService {
     /// Makes `username` an active administrator with `password`: creates the account, or enables it, completes its
     /// sign-up and replaces its password. Its second factors, sessions and tokens end; other accounts are untouched.
     pub async fn recover_admin(&self, username: &str, password: &str) -> Result<AdminRecovery> {
-        let user = account::validate_username(username)?;
+        let user = match account::validate_username(username) {
+            // An account made before its name was reserved keeps it.
+            Err(PynError::ReservedName(name))
+                if self.store.account(&UserId::new(&name)).await?.is_some() =>
+            {
+                UserId::new(name)
+            }
+            valid => valid?,
+        };
         account::validate_password(password)?;
         let hash = self.passwords.hash(password).await?;
         let now = self.clock.now();

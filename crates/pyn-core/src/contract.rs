@@ -8570,6 +8570,16 @@ pub async fn host_recovery_makes_an_administrator_and_ends_the_accounts_credenti
         log.iter()
             .any(|e| e.detail.contains("alice") && e.detail.contains("created"))
     );
+
+    // A reserved name is refused for a new account, not for one that already has it.
+    assert!(matches!(
+        svc.recover_admin("signin", NEW).await,
+        Err(PynError::ReservedName(_))
+    ));
+    let held = new_account("signin", "signin@example.org", 2);
+    assert!(store.create_account(held).await.unwrap());
+    assert!(!svc.recover_admin("signin", NEW).await.unwrap().created);
+    svc.login("signin", NEW, None).await.unwrap();
 }
 
 pub async fn racing_revokes_leave_one_administrator(store: Access) {

@@ -1144,7 +1144,7 @@ pub mod account {
     const MAX_EMAIL_LENGTH: usize = 254;
 
     /// Names that routes or pages use, so no user or organization may take them.
-    pub const RESERVED_NAMES: [&str; 34] = [
+    pub const RESERVED_NAMES: [&str; 36] = [
         "_",
         "-",
         "about",
@@ -1172,6 +1172,8 @@ pub mod account {
         "security",
         "settings",
         "sign-in",
+        "sign-up",
+        "signin",
         "signup",
         "static",
         "status",
@@ -2145,7 +2147,8 @@ mod tests {
         assert!(validate_username(&"x".repeat(40)).is_err());
         assert!(validate_username(&"X".repeat(39)).is_ok());
         for reserved in [
-            "Admin", " ORGS ", "_", " - ", "Settings", "Platform", "Sign In", "login",
+            "Admin", " ORGS ", "_", " - ", "Settings", "Platform", "Sign In", "Sign Up", "signin",
+            "login",
         ] {
             assert!(
                 matches!(validate_username(reserved), Err(PynError::ReservedName(_))),

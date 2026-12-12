@@ -48,7 +48,7 @@ see [events](events/receiving.md#stable-ids) for the format and for how integrat
 
 **Reserved names.** `_`, `-`, `about`, `admin`, `api`, `assets`, `contact`, `enterprise`, `explore`, `features`, `healthz`,
 `help`, `login`, `logout`, `new`, `notifications`, `openapi`, `orgs`, `platform`, `pricing`, `privacy`, `readyz`, `register`,
-`search`, `security`, `settings`, `sign-in`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
+`search`, `security`, `settings`, `sign-in`, `sign-up`, `signin`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
 organization name, because the web app and the API use them as routes, and a build may add public pages (platform, pricing,
 contact, status, legal pages) at them. Accounts that already hold one of the later additions keep it; only new names are
 refused. The answer is `400 reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit,

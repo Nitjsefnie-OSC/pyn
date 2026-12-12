@@ -452,6 +452,131 @@ fn checkout_branch_dash_dash_of_an_edited_exclusive_file_is_refused_without_conf
 }
 
 #[test]
+fn checkout_source_dash_dash_of_an_untracked_file_asks_before_overwriting_it() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    write(&ws, "Source/new.cpp", "my own work");
+    refused(
+        &env,
+        &ws,
+        "alice",
+        &["checkout", "main", "--", "Source/new.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/new.cpp"), "my own work");
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "main", "--", "Source/new.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/new.cpp"), "from the server");
+}
+
+#[test]
+fn checkout_source_dash_dash_of_an_edited_shared_file_asks_before_overwriting_it() {
+    let (env, ws) = edited_unlocked();
+    write(&ws, "Source/a.cpp", "two");
+    refused(
+        &env,
+        &ws,
+        "alice",
+        &["checkout", "main", "--", "Source/a.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/a.cpp"), "two");
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "main", "--", "Source/a.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/a.cpp"), "one");
+}
+
+#[test]
+fn checkout_source_dash_dash_over_content_equal_to_the_source_asks_nothing() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    write(&ws, "Source/new.cpp", "from the server");
+    write(&ws, MAP, "map two");
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "main", "--", "Source/new.cpp", MAP],
+    );
+    assert_eq!(read(&ws, "Source/new.cpp"), "from the server");
+}
+
+fn make_executable(ws: &Path, path: &str) {
+    std::fs::set_permissions(ws.join(path), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn checkout_source_dash_dash_of_a_file_only_its_mode_changed_asks_first() {
+    let (env, ws) = edited_unlocked();
+    for path in [MAP, "Source/a.cpp"] {
+        let text = if path == MAP { "map two" } else { "one" };
+        write(&ws, path, text);
+        make_executable(&ws, path);
+        refused(&env, &ws, "alice", &["checkout", "main", "--", path]);
+        assert!(!read_only(&ws, path));
+        env.ok(&ws, "alice", &["checkout", "--yes", "main", "--", path]);
+        let mode = std::fs::metadata(ws.join(path))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0, "{path}");
+    }
+}
+
+#[test]
+fn checkout_source_dash_dash_of_an_untracked_link_asks_first() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    let at = ws.join("Source/new.cpp");
+    for target in ["nowhere", "from the server"] {
+        std::os::unix::fs::symlink(target, &at).unwrap();
+        refused(
+            &env,
+            &ws,
+            "alice",
+            &["checkout", "main", "--", "Source/new.cpp"],
+        );
+        assert!(at.is_symlink());
+        std::fs::remove_file(&at).unwrap();
+    }
+}
+
+#[test]
+fn checkout_source_dash_dash_stops_before_writing_when_a_folder_is_in_the_way() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    let at = ws.join("Source/new.cpp");
+    std::fs::create_dir_all(at.join("sub")).unwrap();
+    std::fs::write(at.join("sub/mine.txt"), "mine").unwrap();
+    write(&ws, "Source/a.cpp", "edited");
+    refused(
+        &env,
+        &ws,
+        "alice",
+        &["checkout", "--yes", "main", "--", "Source"],
+    );
+    assert_eq!(read(&ws, "Source/a.cpp"), "edited");
+    assert!(at.join("sub/mine.txt").exists());
+}
+
+#[test]
+fn checkout_source_dash_dash_of_several_paths_asks_once_and_changes_nothing_when_refused() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    env.seed("alice", "Source/same.cpp", "same", None);
+    write(&ws, "Source/new.cpp", "mine");
+    write(&ws, "Source/same.cpp", "same");
+    write(&ws, "Source/a.cpp", "edited");
+    refused(&env, &ws, "alice", &["checkout", "main", "--", "."]);
+    assert_eq!(read(&ws, "Source/new.cpp"), "mine");
+    assert_eq!(read(&ws, "Source/a.cpp"), "edited");
+    assert_eq!(read(&ws, MAP), "map edited");
+}
+
+#[test]
 fn merge_over_an_edited_unlocked_exclusive_file_is_refused_until_it_is_put_back() {
     let (env, ws) = topic_with_a_different_map();
     write(&ws, MAP, "map edited");

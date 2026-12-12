@@ -762,6 +762,92 @@ fn a_moved_server_branch_can_be_merged_again_without_an_upstream() {
     assert_eq!(published(&env, &direct, "Source/a.cpp"), "theirs\n");
 }
 
+/// A server whose map is at r2, with a local-store workspace that has pulled both revisions.
+fn two_revisions() -> (Env, PathBuf, PathBuf) {
+    let (env, ws, direct) = seeded();
+    env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
+    write(&direct, "Content/m.umap", "map two");
+    env.ok(&direct, "alice", &["commit", "Content/m.umap", "-m", "two"]);
+    env.ok(&ws, "alice", &["pull"]);
+    (env, ws, direct)
+}
+
+#[test]
+fn restore_source_asks_before_overwriting_an_edited_exclusive_file() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "my edit");
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    assert_eq!(read(&ws, "Content/m.umap"), "my edit");
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "--yes", "Content/m.umap"],
+    );
+    assert_eq!(read(&ws, "Content/m.umap"), "map one");
+}
+
+#[test]
+fn restore_source_asks_before_overwriting_an_untracked_file() {
+    let (env, ws, direct) = two_revisions();
+    env.ok(&direct, "alice", &["lock", "Content/n.umap"]);
+    write(&direct, "Content/n.umap", "new map");
+    env.ok(&direct, "alice", &["add", "Content/n.umap"]);
+    env.ok(&direct, "alice", &["commit", "-m", "n"]);
+    write(&ws, "Content/n.umap", "my own work");
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/n.umap"],
+    );
+    assert_eq!(read(&ws, "Content/n.umap"), "my own work");
+}
+
+#[test]
+fn restore_source_over_content_equal_to_the_source_asks_nothing() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "map one");
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    assert_eq!(read(&ws, "Content/m.umap"), "map one");
+}
+
+#[test]
+fn restore_source_of_a_shared_file_with_edits_is_refused_and_keeps_them() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Source/a.cpp", "my edit\n");
+    env.fails(&ws, "alice", &["restore", "--source", "1", "Source/a.cpp"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "my edit\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_source_of_a_file_only_its_mode_changed_asks_first() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "map one");
+    std::fs::set_permissions(
+        ws.join("Content/m.umap"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "--yes", "Content/m.umap"],
+    );
+}
+
 /// The arguments of the `pyn merge` a refusal names.
 fn merge_argument(refused: &str) -> String {
     let merge = recovery(refused)

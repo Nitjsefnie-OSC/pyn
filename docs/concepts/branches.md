@@ -281,7 +281,7 @@ change the server's branches.
 | `pyn switch --detach [<commit>]`, `pyn checkout <commit>` | put HEAD on a commit with no branch (local store only, see below) |
 | `pyn checkout <branch>`, `-b <new> [<start>]`, `-f` | the same, as in git |
 | `pyn checkout -- <path>...` | put files back to the revision the workspace has; `.` is the folder you are in |
-| `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified |
+| `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified. A file with edits, or one pyn does not track, asks for confirmation (or `--yes`) first, unless it already has that content |
 
 A switch plans every path before touching one. A file the target branch has with other content, or does not have, and
 that has local changes, and an untracked file in the way, stop the switch with a list of the paths and nothing changed;

@@ -31,7 +31,7 @@ pyn checkout [OPTIONS] [ARGS]... [-- <PATHS>...]
 - `--detach`: Check out a commit with a detached HEAD (needs the local store).
 - `--ours`: During a merge, take the current branch's version of the conflicted files.
 - `--theirs`: During a merge, take the merged-in version of the conflicted files.
-- `--yes`: Skip the typed confirmation before discarding an edit to an exclusive file.
+- `--yes`: Skip the typed confirmation before a checkout from a commit or branch overwrites an untracked or edited file, or before it discards an edit to an exclusive file.
 - `--ignore-skip-worktree-bits`: Restore paths outside the sparse-checkout patterns too (a git repository only).
 - `-p, --patch`: Choose the hunks to take from the index or the named commit, one at a time (a git repository only).
 - `--recurse-submodules`: Update the checked-out submodules to the commits the result records (a git repository only).

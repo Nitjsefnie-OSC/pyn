@@ -123,9 +123,8 @@ impl Transport for HttpTransport {
             return Err(refused.clone().into());
         }
         call.check()?;
-        let mut req = self
-            .http
-            .request(call.method, format!("{}{}", self.base, call.path));
+        let url = format!("{}{}", self.base, call.path());
+        let mut req = self.http.request(call.method, url);
         if !call.query.is_empty() {
             req = req.query(&call.query);
         }

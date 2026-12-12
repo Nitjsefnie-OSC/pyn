@@ -9,6 +9,7 @@ use crate::branch;
 use crate::client::Api;
 use crate::git_home::TagArgs;
 use crate::local_store::LocalStore;
+use crate::route::route;
 use crate::snapshot::short;
 use crate::transport::Method;
 use crate::workspace::Workspace;
@@ -70,9 +71,12 @@ fn list(api: &Api, patterns: &[String]) -> Result<()> {
 fn delete(api: &Api, names: &[String]) -> Result<()> {
     for name in names {
         let tag: api::Tag = api
-            .send(api.get(&api.repo_route(&format!("/tags/{name}"))?))?
+            .send(api.get(&api.repo_route(route("/tags/{*}", &[&name]))?))?
             .json()?;
-        api.send(api.request(Method::DELETE, &api.repo_route(&format!("/tags/{name}"))?))?;
+        api.send(api.request(
+            Method::DELETE,
+            &api.repo_route(route("/tags/{*}", &[&name]))?,
+        ))?;
         println!("Deleted tag '{name}' (was {})", short(&tag.commit));
     }
     Ok(())

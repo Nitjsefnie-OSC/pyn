@@ -1,5 +1,6 @@
 //! The wire a pyn server is reached over: a request in, a status, headers and a streamed body out.
 
+use crate::route::Route;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -40,7 +41,7 @@ impl Stream {
 #[derive(Clone)]
 pub struct Call {
     pub method: Method,
-    pub path: String,
+    path: String,
     pub query: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
@@ -51,17 +52,23 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn new(method: Method, path: impl Into<String>) -> Self {
+    /// Only a `Route` names the path, so a name cannot be put into it unencoded.
+    pub fn new(method: Method, path: impl Into<Route>) -> Self {
+        let (path, refused) = path.into().into_parts();
         Self {
             method,
-            path: path.into(),
+            path,
             query: Vec::new(),
             headers: Vec::new(),
             body: None,
             stream: None,
             auth: Auth::Anonymous,
-            encode_error: None,
+            encode_error: refused,
         }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// Appends query pairs from a list of `(key, value)` tuples.

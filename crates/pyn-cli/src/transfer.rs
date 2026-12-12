@@ -122,7 +122,7 @@ fn send_retrying(api: &Api, call: crate::transport::Call) -> Result<crate::trans
     }
 }
 
-fn put_bytes(api: &Api, route: &str, bytes: Vec<u8>) -> Result<String> {
+fn put_bytes(api: &Api, route: &'static str, bytes: Vec<u8>) -> Result<String> {
     let sent = bytes.len();
     let call = api
         .request(Method::PUT, &api.repo_route(route)?)

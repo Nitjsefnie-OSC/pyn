@@ -3,6 +3,7 @@ use pyn_proto as api;
 use serde::de::DeserializeOwned;
 
 use crate::paging::Pager;
+use crate::route::{Route, route};
 use crate::transport::{Auth, Call, Method, Reply, Transport};
 
 /// A session with a pyn server: the transport it travels over and who and what it acts on.
@@ -25,9 +26,9 @@ pub struct Api {
 
 impl Api {
     /// The route for something inside the current repository, such as `/files`.
-    pub fn repo_route(&self, tail: &str) -> Result<String> {
+    pub fn repo_route(&self, tail: impl Into<Route>) -> Result<Route> {
         let repo = self.repo.as_ref().context(self.no_repo_message())?;
-        Ok(format!("/v1/repos/{repo}{tail}"))
+        Ok(route("/v1/repos/{repo}", &[repo]).join(tail))
     }
 
     pub fn no_repo_message(&self) -> &'static str {
@@ -38,7 +39,7 @@ impl Api {
         }
     }
 
-    pub fn request(&self, method: Method, path: &str) -> Call {
+    pub fn request(&self, method: Method, path: impl Into<Route>) -> Call {
         let mut call = Call::new(method, path);
         call.auth = match (&self.token, &self.user) {
             (Some(token), _) => Auth::Token(token.clone()),
@@ -49,11 +50,11 @@ impl Api {
     }
 
     /// A request that carries no credentials, for signing in and registering.
-    pub fn anonymous(&self, method: Method, path: &str) -> Call {
+    pub fn anonymous(&self, method: Method, path: impl Into<Route>) -> Call {
         Call::new(method, path)
     }
 
-    pub fn get(&self, path: &str) -> Call {
+    pub fn get(&self, path: impl Into<Route>) -> Call {
         self.request(Method::GET, path)
     }
 

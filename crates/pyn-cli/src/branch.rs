@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -383,8 +384,8 @@ fn branches(api: &Api) -> Result<Vec<api::Branch>> {
     api.list_branches()
 }
 
-fn branch_route(api: &Api, name: &str) -> Result<String> {
-    api.repo_route(&format!("/branches/{name}"))
+fn branch_route(api: &Api, name: &str) -> Result<Route> {
+    api.repo_route(route("/branches/{*}", &[&name]))
 }
 
 /// A branch by name; `None` when the server has no such branch.

@@ -1,6 +1,7 @@
 //! Webhook subscription administration: `pyn admin webhook` for the server's, `pyn org webhook` for an
 //! organization's, `pyn webhook` for a repository's. Signing secrets are shown once, on create and rotate.
 
+use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Result, bail};
 use clap::Subcommand;
@@ -87,10 +88,10 @@ pub enum Scope {
 }
 
 impl Scope {
-    fn base(&self, api: &Api) -> Result<String> {
+    fn base(&self, api: &Api) -> Result<Route> {
         match self {
-            Self::Server => Ok("/v1/admin/webhooks".to_string()),
-            Self::Organization(org) => Ok(format!("/v1/orgs/{org}/webhooks")),
+            Self::Server => Ok("/v1/admin/webhooks".into()),
+            Self::Organization(org) => Ok(route("/v1/orgs/{owner}/webhooks", &[&org])),
             Self::Repository => api.repo_route("/webhooks"),
         }
     }
@@ -150,7 +151,7 @@ pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
             );
         }
         WebhookCommand::Show { id } => {
-            let w: api::Webhook = api.send(api.get(&format!("{base}/{id}")))?.json()?;
+            let w: api::Webhook = api.send(api.get(base.join(route("/{}", &[&id]))))?.json()?;
             println!("id:      {}", w.id);
             println!("name:    {}", w.name);
             println!("url:     {}", w.url);
@@ -188,19 +189,19 @@ pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
             };
             let w: api::Webhook = api
                 .send_sensitive(
-                    api.request(Method::PATCH, &format!("{base}/{id}"))
+                    api.request(Method::PATCH, base.join(route("/{}", &[&id])))
                         .json(&body),
                 )?
                 .json()?;
             println!("updated webhook {}", w.id);
         }
         WebhookCommand::Delete { id } => {
-            api.send(api.request(Method::DELETE, &format!("{base}/{id}")))?;
+            api.send(api.request(Method::DELETE, base.join(route("/{}", &[&id]))))?;
             println!("deleted webhook {id}");
         }
         WebhookCommand::Rotate { id } => {
             let made: api::RotatedWebhookSecret = api
-                .send_sensitive(api.request(Method::POST, &format!("{base}/{id}/secrets")))?
+                .send_sensitive(api.request(Method::POST, base.join(route("/{}/secrets", &[&id]))))?
                 .json()?;
             println!("{}", made.secret);
             eprintln!(
@@ -214,9 +215,10 @@ pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
             if secret_id <= 0 {
                 bail!("secret id must be positive");
             }
-            api.send_sensitive(
-                api.request(Method::DELETE, &format!("{base}/{id}/secrets/{secret_id}")),
-            )?;
+            api.send_sensitive(api.request(
+                Method::DELETE,
+                base.join(route("/{}/secrets/{}", &[&id, &secret_id])),
+            ))?;
             println!("retired secret {secret_id} of webhook {id}");
         }
         WebhookCommand::Deliveries {
@@ -225,7 +227,7 @@ pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
             limit,
             before,
         } => {
-            let mut req = api.get(&format!("{base}/{id}/deliveries"));
+            let mut req = api.get(base.join(route("/{}/deliveries", &[&id])));
             if let Some(s) = &status {
                 req = req.query(&[("status", s)]);
             }
@@ -269,7 +271,7 @@ pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
             let d: api::WebhookDelivery = api
                 .send(api.request(
                     Method::POST,
-                    &format!("{base}/{id}/deliveries/{delivery_id}/redeliver"),
+                    base.join(route("/{}/deliveries/{}/redeliver", &[&id, &delivery_id])),
                 ))?
                 .json()?;
             println!("delivery {} of webhook {id} queued again", d.id);
@@ -284,7 +286,7 @@ pub fn run_owned(api: &Api, cmd: OwnedWebhookCommand, scope: Scope) -> Result<()
         OwnedWebhookCommand::Ping { id } => {
             let base = scope.base(api)?;
             let d: api::WebhookDelivery = api
-                .send(api.request(Method::POST, &format!("{base}/{id}/ping")))?
+                .send(api.request(Method::POST, base.join(route("/{}/ping", &[&id]))))?
                 .json()?;
             println!("ping queued for webhook {id} as delivery {}", d.id);
             Ok(())

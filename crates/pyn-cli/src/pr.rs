@@ -10,6 +10,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::client::Api;
 use crate::lock_view::LockView;
+use crate::route::{Route, route};
 use crate::transport::Method;
 use crate::{table, time};
 
@@ -386,8 +387,8 @@ fn hint_draft(mut err: anyhow::Error, number: u64) -> anyhow::Error {
     err
 }
 
-fn pull_route(api: &Api, number: u64, tail: &str) -> Result<String> {
-    api.repo_route(&format!("/pulls/{number}{tail}"))
+fn pull_route(api: &Api, number: u64, tail: impl Into<Route>) -> Result<Route> {
+    api.repo_route(route("/pulls/{}", &[&number]).join(tail))
 }
 
 fn state_name(s: api::PullRequestState, draft: bool) -> &'static str {
@@ -743,7 +744,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 api.send(
                     api.request(
                         Method::POST,
-                        &pull_route(api, number, &format!("/threads/{thread}/replies"))?,
+                        &pull_route(api, number, route("/threads/{}/replies", &[&thread]))?,
                     )
                     .json(&api::ReplyPullThread { body }),
                 )?;
@@ -849,7 +850,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             api.send(
                 api.request(
                     Method::POST,
-                    &pull_route(api, number, &format!("/reviews/{review}/dismiss"))?,
+                    &pull_route(api, number, route("/reviews/{}/dismiss", &[&review]))?,
                 )
                 .json(&api::DismissPullReview { message }),
             )?;
@@ -864,7 +865,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             let verb = if undo { "unresolve" } else { "resolve" };
             api.send(api.request(
                 Method::POST,
-                &pull_route(api, number, &format!("/threads/{thread}/{verb}"))?,
+                &pull_route(api, number, route("/threads/{}/{}", &[&thread, &verb]))?,
             ))?;
             println!("{verb}d thread {thread} on #{number}");
         }
@@ -879,7 +880,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                     left = api
                         .send(api.request(
                             Method::DELETE,
-                            &pull_route(api, number, &format!("/reviewers/{u}"))?,
+                            &pull_route(api, number, route("/reviewers/{}", &[&u]))?,
                         ))?
                         .json()?;
                 }

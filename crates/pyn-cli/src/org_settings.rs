@@ -6,6 +6,7 @@ use pyn_proto as api;
 use reqwest::Method;
 
 use crate::client::Api;
+use crate::route::route;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Switch {
@@ -50,7 +51,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
     match cmd {
         OrgSettingsCommand::Show { org } => {
             let settings: api::OrgSettingsInfo = api
-                .send(api.get(&format!("/v1/orgs/{org}/settings")))?
+                .send(api.get(route("/v1/orgs/{owner}/settings", &[&org])))?
                 .json()?;
             show(&org, &settings);
         }
@@ -69,7 +70,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
             };
             let set: api::OrgSettingsInfo = api
                 .send(
-                    api.request(Method::PUT, &format!("/v1/orgs/{org}/settings"))
+                    api.request(Method::PUT, route("/v1/orgs/{owner}/settings", &[&org]))
                         .json(&body),
                 )?
                 .json()?;

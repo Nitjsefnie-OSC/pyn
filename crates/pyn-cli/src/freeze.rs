@@ -1,6 +1,7 @@
 //! Owner freeze: a user or organization that keeps every byte and stays readable but cannot be written to. Repository
 //! restriction: one repository disabled or made read-only by an administrator.
 
+use crate::route::route;
 use crate::transport::Method;
 use anyhow::Result;
 use pyn_proto as api;
@@ -14,8 +15,11 @@ pub fn freeze(api: &Api, owner: &str, reason: String) -> Result<()> {
     let body = api::FreezeRequest { reason };
     let state: api::OwnerFreeze = api
         .send(
-            api.request(Method::PUT, &format!("/v1/admin/owners/{owner}/freeze"))
-                .json(&body),
+            api.request(
+                Method::PUT,
+                route("/v1/admin/owners/{owner}/freeze", &[&owner]),
+            )
+            .json(&body),
         )?
         .json()?;
     println!("{}", describe(&state));
@@ -24,7 +28,10 @@ pub fn freeze(api: &Api, owner: &str, reason: String) -> Result<()> {
 
 pub fn unfreeze(api: &Api, owner: &str) -> Result<()> {
     let state: api::OwnerFreeze = api
-        .send(api.request(Method::DELETE, &format!("/v1/admin/owners/{owner}/freeze")))?
+        .send(api.request(
+            Method::DELETE,
+            route("/v1/admin/owners/{owner}/freeze", &[&owner]),
+        ))?
         .json()?;
     println!("{}", describe(&state));
     Ok(())
@@ -32,7 +39,7 @@ pub fn unfreeze(api: &Api, owner: &str) -> Result<()> {
 
 pub fn show(api: &Api, owner: &str) -> Result<()> {
     let state: api::OwnerFreeze = api
-        .send(api.get(&format!("/v1/owners/{owner}/freeze")))?
+        .send(api.get(route("/v1/owners/{owner}/freeze", &[&owner])))?
         .json()?;
     println!("{}", describe(&state));
     Ok(())
@@ -40,7 +47,7 @@ pub fn show(api: &Api, owner: &str) -> Result<()> {
 
 /// Prints the freeze line under an owner's summary; stays silent when the caller may not look or nothing is frozen.
 pub fn note(api: &Api, owner: &str) {
-    let Ok(response) = api.send(api.get(&format!("/v1/owners/{owner}/freeze"))) else {
+    let Ok(response) = api.send(api.get(route("/v1/owners/{owner}/freeze", &[&owner]))) else {
         return;
     };
     if let Ok(state) = response.json::<api::OwnerFreeze>()
@@ -73,14 +80,20 @@ pub fn repo(api: &Api, cmd: AdminRepoCommand) -> Result<()> {
         AdminRepoCommand::Enable { repo } => (repo, None),
         AdminRepoCommand::Restriction { repo } => {
             let (owner, name) = address::split_repo(&repo)?;
-            let route = format!("/v1/admin/repos/{owner}/{name}/restriction");
+            let route = route(
+                "/v1/admin/repos/{owner}/{name}/restriction",
+                &[&owner, &name],
+            );
             let state: api::RepoRestrictionState = api.send(api.get(&route))?.json()?;
             println!("{}", describe_restriction(&state));
             return Ok(());
         }
     };
     let (owner, name) = address::split_repo(&repo)?;
-    let route = format!("/v1/admin/repos/{owner}/{name}/restriction");
+    let route = route(
+        "/v1/admin/repos/{owner}/{name}/restriction",
+        &[&owner, &name],
+    );
     let request = match change {
         Some((mode, reason)) => api
             .request(Method::PUT, &route)

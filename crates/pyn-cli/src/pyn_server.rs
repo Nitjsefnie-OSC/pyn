@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::route::route;
 use crate::transport::Method;
 use anyhow::Result;
 use pyn_proto as api;
@@ -115,7 +116,7 @@ impl Backend for PynServer {
 
     fn commit(&self, id: &str) -> Result<api::Commit> {
         let api = &self.api;
-        api.send(api.get(&api.repo_route(&format!("/commits/{id}"))?))?
+        api.send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?))?
             .json()
     }
 
@@ -163,7 +164,7 @@ impl Backend for PynServer {
 
     fn object(&self, id: &str) -> Result<Vec<u8>> {
         let api = &self.api;
-        api.send(api.get(&api.repo_route(&format!("/objects/{id}"))?))?
+        api.send(api.get(&api.repo_route(route("/objects/{}", &[&id]))?))?
             .bytes()
     }
 

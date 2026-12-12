@@ -26,6 +26,7 @@ use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
+use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
 use crate::stranded;
@@ -1478,7 +1479,7 @@ pub fn delete_remote(
         {
             bail!("error: unable to delete '{name}': remote ref does not exist");
         }
-        let route = api.repo_route(&format!("/branches/{name}"))?;
+        let route = api.repo_route(route("/branches/{*}", &[&name]))?;
         api.send(
             api.request(Method::DELETE, &route)
                 .query(&[("force", true)]),

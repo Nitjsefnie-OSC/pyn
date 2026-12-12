@@ -1,6 +1,7 @@
 //! Server administration: first-run setup, accounts, administrators, organizations, service credentials, webhooks and
 //! announcements.
 
+use crate::route::route;
 use crate::transport::Method;
 use anyhow::{Result, bail};
 use clap::Subcommand;
@@ -358,7 +359,9 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
         AdminCommand::Registration { mode } => registration(api, mode),
         AdminCommand::Grant { user } => {
             let who: api::AccountInfo = api
-                .send_sensitive(api.request(Method::PUT, &format!("/v1/admin/users/{user}/admin")))?
+                .send_sensitive(
+                    api.request(Method::PUT, route("/v1/admin/users/{}/admin", &[&user])),
+                )?
                 .json()?;
             println!("{} is a server administrator", who.user);
             Ok(())
@@ -366,7 +369,7 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
         AdminCommand::Revoke { user } => {
             let who: api::AccountInfo = api
                 .send_sensitive(
-                    api.request(Method::DELETE, &format!("/v1/admin/users/{user}/admin")),
+                    api.request(Method::DELETE, route("/v1/admin/users/{}/admin", &[&user])),
                 )?
                 .json()?;
             println!("{} is not a server administrator", who.user);
@@ -427,7 +430,7 @@ fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
             };
             let updated: api::Announcement = api
                 .send(
-                    api.request(Method::PATCH, &format!("/v1/admin/announcements/{id}"))
+                    api.request(Method::PATCH, route("/v1/admin/announcements/{}", &[&id]))
                         .json(&req),
                 )?
                 .json()?;
@@ -435,7 +438,7 @@ fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
         }
         AnnouncementCommand::Show { id } => {
             let a: api::Announcement = api
-                .send(api.get(&format!("/v1/announcements/{id}")))?
+                .send(api.get(route("/v1/announcements/{}", &[&id])))?
                 .json()?;
             println!("{}", a.title);
             println!(
@@ -481,7 +484,7 @@ fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
             );
         }
         AnnouncementCommand::Remove { id } => {
-            api.send(api.request(Method::DELETE, &format!("/v1/admin/announcements/{id}")))?;
+            api.send(api.request(Method::DELETE, route("/v1/admin/announcements/{}", &[&id])))?;
             println!("removed announcement {id}");
         }
     }
@@ -568,7 +571,7 @@ fn invite(api: &Api, cmd: InviteCommand) -> Result<()> {
             );
         }
         InviteCommand::Revoke { id } => {
-            api.send(api.request(Method::DELETE, &format!("/v1/admin/invitations/{id}")))?;
+            api.send(api.request(Method::DELETE, route("/v1/admin/invitations/{}", &[&id])))?;
             println!("revoked {id}");
         }
     }
@@ -621,7 +624,7 @@ fn user(api: &Api, cmd: AdminUserCommand) -> Result<()> {
         AdminUserCommand::ResendConfirmation { user } => {
             api.send(api.request(
                 Method::POST,
-                &format!("/v1/admin/users/{user}/resend-confirmation"),
+                route("/v1/admin/users/{}/resend-confirmation", &[&user]),
             ))?;
             println!("confirmation sent to {user}");
         }
@@ -645,7 +648,7 @@ fn user(api: &Api, cmd: AdminUserCommand) -> Result<()> {
             };
             let done: api::AdminDeleteAccountResult = api
                 .send(
-                    api.request(Method::POST, &format!("/v1/admin/users/{user}/delete"))
+                    api.request(Method::POST, route("/v1/admin/users/{}/delete", &[&user]))
                         .json(&body),
                 )?
                 .json()?;
@@ -669,7 +672,10 @@ fn account_action(
     action: &str,
     body: Option<&api::DisableAccountRequest>,
 ) -> Result<api::AccountInfo> {
-    let mut req = api.request(Method::POST, &format!("/v1/admin/users/{user}/{action}"));
+    let mut req = api.request(
+        Method::POST,
+        route("/v1/admin/users/{}/{}", &[&user, &action]),
+    );
     if let Some(b) = body {
         req = req.json(b);
     }
@@ -745,7 +751,7 @@ fn service_credential(api: &Api, cmd: ServiceCredentialCommand) -> Result<()> {
         ServiceCredentialCommand::Revoke { name } => {
             api.send_sensitive(api.request(
                 Method::DELETE,
-                &format!("/v1/admin/service-credentials/{name}"),
+                route("/v1/admin/service-credentials/{}", &[&name]),
             ))?;
             println!("revoked {name}");
         }
@@ -777,7 +783,7 @@ fn org(api: &Api, cmd: AdminOrgCommand) -> Result<()> {
                     bail!("not confirmed");
                 }
             }
-            api.send(api.request(Method::DELETE, &format!("/v1/admin/orgs/{name}")))?;
+            api.send(api.request(Method::DELETE, route("/v1/admin/orgs/{owner}", &[&name])))?;
             println!("deleted organization {name}");
         }
     }

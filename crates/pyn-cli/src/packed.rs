@@ -80,7 +80,7 @@ pub fn streamed<T>(
 /// such route) cuts the stream, so the same request is sent again with an empty pack to learn the answer.
 fn post(
     api: &Api,
-    (route, query): (&str, &[(&str, &str)]),
+    (route, query): (&'static str, &[(&str, &str)]),
     build: impl FnOnce(&mut Building) -> Result<()> + Send,
 ) -> Result<Reply> {
     let call = api

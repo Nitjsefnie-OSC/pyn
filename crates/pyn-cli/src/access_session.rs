@@ -5,6 +5,7 @@ use clap::Subcommand;
 use pyn_proto as api;
 
 use crate::client::Api;
+use crate::route::route;
 use crate::transport::Method;
 use crate::{json_out, table, time};
 
@@ -26,7 +27,10 @@ pub fn run(api: &Api, cmd: AccessSessionCommand) -> Result<()> {
     match cmd {
         AccessSessionCommand::End { id } => {
             let ended: api::AccessSessionInfo = api
-                .send(api.request(Method::POST, &format!("/v1/admin/access-sessions/{id}/end")))?
+                .send(api.request(
+                    Method::POST,
+                    route("/v1/admin/access-sessions/{}/end", &[&id]),
+                ))?
                 .json()?;
             if json_out::on() {
                 json_out::print_as("session", &ended);

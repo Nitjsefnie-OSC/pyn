@@ -508,7 +508,7 @@ fn request(source: &str, target: &str, fast_forward: api::MergeFastForward) -> a
     }
 }
 
-fn post(api: &Api, tail: &str, body: &api::MergeRequest) -> Result<api::MergeReport> {
+fn post(api: &Api, tail: &'static str, body: &api::MergeRequest) -> Result<api::MergeReport> {
     api.send(api.request(Method::POST, &api.repo_route(tail)?).json(body))?
         .json()
 }

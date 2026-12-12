@@ -2,6 +2,7 @@
 
 use std::str::FromStr;
 
+use crate::route::route;
 use crate::transport::Method;
 use anyhow::{Result, bail};
 use clap::Subcommand;
@@ -150,7 +151,7 @@ pub fn run(api: &Api, cmd: LimitsCommand) -> Result<()> {
         }
         LimitsCommand::Show { owner } => {
             let limits: api::OwnerLimits = api
-                .send(api.get(&format!("/v1/owners/{owner}/limits")))?
+                .send(api.get(route("/v1/owners/{owner}/limits", &[&owner])))?
                 .json()?;
             println!("{owner} ({})", kind(limits.kind));
             crate::freeze::note(api, &owner);
@@ -174,8 +175,11 @@ pub fn run(api: &Api, cmd: LimitsCommand) -> Result<()> {
             };
             let limits: api::OwnerLimits = api
                 .send(
-                    api.request(Method::PATCH, &format!("/v1/admin/owners/{owner}/limits"))
-                        .json(&body),
+                    api.request(
+                        Method::PATCH,
+                        route("/v1/admin/owners/{owner}/limits", &[&owner]),
+                    )
+                    .json(&body),
                 )?
                 .json()?;
             println!("updated limits for {owner}");
@@ -221,7 +225,7 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         None => api.send(api.get("/v1/me"))?.json::<api::Account>()?.user,
     };
     let report: api::OwnerUsage = api
-        .send(api.get(&format!("/v1/owners/{owner}/usage")))?
+        .send(api.get(route("/v1/owners/{owner}/usage", &[&owner])))?
         .json()?;
     let (u, l) = (report.usage, report.limits.effective);
     println!("{owner} ({})", kind(report.limits.kind));
@@ -283,12 +287,15 @@ fn repo_table(repos: &[api::RepoUsage]) -> String {
 
 pub fn repo_usage(api: &Api, owner: &str, name: &str, breakdown: bool) -> Result<()> {
     let used: api::RepoUsage = api
-        .send(api.get(&format!("/v1/repos/{owner}/{name}/usage")))?
+        .send(api.get(route("/v1/repos/{owner}/{name}/usage", &[&owner, &name])))?
         .json()?;
     println!("{}", repo_table(&[used]));
     if breakdown {
         let detail: api::RepoUsageBreakdown = api
-            .send(api.get(&format!("/v1/repos/{owner}/{name}/usage/breakdown")))?
+            .send(api.get(route(
+                "/v1/repos/{owner}/{name}/usage/breakdown",
+                &[&owner, &name],
+            )))?
             .json()?;
         let folders: Vec<Vec<String>> = detail
             .folders
@@ -336,7 +343,7 @@ pub fn set_repo_storage_cap(api: &Api, owner: &str, name: &str, cap: LimitValue)
         .send(
             api.request(
                 Method::PUT,
-                &format!("/v1/repos/{owner}/{name}/storage-cap"),
+                route("/v1/repos/{owner}/{name}/storage-cap", &[&owner, &name]),
             )
             .json(&body),
         )?

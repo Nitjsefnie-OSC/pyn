@@ -5,6 +5,7 @@ use clap::Subcommand;
 use pyn_proto as api;
 
 use crate::client::Api;
+use crate::route::{Route, route};
 use crate::transport::{Method, Reply};
 use crate::{credentials, table, time};
 
@@ -107,15 +108,15 @@ fn email(api: &Api, cmd: EmailCommand) -> Result<()> {
             );
         }
         EmailCommand::Primary { address } => {
-            api.send_sensitive(api.request(Method::PUT, &route(&address, "/primary")))?;
+            api.send_sensitive(api.request(Method::PUT, email_route(&address, "/primary")))?;
             println!("{address} is now your primary address");
         }
         EmailCommand::Remove { address } => {
-            api.send(api.request(Method::DELETE, &route(&address, "")))?;
+            api.send(api.request(Method::DELETE, email_route(&address, "")))?;
             println!("removed {address}");
         }
         EmailCommand::Resend { address } => {
-            api.send(api.request(Method::POST, &route(&address, "/resend")))?;
+            api.send(api.request(Method::POST, email_route(&address, "/resend")))?;
             println!("sent a new link to {address}");
         }
     }
@@ -142,8 +143,8 @@ fn preferences(api: &Api, comment_order: Option<String>) -> Result<()> {
     Ok(())
 }
 
-fn route(address: &str, tail: &str) -> String {
-    format!("/v1/me/emails/{}{tail}", crate::address::encode(address))
+fn email_route(address: &str, tail: &'static str) -> Route {
+    route("/v1/me/emails/{}", &[&address]).join(tail)
 }
 
 fn rename(api: &Api, new_name: &str, yes: bool, password_stdin: bool) -> Result<()> {

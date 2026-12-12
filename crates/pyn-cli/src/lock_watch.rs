@@ -350,7 +350,7 @@ mod tests {
             self.seen
                 .lock()
                 .unwrap()
-                .push((call.path.clone(), call.query.clone()));
+                .push((call.path().to_string(), call.query.clone()));
             match self.steps.lock().unwrap().remove(0) {
                 Step::Down => anyhow::bail!("connection refused"),
                 Step::Answer(status, body) => Ok(Reply::new(

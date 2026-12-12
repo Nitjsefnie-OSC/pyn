@@ -7,6 +7,7 @@ use clap::Subcommand;
 use pyn_proto as api;
 
 use crate::client::Api;
+use crate::route::route;
 use crate::sanitize::text;
 use crate::transport::Method;
 use crate::{table, time};
@@ -78,7 +79,7 @@ fn show(api: &Api, user: Option<String>) -> Result<()> {
         Some(user) => user,
         None => api.send(api.get("/v1/me"))?.json::<api::Account>()?.user,
     };
-    let page: api::PublicProfile = api.send(api.get(&format!("/v1/users/{user}")))?.json()?;
+    let page: api::PublicProfile = api.send(api.get(route("/v1/users/{}", &[&user])))?.json()?;
     let p = &page.profile;
     let mut fields: Vec<(&str, String)> = vec![("User", text(&page.user).into_owned())];
     let optional = [

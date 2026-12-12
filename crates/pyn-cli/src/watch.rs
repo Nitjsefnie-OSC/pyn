@@ -6,6 +6,7 @@ use pyn_proto as api;
 
 use crate::address;
 use crate::client::Api;
+use crate::route::route;
 use crate::table;
 use crate::time;
 use crate::transport::Method;
@@ -45,8 +46,11 @@ pub fn watch(api: &Api, name: &str, level: Level) -> Result<()> {
     };
     let state: api::WatchState = api
         .send(
-            api.request(Method::PUT, &format!("/v1/repos/{owner}/{short}/watch"))
-                .json(&body),
+            api.request(
+                Method::PUT,
+                route("/v1/repos/{owner}/{name}/watch", &[&owner, &short]),
+            )
+            .json(&body),
         )?
         .json()?;
     println!(
@@ -60,7 +64,10 @@ pub fn watch(api: &Api, name: &str, level: Level) -> Result<()> {
 pub fn unwatch(api: &Api, name: &str) -> Result<()> {
     let (owner, short) = address::split_repo(name)?;
     let state: api::WatchState = api
-        .send(api.request(Method::DELETE, &format!("/v1/repos/{owner}/{short}/watch")))?
+        .send(api.request(
+            Method::DELETE,
+            route("/v1/repos/{owner}/{name}/watch", &[&owner, &short]),
+        ))?
         .json()?;
     println!("no longer watching {name} ({} watchers)", state.watchers);
     Ok(())

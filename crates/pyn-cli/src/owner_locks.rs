@@ -10,6 +10,7 @@ use crate::client::Api;
 use crate::json_out;
 use crate::lock_view::LockView;
 use crate::paging::Pager;
+use crate::route::route;
 use crate::table;
 use crate::time;
 use crate::transport::Method;
@@ -102,7 +103,10 @@ fn fetch(api: &Api, owner: &str, q: &[(&'static str, String)]) -> Result<Vec<api
             params.push(("after", a.to_string()));
         }
         let page: api::OwnerLockPage = api
-            .send(api.get(&format!("/v1/owners/{owner}/locks")).query(&params))?
+            .send(
+                api.get(route("/v1/owners/{owner}/locks", &[&owner]))
+                    .query(&params),
+            )?
             .json()?;
         let more = pager.advance(page.locks.len(), page.next_after)?;
         out.extend(page.locks);
@@ -203,8 +207,11 @@ pub fn force_release(
     }
     let done: api::OwnerForceUnlockResult = api
         .send(
-            api.request(Method::POST, &format!("/v1/owners/{owner}/force-unlock"))
-                .json(&body),
+            api.request(
+                Method::POST,
+                route("/v1/owners/{owner}/force-unlock", &[&owner]),
+            )
+            .json(&body),
         )?
         .json()?;
     if json_out::on() {

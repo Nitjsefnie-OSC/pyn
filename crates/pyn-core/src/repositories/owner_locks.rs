@@ -1,9 +1,9 @@
 //! Locks across one owner's repositories: the owner-wide list and the forced release of what it selects.
 
 use super::*;
+use crate::access::needs::LOCKS_READ;
 use crate::access::{GrantLevel, GrantNeed, TokenResource};
 
-const LOCKS_READ: GrantNeed = GrantNeed::new(TokenResource::Locks, GrantLevel::Read);
 const LOCKS_ADMIN: GrantNeed = GrantNeed::new(TokenResource::Locks, GrantLevel::Admin);
 
 /// How soon a lease must end to count as expiring.

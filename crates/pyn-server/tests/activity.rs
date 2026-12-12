@@ -341,3 +341,76 @@ async fn activity_filters_and_pages() {
     let r = call(&w.app, "", "GET", "/v1/me/activity", None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn a_token_sees_only_the_kinds_its_grants_could_read_elsewhere() {
+    let w = world().await;
+    let app = &w.app;
+    for repo in ["alice/game", "alice/open"] {
+        let base = format!("/v1/repos/{repo}");
+        ok(
+            app,
+            &w.alice,
+            "POST",
+            &format!("{base}/branches"),
+            Some(json!({"name": "f"})),
+        )
+        .await;
+        ok(
+            app,
+            &w.alice,
+            "POST",
+            &format!("{base}/tags"),
+            Some(json!({"name": "t"})),
+        )
+        .await;
+        let lock = json!({"path": "Content/z.umap", "base_revision": null});
+        ok(
+            app,
+            &w.alice,
+            "POST",
+            &format!("{base}/checkout"),
+            Some(lock),
+        )
+        .await;
+    }
+    for (resource, level, private) in [
+        ("contents", "read", vec!["push", "branch", "tag"]),
+        ("locks", "read", vec!["lock"]),
+        ("members", "read", vec![]),
+        ("members", "write", vec!["access"]),
+        ("audit", "read", vec![]),
+        ("policy", "write", vec![]),
+    ] {
+        let body = cred::grants_body("t", "alice", &["game", "open"], &[(resource, level)]);
+        let r = call(app, &w.alice, "POST", "/v1/tokens", Some(body)).await;
+        assert!(
+            r.status.is_success(),
+            "{}",
+            String::from_utf8_lossy(&r.body)
+        );
+        let token = r.json::<api::CreatedToken>().token;
+        for (kind, route) in [
+            ("push", "history?path=.pyn/pyn.toml"),
+            ("branch", "branches"),
+            ("tag", "tags"),
+            ("lock", "locks"),
+            ("access", ""),
+        ] {
+            let what = format!("{resource}:{level} {kind}");
+            let wanted = private.contains(&kind);
+            let listed = |repo: &'static str| {
+                let query = format!("?owner=alice&name={repo}&kind={kind}");
+                let token = &token;
+                async move { !page(app, token, &query).await.entries.is_empty() }
+            };
+            assert_eq!(listed("game").await, wanted, "{what}");
+            if !route.is_empty() {
+                assert!(listed("open").await, "{what}: a public read needs no grant");
+                let uri = format!("/v1/repos/alice/game/{route}");
+                let status = call(app, &token, "GET", &uri, None).await.status;
+                assert_eq!(status.is_success(), wanted, "{what}: the route agrees");
+            }
+        }
+    }
+}

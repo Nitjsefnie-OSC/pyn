@@ -36,7 +36,7 @@ fn kind_dto(kind: ActivityKind) -> api::ActivityKind {
            ("kind" = Option<String>, Query, description = "only this kind: push, branch, tag, lock or access"),
            ("before" = Option<i64>, Query, description = "entries older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::RecentActivityPage, description = "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role"),
+    responses((status = 200, body = api::RecentActivityPage, description = "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; a token sees push, branch and tag events of a private repository only with `contents:read`, and lock events only with `locks:read`; no actor in a public repository where the caller holds no role"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown kind, or `name` without `owner`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_activity(

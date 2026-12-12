@@ -4354,7 +4354,7 @@
         ],
         "responses": {
           "200": {
-            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role",
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; a token sees push, branch and tag events of a private repository only with `contents:read`, and lock events only with `locks:read`; no actor in a public repository where the caller holds no role",
             "content": {
               "application/json": {
                 "schema": {

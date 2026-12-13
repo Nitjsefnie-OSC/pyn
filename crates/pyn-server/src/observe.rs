@@ -14,7 +14,9 @@ use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use http_body::Body as _;
-use pyn_core::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, Result, UserId};
+use pyn_core::{
+    AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, Result, UserId,
+};
 use tracing::Instrument;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -195,7 +197,7 @@ pub(crate) async fn request_log(
 }
 
 /// Writes each recorded audit event as a log line with target `audit`: scope, actor, acting administrator, action and
-/// path, never the detail.
+/// path, never the detail. An agent token's events stay out, as its names are private to the person.
 pub struct LoggedAudit(pub Arc<dyn AuditStore>);
 
 #[async_trait]
@@ -205,8 +207,16 @@ impl AuditStore for LoggedAudit {
     }
 
     async fn record_all(&self, scope: &AuditScope, events: Vec<NewAuditEvent>) -> Result<()> {
+        let quiet = matches!(scope, AuditScope::Account(_));
         let lines: Vec<_> = events
             .iter()
+            .filter(|event| {
+                !(quiet
+                    && matches!(
+                        event.action,
+                        AuditAction::TokenCreated | AuditAction::TokenRevoked
+                    ))
+            })
             .map(|event| {
                 (
                     event.actor.to_string(),

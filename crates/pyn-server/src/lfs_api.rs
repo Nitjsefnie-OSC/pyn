@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use pyn_core::{Lock, Permission, Principal, PynError, RepoPath, is_lfs_oid};
+use pyn_core::{Claimant, Lock, Permission, Principal, PynError, RepoPath, is_lfs_oid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -219,7 +219,7 @@ fn lfs_lock(l: &Lock) -> LfsLock {
         path: l.path.to_string(),
         locked_at: Some(l.acquired_at),
         owner: Some(LfsOwner {
-            name: l.owner.to_string(),
+            name: l.holder.account().to_string(),
         }),
     }
 }
@@ -269,9 +269,12 @@ fn page(
     Ok((locks, next))
 }
 
-fn conflict(lock: Option<Lock>) -> Response {
+fn conflict(lock: Option<Lock>, who: &Claimant) -> Response {
     let message = match &lock {
-        Some(l) => format!("{} is locked by {}", l.path, l.owner),
+        Some(l) => match who.agent_of(l).filter(|_| !who.holds(l)) {
+            Some(agent) => format!("{} is locked by your agent {}", l.path, agent.name),
+            None => format!("{} is locked by {}", l.path, l.holder.account()),
+        },
         None => "the path could not be locked".to_string(),
     };
     Lfs(
@@ -298,7 +301,7 @@ pub(crate) async fn create_lock(
         .await?;
     let path = RepoPath::new(req.path)?;
     if let Some(existing) = repo.service.lock_of(&path).await? {
-        return Ok(conflict(Some(existing)));
+        return Ok(conflict(Some(existing), &who.claimant()));
     }
     match repo.service.lock_path(&path, &who).await {
         Ok(lock) => Ok(Lfs(
@@ -309,9 +312,10 @@ pub(crate) async fn create_lock(
         )
         .into_response()),
         // The blocking lock may be on another spelling of the path.
-        Err(PynError::LockHeld { path: held, .. }) => {
-            Ok(conflict(repo.service.lock_of(&held).await?))
-        }
+        Err(PynError::LockHeld { path: held, .. }) => Ok(conflict(
+            repo.service.lock_of(&held).await?,
+            &who.claimant(),
+        )),
         Err(e) => Err(e.into()),
     }
 }
@@ -360,7 +364,8 @@ pub(crate) async fn verify_locks(
         req.cursor.as_deref(),
         req.limit,
     )?;
-    let (ours, theirs): (Vec<_>, Vec<_>) = locks.iter().partition(|l| l.owner == who.user);
+    let claimant = who.claimant();
+    let (ours, theirs): (Vec<_>, Vec<_>) = locks.iter().partition(|l| claimant.holds(l));
     Ok(Lfs(
         StatusCode::OK,
         VerifyList {
@@ -390,7 +395,7 @@ pub(crate) async fn unlock(
         .into_iter()
         .find(|l| lock_id(&l.path) == id)
         .ok_or_else(|| LfsError::NotFound(format!("no lock with id {id}")))?;
-    if req.force && lock.owner != who.user {
+    if req.force && !who.claimant().may_release(&lock) {
         who.require(Permission::ForceUnlock)?;
         repo.service
             .force_unlock(&lock.path, &who, "forced through the LFS API")

@@ -316,6 +316,49 @@ async fn audit_lines_name_the_event_without_its_detail() {
 }
 
 #[tokio::test]
+async fn agent_token_events_leave_no_audit_line() {
+    let (cap, _guard) = capture(LogFormat::Json);
+    let store = LoggedAudit(Arc::new(MemoryAuditStore::new()));
+    let event = |action| NewAuditEvent {
+        at: chrono::Utc::now(),
+        actor: UserId::new("alice"),
+        action,
+        path: None,
+        detail: String::new(),
+        acting_admin: None,
+        times: Default::default(),
+    };
+    let scope = AuditScope::Account(pyn_core::AccountId::new("acc-1"));
+    store
+        .record_all(
+            &scope,
+            vec![
+                event(AuditAction::TokenCreated),
+                event(AuditAction::TokenRevoked),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(cap.json_lines().is_empty(), "{}", cap.text());
+    let listed = store
+        .list(
+            &scope,
+            &pyn_core::AuditQuery {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    store
+        .record(&scope, event(AuditAction::AccountRenamed))
+        .await
+        .unwrap();
+    assert_eq!(cap.json_lines().len(), 1);
+}
+
+#[tokio::test]
 async fn an_audit_line_names_the_acting_administrator() {
     let (cap, _guard) = capture(LogFormat::Json);
     let store = LoggedAudit(Arc::new(MemoryAuditStore::new()));

@@ -9,6 +9,7 @@ use crate::branch::DEFAULT_BRANCH;
 use crate::enforce::WriteGuard;
 use crate::error::Result;
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
+use crate::holder::{Claimant, Holder};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
 use crate::merge::{MergeWrite, MergeWritten};
@@ -40,20 +41,40 @@ pub struct LeaseRenewal {
     pub at_limit: Vec<Lock>,
 }
 
-/// The end of `lock`'s longest hold under `max_hold`, when its lease already reaches it.
-pub fn hold_reached(lock: &Lock, max_hold: Option<Duration>) -> Option<DateTime<Utc>> {
-    let end = lock.acquired_at + max_hold?;
-    (lock.expires_at >= end).then_some(end)
+/// The latest a lease taken at `acquired_at` may end: the policy's longest hold, or `until`, the end of the holder's
+/// credential, if that is earlier.
+pub fn lease_end(
+    acquired_at: DateTime<Utc>,
+    max_hold: Option<Duration>,
+    until: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let held = max_hold.map(|m| acquired_at + m);
+    held.into_iter().chain(until).min()
 }
 
-/// The expiry a holder's renewal moves `lock` to: `requested`, capped at its longest hold, never earlier than it was.
+/// The latest end of `lock`'s lease, when the lease already reaches it; the end of the credential that holds it caps it,
+/// whoever asks.
+pub fn hold_reached(lock: &Lock, max_hold: Option<Duration>) -> Option<DateTime<Utc>> {
+    lease_end(lock.acquired_at, max_hold, lock.holder.until()).filter(|end| lock.expires_at >= *end)
+}
+
+/// The expiry a holder's renewal moves `lock` to: `requested`, capped at `lease_end`, never earlier than it was.
 pub fn renewed_expiry(
     lock: &Lock,
     requested: DateTime<Utc>,
     max_hold: Option<Duration>,
 ) -> DateTime<Utc> {
-    let capped = max_hold.map_or(requested, |m| requested.min(lock.acquired_at + m));
+    let capped = lease_end(lock.acquired_at, max_hold, lock.holder.until())
+        .map_or(requested, |e| requested.min(e));
     capped.max(lock.expires_at)
+}
+
+/// What taking a lock did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockGrant {
+    pub lock: Lock,
+    /// The agent's lock a take-over replaced.
+    pub taken_over: Option<Lock>,
 }
 
 /// A hold on part of a repository's unreferenced-upload budget while an upload streams in.
@@ -84,46 +105,52 @@ pub trait MetadataStore: Send + Sync {
         expires_at: DateTime<Utc>,
         max_locks: u32,
     ) -> Result<Lock> {
-        self.acquire_lock_with_events(
-            repo, path, owner, now, expires_at, max_locks, None, None, None,
-        )
-        .await
+        let who = Claimant::from(owner);
+        let grant = self
+            .acquire_lock_with_events(
+                repo, path, &who, now, expires_at, max_locks, None, None, false, None,
+            )
+            .await?;
+        Ok(grant.lock)
     }
 
     /// Like `acquire_lock`, queueing in the same transaction `Expired` for a lapsed lease it replaces and `Acquired`
     /// for a new one; a renewal and a refusal queue nothing. With a `base`, the path's pointer on its branch must
     /// still be `base.head` in the same step (`StaleBase`), so no commit can move it between a check and the grant.
-    /// With `max_hold` the lease ends no later than `acquired_at + max_hold`, and a renewal never shortens it.
+    /// The lease ends no later than `lease_end`, and a renewal never shortens it. `max_locks` counts the account with all
+    /// its agents, and an agent token that has ended is `Unauthenticated`, checked in the same step. With `take_over` a
+    /// live lock on the path that `who` commands is replaced, queueing `Released` for it before `Acquired`.
     #[allow(clippy::too_many_arguments)]
     async fn acquire_lock_with_events(
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &Claimant,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
         max_hold: Option<Duration>,
         base: Option<LockBase<'_>>,
+        take_over: bool,
         events: Option<LockEventBuilder<'_>>,
-    ) -> Result<Lock>;
+    ) -> Result<LockGrant>;
 
-    /// Moves the leases `owner` holds on `paths` (every live one in the repository when `None`) to `expires_at`,
-    /// capped at `acquired_at + max_hold` and never earlier than now, in one step; takes no slot and queues nothing.
-    /// A named path without a live lock of `owner` is `NotLockHolder` and one already at its cap `LeaseLimitReached`,
+    /// Moves the leases `who` holds on `paths` (every live one in the repository when `None`) to `expires_at`,
+    /// capped at `lease_end` and never earlier than now, in one step; takes no slot and queues nothing.
+    /// A named path without a live lock of `who` is `NotLockHolder` and one already at its cap `LeaseLimitReached`,
     /// both renewing nothing; unnamed locks at their cap come back in `at_limit`.
     #[allow(clippy::too_many_arguments)]
     async fn renew_locks(
         &self,
         repo: &RepoId,
-        owner: &UserId,
+        who: &Claimant,
         paths: Option<&[RepoPath]>,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_hold: Option<Duration>,
     ) -> Result<LeaseRenewal>;
 
-    /// `NotLockHolder` if there is no live lock or another user holds it.
+    /// `NotLockHolder` if there is no live lock or `owner` may not release it.
     async fn release_lock(
         &self,
         repo: &RepoId,
@@ -131,16 +158,16 @@ pub trait MetadataStore: Send + Sync {
         owner: &UserId,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        self.release_lock_with_events(repo, path, owner, now, None)
+        self.release_lock_with_events(repo, path, &owner.into(), now, None)
             .await
     }
 
-    /// Like `release_lock`, queueing `Released` in the same transaction.
+    /// Like `release_lock` for any caller, queueing `Released` in the same transaction; see `Claimant::may_release`.
     async fn release_lock_with_events(
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &Claimant,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()>;
@@ -199,11 +226,11 @@ pub trait MetadataStore: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// How many of `owner`'s live leases in `repos` end within `lead` of `now`: the condition of `expiring_locks`, whether
+    /// How many of the live leases `holder` lists (`Holder::lists`) in `repos` end within `lead` of `now`: the condition of `expiring_locks`, whether
     /// or not the warning was claimed.
     async fn count_expiring_locks_of(
         &self,
-        owner: &UserId,
+        holder: &Holder,
         repos: &[RepoId],
         now: DateTime<Utc>,
         lead: Duration,
@@ -260,10 +287,10 @@ pub trait MetadataStore: Send + Sync {
         Ok(out)
     }
 
-    /// The live locks `owner` holds in every repository, ordered by repository id then path.
+    /// The live locks `holder` lists (`Holder::lists`) in every repository, ordered by repository id then path.
     async fn list_locks_of(
         &self,
-        owner: &UserId,
+        holder: &Holder,
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>>;
 
@@ -306,7 +333,7 @@ pub trait MetadataStore: Send + Sync {
         let item = ChangesetItem {
             revision,
             expected_head,
-            lock_holder: lock_holder.cloned(),
+            lock_holder: lock_holder.map(Claimant::from),
         };
         let mut revs = self
             .commit_changeset_on(repo, DEFAULT_BRANCH, vec![item], now, cap)
@@ -374,7 +401,8 @@ pub trait MetadataStore: Send + Sync {
         cap: Option<StorageCap>,
     ) -> Result<Vec<Revision>> {
         let guard = WriteGuard::unchecked(pusher);
-        self.push_commits_on_with_events(repo, branch, commits, pusher, now, cap, None, &guard)
+        let pusher = pusher.into();
+        self.push_commits_on_with_events(repo, branch, commits, &pusher, now, cap, None, &guard)
             .await
     }
 
@@ -393,7 +421,7 @@ pub trait MetadataStore: Send + Sync {
         repo: &RepoId,
         branch: &str,
         commits: Vec<PushedCommit>,
-        pusher: &UserId,
+        pusher: &Claimant,
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,

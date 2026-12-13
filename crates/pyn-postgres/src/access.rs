@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use pyn_core::access::agent_name_key;
 use pyn_core::two_factor::{
     ChallengeRecord, FactorRecord, FactorRemoval, NOTICE_SESSIONS_REVOKED, NoticeRecord,
     PasskeyRecord, TwoFactorPolicy,
@@ -10,26 +11,27 @@ use pyn_core::two_factor::{
 use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
-    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, AnnouncementEdit,
-    Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
-    CreationSubject, CredentialInsert, DeletionSchedule, EmailAdd, EmailRemove, EventDraft,
-    ExternalCreate, ExternalIdentity, GrantLevel, HashScheme, IdentityLink, IdentityUnlink,
-    InvitationAccept, InvitationCreate, InvitationGrant, InviteId, InviteRecord,
-    LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation, MembershipEvent,
-    NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
-    OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
-    OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
-    ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
-    ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
-    RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord, SignupStage,
-    SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
-    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, AgentAccess, AgentReleaseBuilder,
+    Announcement, AnnouncementEdit, Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect,
+    CreationRule, CreationScope, CreationSubject, CredentialInsert, DeletionSchedule, EmailAdd,
+    EmailRemove, EventDraft, ExternalCreate, ExternalIdentity, GrantLevel, HashScheme,
+    IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
+    InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation,
+    MembershipEvent, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret,
+    OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
+    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
+    PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
+    QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
+    RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts,
+    RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord,
+    SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord,
+    TokenId, TokenRecord, TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
+use crate::agents::Ended;
 use crate::newer_values::known;
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::schemes;
@@ -64,17 +66,47 @@ async fn credential_live(
     Ok(live.fetch_optional(tx).await.map_err(db)?.is_some())
 }
 
+/// `tokens.secret_hash` of an agent token, which a server of the previous release compares and never matches.
+const AGENT_SECRET: &str = "agent";
+
+/// Whether a working agent token of the account has the name of the agent token `new`. The advisory lock serializes the
+/// creations of one account's agents until `tx` is done.
+async fn agent_name_taken(tx: &mut sqlx::PgConnection, new: &TokenRecord) -> Result<bool> {
+    if new.agent.is_none() {
+        return Ok(false);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("pyn:agents:{}", new.user))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM tokens WHERE user_id = $1 AND agent_access IS NOT NULL AND revoked_at IS NULL
+           AND (expires_at IS NULL OR expires_at > $2)",
+    )
+    .bind(new.user.as_str())
+    .bind(new.created_at)
+    .fetch_all(tx)
+    .await
+    .map_err(db)?;
+    let key = agent_name_key(&new.name);
+    Ok(names.iter().any(|n| agent_name_key(n) == key))
+}
+
 fn insert_token(
     token: &TokenRecord,
 ) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>> {
     Ok(sqlx::query(
-            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         )
         .bind(&token.id.0)
         .bind(token.user.as_str())
         .bind(&token.name)
-        .bind(&token.secret_hash)
+        .bind(match token.agent {
+            Some(_) => AGENT_SECRET,
+            None => &token.secret_hash,
+        })
         .bind(&token.description)
         .bind(token.owner.as_str())
         .bind(token.repo_access.as_str())
@@ -85,7 +117,9 @@ fn insert_token(
         .bind(token.revoked_at)
         .bind(token.last_used_at)
         .bind(token.sign_in)
-        .bind(HashScheme::CURRENT.as_str()))
+        .bind(HashScheme::CURRENT.as_str())
+        .bind(token.agent.map(AgentAccess::as_str))
+        .bind(token.agent.map(|_| &token.secret_hash)))
 }
 
 fn insert_service_credential(
@@ -593,11 +627,19 @@ fn reservation_from(row: &PgRow) -> NameReservation {
 
 fn token_from(row: &PgRow) -> Result<TokenRecord> {
     schemes::check_hash_scheme(row)?;
+    let agent = row
+        .get::<Option<String>, _>("agent_access")
+        .map(|a| AgentAccess::from_str(&a))
+        .transpose()?;
     Ok(TokenRecord {
         id: TokenId(row.get("id")),
         user: UserId::new(row.get::<String, _>("user_id")),
         name: row.get("name"),
-        secret_hash: row.get("secret_hash"),
+        secret_hash: match agent {
+            Some(_) => row.get("agent_secret_hash"),
+            None => row.get("secret_hash"),
+        },
+        agent,
         description: row.get("description"),
         owner: UserId::new(row.get::<String, _>("owner")),
         repo_access: RepoAccess::from_str(&row.get::<String, _>("repo_access"))?,
@@ -2202,16 +2244,17 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn create_token(&self, token: TokenRecord) -> Result<()> {
-        insert_token(&token)?
-            .execute(&self.pool)
-            .await
-            .map_err(db)?;
-        Ok(())
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if agent_name_taken(&mut tx, &token).await? {
+            return Err(PynError::AgentTokenExists(token.name));
+        }
+        insert_token(&token)?.execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)
     }
 
     async fn get_token(&self, id: &TokenId) -> Result<Option<TokenRecord>> {
         let row = sqlx::query(
-            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme
+            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash
              FROM tokens WHERE id = $1",
         )
             .bind(&id.0)
@@ -2223,7 +2266,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_tokens(&self, user: &UserId) -> Result<Vec<TokenRecord>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme
+            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash
              FROM tokens WHERE user_id = $1 ORDER BY created_at DESC, id",
         )
         .bind(user.as_str())
@@ -2233,15 +2276,37 @@ impl AccessStore for PgMetadataStore {
         rows.iter().map(token_from).collect()
     }
 
-    async fn revoke_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<bool> {
+    async fn revoke_token_with_events(
+        &self,
+        id: &TokenId,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
         let done =
             sqlx::query("UPDATE tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE id = $1")
                 .bind(&id.0)
                 .bind(now)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+        self.release_agent_locks(&mut tx, Ended::Token(&id.0), now, agents)
+            .await?;
+        tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() > 0)
+    }
+
+    async fn release_orphaned_agent_locks(
+        &self,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let released = self
+            .release_agent_locks(&mut tx, Ended::Orphaned, now, agents)
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(released)
     }
 
     async fn create_token_from(
@@ -2252,6 +2317,9 @@ impl AccessStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         if !credential_live(&mut tx, started_by, &token.user, token.created_at).await? {
             return Ok(CredentialInsert::CreatorEnded);
+        }
+        if agent_name_taken(&mut tx, &token).await? {
+            return Ok(CredentialInsert::NameTaken);
         }
         insert_token(&token)?.execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
@@ -2280,7 +2348,11 @@ impl AccessStore for PgMetadataStore {
         })
     }
 
-    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+    async fn revoke_all_with_events(
+        &self,
+        revoke: &RevokeAll,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<Revoked> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let now = revoke.now;
         // Waits for creations holding a sign-in token, so the update below sees what they stored.
@@ -2293,16 +2365,20 @@ impl AccessStore for PgMetadataStore {
             .await
             .map_err(db)?
             .rows_affected();
-        let signed_in: Vec<bool> = sqlx::query_scalar(
+        let ended: Vec<(bool, bool)> = sqlx::query_as(
             "UPDATE tokens SET revoked_at = $1 WHERE revoked_at IS NULL AND (sign_in OR $2)
-             RETURNING sign_in",
+             RETURNING sign_in, agent_access IS NOT NULL",
         )
         .bind(now)
         .bind(revoke.include_tokens)
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
-        let sign_in_tokens = signed_in.iter().filter(|s| **s).count() as u64;
+        if revoke.include_tokens {
+            self.release_agent_locks(&mut tx, Ended::All, now, agents)
+                .await?;
+        }
+        let sign_in_tokens = ended.iter().filter(|(sign_in, _)| *sign_in).count() as u64;
         let service_credentials = sqlx::query(
             "UPDATE service_credentials SET revoked_at = $1 WHERE revoked_at IS NULL AND $2",
         )
@@ -2369,7 +2445,10 @@ impl AccessStore for PgMetadataStore {
         Ok(Revoked {
             web_sessions,
             sign_in_tokens,
-            tokens: signed_in.len() as u64 - sign_in_tokens,
+            tokens: ended
+                .iter()
+                .filter(|(sign_in, agent)| !sign_in && !agent)
+                .count() as u64,
             service_credentials,
             access_sessions: 0,
             invitations,
@@ -3650,6 +3729,8 @@ impl AccessStore for PgMetadataStore {
         if let Some(at) = at {
             revoke_invitations_of(&mut tx, user, at).await?;
             disable_webhooks_of(&mut tx, user, at).await?;
+            self.release_agent_locks(&mut tx, Ended::Account(user), at, None)
+                .await?;
         }
         self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
@@ -3688,6 +3769,7 @@ impl AccessStore for PgMetadataStore {
         at: DateTime<Utc>,
         reason: Option<String>,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<AccountDisable> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Same lock order as `revoke_admin`, so the two serialise.
@@ -3723,6 +3805,8 @@ impl AccessStore for PgMetadataStore {
         revoke_invitations_of(&mut tx, user, at).await?;
         disable_webhooks_of(&mut tx, user, at).await?;
         self.queue_events(&mut tx, events).await?;
+        self.release_agent_locks(&mut tx, Ended::Account(user), at, agents)
+            .await?;
         tx.commit().await.map_err(db)?;
         Ok(AccountDisable::Disabled)
     }
@@ -4089,6 +4173,7 @@ impl AccessStore for PgMetadataStore {
         deletion: AccountDeletion,
         disable: bool,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<DeletionSchedule> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Same lock order as `disable_account_with_events` and `revoke_admin`.
@@ -4149,6 +4234,18 @@ impl AccessStore for PgMetadataStore {
         .await
         .map_err(db)?;
         self.queue_events(&mut tx, events).await?;
+        let disabled: bool = sqlx::query_scalar(
+            "SELECT disabled_at IS NOT NULL FROM users WHERE id = $1 FOR UPDATE",
+        )
+        .bind(deletion.user.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if disabled {
+            let ended = Ended::Account(&deletion.user);
+            self.release_agent_locks(&mut tx, ended, deletion.scheduled_at, agents)
+                .await?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(DeletionSchedule::Scheduled)
     }
@@ -4399,6 +4496,7 @@ impl AccessStore for PgMetadataStore {
         now: DateTime<Utc>,
         reserved_until: DateTime<Utc>,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<AccountPurge> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query("SELECT * FROM users WHERE id = $1 AND kind = 'user' FOR UPDATE")
@@ -4413,6 +4511,10 @@ impl AccessStore for PgMetadataStore {
         if record.disabled_at.is_none() {
             return Ok(AccountPurge::NotDisabled);
         }
+        self.queue_events(&mut tx, events).await?;
+        // Before the tokens go: the locks are found through them.
+        self.release_agent_locks(&mut tx, Ended::Account(user), now, agents)
+            .await?;
         revoke_invitations_of(&mut tx, user, now).await?;
         // Before the delete: it cascades to account_emails.
         sqlx::query(
@@ -4450,7 +4552,6 @@ impl AccessStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
         Ok(AccountPurge::Purged(record))
     }

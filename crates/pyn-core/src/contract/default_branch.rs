@@ -449,6 +449,7 @@ fn without_edit_policy() -> Principal {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     }
 }
 

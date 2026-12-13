@@ -392,7 +392,7 @@ pub async fn a_rename_keeps_the_factors_and_a_purge_removes_them(store: Access) 
         .unwrap();
     assert!(matches!(
         store
-            .purge_account_with_events(&user("alicia"), at(8), at(9_000), &[])
+            .purge_account_with_events(&user("alicia"), at(8), at(9_000), &[], None)
             .await
             .unwrap(),
         AccountPurge::Purged(_)
@@ -574,7 +574,7 @@ pub async fn notices_are_listed_oldest_first_dismissed_once_and_follow_the_accou
         .unwrap();
     assert!(matches!(
         store
-            .purge_account_with_events(&user("alicia"), at(8), at(9_000), &[])
+            .purge_account_with_events(&user("alicia"), at(8), at(9_000), &[], None)
             .await
             .unwrap(),
         AccountPurge::Purged(_)

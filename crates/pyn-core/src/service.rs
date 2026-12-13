@@ -81,7 +81,7 @@ use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::repo::ObjectFormat;
 use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
-use crate::store::{LockBase, MetadataStore};
+use crate::store::{LockBase, LockGrant, MetadataStore};
 use crate::stranded::StrandedVersion;
 use crate::sync::{Locked, RwLocked};
 use crate::tag::{Tag, validate_tag_name};
@@ -224,6 +224,15 @@ pub struct RepoServiceContext {
 
 type LockEvents = Box<dyn Fn(LockChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
 type PullEvents = Box<dyn Fn(PullChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
+
+/// Which locks a checkout may replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taking {
+    /// None: the path must be free or the caller's own.
+    Free,
+    /// Also a live lock of one of the person's own agents; anyone else's still refuses.
+    Over,
+}
 
 /// The per-user lock limit in force and whether the policy file set it, with the policy's cap on one lock's hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,7 +702,10 @@ impl RepoService {
                 .await?
                 .is_some()
             {
-                let detail = format!("released {}'s lock: now shared by policy", lock.owner);
+                let detail = format!(
+                    "released {}'s lock: now shared by policy",
+                    lock.holder.account()
+                );
                 self.record(who.into(), AuditAction::ForceUnlock, &lock.path, detail)
                     .await?;
             }
@@ -1029,7 +1041,7 @@ impl RepoService {
                     repo,
                     repo_id,
                     path: l.path.clone(),
-                    holder: l.owner.clone(),
+                    holder: l.holder.account().clone(),
                     expires_at: l.expires_at,
                     acting_admin: acting_admin.clone(),
                 },
@@ -1039,7 +1051,7 @@ impl RepoService {
                     repo,
                     repo_id,
                     path: l.path.clone(),
-                    holder: l.owner.clone(),
+                    holder: l.holder.account().clone(),
                     reason: None,
                     acting_admin: acting_admin.clone(),
                 },
@@ -1049,7 +1061,7 @@ impl RepoService {
                     repo,
                     repo_id,
                     path: l.path.clone(),
-                    holder: l.owner.clone(),
+                    holder: l.holder.account().clone(),
                     reason: Some("checkin".into()),
                     acting_admin: acting_admin.clone(),
                 },
@@ -1059,7 +1071,7 @@ impl RepoService {
                     repo,
                     repo_id,
                     path: l.path.clone(),
-                    holder: l.owner.clone(),
+                    holder: l.holder.account().clone(),
                     expires_at: l.expires_at,
                     renewable_until: max_hold.map(|m| l.acquired_at + m),
                 },
@@ -1069,7 +1081,7 @@ impl RepoService {
                     repo,
                     repo_id,
                     path: l.path.clone(),
-                    holder: l.owner.clone(),
+                    holder: l.holder.account().clone(),
                     expires_at: l.expires_at,
                 },
                 LockChange::BranchMoved(m) => DomainEvent::RevisionCreated {
@@ -1107,7 +1119,9 @@ impl RepoService {
                     actor: by_user.clone().unwrap_or_else(|| UserId::new("")),
                 },
                 LockChange::Forced(l) => {
-                    let actor = by_user.clone().unwrap_or_else(|| l.owner.clone());
+                    let actor = by_user
+                        .clone()
+                        .unwrap_or_else(|| l.holder.account().clone());
                     let reason = forced_reason.clone();
                     DomainEvent::LockForced {
                         owner,
@@ -1115,7 +1129,7 @@ impl RepoService {
                         repo,
                         repo_id,
                         path: l.path.clone(),
-                        holder: l.owner.clone(),
+                        holder: l.holder.account().clone(),
                         actor,
                         reason,
                         acting_admin: acting_admin.clone(),
@@ -1147,6 +1161,19 @@ impl RepoService {
         user: impl Into<Actor<'a>>,
         base: Option<RevisionId>,
     ) -> Result<Lock> {
+        self.checkout_as(branch, path, user, base, Taking::Free)
+            .await
+    }
+
+    /// `checkout_on`, which with `Taking::Over` also replaces the lock of one of the caller's own agents in one step.
+    pub async fn checkout_as<'a>(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        user: impl Into<Actor<'a>>,
+        base: Option<RevisionId>,
+        taking: Taking,
+    ) -> Result<Lock> {
         self.ensure_writable().await?;
         self.ensure_lockable(branch, path).await?;
         let head = self.pointer_on(branch, path).await?.map(|r| r.id);
@@ -1159,7 +1186,7 @@ impl RepoService {
             });
         }
         let base = LockBase { branch, head };
-        self.take_lock(path, user.into(), Some(base)).await
+        self.take_lock(path, user.into(), Some(base), taking).await
     }
 
     /// Like `checkout_on`, with the base taken from history: the path's revision at commit `spec` (any branch, a unique
@@ -1170,6 +1197,19 @@ impl RepoService {
         path: &RepoPath,
         user: impl Into<Actor<'a>>,
         spec: &str,
+    ) -> Result<Lock> {
+        self.checkout_from_as(branch, path, user, spec, Taking::Free)
+            .await
+    }
+
+    /// `checkout_from` with `Taking`, as `checkout_as`.
+    pub async fn checkout_from_as<'a>(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        user: impl Into<Actor<'a>>,
+        spec: &str,
+        taking: Taking,
     ) -> Result<Lock> {
         self.ensure_writable().await?;
         self.ensure_lockable(branch, path).await?;
@@ -1197,7 +1237,7 @@ impl RepoService {
             branch,
             head: actual,
         };
-        self.take_lock(path, user.into(), Some(base)).await
+        self.take_lock(path, user.into(), Some(base), taking).await
     }
 
     /// The path must be exclusive under the branch's effective policy or the default branch's.
@@ -1216,27 +1256,33 @@ impl RepoService {
         path: &RepoPath,
         who: Actor<'_>,
         base: Option<LockBase<'_>>,
+        taking: Taking,
     ) -> Result<Lock> {
-        let user = who.user;
+        let claimant = who.claimant();
         let now = self.clock.now();
         let events = self.lock_events(Some(who), None).await;
-        let lock = self
+        let LockGrant { lock, taken_over } = self
             .limit_result(
                 self.meta
                     .acquire_lock_with_events(
                         &self.repo,
                         path,
-                        user,
+                        &claimant,
                         now,
                         now + self.config.lease,
                         self.lock_limit().max,
                         self.rules().max_lease(),
                         base,
+                        taking == Taking::Over,
                         events.as_deref(),
                     )
                     .await,
             )
             .await?;
+        if taken_over.is_some() {
+            self.record(who, AuditAction::Release, path, "released".to_string())
+                .await?;
+        }
         let detail = AuditDetail::from("locked".to_string()).time("expires_at", lock.expires_at);
         self.record(who, AuditAction::Checkout, path, detail)
             .await?;
@@ -1253,7 +1299,7 @@ impl RepoService {
             return self.checkout_on(&default, path, user, head).await;
         }
         self.ensure_writable().await?;
-        self.take_lock(path, user, None).await
+        self.take_lock(path, user, None, Taking::Free).await
     }
 
     /// The live lock on `path`, whoever holds it.
@@ -1261,6 +1307,7 @@ impl RepoService {
         self.meta.get_lock(&self.repo, path, self.clock.now()).await
     }
 
+    /// Gives up the caller's lock, or that of one of their own agents.
     pub async fn release<'a>(&self, path: &RepoPath, user: impl Into<Actor<'a>>) -> Result<()> {
         let user = user.into();
         let events = self.lock_events(Some(user), None).await;
@@ -1268,7 +1315,7 @@ impl RepoService {
             .release_lock_with_events(
                 &self.repo,
                 path,
-                user.user,
+                &user.claimant(),
                 self.clock.now(),
                 events.as_deref(),
             )
@@ -1277,8 +1324,8 @@ impl RepoService {
             .await
     }
 
-    /// Extends the leases the caller holds on `paths`, or on every lock they hold here when `paths` is empty, by the
-    /// repository's lease, up to the policy's `max_lease_hours`; takes no slot. See `MetadataStore::renew_locks`.
+    /// Extends the leases the caller holds on `paths` (every one here when empty) by the repository's lease, up to the
+    /// policy's `max_lease_hours` and an agent token's expiry; takes no slot. See `MetadataStore::renew_locks`.
     pub async fn renew<'a>(
         &self,
         paths: &[RepoPath],
@@ -1300,7 +1347,7 @@ impl RepoService {
             .meta
             .renew_locks(
                 &self.repo,
-                user.user,
+                &user.claimant(),
                 (!named.is_empty()).then_some(named.as_slice()),
                 now,
                 now + self.config.lease,
@@ -1421,7 +1468,11 @@ impl RepoService {
             .force_release_lock_with_events(&self.repo, path, self.clock.now(), events.as_deref())
             .await?
             .ok_or_else(|| PynError::NotLocked(path.clone()))?;
-        let detail = format!("removed {}'s lock: {}", lock.owner, reason.trim());
+        let detail = format!(
+            "removed {}'s lock: {}",
+            lock.holder.account(),
+            reason.trim()
+        );
         self.record(actor, AuditAction::ForceUnlock, path, detail)
             .await?;
         Ok(lock)
@@ -1468,7 +1519,7 @@ impl RepoService {
             Some(new) if bootstrap => new.mode_for(path),
             _ => rules.mode_for(path),
         };
-        let lock_holder = (mode == Mode::Exclusive && !bootstrap).then_some(&who.user);
+        let lock_holder = (mode == Mode::Exclusive && !bootstrap).then(|| who.claimant());
         let now = self.clock.now();
         let size = self
             .objects
@@ -1493,7 +1544,7 @@ impl RepoService {
         let item = ChangesetItem {
             revision,
             expected_head: base,
-            lock_holder: lock_holder.cloned(),
+            lock_holder,
         };
         let guard = self
             .admit(
@@ -1722,7 +1773,7 @@ impl RepoService {
                     changeset: Some(changeset.clone()),
                 },
                 expected_head: base,
-                lock_holder: (mode == Mode::Exclusive).then(|| who.user.clone()),
+                lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),
             });
         }
         for d in deletions {
@@ -1760,7 +1811,7 @@ impl RepoService {
                     changeset: Some(changeset.clone()),
                 },
                 expected_head: Some(current.id),
-                lock_holder: (mode == Mode::Exclusive).then(|| who.user.clone()),
+                lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),
             });
         }
         let guard = self

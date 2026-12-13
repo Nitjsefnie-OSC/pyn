@@ -306,7 +306,7 @@ pub(crate) struct PageQuery {
 #[utoipa::path(get, tag = "Locks", summary = "List the locks you hold", path = "/v1/me/locks",
     params(("after" = Option<String>, Query, description = "return locks after this `owner/name/path`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::MyLockPage, description = "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path"),
+    responses((status = 200, body = api::MyLockPage, description = "live locks in repositories the caller can read (a scoped token: only its repositories; an agent token: only its own locks), ordered by repository then path"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_locks(
@@ -318,9 +318,12 @@ pub(crate) async fn my_locks(
         .repos
         .locks_of(&who, q.after.as_deref(), crate::page_size(q.limit))
         .await?;
+    let viewer = who.claimant();
     let locks = found
         .into_iter()
         .map(|(r, l)| api::MyLock {
+            yours: viewer.yours(&l),
+            agent: viewer.agent_of(&l).map(crate::agent_dto),
             owner: r.owner.to_string(),
             name: r.name,
             path: l.path.to_string(),
@@ -443,6 +446,9 @@ pub(crate) async fn update_repo(
     }: RepoCaller,
     Json(req): Json<api::UpdateRepoRequest>,
 ) -> ApiResult<Json<api::RepoInfo>> {
+    if req.name.is_some() || req.visibility.is_some() {
+        who.refuse_agent()?;
+    }
     let update = RepoUpdate {
         name: req.name,
         visibility: req.visibility.map(visibility_from),

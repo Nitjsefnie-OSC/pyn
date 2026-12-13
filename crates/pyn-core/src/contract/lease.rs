@@ -272,7 +272,7 @@ pub async fn expiring_locks_of_a_person_are_counted_as_the_warning_finds_them(st
     h.svc.checkout(&b, &user("bob"), None).await.unwrap();
     let count = async |repos: &[RepoId], now| {
         store
-            .count_expiring_locks_of(&alice, repos, now, lead)
+            .count_expiring_locks_of(&crate::Holder::person(alice.clone()), repos, now, lead)
             .await
             .unwrap()
     };
@@ -288,7 +288,7 @@ pub async fn expiring_locks_of_a_person_are_counted_as_the_warning_finds_them(st
         let warned = store.expiring_locks(now, lead, 100).await.unwrap();
         let mine = warned
             .iter()
-            .filter(|(r, l)| *r == repos[0] && l.owner == alice)
+            .filter(|(r, l)| *r == repos[0] && l.holder.account() == &alice)
             .count();
         assert_eq!(mine as u64, expected, "the warning agrees at {now}");
     }

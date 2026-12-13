@@ -316,12 +316,13 @@ pub async fn a_lock_grant_compares_its_base_with_the_branch_in_the_same_step(sto
                 .acquire_lock_with_events(
                     repo,
                     &path(p),
-                    &user("carol"),
+                    &(&user("carol")).into(),
                     now,
                     now + chrono::Duration::hours(1),
                     10,
                     None,
                     Some(base),
+                    false,
                     None,
                 )
                 .await

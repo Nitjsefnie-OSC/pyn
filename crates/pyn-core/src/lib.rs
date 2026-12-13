@@ -34,6 +34,7 @@ pub mod error;
 pub mod freeze;
 pub mod gate;
 pub mod history;
+pub mod holder;
 pub mod integrity;
 pub mod languages;
 pub mod limit_events;
@@ -80,15 +81,15 @@ pub mod workload;
 #[cfg(any(feature = "contract", feature = "test-support"))]
 pub use access::fixtures;
 pub use access::{
-    AccessMode, AccountKind, AccountRecord, AccountStatus, Credential, GrantLevel, GrantNeed,
-    GrantScope, Identity, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
-    InviteRecord, LAST_USED_RESOLUTION, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation,
-    OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode, RepoAccess,
-    Role, RoleDefinitions, RoleSource, SESSION_IDLE, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord,
-    TeamRecord, TokenId, TokenRecord, TokenResource, VerificationRecord, account, invite,
-    last_use_is_stale, permissions_of, server_invite, service_credential, session, ssh, team,
-    token, verification,
+    AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, AgentTarget, Credential,
+    GrantLevel, GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate,
+    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, NewAccount,
+    ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission,
+    Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource, SESSION_IDLE,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
+    SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
+    VerificationRecord, account, invite, last_use_is_stale, permissions_of, server_invite,
+    service_credential, session, ssh, team, token, verification,
 };
 pub use access_service::{
     ACCOUNT_DELETION_ACTOR, AccessConfig, AccessService, AccessStore, AccountDisable, AdminRevoke,
@@ -147,18 +148,19 @@ pub use email::{
 pub use enforce::{
     PolicyStamp, PullReviews, ReviewStamp, WriteGuard, WritePath, check_writable_path,
 };
-pub use error::{PasskeyReason, PynError, Result};
+pub use error::{HeldPath, PasskeyReason, PynError, Result};
 pub use freeze::{FREEZE_REASON_BYTES, MemoryOwnerWrites, OwnerWrites};
 pub use history::{
     HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor,
     HistoryPage, HistoryScan, PathHistoryPage, PathSeek, decode_path_cursor, encode_path_cursor,
 };
+pub use holder::{Agent, AgentCaller, AgentView, Claimant, Holder};
 pub use integrity::{BreakKind, Problem, VerifyReport};
 pub use languages::LanguageShare;
 pub use limit_events::{
-    BranchAction, BranchEvent, BranchMove, DomainEvent, LimitEvents, LimitKind, LimitReached,
-    LimitsEvent, LockChange, LockEventBuilder, MemoryLimitEvents, PolicyMove, PullAction,
-    RevisionKind,
+    AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, DomainEvent,
+    LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange, LockEventBuilder,
+    MemoryLimitEvents, PolicyMove, PullAction, RevisionKind,
 };
 pub use limits::{
     BREAKDOWN_PATHS, FolderUsage, GroupCap, Limits, LimitsChange, MAX_LIMIT_VALUE, PathUsage,
@@ -223,13 +225,13 @@ pub use service::{
     FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines,
     LINES_MAX, LockLimit, LockView, PathChange, PolicyPreview, PushObjects, Pushed, Recorded,
     RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
-    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
-    TusError, TusStatus, UnmergedChange, VERIFY_BUDGET, is_lfs_oid,
+    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, Taking,
+    TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET, is_lfs_oid,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
-    LeaseRenewal, LockBase, MetadataStore, Referenced, UploadReservation, hold_reached,
-    renewed_expiry,
+    LeaseRenewal, LockBase, LockGrant, MetadataStore, Referenced, UploadReservation, hold_reached,
+    lease_end, renewed_expiry,
 };
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};

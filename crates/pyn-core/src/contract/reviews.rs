@@ -16,6 +16,7 @@ fn limited(name: &str, permissions: &[Permission]) -> Principal {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     }
 }
 

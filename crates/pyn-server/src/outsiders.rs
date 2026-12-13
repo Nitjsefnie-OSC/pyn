@@ -15,6 +15,8 @@ impl Hide for api::Lock {
         self.acquired_at = None;
         self.expires_at = None;
         self.unmerged_changes.clear();
+        self.yours = None;
+        self.agent = None;
     }
 }
 

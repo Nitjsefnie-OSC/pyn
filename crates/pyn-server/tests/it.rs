@@ -28,6 +28,7 @@ mod access_sessions;
 mod account_deletion;
 mod activity;
 mod admin_listings;
+mod agents;
 mod announcements;
 mod api;
 mod archive;

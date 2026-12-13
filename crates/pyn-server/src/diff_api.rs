@@ -4,8 +4,8 @@ use crate::extract::{Path, Query};
 use crate::json::Json;
 use axum::extract::State;
 use pyn_core::{
-    DIFF_DEFAULT_CONTEXT, Diff, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines,
-    PynError, RepoPath,
+    Claimant, DIFF_DEFAULT_CONTEXT, Diff, DiffLineKind, DiffOptions, DiffStatus, FileDiff,
+    FileLines, PynError, RepoPath,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::caller::RepoReader;
 use crate::{ApiResult, AppState, RepoAddress, file_mode_dto, lock_dto, mode_dto};
 
-fn file_dto(f: FileDiff) -> api::DiffFile {
+fn file_dto(f: FileDiff, viewer: &Claimant) -> api::DiffFile {
     api::DiffFile {
         path: f.path.to_string(),
         old_path: f.old_path.map(|p| p.to_string()),
@@ -32,7 +32,7 @@ fn file_dto(f: FileDiff) -> api::DiffFile {
         old_file_mode: f.old_file_mode.map(file_mode_dto),
         old_content: f.old_content.map(|c| c.to_hex()),
         new_content: f.new_content.map(|c| c.to_hex()),
-        lock: f.lock.map(lock_dto),
+        lock: f.lock.map(|l| lock_dto(l, viewer)),
         hunks: f
             .hunks
             .into_iter()
@@ -70,7 +70,8 @@ async fn files_dto(
     viewer: &pyn_core::Principal,
     files: Vec<FileDiff>,
 ) -> ApiResult<Vec<api::DiffFile>> {
-    let mut files: Vec<api::DiffFile> = files.into_iter().map(file_dto).collect();
+    let claimant = viewer.claimant();
+    let mut files: Vec<api::DiffFile> = files.into_iter().map(|f| file_dto(f, &claimant)).collect();
     crate::self_service_api::annotate_held(
         s,
         viewer,

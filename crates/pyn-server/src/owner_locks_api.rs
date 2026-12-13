@@ -2,7 +2,7 @@
 
 use axum::extract::State;
 use chrono::Duration;
-use pyn_core::{ExpiringWithin, OwnerLock, OwnerLockFilter, PynError, UserId};
+use pyn_core::{Claimant, ExpiringWithin, Identity, OwnerLock, OwnerLockFilter, PynError, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -49,20 +49,28 @@ fn filter(
     })
 }
 
-fn owner_lock_dto(l: OwnerLock) -> (api::OwnerLock, bool) {
+fn owner_lock_dto(l: OwnerLock, viewer: &Claimant) -> (api::OwnerLock, bool) {
     (
         api::OwnerLock {
             owner: l.repo.owner.to_string(),
             name: l.repo.name,
-            lock: lock_dto(l.lock),
+            lock: lock_dto(l.lock, viewer),
         },
         l.outsider,
     )
 }
 
 /// The DTOs with each holder's identity, or none of the holder and times where the caller is an outsider.
-async fn shown(s: &AppState, found: Vec<OwnerLock>) -> ApiResult<Vec<api::OwnerLock>> {
-    let (mut locks, outsider): (Vec<_>, Vec<_>) = found.into_iter().map(owner_lock_dto).unzip();
+async fn shown(
+    s: &AppState,
+    who: &Identity,
+    found: Vec<OwnerLock>,
+) -> ApiResult<Vec<api::OwnerLock>> {
+    let viewer = who.claimant();
+    let (mut locks, outsider): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .map(|l| owner_lock_dto(l, &viewer))
+        .unzip();
     crate::self_service_api::annotate_held_each(
         s,
         locks.iter_mut().map(|l| &mut l.lock).zip(outsider),
@@ -108,7 +116,7 @@ pub(crate) async fn owner_locks(
         )
         .await?;
     Ok(Json(api::OwnerLockPage {
-        locks: shown(&s, found).await?,
+        locks: shown(&s, &who, found).await?,
         next_after,
     }))
 }
@@ -137,7 +145,7 @@ pub(crate) async fn owner_force_unlock(
         .force_unlock_owner_locks(&who, &UserId::new(owner), &filter, &req.reason)
         .await?;
     Ok(Json(api::OwnerForceUnlockResult {
-        released: shown(&s, done.released).await?,
+        released: shown(&s, &who, done.released).await?,
         refused: done
             .refused
             .into_iter()

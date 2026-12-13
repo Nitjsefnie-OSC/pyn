@@ -7,9 +7,10 @@ use std::sync::Arc;
 use pyn_object::{ObjectId, Presence, fold_key};
 
 use crate::error::{PynError, Result};
+use crate::holder::Claimant;
 use crate::review::{Review, ReviewRule};
 use crate::rules::{Mode, Rules};
-use crate::types::{PushedCommit, RepoPath, RevisionId, UserId};
+use crate::types::{PushedCommit, RepoPath, RevisionId};
 
 /// Every way a branch moves. `ALL` lists each; the rule matrix (`contract::enforcement`) drives every one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -92,11 +93,11 @@ impl PullReviews {
 
 /// What a store checks again inside a branch write's transaction, once its own preconditions hold and before it writes
 /// anything: the policy file's pointers are still `stamp` and the review state still `review` (`PolicyChanged`), and
-/// no live lock of anyone but `writer` blocks a written path (`blocked_by`, `LockHeld`). Only the enforcement point
+/// no live lock `writer` does not hold blocks a written path (`blocked_by`, `LockHeld`). Only the enforcement point
 /// makes one outside tests.
 #[derive(Debug, Clone)]
 pub struct WriteGuard {
-    writer: UserId,
+    writer: Claimant,
     stamp: Option<PolicyStamp>,
     review: Option<ReviewStamp>,
     lock_checked: Vec<RepoPath>,
@@ -108,7 +109,7 @@ pub struct WriteGuard {
 
 impl WriteGuard {
     pub(crate) fn new(
-        writer: UserId,
+        writer: Claimant,
         stamp: Option<PolicyStamp>,
         review: Option<ReviewStamp>,
         lock_checked: Vec<RepoPath>,
@@ -178,11 +179,11 @@ impl WriteGuard {
 
     /// A guard that checks nothing, for tests that drive a store directly.
     #[cfg(any(feature = "test-support", feature = "contract"))]
-    pub fn unchecked(writer: &UserId) -> Self {
-        Self::new(writer.clone(), None, None, Vec::new())
+    pub fn unchecked(writer: &crate::types::UserId) -> Self {
+        Self::new(writer.into(), None, None, Vec::new())
     }
 
-    pub fn writer(&self) -> &UserId {
+    pub fn writer(&self) -> &Claimant {
         &self.writer
     }
 
@@ -328,6 +329,7 @@ pub fn check_writable_path(path: &RepoPath) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::UserId;
 
     fn p(s: &str) -> RepoPath {
         RepoPath::from_stored(s).unwrap()
@@ -374,14 +376,14 @@ mod tests {
             branch: None,
             on_default: true,
         };
-        let g = WriteGuard::new(UserId::new("a"), Some(at), None, Vec::new());
+        let g = WriteGuard::new((&UserId::new("a")).into(), Some(at), None, Vec::new());
         g.check_stamp(at).unwrap();
         let moved = PolicyStamp {
             default: Some(RevisionId(4)),
             ..at
         };
         assert!(matches!(g.check_stamp(moved), Err(PynError::PolicyChanged)));
-        let none = WriteGuard::new(UserId::new("a"), None, None, Vec::new());
+        let none = WriteGuard::new((&UserId::new("a")).into(), None, None, Vec::new());
         none.check_stamp(moved).unwrap();
     }
 }

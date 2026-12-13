@@ -67,6 +67,9 @@ A path's mode comes only from `.pyn/pyn.toml`; LFS tracking (`filter=lfs`) is ab
   works for repositories that are not git homes. Both use one implementation (`pyn-gitattr`).
 - Leases are a pyn extension that LFS clients do not see. An LFS lock carries the repository's lease (8 hours by default) and
   lapses with it; `pyn lock --renew` renews it ([leases and renewal](README.md#leases-and-renewal)).
+- With an [agent token](access/tokens.md#agent-tokens) as the password, a lock is that agent's own ([agents and locks](README.md#agents-and-locks)):
+  `verify` puts it under `ours` for that agent and under `theirs` for everyone else, the account's person and other agents
+  included. The person unlocks it without `force`. `owner.name` is always the account.
 - The lock `id` is a stable opaque string derived from the path: the same path always has the same id.
 - Listing and `verify` by an account with no role in a public repository answer each lock as `{id, path}`, without `owner`
   or `locked_at` ([visibility](repositories.md#visibility)).
@@ -102,7 +105,7 @@ the locks the caller holds and the locks others hold, paged together in path ord
 
 Request `{"force": false, "ref": {...}}`. `200` `{"lock": {...}}` with the removed lock.
 
-- `403` the lock is someone else's and `force` is not set, or `force` is set and the caller lacks `force_unlock`.
+- `403` the lock is someone else's (not the caller's, nor one of their agents') and `force` is not set, or `force` is set and the caller lacks `force_unlock`.
 - `404` no lock has that id.
 
 ## Lock errors

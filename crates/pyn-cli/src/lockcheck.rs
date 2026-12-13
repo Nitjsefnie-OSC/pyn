@@ -116,6 +116,8 @@ mod tests {
             revision: Some(1),
             file_mode: api::FileMode::Regular,
             lock: owner.map(|o| api::Lock {
+                yours: None,
+                agent: None,
                 path: path.into(),
                 owner: Some(o.into()),
                 identity: None,

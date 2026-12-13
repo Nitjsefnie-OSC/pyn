@@ -14,6 +14,7 @@
 
 mod access;
 mod account_deletion;
+mod agents;
 mod audit;
 mod bootstrap;
 mod contract;

@@ -119,7 +119,14 @@ impl World {
         assert!(next.is_none());
         found
             .iter()
-            .map(|l| format!("{}/{} {}", l.repo.name, l.lock.path, l.lock.owner))
+            .map(|l| {
+                format!(
+                    "{}/{} {}",
+                    l.repo.name,
+                    l.lock.path,
+                    l.lock.holder.account()
+                )
+            })
             .collect()
     }
 }

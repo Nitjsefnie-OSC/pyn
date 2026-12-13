@@ -9,7 +9,7 @@ use super::RepoService;
 use super::diff::{Diff, DiffOptions};
 use super::enforce::PullReview;
 use crate::access::{Permission, Principal};
-use crate::error::{PynError, Result};
+use crate::error::{HeldPath, PynError, Result};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
 use crate::pull::{
     NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent, PullFilter,
@@ -442,12 +442,17 @@ impl RepoService {
                 },
             )
             .await?;
-        let blocking: Vec<(RepoPath, UserId)> = self
+        let claimant = who.claimant();
+        let blocking: Vec<HeldPath> = self
             .locks_on_changes(&diff)
             .await?
             .into_iter()
-            .filter(|l| l.owner != who.user)
-            .map(|l| (l.path, l.owner))
+            .filter(|l| !claimant.holds(l))
+            .map(|l| HeldPath {
+                agent: claimant.agent_of(&l).cloned(),
+                owner: l.holder.account().clone(),
+                path: l.path,
+            })
             .collect();
         if !blocking.is_empty() {
             return Err(PynError::PullLocksHeld(blocking));

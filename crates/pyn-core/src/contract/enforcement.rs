@@ -116,6 +116,7 @@ fn limited(name: &str, permissions: &[Permission]) -> Principal {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     }
 }
 
@@ -712,8 +713,14 @@ pub async fn a_conversion_is_not_stopped_by_a_lock(store: Store) {
     let rev = h.svc.revision_on("main", &asset).await.unwrap().unwrap();
     assert_eq!(rev.mode, Some(Mode::Exclusive));
     assert_eq!(
-        h.svc.lock_of(&asset).await.unwrap().unwrap().owner,
-        user("bob")
+        h.svc
+            .lock_of(&asset)
+            .await
+            .unwrap()
+            .unwrap()
+            .holder
+            .account(),
+        &user("bob")
     );
 }
 

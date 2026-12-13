@@ -86,6 +86,7 @@ fn writer(name: &str) -> Principal {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     }
 }
 

@@ -13,6 +13,8 @@ Part of [Events](../events.md). The `lock.*` events, their payloads and how to f
 Raised in the same transaction as the lock change, so a refused change (a held path, the lock limit, a release by a non-holder) raises nothing. Every lock event names the repository by `owner` and `repo` (its name), with `owner_id` and `repo_id`, and the locked `path`. A renewal (`POST .../renew`, or checking out again while holding a live lock) raises no event of its own; the next
 `lock.expiring` for the lock carries the new `expires_at`.
 
+A person who takes over the lock of their own [agent](../README.md#agents-and-locks) raises `lock.released` and then `lock.acquired`, and an agent token that is revoked or otherwise ended raises `lock.released` for each lock it held. `holder` is the account in every event; nothing in one says that an agent was involved.
+
 `lock.expiring` is raised by the same sweep, for each live lease that ends within `PYN_LOCK_EXPIRING_MINUTES` (30 by default;
 0 turns it off) of now. It is raised once per lease: the lock row records which expiry was warned for, in the same
 transaction as the event, so a sweep after a restart does not raise it again and several server copies sweeping the same

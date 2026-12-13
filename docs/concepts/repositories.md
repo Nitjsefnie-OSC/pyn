@@ -628,7 +628,7 @@ Account routes do not name a repository: `/v1/register` (and `/v1/register/verif
 
 `GET /v1/me/locks` lists the caller's live locks across every repository they can read (a token only sees the
 repositories and permissions it carries), ordered by `owner/name` then path. Each entry is
-`{owner, name, path, acquired_at, expires_at}`; remove one with the repository's own `POST .../release` (`pyn unlock`), which records
+`{owner, name, path, acquired_at, expires_at, yours, agent?}` (a person's list includes [their agents'](README.md#agents-and-locks) locks, an agent token's only its own); remove one with the repository's own `POST .../release` (`pyn unlock`), which records
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
 
 Counts come without the list, for badges that must not page through everything:

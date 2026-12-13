@@ -1153,7 +1153,7 @@ impl RepoService {
                         Some(r) => Some(r.id),
                         None => self.removal_at(&head, &p.path).await?.map(|r| r.id),
                     };
-                    let lock_holder = (p.mode == Mode::Exclusive).then(|| who.user.clone());
+                    let lock_holder = (p.mode == Mode::Exclusive).then(|| who.claimant());
                     items.push(ChangesetItem {
                         revision: NewRevision {
                             path: p.path.clone(),

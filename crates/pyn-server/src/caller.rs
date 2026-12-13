@@ -20,7 +20,7 @@ use pyn_proto as api;
 
 use crate::client::source_ip;
 use crate::extract::Path;
-use crate::routes::{Declared, Reach};
+use crate::routes::{AgentClass, Declared, Reach, agent_class, is_write};
 use crate::{ApiError, ApiResult, AppState, open_visible, session_api};
 
 /// What identifying a caller reads from a request: its headers, the address it came from and the route it called.
@@ -225,7 +225,20 @@ async fn authenticate(state: &AppState, req: Req<'_>) -> ApiResult<Identity> {
     };
     crate::observe::note_account(&who.user);
     enforce_password_change(state, &who, req).await?;
+    refuse_agent_final(&who, req)?;
     Ok(who)
+}
+
+/// Refuses an agent token's write on a route that is the person's to make, whatever its grants.
+fn refuse_agent_final(who: &Identity, req: Req<'_>) -> ApiResult<()> {
+    if let Some(c) = req.call
+        && who.agent().is_some()
+        && is_write(c.method, c.route)
+        && agent_class(c.method, c.route) == AgentClass::Never
+    {
+        return Err(PynError::AgentNotAllowed.into());
+    }
+    Ok(())
 }
 
 /// Routes an account with a one-time password may still call: `GET /v1/me` and `PUT /v1/me/password`. Sign-in,
@@ -595,6 +608,7 @@ impl FromRequestParts<AppState> for RepoCaller {
         let identity = identify_acting(s, req(parts, s)).await?;
         let (owner, name) = address(parts, s).await?;
         let (repo, principal) = open_visible(s, Some(&identity), &owner, &name).await?;
+        agent_may_call(&identity, req(parts, s).call, need)?;
         meets(Some(&identity), &repo, &principal, need)?;
         Ok(Self {
             repo,
@@ -609,6 +623,15 @@ impl RepoCaller {
     pub(crate) fn require(&self, need: GrantNeed) -> ApiResult<()> {
         meets(Some(&self.identity), &self.repo, &self.principal, need)
     }
+}
+
+/// A write by an agent token needs a write grant on the resource, also where the route asks others only to read it, such
+/// as a comment on a pull request.
+fn agent_may_call(who: &Identity, call: Option<Call<'_>>, need: GrantNeed) -> ApiResult<()> {
+    if call.is_none_or(|c| is_write(c.method, c.route)) {
+        who.require_agent_write(need)?;
+    }
+    Ok(())
 }
 
 /// Checks a route's declared need: a token's grants, then the principal's permissions (the role as the token narrows
@@ -659,7 +682,7 @@ impl FromRequestParts<AppState> for RepoReader {
 pub(crate) struct LfsCaller {
     state: AppState,
     source: Option<IpAddr>,
-    called: Option<(Method, &'static str, String)>,
+    called: Option<(Method, &'static str, Reach, String)>,
     need: GrantNeed,
     anonymous_read: bool,
 }
@@ -678,7 +701,7 @@ impl FromRequestParts<AppState> for LfsCaller {
             called: parts
                 .extensions
                 .get::<Declared>()
-                .map(|c| (parts.method.clone(), c.1, parts.uri.path().to_string())),
+                .map(|c| (parts.method.clone(), c.1, c.0, parts.uri.path().to_string())),
             need,
             anonymous_read: matches!(declared(parts), Reach::PublicLfsRead(_)),
         })
@@ -690,7 +713,7 @@ impl LfsCaller {
         Req {
             headers,
             source: self.source,
-            call: self.called.as_ref().map(|(method, route, path)| Call {
+            call: self.called.as_ref().map(|(method, route, _, path)| Call {
                 method,
                 route,
                 path,
@@ -707,6 +730,7 @@ impl LfsCaller {
     ) -> ApiResult<(OpenRepo, Principal, Identity)> {
         let identity = identify_acting(&self.state, self.req(headers)).await?;
         let (repo, principal) = open_visible(&self.state, Some(&identity), owner, name).await?;
+        agent_may_call(&identity, self.req(headers).call, self.need)?;
         meets(Some(&identity), &repo, &principal, self.need)?;
         Ok((repo, principal, identity))
     }

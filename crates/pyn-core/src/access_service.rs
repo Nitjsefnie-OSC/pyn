@@ -7,8 +7,8 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::access::needs::*;
 use crate::access::{
-    AccessMode, AccountKind, AccountRecord, AccountStatus, Credential, GrantLevel, GrantNeed,
-    GrantScope, Identity, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
+    AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, Credential, GrantLevel,
+    GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
     InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd,
     OrgRole, Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions,
     RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
@@ -40,8 +40,9 @@ use crate::email::{
     sign_up_confirmation_message, test_message, welcome_message,
 };
 use crate::error::{PynError, Result};
+use crate::holder::AgentView;
 use crate::integrity::VerifyReport;
-use crate::limit_events::{DomainEvent, LimitsEvent};
+use crate::limit_events::{AgentReleaseBuilder, DomainEvent, LimitsEvent};
 use crate::limits::{GroupCap, Limits, LimitsChange, StorageCaps};
 use crate::memory::{MemoryRateLimitStore, MemoryWebhookStore};
 use crate::object_space::{ObjectBackend, Space};
@@ -77,6 +78,7 @@ use crate::webhook::{EventDraft, NewSecret, WebhookSecret, WebhookStore};
 pub const SERVER_AUDIT_ID: &str = "@server";
 
 mod access_sessions;
+mod agents;
 mod announcements;
 mod base_role;
 mod batch;
@@ -875,10 +877,12 @@ pub trait AccessStore: Send + Sync {
     /// Records a use, unless the stored one is within `LAST_USED_RESOLUTION`.
     async fn touch_session(&self, id_hash: &str, now: DateTime<Utc>) -> Result<()>;
 
+    /// Stores the token. An agent token whose name (`access::agent_name_key`) a working one of the account has is
+    /// `AgentTokenExists`, checked atomically.
     async fn create_token(&self, token: TokenRecord) -> Result<()>;
 
     /// Like `create_token`, only while `started_by` (`session:<id hash>` or `token:<id>`) of the token's account
-    /// works at its creation time, checked atomically.
+    /// works at its creation time, checked atomically. A taken agent name is `NameTaken`.
     async fn create_token_from(
         &self,
         token: TokenRecord,
@@ -891,7 +895,28 @@ pub trait AccessStore: Send + Sync {
     async fn list_tokens(&self, user: &UserId) -> Result<Vec<TokenRecord>>;
 
     /// Marks the token revoked; false if there is no such token. Revoking twice is harmless.
-    async fn revoke_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<bool>;
+    async fn revoke_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<bool> {
+        self.revoke_token_with_events(id, now, None).await
+    }
+
+    /// Like `revoke_token`, queueing an event for each lock of an agent token. Every way an agent token stops working
+    /// (this one, `revoke_all`, a disabled or removed account) releases its live locks in the same transaction.
+    async fn revoke_token_with_events(
+        &self,
+        id: &TokenId,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<bool>;
+
+    /// Releases the live locks of agent tokens that no longer work, as left by a server that ends a token without
+    /// knowing of them; returns how many.
+    async fn release_orphaned_agent_locks(
+        &self,
+        _now: DateTime<Utc>,
+        _agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<u64> {
+        Ok(0)
+    }
 
     async fn touch_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<()>;
     /// Revokes every token the user's password sign-ins issued; created tokens stay valid.
@@ -1233,7 +1258,7 @@ pub trait AccessStore: Send + Sync {
         at: DateTime<Utc>,
         reason: Option<String>,
     ) -> Result<AccountDisable> {
-        self.disable_account_with_events(user, at, reason, &[])
+        self.disable_account_with_events(user, at, reason, &[], None)
             .await
     }
 
@@ -1244,6 +1269,7 @@ pub trait AccessStore: Send + Sync {
         at: DateTime<Utc>,
         reason: Option<String>,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<AccountDisable>;
 
     /// Freezes the owner with the time and reason, or unfreezes it with `None`; false if there is no such account.
@@ -1289,7 +1315,16 @@ pub trait AccessStore: Send + Sync {
     /// In one step: deletes every web session, revokes every sign-in token (with `include_tokens`, every token and
     /// service credential), revokes open invitations, deletes pending organization invitations, drops pending links, sign-in flows and fresh checks, replaces
     /// the device generation and leaves each user account the notice. Access sessions are not touched.
-    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked>;
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+        self.revoke_all_with_events(revoke, None).await
+    }
+
+    /// Like `revoke_all`, with the events of `revoke_token_with_events`.
+    async fn revoke_all_with_events(
+        &self,
+        revoke: &RevokeAll,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<Revoked>;
 
     /// The value device proofs are authenticated with beside the password hash; none until the first revocation.
     async fn device_generation(&self) -> Result<Option<String>>;
@@ -1356,6 +1391,7 @@ pub trait AccessStore: Send + Sync {
         deletion: AccountDeletion,
         disable: bool,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<DeletionSchedule>;
 
     /// Drops the schedule and the disable it came with, as one step; false if the account has no schedule.
@@ -1387,6 +1423,7 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
         reserved_until: DateTime<Utc>,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<AccountPurge>;
 
     /// The reservation on `name` (any case), if one exists.
@@ -1822,6 +1859,8 @@ pub struct NewToken {
     /// Used only with `RepoAccess::Selected`.
     pub repos: Vec<RepoId>,
     pub grants: BTreeMap<TokenResource, GrantLevel>,
+    /// Makes it an agent token, which no resource owner binds: `owner` is then the creator's own account.
+    pub agent: Option<AgentAccess>,
 }
 
 struct IssuedToken<'a> {
@@ -1833,6 +1872,7 @@ struct IssuedToken<'a> {
     grants: BTreeMap<TokenResource, GrantLevel>,
     expires_at: Option<DateTime<Utc>>,
     sign_in: bool,
+    agent: Option<AgentAccess>,
     /// The credential that asked, which must still work when the token is stored.
     started_by: Option<String>,
 }
@@ -2139,6 +2179,7 @@ impl AccessService {
             acting_admin: None,
             outsider: false,
             narrowed: false,
+            agent: None,
         })
     }
 
@@ -2270,6 +2311,7 @@ impl AccessService {
                 acting_admin: None,
                 outsider: false,
                 narrowed: true,
+                agent: None,
             }),
             Credential::Token(record) => {
                 if !self.token_covers(record, repo).await? {
@@ -2283,6 +2325,7 @@ impl AccessService {
                     acting_admin: None,
                     outsider: false,
                     narrowed: !record.sign_in,
+                    agent: record.agent_view().map(AgentView::to_caller),
                 })
             }
         }
@@ -2321,6 +2364,7 @@ impl AccessService {
             acting_admin: None,
             outsider: false,
             narrowed: !who.is_full_scope(),
+            agent: who.agent().map(AgentView::to_caller),
         })
     }
 
@@ -2348,12 +2392,10 @@ impl AccessService {
         req: NewToken,
     ) -> Result<(TokenRecord, String)> {
         actor.require_full_scope()?;
-        self.require_token_owner(actor, &req.owner).await?;
-        let grants = Self::token_grants(&req)?;
-        self.require_scope_owner(actor, &req.owner, &grants).await?;
-        if req.repo_access == RepoAccess::Selected {
-            self.require_owned(&req.owner, &req.repos).await?;
-        }
+        let grants = match req.agent {
+            Some(access) => self.agent_grants(actor, &req, access).await?,
+            None => self.ordinary_grants(actor, &req).await?,
+        };
         let now = self.clock.now();
         let expires_at = match req.expiry {
             TokenExpiry::At(t) => Some(t),
@@ -2361,16 +2403,6 @@ impl AccessService {
             TokenExpiry::Default => Some(now + Duration::days(DEFAULT_TOKEN_DAYS)),
         };
         let expires_at = Self::within_creator(actor, &req, &grants, expires_at)?;
-        if req.repo_access == RepoAccess::Selected {
-            for repo in &req.repos {
-                let held = self.principal_in(repo, actor).await?;
-                Self::require_grants_held(&held, &grants)?;
-            }
-        }
-        if req.repo_access == RepoAccess::All {
-            self.require_grants_held_somewhere(actor, &req.owner, &grants)
-                .await?;
-        }
         let (record, full) = self
             .issue_token(
                 &actor.user,
@@ -2383,10 +2415,42 @@ impl AccessService {
                     grants,
                     expires_at,
                     sign_in: false,
+                    agent: req.agent,
                     started_by: Self::fresh_key(actor, cookie),
                 },
             )
             .await?;
+        self.record_token_created(actor, &record).await?;
+        Ok((record, full))
+    }
+
+    /// The grants of an ordinary token, with everything its resource owner and the creator's rights there decide.
+    async fn ordinary_grants(
+        &self,
+        actor: &Identity,
+        req: &NewToken,
+    ) -> Result<BTreeMap<TokenResource, GrantLevel>> {
+        self.require_token_owner(actor, &req.owner).await?;
+        let grants = Self::token_grants(req)?;
+        self.require_scope_owner(actor, &req.owner, &grants).await?;
+        match req.repo_access {
+            RepoAccess::Selected => {
+                self.require_owned(&req.owner, &req.repos).await?;
+                for repo in &req.repos {
+                    let held = self.principal_in(repo, actor).await?;
+                    Self::require_grants_held(&held, &grants)?;
+                }
+            }
+            RepoAccess::All => {
+                self.require_grants_held_somewhere(actor, &req.owner, &grants)
+                    .await?;
+            }
+            RepoAccess::Public => {}
+        }
+        Ok(grants)
+    }
+
+    async fn record_token_created(&self, actor: &Identity, record: &TokenRecord) -> Result<()> {
         let detail = format!(
             "token {} {:?} for {}: owner {}, access {}, grants [{}], repos [{}]{}",
             record.id,
@@ -2411,9 +2475,8 @@ impl AccessService {
         if let Some(t) = record.expires_at {
             detail = detail.time("expires_at", t);
         }
-        self.record_token_event(&record, actor.into(), AuditAction::TokenCreated, detail)
-            .await?;
-        Ok((record, full))
+        self.record_token_event(record, actor.into(), AuditAction::TokenCreated, detail)
+            .await
     }
 
     /// Every grant must add something the creator holds; the rest is cut off by their role at use time.
@@ -2504,7 +2567,11 @@ impl AccessService {
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
         let detail = detail.into();
-        if record.repo_access == RepoAccess::Selected {
+        if record.agent.is_some() {
+            let scope = AuditScope::Account(self.account_id(&record.user).await?);
+            return self.record(scope, actor, action, detail).await;
+        }
+        if !record.repos.is_empty() {
             for repo in &record.repos {
                 self.record(repo, actor, action, detail.clone()).await?;
             }
@@ -2621,6 +2688,7 @@ impl AccessService {
             acting_admin: None,
             outsider: false,
             narrowed: false,
+            agent: None,
         };
         Self::require_grants_held(&held, grants)?;
         if !own.sign_in && own.owner != req.owner {
@@ -2666,13 +2734,18 @@ impl AccessService {
             revoked_at: None,
             last_used_at: None,
             sign_in: t.sign_in,
+            agent: t.agent,
         };
         match &t.started_by {
             None => self.store.create_token(record.clone()).await?,
             Some(key) => {
                 let made = self.store.create_token_from(record.clone(), key).await?;
-                if made != CredentialInsert::Created {
-                    return Err(creator_ended());
+                match made {
+                    CredentialInsert::Created => {}
+                    CredentialInsert::NameTaken => {
+                        return Err(PynError::AgentTokenExists(record.name));
+                    }
+                    CredentialInsert::CreatorEnded => return Err(creator_ended()),
                 }
             }
         }
@@ -2742,7 +2815,7 @@ impl AccessService {
     }
 
     /// The actor's own tokens. Another user's need `manage_users` in a repository that user belongs to, and only
-    /// the tokens limited to repositories the actor manages are listed.
+    /// the tokens limited to repositories the actor manages are listed, an agent's as an ordinary one.
     pub async fn list_tokens(&self, actor: &Identity, user: &UserId) -> Result<Vec<TokenRecord>> {
         self.require_manages(actor, user).await?;
         let all = self.store.list_tokens(user).await?;
@@ -2751,7 +2824,7 @@ impl AccessService {
         }
         let mut out = Vec::new();
         for record in all {
-            if self.manages_token(actor, &record).await? {
+            if record.agent.is_none() && self.manages_token(actor, &record).await? {
                 out.push(record);
             }
         }
@@ -2772,13 +2845,24 @@ impl AccessService {
         };
         let record = match found {
             Some(r)
-                if manages && (r.user == actor.user || self.manages_token(actor, &r).await?) =>
+                if manages
+                    && (r.user == actor.user
+                        || (r.agent.is_none() && self.manages_token(actor, &r).await?)) =>
             {
                 r
             }
             _ => return Err(PynError::TokenNotFound(id.to_string())),
         };
-        self.store.revoke_token(id, self.clock.now()).await?;
+        let by = Actor::from(actor);
+        let released = Mutex::new(Vec::new());
+        self.store
+            .revoke_token_with_events(
+                id,
+                self.clock.now(),
+                Some(&self.agent_release_by_hand(by, &released)),
+            )
+            .await?;
+        self.record_hand_releases(by, released).await?;
         let detail = format!("token {} {:?} of {}", record.id, record.name, record.user);
         self.record_token_event(&record, actor.into(), AuditAction::TokenRevoked, detail)
             .await?;
@@ -3362,6 +3446,7 @@ impl AccessService {
                 grants: TokenRecord::full_grants(),
                 expires_at: Some(expires),
                 sign_in: true,
+                agent: None,
                 started_by: None,
             },
         )
@@ -4352,6 +4437,7 @@ impl AccessService {
                     grants: TokenRecord::full_grants(),
                     expires_at: None,
                     sign_in: true,
+                    agent: None,
                     started_by: None,
                 },
             )
@@ -4385,6 +4471,7 @@ impl AccessService {
                     grants: crate::fixtures::grants_for(&permissions),
                     expires_at: None,
                     sign_in: false,
+                    agent: None,
                     started_by: None,
                 },
             )
@@ -4622,7 +4709,13 @@ impl AccessService {
         })?;
         match self
             .store
-            .disable_account_with_events(user, self.clock.now(), reason.clone(), &[disabled])
+            .disable_account_with_events(
+                user,
+                self.clock.now(),
+                reason.clone(),
+                &[disabled],
+                Some(&self.agent_release_event()),
+            )
             .await?
         {
             AccountDisable::Disabled => {}

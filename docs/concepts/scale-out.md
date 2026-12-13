@@ -14,7 +14,7 @@ page records the current state. To put a load balancer in front, see [load balan
 
 | State | Where it lives | Why it is safe |
 | --- | --- | --- |
-| Locks and leases | `locks` table | Acquire is one atomic upsert; the per-user count is serialised by an advisory transaction lock; expired locks are filtered on read. Every copy runs the lease sweep: a lapsed lease is removed, and a lease near its end marked as warned, in the transaction that queues its `lock.expired` or `lock.expiring`, so each is raised by one copy only. |
+| Locks and leases | `locks` table | Acquire is one atomic upsert; the per-user count is serialised by an advisory transaction lock; expired locks are filtered on read. Every copy runs the lease sweep: a lapsed lease is removed, and a lease near its end marked as warned, in the transaction that queues its `lock.expired` or `lock.expiring`, so each is raised by one copy only. A write by an [agent token](access/tokens.md#agent-tokens) checks the token in its own transaction, so ending it through one copy releases its locks after a write another copy has under way, or refuses that write. While a copy of a release without agent tokens still runs, it answers one `401`; a person working through that copy has their agents' locks as their own, and locks it leaves behind when it ends an agent token go with the next sweep |
 | Rate limits | `rate_limits` table | One atomic upsert per hit. |
 | Sessions and CSRF | `sessions` table | The CSRF token is stored in the session row. |
 | OpenID Connect flows | `oidc_flows` table | Single-use rows, so the callback may land on any copy. Discovery and key caches are per process and refetch on expiry. |

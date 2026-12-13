@@ -32,7 +32,7 @@ core (full scope, namespace management, administrator and service scopes, per-re
 | `full_scope` | a session, a full-scope token or the development identity |
 | `full_scope_pending` | `full_scope`, also while the account is scheduled for deletion |
 | `full_scope_enrolment` | `full_scope`, also an account that must set up a [second factor](sign-in.md#requiring-two-factor-authentication) and has not (the enrolment routes); every other kind refuses such an account with `403 two_factor_enrolment_required` |
-| `namespace` | full scope, or a token of the caller's own account for all repositories holding `administration` write |
+| `namespace` | full scope, or a token of the caller's own account for all repositories holding `administration` write. An [agent token](tokens.md#agent-tokens) needs full access to all repositories, and then creates repositories and forks, never organizations |
 | `org_scoped:<resource>:<level>` | a full-scope credential, or a token owned by the organization in the path holding the organization resource at the level; the creator's organization role still applies (see [organization and account routes](#organization-and-account-routes)). A personal token with repository `administration` write no longer reaches these routes |
 | `account_scoped:<resource>:<level>` | a full-scope credential, or a token owned by the caller's own account holding the account resource at the level |
 | `admin_only` | a server administrator; service credentials and [access sessions](tokens.md#administrator-access-sessions) are refused |
@@ -69,6 +69,14 @@ caller is refused wherever the table says "public servers only"; a credential th
 | `full_scope_or_service:<scope>` | no | yes | no | holding the scope | no |
 | `repo_scoped` | no | yes, by role | only its repositories, holding the resource at the level | no | yes, except `members:write` and `administration:write` |
 | `public_repo_read`, `public_lfs_read` | public repositories on public servers | yes, by role | its repositories by grant, other public repositories read-only | no | yes, as the account |
+
+An [agent token](tokens.md#agent-tokens) is a repository-scoped token with three differences. Its repositories may have any owner. With
+full access it holds every repository resource, and with full access to all repositories it also reaches the `namespace` routes
+that create a repository or a fork; `account_scoped` and every full-scope, session, administrator and service reach refuse it always.
+Its writes on `org_scoped` routes, on `members` resources, on the other `namespace` routes, and the few repository ones that delete,
+manage roles or touch secrets are refused with `403 agent_not_allowed` whatever it holds: `agent_class` decides it from one list of the
+writes an agent may make, so a new write route is refused to agents until it is listed, and `reach.rs` keeps its own list to prove it. And a request that writes needs the `write` level of the route's resource even where the route declares
+`read`, so a read-only agent is refused on every route that writes (`403 forbidden`).
 
 A repository-scoped token never reaches an account, organization or server-wide listing, another account's non-public profile
 fields, an audit log outside its repositories, or any settings route. `GET /v1/orgs/{org}` and the organization profile are the

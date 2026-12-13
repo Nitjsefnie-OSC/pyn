@@ -23,7 +23,7 @@ impl Repositories {
         name: Option<&str>,
         default_branch_only: bool,
     ) -> Result<RepoRecord> {
-        actor.require_namespace_management()?;
+        actor.require_new_repository(owner)?;
         let (open, principal) = self
             .open_visible(source_owner, source_name, Some(actor))
             .await?;

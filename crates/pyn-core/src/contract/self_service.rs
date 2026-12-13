@@ -386,8 +386,8 @@ pub async fn a_rename_moves_repositories_and_locks_and_leaves_redirects(store: S
         RepoId::new("r1")
     );
     assert_eq!(
-        h.svc.locks().await.unwrap()[0].owner,
-        user("alicia"),
+        h.svc.locks().await.unwrap()[0].holder.account(),
+        &user("alicia"),
         "a held lock follows its holder"
     );
 

@@ -158,7 +158,8 @@ pub async fn lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_f
         [["Content/A.umap"], ["Content/b.umap"], ["Content/c.umap"]]
     );
     assert_eq!(
-        every_page(async |a| page(LockView::HeldBy(user("alice")), a).await).await,
+        every_page(async |a| page(LockView::HeldBy(crate::Holder::person(user("alice"))), a).await)
+            .await,
         [["Content/A.umap"], ["Content/c.umap"]]
     );
     let lease = first.expires_at - first.acquired_at;
@@ -205,7 +206,7 @@ pub async fn a_lock_list_narrows_to_one_path_lists_stale_leases_and_counts_live_
             assert_eq!(next, None);
             found
                 .into_iter()
-                .map(|l| (l.path.to_string(), l.owner.to_string()))
+                .map(|l| (l.path.to_string(), l.holder.account().to_string()))
                 .collect::<Vec<_>>()
         }
     };
@@ -215,9 +216,12 @@ pub async fn a_lock_list_narrows_to_one_path_lists_stale_leases_and_counts_live_
     );
     assert!(one(LockView::All, "Content/none.umap").await.is_empty());
     assert!(
-        one(LockView::HeldBy(user("bob")), "Content/c.umap")
-            .await
-            .is_empty(),
+        one(
+            LockView::HeldBy(crate::Holder::person(user("bob"))),
+            "Content/c.umap"
+        )
+        .await
+        .is_empty(),
         "the view still applies to the one path"
     );
     assert!(one(LockView::Stale, "Content/b.umap").await.is_empty());

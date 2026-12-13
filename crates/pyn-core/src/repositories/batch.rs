@@ -81,6 +81,7 @@ impl Repositories {
                             Some(Credential::Token(t)) => !t.sign_in,
                             _ => false,
                         },
+                    agent: who.and_then(Identity::agent).map(AgentView::to_caller),
                 };
                 if public {
                     p.permissions.insert(Permission::Read);

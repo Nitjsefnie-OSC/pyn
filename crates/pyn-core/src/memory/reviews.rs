@@ -176,6 +176,7 @@ impl ReviewStore for MemoryMetadataStore {
         let actor = crate::audit::Actor {
             user: &new.reviewer,
             acting_admin: new.acting_admin.as_ref(),
+            agent: None,
         };
         let id = self.activity_ids.next();
         data.note(

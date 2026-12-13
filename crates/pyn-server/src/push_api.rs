@@ -10,7 +10,7 @@ use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pyn_core::repositories::OpenRepo;
-use pyn_core::{FetchQuery, ObjectId, PushObjects, Pushed, PynError};
+use pyn_core::{FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
@@ -126,14 +126,14 @@ pub(crate) async fn push(
         .service
         .push_commits_recorded(&who, branch, objects)
         .await?;
-    push_response(&s, &repo, branch, pushed, api::PushRevisions::All).await
+    push_response(&s, (&repo, &who), branch, pushed, api::PushRevisions::All).await
 }
 
 /// The answer to an accepted push: the branch's head and the revisions, stranded versions and locks it made, the
 /// revisions in full or as each path's last one.
 pub(crate) async fn push_response(
     s: &AppState,
-    repo: &OpenRepo,
+    (repo, who): (&OpenRepo, &Principal),
     branch: &str,
     pushed: Pushed,
     listed: api::PushRevisions,
@@ -157,6 +157,7 @@ pub(crate) async fn push_response(
             paths = last_per_path(pushed.revisions);
         }
     }
+    let viewer = who.claimant();
     let mut stranded: Vec<_> = pushed.stranded.into_iter().map(stranded_dto).collect();
     annotate(s, &mut stranded).await?;
     Ok(Json(api::PushResponse {
@@ -165,7 +166,11 @@ pub(crate) async fn push_response(
         created: pushed.created,
         revisions,
         stranded,
-        released_locks: pushed.released_locks.into_iter().map(lock_dto).collect(),
+        released_locks: pushed
+            .released_locks
+            .into_iter()
+            .map(|l| lock_dto(l, &viewer))
+            .collect(),
         paths,
         counts,
     }))

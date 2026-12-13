@@ -930,6 +930,8 @@ mod tests {
 
     fn lock(owner: &str) -> api::Lock {
         api::Lock {
+            yours: None,
+            agent: None,
             path: "Content/m.umap".into(),
             owner: Some(owner.into()),
             identity: None,

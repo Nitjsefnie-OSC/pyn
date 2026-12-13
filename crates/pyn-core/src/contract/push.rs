@@ -966,6 +966,7 @@ pub async fn a_push_needs_the_checkin_permission(store: Store) {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     };
     let err = h
         .svc

@@ -194,7 +194,7 @@ pub async fn a_diff_shows_the_mode_and_lock_of_each_path(store: Store) {
         .unwrap();
     let held = h.svc.diff(None, "f", DiffOptions::default()).await.unwrap();
     let lock = held.files[0].lock.as_ref().expect("lock state");
-    assert_eq!(lock.owner, user("bob"));
+    assert_eq!(lock.holder.account(), &user("bob"));
 }
 
 pub async fn a_direct_diff_measures_from_the_base_and_a_merge_base_diff_from_the_fork(

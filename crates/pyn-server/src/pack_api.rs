@@ -160,7 +160,7 @@ pub(crate) async fn push_packed(
         .push_commits_recorded(&who, branch, objects)
         .await?;
     let listed = query.revisions.unwrap_or_default();
-    push_response(&s, &repo, branch, pushed, listed).await
+    push_response(&s, (&repo, &who), branch, pushed, listed).await
 }
 
 /// Stores the content frames of a push as they arrive and keeps its commits and trees.
@@ -462,7 +462,11 @@ impl Listing {
                 f.lock = locks.get(&f.path).cloned();
             }
         }
-        let mut files: Vec<_> = page.into_iter().map(file_entry_dto).collect();
+        let claimant = viewer.claimant();
+        let mut files: Vec<_> = page
+            .into_iter()
+            .map(|f| file_entry_dto(f, &claimant))
+            .collect();
         annotate_held(s, viewer, files.iter_mut().filter_map(|e| e.lock.as_mut()))
             .await
             .map_err(|e| e.0)?;

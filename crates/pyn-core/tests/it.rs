@@ -17,6 +17,7 @@ mod access_service;
 mod account_deletion;
 mod account_deletion_memory;
 mod accounts;
+mod agents_memory;
 mod audit_memory;
 mod bootstrap;
 mod chunking;

@@ -313,7 +313,7 @@ pub async fn disabling_an_account_disables_the_webhooks_it_created(
         purge_at: at + Duration::days(30),
     };
     access_store
-        .schedule_account_deletion_with_events(deletion, true, &[])
+        .schedule_account_deletion_with_events(deletion, true, &[], None)
         .await
         .unwrap();
     for (id, name) in ids.iter().zip(names) {

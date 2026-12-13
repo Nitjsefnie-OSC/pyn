@@ -159,6 +159,7 @@ impl AccessService {
         actor: &Identity,
         org: &UserId,
     ) -> Result<(AccountRecord, OrgRole)> {
+        actor.refuse_agent()?;
         actor.require_namespace_management()?;
         let record = self.org(org).await?;
         self.ensure_owner_writable(org).await?;
@@ -187,6 +188,7 @@ impl AccessService {
 
     /// Declines the actor's invitation to `org`.
     pub async fn decline_org_invitation(&self, actor: &Identity, org: &UserId) -> Result<()> {
+        actor.refuse_agent()?;
         actor.require_namespace_management()?;
         self.org(org).await?;
         self.expire_org_invitations(Some(org), Some(&actor.user))

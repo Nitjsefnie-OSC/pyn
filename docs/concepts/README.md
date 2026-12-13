@@ -83,7 +83,7 @@ the base revision equals the current head, so bypassing the CLI (uploading direc
 the branch does not have needs no lock ([new files](enforcement.md#new-files-need-no-lock)). The
 read-only bit on disk is a convenience that stops editors from silently making unshippable edits.
 
-Locks expire so abandoned work cannot block a file forever. One user may hold only a limited number of locks in a repository (5
+Locks expire so abandoned work cannot block a file forever. One user, [agents](#agents-and-locks) included, may hold only a limited number of locks in a repository (5
 by default); see [the lock limit](pyn-toml.md#lock-limit).
 
 ## Leases and renewal
@@ -103,6 +103,35 @@ again when it nears its end.
 The policy can cap how long one lock may be held in all, renewals included, with `meta.max_lease_hours`
 ([lease cap](pyn-toml.md#lease-cap)); past it a renewal is refused with `lease_limit_reached`, and the holder commits or
 unlocks. An administrator can always remove a lock with a forced unlock.
+
+## Agents and locks
+
+A lock is held by an account or, when it was taken with an [agent token](access/tokens.md#agent-tokens), by that one agent of the
+account. This holds wherever a lock counts: locking, renewing, check-in, push, deletion, rename, restore, merge, pull request merge
+and the [Git LFS locks](lfs.md#locks-mapping-to-pyn-locks).
+
+| Lock held by | The person | That agent | Another agent of the account | Anyone else |
+| --- | --- | --- | --- | --- |
+| The person | holds it | refused | refused | refused |
+| An agent | refused until released or taken over | holds it | refused | refused |
+
+- **The person is in charge of their agents.** They release an agent's lock like their own, without `force_unlock`, or take it over:
+  `POST /v1/repos/{owner}/{name}/checkout` with `take_over: true` replaces the agent's lock with theirs in one step, as a new lease,
+  so nobody can get the path in between. Anyone else's lock still refuses with `lock_held`. An agent can do neither, to the person
+  or to another agent; with `locks:admin` or full access, and a person who holds `force_unlock`, it can force unlock like anyone.
+- **One limit.** The [lock limit](pyn-toml.md#lock-limit) counts the person and all their agents together.
+- **The lease ends with the token.** A lock an agent holds never lasts past its token's expiry, renewals included
+  (`lease_limit_reached`), and goes at once when the token is revoked.
+- **What you see.** A lock in a response has `yours`, whether the calling credential holds it, and for the account alone `agent`
+  (`id` and `name`). Use `yours` instead of comparing `owner`, which names the account for its agents' locks too. A refusal names the agent to the
+  account ("locked by your agent agent-1"), and in `lock` of the error body the `path`, `owner`, `expires_at` and, for the account, the
+  `agent`. Everyone else sees the account and nothing that tells an agent is involved: in lists, refusals, events, webhooks, the
+  activity and the audit log. `yours` is left out for a caller with no role in a public repository and in an [access session](access/tokens.md#administrator-access-sessions), where the account is the holder and its agents are ignored: both its own and its agents' locks are held, listed and renewed as one.
+- **Your lists.** `GET /v1/me/locks` and `GET .../locks?filter=mine` list your locks and those of your agents; called by an agent, only its own.
+- **An older client** shows the account as the holder. With an agent token it may take another lock of the account for its own; the
+  push is then refused and nothing is lost.
+
+Two agents in one folder still overwrite each other's files on disk: give each its own clone.
 
 ## Force unlock and the audit log
 

@@ -140,6 +140,76 @@ POST /v1/tokens
 
 `GET /v1/tokens` returns the same fields plus `user` (the creator) and `sign_in`.
 
+## Agent tokens
+
+An **agent token** is for a coding agent, script or bot that works beside you. It is created with `agent: true`, its name is the
+agent's name, and **the locks it takes are its own**: another agent of yours is refused like anyone else, and so are you until
+the lock is released or you take it over ([agents and locks](../README.md#agents-and-locks)). Without `agent` nothing changes: the
+locks of every other credential (a session, a sign-in token, an ordinary token) are yours.
+
+```json
+POST /v1/tokens
+{
+  "name": "agent-1",
+  "agent": true,
+  "repository_access": {"mode": "selected", "repos": ["alice/game", "studio/arena"]},
+  "permissions": [{"resource": "contents", "level": "write"}, {"resource": "locks", "level": "write"}]
+}
+```
+
+| Choice | Values |
+| --- | --- |
+| Name | unique among your working agent tokens, ignoring case (`409 agent_token_exists`); free again once that token is revoked or has expired. Control characters and surrounding spaces are refused |
+| Repository access | `selected` (at least one) or `all` (every repository you can use, now and later). Both reach across owners: your own, your organizations', and other people's you collaborate on. `public` is refused, and so is an `owner`: an agent token has no resource owner |
+| Permissions | any **repository permissions** of the table above, or `full_access: true` and no list. Organization and account permissions are refused |
+| Expiry | as for every token: 30 days unless told otherwise |
+
+Each wrong choice is `400 invalid_request`. A chosen repository must be one you have a role in, and each permission must add
+something you hold in at least one of them.
+
+**You are the ceiling.** On every request, and for each repository on its own, the agent may do what it was given *and* you may do
+there at that moment. With write in one repository and read in another, an agent given `contents:write` writes to the first and
+reads the second. When you lose a role, your agents lose it at once.
+
+**Read only** means no permission at `write`. Such an agent changes nothing anywhere: where a route asks other callers only to
+read (a comment, a review or a reopening of a pull request), an agent needs `write` on that resource.
+
+**Full access** is everything you may do in its repositories, except what is listed under *Never* below. With `all` repositories it also
+creates repositories and forks. Give it on purpose: an agent with full access, `locks:admin` or `policy:write` can get around other
+people's locks as far as you can. A forced unlock by an agent is an ordinary one, with a reason and an audit entry under your name.
+
+**Settings.** An agent changes a repository's ordinary settings only when it was given `administration: write` (custom access) or
+full access, and only as far as you may: description, links and topics, merge and branch settings, the default branch, lock and lease
+limits, the read-only default, the icon and webhooks. Read only and read and write do not include them.
+
+**Never, whatever it was granted** (`403 agent_not_allowed`, "the person has to do it"): deleting, transferring, renaming or
+archiving a repository, or changing who can see it (a `PATCH` of the repository that carries a `name` or `visibility` is refused
+whole); leaving, deleting, renaming, transferring or changing an organization, and creating, joining or declining one; people,
+roles, teams, invitations and grants; credentials and secrets (tokens and agents, SSH keys, webhook secrets, service credentials);
+owner limits; the password, two-factor factors, linked identities, the profile and account settings, deleting the account,
+administrator sessions, server administration, adding accounts and invitation codes. The refusal comes before the route's own
+checks, from one table of write routes ([route reach](route-reach.md)) in which every route is classified. An agent token is never a
+[full-scope credential](#full-scope-credentials).
+
+**When it ends.** Revoking an agent token releases its locks in the same step, as if you had released each by hand: a `lock.released`
+event and an entry in the repository's log under your name. Every other way it stops working releases them as a lapsed lease does,
+with a `lock.expired` event and no entry in anyone's log: the token running out, the sweep, disabling or deleting the account, ending
+all credentials on the server, and a host recovery of the account. A push under way at that moment either lands before the locks go
+or is refused (`401 unauthenticated`). No lease lasts longer than the token that holds it, whoever renews it.
+
+A server that makes agent tokens has `agent_tokens: true` in `GET /v1/capabilities`. An older one ignores `agent` and would make an
+ordinary token, so a client checks first.
+
+**Who knows.** Nobody but you. `GET /v1/tokens` lists your agent tokens with `agent: true` and the grants or `full_access`; every
+other listing leaves them out, administrators' included, and revoking one that is not yours reads as `404 token_not_found`. Creating
+and revoking one is written to your account's security log alone, never to a repository, organization or server log. What an agent
+does is logged, shown and sent as events exactly as your own action, with no mark of a credential. Commits, history and pull requests
+are yours and say nothing about an agent. An administrator can still end agents without seeing them: disabling the account and
+revoking all its credentials cover them, and the counts they report are of ordinary tokens only. When one ends other than by your
+revoking it, its locks are released as when a lease lapses: a `lock.expired` event and no entry in anyone's log. The server's process log leaves out its
+creation and revocation. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`,
+`permissions` or `full_access`, `expires_at`).
+
 ## Full-scope credentials
 
 Account management is limited to a full-scope credential: a web session or a sign-in token from `pyn login`. A fine-grained

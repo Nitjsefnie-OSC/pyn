@@ -171,7 +171,7 @@ impl RepoService {
             .meta
             .get_lock(&self.repo, path, self.clock.now())
             .await?;
-        Ok(lock.is_some_and(|l| l.owner == who.user))
+        Ok(lock.is_some_and(|l| who.claimant().holds(&l)))
     }
 
     async fn follows(&self, pending: &Pending, ours: &Pointer, theirs: &Revision) -> Result<bool> {

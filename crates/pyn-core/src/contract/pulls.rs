@@ -18,6 +18,7 @@ fn limited(name: &str, permissions: &[Permission]) -> Principal {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     }
 }
 
@@ -638,7 +639,7 @@ pub async fn locks_others_hold_on_changed_paths_block_a_merge_unless_overridden(
         detail
             .locks
             .iter()
-            .map(|l| (l.path.to_string(), l.owner.clone()))
+            .map(|l| (l.path.to_string(), l.holder.account().clone()))
             .collect::<Vec<_>>(),
         [("Content/a.umap".to_string(), user("bob"))]
     );
@@ -649,7 +650,14 @@ pub async fn locks_others_hold_on_changed_paths_block_a_merge_unless_overridden(
         .await
         .unwrap_err();
     match err {
-        PynError::PullLocksHeld(held) => assert_eq!(held, [(map.clone(), user("bob"))]),
+        PynError::PullLocksHeld(held) => assert_eq!(
+            held,
+            [crate::HeldPath {
+                path: map.clone(),
+                owner: user("bob"),
+                agent: None,
+            }]
+        ),
         other => panic!("{other}"),
     }
     assert_eq!(h.svc.get_pull(1).await.unwrap().state, PullState::Open);

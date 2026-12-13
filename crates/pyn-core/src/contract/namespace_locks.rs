@@ -36,7 +36,7 @@ pub async fn a_namespaces_live_locks_are_listed_across_its_repositories(store: S
         .unwrap();
     let listed: Vec<_> = found
         .iter()
-        .map(|(r, l)| (r.as_str(), l.path.as_str(), l.owner.as_str()))
+        .map(|(r, l)| (r.as_str(), l.path.as_str(), l.holder.account().as_str()))
         .collect();
     assert_eq!(
         listed,

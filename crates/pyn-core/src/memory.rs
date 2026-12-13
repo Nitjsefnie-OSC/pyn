@@ -12,7 +12,7 @@ use crate::access::{
     InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission, RegistrationMode, Role,
     RoleDefinitions, ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord,
     SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
-    last_use_is_stale,
+    agent_name_key, last_use_is_stale,
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
@@ -35,9 +35,10 @@ use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard, changed_by_push, push_bases};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
+use crate::holder::{Claimant, Holder};
 use crate::limit_events::{
-    BranchAction, BranchEvent, BranchMove, LimitsEvent, LockChange, LockEventBuilder, PolicyMove,
-    RevisionKind,
+    AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, LimitsEvent,
+    LockChange, LockEventBuilder, PolicyMove, RevisionKind,
 };
 use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
@@ -59,7 +60,7 @@ use crate::repo_policy::{
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH, PathFilter};
-use crate::store::{LeaseRenewal, LockBase, MetadataStore, UploadReservation};
+use crate::store::{LeaseRenewal, LockBase, LockGrant, MetadataStore, UploadReservation};
 use crate::sync::Locked;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -93,6 +94,8 @@ type Key = (RepoId, RepoPath);
 #[derive(Default, Clone)]
 struct State {
     locks: HashMap<Key, Lock>,
+    /// Agent tokens that no longer work: revoked, or their account disabled or gone.
+    stopped_agents: HashSet<TokenId>,
     /// The expiry each path's `lock.expiring` was raised for.
     expiry_warned: HashMap<Key, DateTime<Utc>>,
     revisions: HashMap<Key, Vec<Revision>>,
@@ -518,6 +521,7 @@ impl State {
         guard: &WriteGuard,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        self.agent_works(guard.writer(), now)?;
         if guard.stamp().is_some() {
             let policy = RepoPath::from_stored(POLICY_PATH)?;
             let at = |name: &str| {
@@ -552,17 +556,25 @@ impl State {
         let blocking = self
             .locks
             .iter()
-            .filter(|((r, _), l)| r == repo && live(l, now) && &l.owner != guard.writer())
+            .filter(|((r, _), l)| r == repo && live(l, now) && !guard.writer().holds(l))
             .filter(|((_, p), _)| guard.blocked_by(p))
             .min_by(|(a, _), (b, _)| a.1.cmp(&b.1));
-        if let Some(((_, path), l)) = blocking {
-            return Err(PynError::LockHeld {
-                path: path.clone(),
-                owner: l.owner.clone(),
-                expires_at: l.expires_at,
-            });
+        if let Some((_, l)) = blocking {
+            return Err(guard.writer().refusal(l));
         }
         Ok(())
+    }
+
+    /// `Unauthenticated` for an agent token that has ended, so nothing it started lands after its locks are released.
+    fn agent_works(&self, who: &Claimant, now: DateTime<Utc>) -> Result<()> {
+        let ended = who
+            .agent_id()
+            .is_some_and(|id| self.stopped_agents.contains(id))
+            || who.until().is_some_and(|end| end <= now);
+        match ended {
+            true => Err(crate::holder::agent_ended()),
+            false => Ok(()),
+        }
     }
 
     /// The live content of every path at `commit`.
@@ -597,14 +609,14 @@ impl State {
     fn spellings_locked<'a>(
         &self,
         repo: &RepoId,
-        writer: &UserId,
+        writer: &Claimant,
         paths: impl IntoIterator<Item = &'a RepoPath>,
         now: DateTime<Utc>,
     ) -> HashSet<String> {
         let wanted: HashSet<String> = paths.into_iter().map(|p| fold_key(p.as_str())).collect();
         self.locks
             .iter()
-            .filter(|((r, _), l)| r == repo && &l.owner == writer && live(l, now))
+            .filter(|((r, _), l)| r == repo && writer.holds(l) && live(l, now))
             .map(|((_, path), _)| fold_key(path.as_str()))
             .filter(|key| wanted.contains(key))
             .collect()
@@ -614,13 +626,13 @@ impl State {
     fn release_spellings(
         &mut self,
         repo: &RepoId,
-        writer: &UserId,
+        writer: &Claimant,
         keys: &HashSet<String>,
         now: DateTime<Utc>,
     ) {
         self.locks.retain(|(r, path), l| {
             !(r == repo
-                && &l.owner == writer
+                && writer.holds(l)
                 && live(l, now)
                 && keys.contains(&fold_key(path.as_str())))
         });
@@ -641,7 +653,7 @@ impl State {
             .filter(|i| {
                 i.lock_holder.as_ref().is_some_and(|user| {
                     let held = self.locks.get(&(repo.clone(), i.revision.path.clone()));
-                    !held.is_some_and(|l| live(l, now) && &l.owner == user)
+                    !held.is_some_and(|l| live(l, now) && user.holds(l))
                 })
             })
             .map(|i| &i.revision.path)
@@ -819,11 +831,11 @@ impl State {
         repo: &RepoId,
         branch: &str,
         commits: Vec<PushedCommit>,
-        pusher: &UserId,
+        pusher: &Claimant,
         now: DateTime<Utc>,
         cap: Option<&StorageCap>,
     ) -> Result<Vec<Revision>> {
-        self.ensure_default_branch(repo, pusher, now);
+        self.ensure_default_branch(repo, pusher.account(), now);
         let created = self.branch(repo, branch).is_err();
         if created {
             self.branches.entry(repo.clone()).or_default().push(Branch {
@@ -831,7 +843,7 @@ impl State {
                 head: None,
                 default: false,
                 created_at: now,
-                created_by: pusher.clone(),
+                created_by: pusher.account().clone(),
             });
         }
         let head = self.branch(repo, branch)?.head;
@@ -914,7 +926,7 @@ impl State {
             .keys()
             .filter(|path| {
                 let lock = self.locks.get(&(repo.clone(), (*path).clone()));
-                lock.is_some_and(|l| live(l, now) && &l.owner == pusher)
+                lock.is_some_and(|l| live(l, now) && pusher.holds(l))
             })
             .cloned()
             .collect();
@@ -941,14 +953,8 @@ impl State {
         let covered = self.spellings_locked(repo, pusher, unheld, now);
         for path in last_use.keys() {
             match self.locks.get(&(repo.clone(), path.clone())) {
-                Some(l) if live(l, now) && &l.owner == pusher => {}
-                Some(l) if live(l, now) => {
-                    return Err(PynError::LockHeld {
-                        path: path.clone(),
-                        owner: l.owner.clone(),
-                        expires_at: l.expires_at,
-                    });
-                }
+                Some(l) if live(l, now) && pusher.holds(l) => {}
+                Some(l) if live(l, now) => return Err(pusher.refusal(l)),
                 _ if changed.contains(path) && !covered.contains(&fold_key(path.as_str())) => {
                     return Err(PynError::LockRequired(path.clone()));
                 }
@@ -1053,14 +1059,8 @@ impl State {
         let mut consumed = false;
         if let Some(user) = lock_holder {
             match st.locks.get(&key) {
-                Some(l) if live(l, now) && &l.owner == user => consumed = true,
-                Some(l) if live(l, now) => {
-                    return Err(PynError::LockHeld {
-                        path: revision.path,
-                        owner: l.owner.clone(),
-                        expires_at: l.expires_at,
-                    });
-                }
+                Some(l) if live(l, now) && user.holds(l) => consumed = true,
+                Some(l) if live(l, now) => return Err(user.refusal(l)),
                 _ if !fresh.contains(&revision.path) => {
                     return Err(PynError::LockRequired(revision.path));
                 }
@@ -1191,6 +1191,42 @@ impl MemoryMetadataStore {
         Self::default()
     }
 
+    /// Refuses what the agent tokens `ids` still do here and releases their live locks, in one step.
+    fn stop_agents(
+        &self,
+        ids: HashSet<TokenId>,
+        now: DateTime<Utc>,
+        account: &dyn Fn(&UserId) -> Option<AccountId>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        let theirs =
+            |l: &Lock| live(l, now) && l.holder.agent_id().is_some_and(|a| ids.contains(a));
+        let mut released: Vec<_> = st.locks.iter().filter(|(_, l)| theirs(l)).collect();
+        released.sort_by(|a, b| a.0.cmp(b.0));
+        let mut drafts = Vec::new();
+        for ((repo_id, _), lock) in &released {
+            if let (Some(build), Some(repo)) = (agents, st.repos.get(repo_id))
+                && let Some(owner_id) = account(&repo.owner)
+            {
+                drafts.push(build(AgentRelease {
+                    lock,
+                    repo_id,
+                    repo: &repo.name,
+                    owner: &repo.owner,
+                    owner_id: &owner_id,
+                })?);
+            }
+        }
+        self.outbox.queue(&drafts)?;
+        let gone: Vec<Key> = released.into_iter().map(|(k, _)| k.clone()).collect();
+        for key in &gone {
+            st.locks.remove(key);
+        }
+        st.stopped_agents.extend(ids);
+        Ok(())
+    }
+
     /// Numbers pull request activity in the sequence of `audit`'s events, as stores of one database do.
     pub fn with_audit_ids(mut self, audit: &MemoryAuditStore) -> Self {
         self.activity_ids = audit.ids.clone();
@@ -1265,15 +1301,17 @@ impl MetadataStore for MemoryMetadataStore {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &Claimant,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
         max_hold: Option<chrono::Duration>,
         base: Option<LockBase<'_>>,
+        take_over: bool,
         events: Option<LockEventBuilder<'_>>,
-    ) -> Result<Lock> {
+    ) -> Result<LockGrant> {
         let mut st = self.state.locked();
+        st.agent_works(who, now)?;
         if let Some(base) = base {
             let actual = st.pointer_on(repo, base.branch, path)?;
             if actual != base.head {
@@ -1288,50 +1326,53 @@ impl MetadataStore for MemoryMetadataStore {
         let spelling = st
             .locks
             .iter()
-            .filter(|((r, p), l)| r == repo && p != path && &l.owner != owner && live(l, now))
+            .filter(|((r, p), l)| r == repo && p != path && !who.holds(l) && live(l, now))
             .filter(|((_, p), _)| fold_key(p.as_str()) == fold)
             .map(|(_, l)| l)
             .min_by(|a, b| a.path.cmp(&b.path));
         if let Some(l) = spelling {
-            return Err(PynError::LockHeld {
-                path: l.path.clone(),
-                owner: l.owner.clone(),
-                expires_at: l.expires_at,
-            });
+            return Err(who.refusal(l));
         }
         let key = (repo.clone(), path.clone());
         if !st.locks.get(&key).is_some_and(|l| live(l, now)) {
             let held = st
                 .locks
                 .iter()
-                .filter(|((r, _), l)| r == repo && &l.owner == owner && live(l, now))
+                .filter(|((r, _), l)| {
+                    r == repo && l.holder.account() == who.account() && live(l, now)
+                })
                 .count();
             if held >= max_locks as usize {
                 return Err(PynError::LockLimitReached { limit: max_locks });
             }
         }
+        let taken_over = st
+            .locks
+            .get(&key)
+            .filter(|l| take_over && live(l, now) && who.commands(l))
+            .cloned();
         let (acquired_at, renewal) = match st.locks.get(&key) {
-            Some(l) if live(l, now) && &l.owner != owner => {
-                return Err(PynError::LockHeld {
-                    path: path.clone(),
-                    owner: l.owner.clone(),
-                    expires_at: l.expires_at,
-                });
-            }
+            _ if taken_over.is_some() => (now, false),
+            Some(l) if live(l, now) && !who.holds(l) => return Err(who.refusal(l)),
             // Renewal keeps the original acquisition time.
             Some(l) if live(l, now) => (l.acquired_at, true),
             _ => (now, false),
         };
         let expires_at = match st.locks.get(&key) {
             Some(l) if renewal => crate::store::renewed_expiry(l, expires_at, max_hold),
-            _ => max_hold.map_or(expires_at, |m| expires_at.min(now + m)),
+            _ => crate::store::lease_end(now, max_hold, who.until())
+                .map_or(expires_at, |e| expires_at.min(e)),
         };
         if !renewal {
             st.expiry_warned.remove(&key);
         }
+        let holder = match st.locks.get(&key).filter(|l| renewal && live(l, now)) {
+            Some(l) => l.holder.clone(),
+            None => who.holder().clone(),
+        };
         let lock = Lock {
             path: path.clone(),
-            owner: owner.clone(),
+            holder,
             acquired_at,
             expires_at,
         };
@@ -1340,26 +1381,29 @@ impl MetadataStore for MemoryMetadataStore {
             if let Some(lapsed) = st.locks.get(&key).filter(|l| !live(l, now)) {
                 drafts.push(build(LockChange::Expired(lapsed))?);
             }
+            if let Some(taken) = &taken_over {
+                drafts.push(build(LockChange::Released(taken))?);
+            }
             if !renewal {
                 drafts.push(build(LockChange::Acquired(&lock))?);
             }
             self.outbox.queue(&drafts)?;
         }
         st.locks.insert(key, lock.clone());
-        Ok(lock)
+        Ok(LockGrant { lock, taken_over })
     }
 
     async fn renew_locks(
         &self,
         repo: &RepoId,
-        owner: &UserId,
+        who: &Claimant,
         paths: Option<&[RepoPath]>,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_hold: Option<chrono::Duration>,
     ) -> Result<LeaseRenewal> {
         let mut st = self.state.locked();
-        let held = |l: &Lock| &l.owner == owner && live(l, now);
+        let held = |l: &Lock| who.holds(l) && live(l, now);
         let targets: Vec<Lock> = match paths {
             Some(paths) => {
                 let mut out = Vec::with_capacity(paths.len());
@@ -1425,7 +1469,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn count_expiring_locks_of(
         &self,
-        owner: &UserId,
+        holder: &Holder,
         repos: &[RepoId],
         now: DateTime<Utc>,
         lead: chrono::Duration,
@@ -1435,7 +1479,7 @@ impl MetadataStore for MemoryMetadataStore {
             .locks
             .iter()
             .filter(|((r, _), l)| {
-                l.owner == *owner && repos.contains(r) && live(l, now) && l.expires_at <= now + lead
+                holder.lists(l) && repos.contains(r) && live(l, now) && l.expires_at <= now + lead
             })
             .count() as u64)
     }
@@ -1473,14 +1517,14 @@ impl MetadataStore for MemoryMetadataStore {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &Claimant,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
         match st.locks.get(&key) {
-            Some(l) if live(l, now) && &l.owner == owner => {
+            Some(l) if live(l, now) && who.may_release(l) => {
                 if let Some(build) = events {
                     self.outbox.queue(&[build(LockChange::Released(l))?])?;
                 }
@@ -1569,14 +1613,14 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn list_locks_of(
         &self,
-        owner: &UserId,
+        holder: &Holder,
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>> {
         let st = self.state.locked();
         let mut out: Vec<(RepoId, Lock)> = st
             .locks
             .iter()
-            .filter(|(_, l)| &l.owner == owner && live(l, now))
+            .filter(|(_, l)| holder.lists(l) && live(l, now))
             .map(|((r, _), l)| (r.clone(), l.clone()))
             .collect();
         out.sort_by(|a, b| (&a.0, &a.1.path).cmp(&(&b.0, &b.1.path)));
@@ -1656,7 +1700,7 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         branch: &str,
         commits: Vec<PushedCommit>,
-        pusher: &UserId,
+        pusher: &Claimant,
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
@@ -1666,6 +1710,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(Vec::new());
         }
         let mut st = self.state.locked();
+        st.agent_works(guard.writer(), now)?;
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
         let existed = st.branch(repo, branch).is_ok();
@@ -3079,8 +3124,8 @@ impl MetadataStore for MemoryMetadataStore {
             st.redirects
                 .insert((old.clone(), repo.name.to_lowercase()), repo.id.clone());
         }
-        for lock in st.locks.values_mut().filter(|l| &l.owner == old) {
-            lock.owner = new.clone();
+        for lock in st.locks.values_mut() {
+            lock.holder.rename(old, new);
         }
         for branch in st.branches.values_mut().flatten() {
             if &branch.created_by == old {
@@ -3364,6 +3409,19 @@ impl AccessState {
         }
     }
 
+    /// Whether a working agent token of the account has the name of the agent token `new`.
+    fn agent_name_taken(&self, new: &TokenRecord) -> bool {
+        let key = agent_name_key(&new.name);
+        new.agent.is_some()
+            && self.tokens.values().any(|t| {
+                t.agent.is_some()
+                    && t.user == new.user
+                    && t.revoked_at.is_none()
+                    && t.expires_at.is_none_or(|end| end > new.created_at)
+                    && agent_name_key(&t.name) == key
+            })
+    }
+
     /// Revokes the open server invitations `user` created and drops the organization invitations they sent.
     fn revoke_invitations_of(&mut self, user: &UserId, now: DateTime<Utc>) {
         for invitation in self.server_invitations.values_mut() {
@@ -3419,6 +3477,8 @@ fn plain_account(id: AccountId, user: &UserId, now: DateTime<Utc>) -> AccountRec
 pub struct MemoryAccessStore {
     state: Mutex<AccessState>,
     outbox: Outbox,
+    /// The store whose agent locks end with their tokens, always locked after `state`.
+    locks: Option<Arc<MemoryMetadataStore>>,
     watches: Arc<Mutex<WatchRegistry>>,
 }
 
@@ -3431,6 +3491,40 @@ impl MemoryAccessStore {
     pub fn with_outbox(mut self, hooks: Arc<MemoryWebhookStore>) -> Self {
         self.outbox = Outbox(Some(hooks));
         self
+    }
+
+    /// Ends the locks of agent tokens in `meta` with the tokens, as stores of one database do.
+    pub fn with_locks(mut self, meta: Arc<MemoryMetadataStore>) -> Self {
+        self.locks = Some(meta);
+        self
+    }
+
+    /// Stops the agent tokens `ended` picks and releases their live locks, queueing each event `agents` builds.
+    fn stop_agents(
+        &self,
+        st: &AccessState,
+        ended: impl Fn(&TokenRecord) -> bool,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<()> {
+        let Some(meta) = &self.locks else {
+            return Ok(());
+        };
+        let tokens = st.tokens.values().filter(|t| t.agent.is_some() && ended(t));
+        let ids: HashSet<TokenId> = tokens.map(|t| t.id.clone()).collect();
+        let account = |owner: &UserId| st.accounts.get(owner).map(|a| a.id.clone());
+        meta.stop_agents(ids, now, &account, agents)
+    }
+
+    /// The agent tokens of an account that is enabled again work again; the locks they had stay released.
+    fn resume_agents(&self, st: &AccessState, user: &UserId) {
+        if let Some(meta) = &self.locks {
+            let works = |t: &&TokenRecord| &t.user == user && t.revoked_at.is_none();
+            let mut state = meta.state.locked();
+            for token in st.tokens.values().filter(works) {
+                state.stopped_agents.remove(&token.id);
+            }
+        }
     }
 }
 
@@ -5034,12 +5128,17 @@ impl AccessStore for MemoryAccessStore {
             self.outbox.disable_hooks_of(user, *at);
         }
         self.outbox.queue(events)?;
+        let enabled = disabled.is_none();
         (account.disabled_at, account.disabled_reason) = match disabled {
             Some((at, reason)) => (Some(at), reason),
             None => (None, None),
         };
         if let Some(at) = account.disabled_at {
             st.revoke_invitations_of(user, at);
+            self.stop_agents(&st, |t| &t.user == user, at, None)?;
+        }
+        if enabled {
+            self.resume_agents(&st, user);
         }
         Ok(true)
     }
@@ -5068,6 +5167,7 @@ impl AccessStore for MemoryAccessStore {
         at: DateTime<Utc>,
         reason: Option<String>,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<AccountDisable> {
         let mut st = self.state.locked();
         let Some(target) = st.accounts.get(user) else {
@@ -5091,6 +5191,7 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         (account.disabled_at, account.disabled_reason) = (Some(at), reason);
         st.revoke_invitations_of(user, at);
+        self.stop_agents(&st, |t| &t.user == user, at, agents)?;
         Ok(AccountDisable::Disabled)
     }
 
@@ -5343,6 +5444,7 @@ impl AccessStore for MemoryAccessStore {
         deletion: AccountDeletion,
         disable: bool,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<DeletionSchedule> {
         let mut st = self.state.locked();
         let Some(target) = st.accounts.get(&deletion.user) else {
@@ -5374,6 +5476,15 @@ impl AccessStore for MemoryAccessStore {
         if disable {
             st.revoke_invitations_of(&deletion.user, deletion.scheduled_at);
         }
+        if disable
+            || st
+                .accounts
+                .get(&deletion.user)
+                .is_some_and(|a| a.disabled_at.is_some())
+        {
+            let at = deletion.scheduled_at;
+            self.stop_agents(&st, |t| t.user == deletion.user, at, agents)?;
+        }
         st.deletions.insert(deletion.user.clone(), deletion);
         Ok(DeletionSchedule::Scheduled)
     }
@@ -5393,6 +5504,7 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         (account.disabled_at, account.disabled_reason) = (None, None);
         st.deletions.remove(user);
+        self.resume_agents(&st, user);
         Ok(true)
     }
 
@@ -5449,6 +5561,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         reserved_until: DateTime<Utc>,
         events: &[EventDraft],
+        agents: Option<AgentReleaseBuilder<'_>>,
     ) -> Result<AccountPurge> {
         let mut st = self.state.locked();
         let Some(account) = st
@@ -5462,6 +5575,7 @@ impl AccessStore for MemoryAccessStore {
             return Ok(AccountPurge::NotDisabled);
         }
         self.outbox.queue(events)?;
+        self.stop_agents(&st, |t| &t.user == user, now, agents)?;
         self.watches.locked().drop_user(user);
         st.forget_addresses(user);
         let Some(record) = st.accounts.remove(user) else {
@@ -5951,7 +6065,11 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn create_token(&self, token: TokenRecord) -> Result<()> {
-        self.state.locked().tokens.insert(token.id.clone(), token);
+        let mut st = self.state.locked();
+        if st.agent_name_taken(&token) {
+            return Err(PynError::AgentTokenExists(token.name));
+        }
+        st.tokens.insert(token.id.clone(), token);
         Ok(())
     }
 
@@ -5975,12 +6093,20 @@ impl AccessStore for MemoryAccessStore {
         Ok(out)
     }
 
-    async fn revoke_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<bool> {
+    async fn revoke_token_with_events(
+        &self,
+        id: &TokenId,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
-        let Some(token) = st.tokens.get_mut(id) else {
+        if !st.tokens.contains_key(id) {
             return Ok(false);
-        };
-        token.revoked_at.get_or_insert(now);
+        }
+        self.stop_agents(&st, |t| &t.id == id, now, agents)?;
+        if let Some(token) = st.tokens.get_mut(id) {
+            token.revoked_at.get_or_insert(now);
+        }
         Ok(true)
     }
 
@@ -5992,6 +6118,9 @@ impl AccessStore for MemoryAccessStore {
         let mut st = self.state.locked();
         if !st.credential_live(started_by, &token.user, token.created_at) {
             return Ok(CredentialInsert::CreatorEnded);
+        }
+        if st.agent_name_taken(&token) {
+            return Ok(CredentialInsert::NameTaken);
         }
         st.tokens.insert(token.id.clone(), token);
         Ok(CredentialInsert::Created)
@@ -6017,9 +6146,16 @@ impl AccessStore for MemoryAccessStore {
         Ok(CredentialInsert::Created)
     }
 
-    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+    async fn revoke_all_with_events(
+        &self,
+        revoke: &RevokeAll,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<Revoked> {
         let mut state = self.state.locked();
         let now = revoke.now;
+        if revoke.include_tokens {
+            self.stop_agents(&state, |_| true, now, agents)?;
+        }
         let mut done = Revoked {
             web_sessions: state.sessions.len() as u64,
             verification_links: state.verifications.len() as u64,
@@ -6031,9 +6167,10 @@ impl AccessStore for MemoryAccessStore {
         for token in state.tokens.values_mut() {
             if token.revoked_at.is_none() && (token.sign_in || revoke.include_tokens) {
                 token.revoked_at = Some(now);
-                match token.sign_in {
-                    true => done.sign_in_tokens += 1,
-                    false => done.tokens += 1,
+                match (token.sign_in, token.agent.is_some()) {
+                    (true, _) => done.sign_in_tokens += 1,
+                    (false, false) => done.tokens += 1,
+                    (false, true) => {}
                 }
             }
         }

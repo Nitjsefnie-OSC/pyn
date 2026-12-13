@@ -466,6 +466,20 @@ impl DomainEvent {
     }
 }
 
+/// The lock of an agent token that ended, with the repository it was in.
+#[derive(Debug, Clone, Copy)]
+pub struct AgentRelease<'a> {
+    pub lock: &'a Lock,
+    pub repo_id: &'a RepoId,
+    pub repo: &'a str,
+    pub owner: &'a UserId,
+    pub owner_id: &'a AccountId,
+}
+
+/// Builds the event of each lock released with an agent token, inside the transaction that ends the token.
+pub type AgentReleaseBuilder<'a> =
+    &'a (dyn Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync);
+
 /// Builds the owner's changed limits into an event inside the store's transaction, from the stored result.
 pub type LimitsEvent<'a> = &'a (dyn Fn(&Limits) -> Result<EventDraft> + Send + Sync);
 

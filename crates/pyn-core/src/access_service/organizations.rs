@@ -123,6 +123,7 @@ impl AccessService {
 
     /// Creates an organization with the actor as its first owner. The server may limit this to administrators.
     pub async fn create_org(&self, actor: &Identity, name: &str) -> Result<AccountRecord> {
+        actor.refuse_agent()?;
         actor.require_namespace_management()?;
         if self.config.org_creation == OrgCreation::AdminsOnly {
             self.require_server_admin(actor).await?;
@@ -384,6 +385,7 @@ impl AccessService {
         org: &UserId,
         user: &UserId,
     ) -> Result<()> {
+        actor.refuse_agent()?;
         actor.require_org_grant(org, ORG_MEMBERS_WRITE)?;
         self.org(org).await?;
         if actor.user != *user {

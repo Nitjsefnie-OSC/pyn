@@ -169,6 +169,7 @@ impl PullStore for MemoryMetadataStore {
         let actor = Actor {
             user: &pull.author,
             acting_admin: new.acting_admin.as_ref(),
+            agent: None,
         };
         let id = self.activity_ids.next();
         data.note(

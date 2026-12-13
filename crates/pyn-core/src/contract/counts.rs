@@ -207,7 +207,7 @@ pub async fn a_listing_reads_heads_a_page_at_a_time_and_stops_at_its_bound(store
                     e.kind,
                     e.mode,
                     e.last_change.as_ref().map(|r| (r.path.to_string(), r.id)),
-                    e.lock.as_ref().map(|l| l.owner.to_string()),
+                    e.lock.as_ref().map(|l| l.holder.account().to_string()),
                 )
             })
             .collect::<Vec<_>>()

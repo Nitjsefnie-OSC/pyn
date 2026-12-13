@@ -179,7 +179,12 @@ impl AccessService {
         })?;
         match self
             .store
-            .schedule_account_deletion_with_events(deletion.clone(), true, &[event])
+            .schedule_account_deletion_with_events(
+                deletion.clone(),
+                true,
+                &[event],
+                Some(&self.agent_release_event()),
+            )
             .await?
         {
             DeletionSchedule::Scheduled => {}
@@ -279,7 +284,12 @@ impl AccessService {
         })?;
         match self
             .store
-            .schedule_account_deletion_with_events(deletion.clone(), false, &[event])
+            .schedule_account_deletion_with_events(
+                deletion.clone(),
+                false,
+                &[event],
+                Some(&self.agent_release_event()),
+            )
             .await?
         {
             DeletionSchedule::Scheduled => {}
@@ -314,7 +324,13 @@ impl AccessService {
             .await?;
         match self
             .store
-            .purge_account_with_events(user, now, until, &[event])
+            .purge_account_with_events(
+                user,
+                now,
+                until,
+                &[event],
+                Some(&self.agent_release_event()),
+            )
             .await?
         {
             AccountPurge::Purged(_) => self.drop_avatars(&account.id).await,

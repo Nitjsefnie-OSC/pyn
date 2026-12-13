@@ -123,6 +123,126 @@ impl Reach {
     }
 }
 
+/// Routes whose method writes but which only read. Every other one is a write, so an agent token needs a write grant on it.
+const READS_BY_POST: [&str; 6] = [
+    "/v1/repos/{owner}/{name}/fetch",
+    "/v1/repos/{owner}/{name}/fetch/packed",
+    "/v1/repos/{owner}/{name}/merge/preview",
+    "/v1/repos/{owner}/{name}/policy/preview",
+    "/v1/repos/{owner}/{name}/info/lfs/locks/verify",
+    "/v1/repos/{owner}/{name}/info/lfs/objects/batch",
+];
+
+/// Whether a call of `method` to the route `path` may change something.
+pub fn is_write(method: &Method, path: &str) -> bool {
+    !method.is_safe() && !READS_BY_POST.contains(&path)
+}
+
+/// The writes an agent token may make; every other write is the person's own, so a new route is refused to agents
+/// until it is listed here.
+const AGENT_WRITES: &[(&str, &str)] = &[
+    ("POST", "/v1/repos"),
+    ("PATCH", "/v1/repos/{owner}/{name}"),
+    ("PUT", "/v1/repos/{owner}/{name}/icon"),
+    ("DELETE", "/v1/repos/{owner}/{name}/icon"),
+    ("POST", "/v1/repos/{owner}/{name}/forks"),
+    ("POST", "/v1/repos/{owner}/{name}/webhooks"),
+    ("PATCH", "/v1/repos/{owner}/{name}/webhooks/{id}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/webhooks/{id}"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/webhooks/{id}/deliveries/{delivery_id}/redeliver",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/webhooks/{id}/ping"),
+    ("POST", "/v1/repos/{owner}/{name}/info/lfs/locks"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/info/lfs/locks/{id}/unlock",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/info/lfs/objects/verify"),
+    ("PUT", "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
+    ),
+    (
+        "PATCH",
+        "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/checkout"),
+    ("POST", "/v1/repos/{owner}/{name}/release"),
+    ("POST", "/v1/repos/{owner}/{name}/renew"),
+    ("POST", "/v1/repos/{owner}/{name}/checkin"),
+    ("POST", "/v1/repos/{owner}/{name}/changesets"),
+    ("POST", "/v1/repos/{owner}/{name}/restore"),
+    ("POST", "/v1/repos/{owner}/{name}/force-unlock"),
+    ("PUT", "/v1/repos/{owner}/{name}/objects"),
+    ("PUT", "/v1/repos/{owner}/{name}/objects/chunk"),
+    ("POST", "/v1/repos/{owner}/{name}/objects/missing"),
+    ("POST", "/v1/repos/{owner}/{name}/objects/assemble"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls"),
+    ("PATCH", "/v1/repos/{owner}/{name}/pulls/{number}"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/comments"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/close"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reopen"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/merge"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reviews"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/threads"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies",
+    ),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve",
+    ),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reviewers"),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
+    ),
+    ("PUT", "/v1/repos/{owner}/{name}/review-rule"),
+    ("POST", "/v1/repos/{owner}/{name}/branches"),
+    ("POST", "/v1/repos/{owner}/{name}/push"),
+    ("POST", "/v1/repos/{owner}/{name}/push/packed"),
+    ("POST", "/v1/repos/{owner}/{name}/objects/packed"),
+    ("POST", "/v1/repos/{owner}/{name}/merge"),
+    ("DELETE", "/v1/repos/{owner}/{name}/branches/{*branch}"),
+    ("PATCH", "/v1/repos/{owner}/{name}/branches/{*branch}"),
+    ("POST", "/v1/repos/{owner}/{name}/tags"),
+    ("DELETE", "/v1/repos/{owner}/{name}/tags/{*tag}"),
+];
+
+/// What an agent token may do on a route that writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentClass {
+    /// The person's own to do, whatever the token holds.
+    Never,
+    /// Left to the route's own checks and the token's grants.
+    Checked,
+}
+
+/// Which of the two a write on `path` is for an agent token. The route `PATCH /v1/repos/{owner}/{name}` refuses a name
+/// or visibility in its handler.
+pub fn agent_class(method: &Method, path: &str) -> AgentClass {
+    match AGENT_WRITES.contains(&(method.as_str(), path)) {
+        true => AgentClass::Checked,
+        false => AgentClass::Never,
+    }
+}
+
 /// The reach and the template of the matched route, put in the request's extensions for the caller extractors.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Declared(pub(crate) Reach, pub(crate) &'static str);

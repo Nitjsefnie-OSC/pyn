@@ -418,6 +418,8 @@ mod tests {
         let locks: Vec<api::Lock> = list
             .iter()
             .map(|(path, owner, acquired, expires)| api::Lock {
+                yours: None,
+                agent: None,
                 path: path.to_string(),
                 owner: Some(owner.to_string()),
                 identity: None,
@@ -626,6 +628,8 @@ mod tests {
     fn a_renewal_is_no_change_and_a_lease_gone_past_its_expiry_is_expired() {
         let mut before = BTreeMap::new();
         let lock = |path: &str, owner: &str, acquired: i64, expires: i64| api::Lock {
+            yours: None,
+            agent: None,
             path: path.into(),
             owner: Some(owner.into()),
             identity: None,
@@ -658,6 +662,8 @@ mod tests {
     #[test]
     fn a_lock_taken_over_between_two_polls_is_a_release_and_an_acquisition() {
         let lock = |owner: &str, acquired: i64| api::Lock {
+            yours: None,
+            agent: None,
             path: "p".into(),
             owner: Some(owner.into()),
             identity: None,

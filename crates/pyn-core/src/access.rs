@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::access_session::AccessSessionRecord;
 use crate::error::{PynError, Result};
+use crate::holder::{AgentCaller, AgentView, Claimant};
 use crate::types::{AccountId, RepoId, TeamId, UserId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -171,6 +172,45 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// The agent token the request came with; none for a person, whatever else they sign in with.
+    pub fn agent(&self) -> Option<AgentView<'_>> {
+        match &self.credential {
+            Credential::Token(t) => t.agent_view(),
+            _ => None,
+        }
+    }
+
+    /// The caller as the lock rules see them.
+    pub fn claimant(&self) -> Claimant {
+        Claimant::new(&self.user, self.agent(), self.acting_admin().is_some())
+    }
+
+    /// An agent's write needs the write level of the resource, also on a route that asks others only to read it.
+    pub fn require_agent_write(&self, need: GrantNeed) -> Result<()> {
+        if self.agent().is_none() || need.level > GrantLevel::Read {
+            return Ok(());
+        }
+        self.require_grant(GrantNeed::new(need.resource, GrantLevel::Write))
+    }
+
+    /// Creating a repository or a fork under `owner`; see `require_namespace_management` for other credentials.
+    pub fn require_new_repository(&self, owner: &UserId) -> Result<()> {
+        match &self.credential {
+            Credential::Token(t) if t.agent.is_some() => {
+                t.require_agent_target(AgentTarget::NewRepository(Some(owner)))
+            }
+            _ => self.require_namespace_management(),
+        }
+    }
+
+    /// What decides which organizations the account is in, and on whose terms, is never an agent's to do.
+    pub fn refuse_agent(&self) -> Result<()> {
+        match self.agent() {
+            Some(_) => Err(PynError::AgentNotAllowed),
+            None => Ok(()),
+        }
+    }
+
     /// The administrator behind an access-session credential; `None` for every other credential.
     pub fn acting_admin(&self) -> Option<&UserId> {
         match &self.credential {
@@ -179,12 +219,12 @@ impl Identity {
         }
     }
 
-    /// A session, an unrestricted credential, or a sign-in token. A fine-grained token never is, whatever it holds.
+    /// A session, an unrestricted credential, or a sign-in token. A fine-grained or agent token never is, whatever it holds.
     pub fn is_full_scope(&self) -> bool {
         match &self.credential {
             Credential::Session | Credential::Unrestricted => true,
             Credential::Service(_) | Credential::AccessSession(_) => false,
-            Credential::Token(t) => t.sign_in,
+            Credential::Token(t) => t.sign_in && t.agent.is_none(),
         }
     }
 
@@ -201,9 +241,9 @@ impl Identity {
     /// A token must hold the grant; a session, the development identity and a sign-in token do not narrow by grants.
     pub fn require_grant(&self, need: GrantNeed) -> Result<()> {
         match &self.credential {
-            Credential::Token(t) if !t.sign_in => match t.grants.get(&need.resource) {
-                Some(level) if *level >= need.level => Ok(()),
-                _ => Err(PynError::GrantRequired(need)),
+            Credential::Token(t) if !t.sign_in => match t.holds_grant(need) {
+                true => Ok(()),
+                false => Err(PynError::GrantRequired(need)),
             },
             Credential::AccessSession(_)
                 if need.level >= GrantLevel::Write && need.resource.shapes_access() =>
@@ -217,11 +257,17 @@ impl Identity {
     /// An organization route: a full-scope credential, or a token owned by `org` that holds the need. The creator's
     /// organization role still caps what the token does there.
     pub fn require_org_grant(&self, org: &UserId, need: GrantNeed) -> Result<()> {
+        if let Credential::Token(t) = &self.credential
+            && t.agent.is_some()
+        {
+            return t.require_agent_target(AgentTarget::Organization(org));
+        }
         self.require_owner_grant(org, need)
     }
 
     /// An account route: a full-scope credential, or a token owned by the account itself that holds the need.
     pub fn require_account_grant(&self, need: GrantNeed) -> Result<()> {
+        self.refuse_agent()?;
         self.require_owner_grant(&self.user, need)
     }
 
@@ -239,7 +285,7 @@ impl Identity {
 
     /// Whether a token owned by the account holds the account grant `need`.
     pub fn holds_account_grant(&self, need: GrantNeed) -> bool {
-        matches!(&self.credential, Credential::Token(t) if !t.sign_in && t.owner == self.user)
+        matches!(&self.credential, Credential::Token(t) if !t.sign_in && t.agent.is_none() && t.owner == self.user)
             && self.require_grant(need).is_ok()
     }
 
@@ -257,9 +303,12 @@ impl Identity {
     }
 
     /// A token must be a sign-in token, or its own account's token for every repository with `manage_roles`,
-    /// to create or delete repositories and organizations.
+    /// to create or delete repositories and organizations. An agent token needs full access to all repositories.
     pub fn require_namespace_management(&self) -> Result<()> {
         match &self.credential {
+            Credential::Token(t) if t.agent.is_some() => {
+                t.require_agent_target(AgentTarget::NewRepository(None))
+            }
             Credential::Token(t)
                 if !t.sign_in
                     && (t.repo_access != RepoAccess::All
@@ -290,9 +339,16 @@ pub struct Principal {
     pub outsider: bool,
     /// The credential is not full-scope, so account-wide exemptions do not let it add permissions.
     pub narrowed: bool,
+    /// The agent token the request came with; what it locks is its own.
+    pub agent: Option<AgentCaller>,
 }
 
 impl Principal {
+    /// The caller as the lock rules see them.
+    pub fn claimant(&self) -> Claimant {
+        crate::audit::Actor::from(self).claimant()
+    }
+
     pub fn has(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission)
     }
@@ -319,6 +375,7 @@ impl Principal {
             acting_admin: None,
             outsider: false,
             narrowed: false,
+            agent: None,
         }
     }
 
@@ -359,15 +416,118 @@ pub struct TokenRecord {
     pub last_used_at: Option<DateTime<Utc>>,
     /// Issued by a password sign-in rather than created on request.
     pub sign_in: bool,
+    /// Set on an agent token: its locks are its own, and its person is the only ceiling on where it reaches.
+    pub agent: Option<AgentAccess>,
+}
+
+/// What an agent token may do, within what its person may at that moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentAccess {
+    /// The repository grants it was given.
+    Granted,
+    /// Everything its person may do in its repositories; with all of them, also creating some and managing organizations.
+    Full,
+}
+
+impl AgentAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Granted => "granted",
+            Self::Full => "full",
+        }
+    }
+}
+
+impl FromStr for AgentAccess {
+    type Err = PynError;
+    fn from_str(s: &str) -> Result<Self> {
+        [Self::Granted, Self::Full]
+            .into_iter()
+            .find(|a| a.as_str() == s)
+            .ok_or_else(|| PynError::Storage(format!("unknown agent access {s:?}")))
+    }
+}
+
+/// Two names of one account's agent tokens clash when their keys are equal: case and Unicode form are ignored.
+pub fn agent_name_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfc().collect::<String>().to_lowercase()
+}
+
+/// What an agent token asks to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTarget<'a> {
+    Repository {
+        id: &'a RepoId,
+        owner: &'a UserId,
+    },
+    /// Managing the organization itself.
+    Organization(&'a UserId),
+    /// Creating a repository or fork under the owner, `None` before the request names one.
+    NewRepository(Option<&'a UserId>),
 }
 
 impl TokenRecord {
     pub fn permissions(&self) -> BTreeSet<Permission> {
-        permissions_of(&self.grants)
+        match self.agent {
+            Some(AgentAccess::Full) => Permission::ALL.into(),
+            _ => permissions_of(&self.grants),
+        }
     }
 
-    /// Whether the token may act in `repo`, owned by `repo_owner`. Sign-in tokens reach every repository.
+    /// Whether the token holds `need` itself; full access holds every repository grant and no other.
+    fn holds_grant(&self, need: GrantNeed) -> bool {
+        match self.agent {
+            Some(AgentAccess::Full) => need.resource.scope() == GrantScope::Repository,
+            _ => self
+                .grants
+                .get(&need.resource)
+                .is_some_and(|level| *level >= need.level),
+        }
+    }
+
+    /// Whether an agent token reaches `target`, before its person's rights there are applied. Every route and protocol
+    /// asks this and nothing else; `false` for a token that is not an agent's.
+    pub fn agent_may_reach(&self, target: AgentTarget<'_>) -> bool {
+        let Some(access) = self.agent else {
+            return false;
+        };
+        let all = self.repo_access == RepoAccess::All;
+        match target {
+            AgentTarget::Repository { id, .. } => {
+                all || (self.repo_access == RepoAccess::Selected && self.repos.contains(id))
+            }
+            AgentTarget::Organization(_) | AgentTarget::NewRepository(_) => {
+                all && access == AgentAccess::Full
+            }
+        }
+    }
+
+    fn require_agent_target(&self, target: AgentTarget<'_>) -> Result<()> {
+        match self.agent_may_reach(target) {
+            true => Ok(()),
+            false => Err(PynError::FullSignInRequired),
+        }
+    }
+
+    /// The token as a lock holder, when it is an agent's.
+    pub fn agent_view(&self) -> Option<AgentView<'_>> {
+        self.agent.map(|_| AgentView {
+            id: &self.id,
+            name: &self.name,
+            until: self.expires_at,
+        })
+    }
+
+    /// Whether the token may act in `repo`, owned by `repo_owner`. Sign-in tokens reach every repository; an agent token
+    /// is bound to no owner.
     pub fn covers(&self, repo: &RepoId, repo_owner: &UserId) -> bool {
+        if self.agent.is_some() {
+            return self.agent_may_reach(AgentTarget::Repository {
+                id: repo,
+                owner: repo_owner,
+            });
+        }
         if self.sign_in {
             return true;
         }
@@ -1921,6 +2081,7 @@ pub mod fixtures {
             revoked_at: None,
             last_used_at: None,
             sign_in: false,
+            agent: None,
         }
     }
 
@@ -1949,6 +2110,7 @@ pub mod fixtures {
             repo_access: RepoAccess::Selected,
             repos,
             grants: grants_for(permissions),
+            agent: None,
         }
     }
 
@@ -2026,6 +2188,7 @@ mod tests {
                 revoked_at: None,
                 last_used_at: None,
                 sign_in: false,
+                agent: None,
             }),
         };
         use GrantLevel::*;
@@ -2092,6 +2255,7 @@ mod tests {
                 revoked_at: None,
                 last_used_at: None,
                 sign_in: false,
+                agent: None,
             }),
         };
         let (acme, beta) = (UserId::new("acme"), UserId::new("beta"));

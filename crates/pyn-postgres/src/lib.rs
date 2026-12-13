@@ -15,15 +15,15 @@ use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
-    BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Commit,
-    CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy,
-    HistoryCursor, HistoryScan, LeaseRenewal, LfsObject, Lock, LockBase, LockChange,
-    LockEventBuilder, MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage,
-    Person, PolicyMove, PolicyStamp, PullReviews, PushedCommit, PynError, REPO_ALGORITHM,
-    RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction,
-    RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision,
-    RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TusCancel, TusClaim, TusSession,
-    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
+    Commit, CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts,
+    HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock, LockBase,
+    LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
+    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushedCommit,
+    PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
+    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
+    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
+    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -36,6 +36,7 @@ static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 const UNIQUE_VIOLATION: &str = "23505";
 
 mod access;
+mod agents;
 mod audit;
 mod branch_migration;
 mod counts;
@@ -127,10 +128,42 @@ impl Default for PoolSettings {
     }
 }
 
+fn holder_from(row: &PgRow) -> Holder {
+    let account = UserId::new(row.get::<String, _>("owner"));
+    match row.get::<Option<String>, _>("agent") {
+        Some(id) => Holder::agent(
+            account,
+            Agent {
+                id: TokenId(id),
+                name: row
+                    .get::<Option<String>, _>("agent_name")
+                    .unwrap_or_default(),
+            },
+        )
+        .ending(row.try_get("agent_until").ok().flatten()),
+        None => Holder::person(account),
+    }
+}
+
+/// The agent id of `who` as `locks.agent` stores it.
+fn agent_of(who: &Holder) -> Option<&str> {
+    who.agent_id().map(|id| id.0.as_str())
+}
+
+/// What the lock queries match `locks.agent` against for `who`: `ANY_AGENT` for an account whose agents are ignored.
+fn agent_key(who: &Claimant) -> Option<&str> {
+    match who.is_veiled() {
+        true => Some(ANY_AGENT),
+        false => agent_of(who.holder()),
+    }
+}
+
+const ANY_AGENT: &str = "*";
+
 fn lock_from(row: &PgRow) -> Result<Lock> {
     Ok(Lock {
         path: RepoPath::from_stored(row.get::<String, _>("path"))?,
-        owner: UserId::new(row.get::<String, _>("owner")),
+        holder: holder_from(row),
         acquired_at: row.get("acquired_at"),
         expires_at: row.get("expires_at"),
     })
@@ -390,7 +423,7 @@ async fn delete_lock(
 ) -> Result<Option<Lock>> {
     let row = sqlx::query(
         "DELETE FROM locks WHERE repo = $1 AND path = $2
-         RETURNING path, owner, acquired_at, expires_at",
+         RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
     )
     .bind(repo.as_str())
     .bind(path)
@@ -404,7 +437,7 @@ async fn delete_lock(
 async fn release_spellings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
-    writer: &UserId,
+    writer: &Claimant,
     keys: &HashSet<String>,
     now: Option<DateTime<Utc>>,
 ) -> Result<Vec<Lock>> {
@@ -413,13 +446,15 @@ async fn release_spellings(
     }
     let rows = sqlx::query(
         "DELETE FROM locks
-         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND expires_at > COALESCE($4, clock_timestamp())
-         RETURNING path, owner, acquired_at, expires_at",
+         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
+           AND expires_at > COALESCE($4, clock_timestamp())
+         RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
     )
     .bind(repo.as_str())
     .bind(keys.iter().cloned().collect::<Vec<_>>())
-    .bind(writer.as_str())
+    .bind(writer.account().as_str())
     .bind(now)
+    .bind(agent_key(writer))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -452,7 +487,8 @@ async fn append_revision(
     let mut consumed = false;
     if let Some(user) = lock_holder {
         let row = sqlx::query(
-            "SELECT owner, expires_at, expires_at > COALESCE($3, clock_timestamp()) AS live
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                    expires_at > COALESCE($3, clock_timestamp()) AS live
              FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
         )
         .bind(repo.as_str())
@@ -463,13 +499,9 @@ async fn append_revision(
         .map_err(db)?;
         match row {
             Some(r) if r.get::<bool, _>("live") => {
-                let owner: String = r.get("owner");
-                if owner != user.as_str() {
-                    return Err(PynError::LockHeld {
-                        path: revision.path,
-                        owner: UserId::new(owner),
-                        expires_at: r.get("expires_at"),
-                    });
+                let lock = lock_from(&r)?;
+                if !user.holds(&lock) {
+                    return Err(user.refusal(&lock));
                 }
                 consumed = true;
             }
@@ -1690,6 +1722,7 @@ impl PgMetadataStore {
         guard: &WriteGuard,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        agents::agent_works(tx, guard.writer(), self.bound_now(now)).await?;
         if guard.stamp().is_some() {
             let name = default_name(tx, repo).await?;
             let on_default = name == branch;
@@ -1720,27 +1753,24 @@ impl PgMetadataStore {
             .collect();
         // `path` also matches a lock an older server wrote without a key.
         let rows = sqlx::query(
-            "SELECT path, owner, expires_at FROM locks
-             WHERE repo = $1 AND (fold_key = ANY($2) OR path = ANY($3)) AND owner <> $4
-               AND expires_at > COALESCE($5, clock_timestamp())
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
+             WHERE repo = $1 AND (fold_key = ANY($2) OR path = ANY($3))
+               AND (owner <> $4 OR ($6 IS DISTINCT FROM '*' AND agent IS DISTINCT FROM $6)) AND expires_at > COALESCE($5, clock_timestamp())
              ORDER BY path COLLATE \"C\"",
         )
         .bind(repo.as_str())
         .bind(&keys)
         .bind(&paths)
-        .bind(guard.writer().as_str())
+        .bind(guard.writer().account().as_str())
         .bind(self.bound_now(now))
+        .bind(agent_key(guard.writer()))
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
         for r in rows {
-            let path = RepoPath::from_stored(r.get::<String, _>("path"))?;
-            if guard.blocked_by(&path) {
-                return Err(PynError::LockHeld {
-                    path,
-                    owner: UserId::new(r.get::<String, _>("owner")),
-                    expires_at: r.get("expires_at"),
-                });
+            let lock = lock_from(&r)?;
+            if guard.blocked_by(&lock.path) {
+                return Err(guard.writer().refusal(&lock));
             }
         }
         Ok(())
@@ -1837,29 +1867,38 @@ impl MetadataStore for PgMetadataStore {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &Claimant,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
         max_hold: Option<chrono::Duration>,
         base: Option<LockBase<'_>>,
+        take_over: bool,
         events: Option<LockEventBuilder<'_>>,
-    ) -> Result<Lock> {
-        // The WHERE clause makes the upsert a no-op when a live lock belongs to someone else.
+    ) -> Result<LockGrant> {
+        // The WHERE clause makes the upsert a no-op when a live lock belongs to another holder, unless $9 lets the
+        // account replace one of its agents'.
         const UPSERT: &str = "
-            INSERT INTO locks AS l (repo, path, owner, acquired_at, expires_at, fold_key)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO locks AS l (repo, path, owner, acquired_at, expires_at, fold_key, agent_token, agent_name, agent_since)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $7::text IS NOT NULL THEN $4::timestamptz END)
             ON CONFLICT (repo, path) DO UPDATE SET
                 fold_key = EXCLUDED.fold_key,
-                acquired_at = CASE WHEN l.owner = EXCLUDED.owner AND l.expires_at > $4
+                acquired_at = CASE WHEN l.owner = $3 AND l.agent IS NOT DISTINCT FROM $7 AND l.expires_at > $4
                                    THEN l.acquired_at ELSE EXCLUDED.acquired_at END,
-                expiry_warned_for = CASE WHEN l.owner = EXCLUDED.owner AND l.expires_at > $4
+                agent_since = CASE WHEN $7::text IS NULL THEN NULL
+                                   WHEN l.owner = $3 AND l.agent IS NOT DISTINCT FROM $7 AND l.expires_at > $4
+                                   THEN l.acquired_at ELSE EXCLUDED.acquired_at END,
+                expiry_warned_for = CASE WHEN l.owner = $3 AND l.agent IS NOT DISTINCT FROM $7 AND l.expires_at > $4
                                          THEN l.expiry_warned_for END,
                 owner = EXCLUDED.owner,
+                agent_token = EXCLUDED.agent_token,
+                agent_name = EXCLUDED.agent_name,
                 expires_at = EXCLUDED.expires_at
-            WHERE l.owner = EXCLUDED.owner OR l.expires_at <= $4
-            RETURNING path, owner, acquired_at, expires_at";
+            WHERE l.expires_at <= $4
+               OR (l.owner = $3 AND (l.agent IS NOT DISTINCT FROM $7 OR ($9 AND $7::text IS NULL)))
+            RETURNING path, owner, acquired_at, expires_at, agent, agent_name";
 
+        let owner = who.account().as_str();
         for _ in 0..3 {
             let mut tx = self.pool.begin().await.map_err(db)?;
             if let Some(base) = base {
@@ -1872,37 +1911,38 @@ impl MetadataStore for PgMetadataStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
-            // Serializes one user's acquisitions in a repository so the count below cannot go stale.
+            // Serializes one account's acquisitions in a repository, its agents' included, so the count below cannot go stale.
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("{}/{}", repo.as_str(), owner.as_str()))
+                .bind(format!("{}/{}", repo.as_str(), owner))
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+            agents::agent_works(&mut tx, who, self.bound_now(now)).await?;
             let lease = self.lease_now(&mut tx, now).await?;
             let expires_at = lease + (expires_at - now);
             let spelling = sqlx::query(
-                "SELECT path, owner, expires_at FROM locks
-                 WHERE repo = $1 AND fold_key = $2 AND path <> $3 AND owner <> $4 AND expires_at > $5
+                "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
+                 WHERE repo = $1 AND fold_key = $2 AND path <> $3
+                   AND (owner <> $4 OR ($6 IS DISTINCT FROM '*' AND agent IS DISTINCT FROM $6)) AND expires_at > $5
                  ORDER BY path COLLATE \"C\" LIMIT 1",
             )
             .bind(repo.as_str())
             .bind(&fold)
             .bind(path.as_str())
-            .bind(owner.as_str())
+            .bind(owner)
             .bind(lease)
+            .bind(agent_key(who))
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
             if let Some(r) = spelling {
-                return Err(PynError::LockHeld {
-                    path: RepoPath::from_stored(r.get::<String, _>("path"))?,
-                    owner: UserId::new(r.get::<String, _>("owner")),
-                    expires_at: r.get("expires_at"),
-                });
+                return Err(who.refusal(&lock_from(&r)?));
             }
             // Row-locked so a concurrent takeover cannot change what the events describe.
             let current = sqlx::query(
-                "SELECT path, owner, acquired_at, expires_at FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
+                "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                        (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
+                 FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
             )
             .bind(repo.as_str())
             .bind(path.as_str())
@@ -1913,16 +1953,23 @@ impl MetadataStore for PgMetadataStore {
             .map(lock_from)
             .transpose()?;
             let live = current.as_ref().is_some_and(|l| l.expires_at > lease);
-            let expires_at = match current.as_ref().filter(|l| live && &l.owner == owner) {
+            // A renewal keeps the holder it finds, which an account with its agents ignored may not know.
+            let found = current.as_ref().filter(|l| live && who.holds(l));
+            let holder = found.map_or(who.holder(), |l| &l.holder);
+            let taken_over = current
+                .clone()
+                .filter(|l| live && take_over && who.commands(l));
+            let expires_at = match current.as_ref().filter(|l| live && who.holds(l)) {
                 Some(held) => pyn_core::renewed_expiry(held, expires_at, max_hold),
-                None => max_hold.map_or(expires_at, |m| expires_at.min(lease + m)),
+                None => pyn_core::lease_end(lease, max_hold, who.until())
+                    .map_or(expires_at, |end| expires_at.min(end)),
             };
             if !live {
                 let held: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM locks WHERE repo = $1 AND owner = $2 AND expires_at > $3",
                 )
                 .bind(repo.as_str())
-                .bind(owner.as_str())
+                .bind(owner)
                 .bind(lease)
                 .fetch_one(&mut *tx)
                 .await
@@ -1934,10 +1981,13 @@ impl MetadataStore for PgMetadataStore {
             let row = sqlx::query(UPSERT)
                 .bind(repo.as_str())
                 .bind(path.as_str())
-                .bind(owner.as_str())
+                .bind(owner)
                 .bind(lease)
                 .bind(expires_at)
                 .bind(&fold)
+                .bind(agent_of(holder))
+                .bind(holder.agent_name())
+                .bind(take_over && !who.is_veiled())
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?;
@@ -1948,22 +1998,21 @@ impl MetadataStore for PgMetadataStore {
                     if let Some(lapsed) = current.as_ref().filter(|l| l.expires_at <= lease) {
                         drafts.push(build(LockChange::Expired(lapsed))?);
                     }
-                    if !live {
+                    if let Some(taken) = &taken_over {
+                        drafts.push(build(LockChange::Released(taken))?);
+                    }
+                    if !live || taken_over.is_some() {
                         drafts.push(build(LockChange::Acquired(&lock))?);
                     }
                     self.queue_events(&mut tx, &drafts).await?;
                 }
                 tx.commit().await.map_err(db)?;
-                return Ok(lock);
+                return Ok(LockGrant { lock, taken_over });
             }
             drop(tx);
             // Lost to a live lock; read it for the error. If it expired meanwhile, retry.
             if let Some(current) = self.get_lock(repo, path, now).await? {
-                return Err(PynError::LockHeld {
-                    path: path.clone(),
-                    owner: current.owner,
-                    expires_at: current.expires_at,
-                });
+                return Err(who.refusal(&current));
             }
         }
         Err(PynError::Storage("lock acquisition kept racing".into()))
@@ -1972,7 +2021,7 @@ impl MetadataStore for PgMetadataStore {
     async fn renew_locks(
         &self,
         repo: &RepoId,
-        owner: &UserId,
+        who: &Claimant,
         paths: Option<&[RepoPath]>,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
@@ -1985,8 +2034,9 @@ impl MetadataStore for PgMetadataStore {
             Some(paths) => {
                 let named: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
                 sqlx::query(
-                    "SELECT path, owner, acquired_at, expires_at FROM locks
-                     WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
+                    "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                            (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
+                     FROM locks WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(named)
@@ -1995,19 +2045,22 @@ impl MetadataStore for PgMetadataStore {
             }
             None => {
                 sqlx::query(
-                    "SELECT path, owner, acquired_at, expires_at FROM locks
-                     WHERE repo = $1 AND owner = $2 AND expires_at > $3 ORDER BY path FOR UPDATE",
+                    "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                            (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
+                     FROM locks WHERE repo = $1 AND owner = $2 AND ($4 = '*' OR agent IS NOT DISTINCT FROM $4) AND expires_at > $3
+                     ORDER BY path FOR UPDATE",
                 )
                 .bind(repo.as_str())
-                .bind(owner.as_str())
+                .bind(who.account().as_str())
                 .bind(lease)
+                .bind(agent_key(who))
                 .fetch_all(&mut *tx)
                 .await
             }
         }
         .map_err(db)?;
         let found = rows.iter().map(lock_from).collect::<Result<Vec<_>>>()?;
-        let held = |l: &&Lock| &l.owner == owner && l.expires_at > lease;
+        let held = |l: &&Lock| who.holds(l) && l.expires_at > lease;
         if let Some(paths) = paths {
             for p in paths {
                 let Some(l) = found.iter().find(|l| &l.path == p).filter(held) else {
@@ -2048,7 +2101,7 @@ impl MetadataStore for PgMetadataStore {
         limit: u32,
     ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
-            "SELECT repo, path, owner, acquired_at, expires_at FROM locks
+            "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE expires_at > COALESCE($1::timestamptz, now())
                AND expires_at <= COALESCE($1::timestamptz, now()) + make_interval(secs => $2)
                AND expiry_warned_for IS DISTINCT FROM expires_at
@@ -2067,21 +2120,22 @@ impl MetadataStore for PgMetadataStore {
 
     async fn count_expiring_locks_of(
         &self,
-        owner: &UserId,
+        holder: &Holder,
         repos: &[RepoId],
         now: DateTime<Utc>,
         lead: chrono::Duration,
     ) -> Result<u64> {
         let n: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM locks
-             WHERE owner = $1 AND repo = ANY($2)
+             WHERE owner = $1 AND ($5::text IS NULL OR agent = $5) AND repo = ANY($2)
                AND expires_at > COALESCE($3::timestamptz, now())
                AND expires_at <= COALESCE($3::timestamptz, now()) + make_interval(secs => $4)",
         )
-        .bind(owner.as_str())
+        .bind(holder.account().as_str())
         .bind(repos.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .bind(self.bound_now(now))
         .bind(seconds(lead))
+        .bind(agent_of(holder))
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
@@ -2104,7 +2158,7 @@ impl MetadataStore for PgMetadataStore {
                AND expires_at > COALESCE($3::timestamptz, now())
                AND expires_at <= COALESCE($3::timestamptz, now()) + make_interval(secs => $4)
                AND expiry_warned_for IS DISTINCT FROM expires_at
-             RETURNING path, owner, acquired_at, expires_at",
+             RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
         )
         .bind(repo.as_str())
         .bind(path.as_str())
@@ -2126,19 +2180,22 @@ impl MetadataStore for PgMetadataStore {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &Claimant,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        // A person's release covers their agents' locks (`Claimant::may_release`); an agent's only its own.
         let row = sqlx::query(
-            "DELETE FROM locks WHERE repo = $1 AND path = $2 AND owner = $3 AND expires_at > COALESCE($4, now())
-             RETURNING path, owner, acquired_at, expires_at",
+            "DELETE FROM locks WHERE repo = $1 AND path = $2 AND owner = $3 AND ($5::text IS NULL OR agent = $5)
+               AND expires_at > COALESCE($4, now())
+             RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
         )
         .bind(repo.as_str())
         .bind(path.as_str())
-        .bind(owner.as_str())
+        .bind(who.account().as_str())
         .bind(self.bound_now(now))
+        .bind(agent_of(who.holder()))
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
@@ -2160,7 +2217,7 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Option<Lock>> {
         let row = sqlx::query(
-            "SELECT path, owner, acquired_at, expires_at FROM locks
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE repo = $1 AND path = $2 AND expires_at > COALESCE($3, now())",
         )
         .bind(repo.as_str())
@@ -2174,7 +2231,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn lapsed_locks(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
-            "SELECT repo, path, owner, acquired_at, expires_at FROM locks
+            "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE expires_at <= COALESCE($1, now()) ORDER BY expires_at LIMIT $2",
         )
         .bind(self.bound_now(now))
@@ -2197,7 +2254,7 @@ impl MetadataStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND expires_at <= COALESCE($3, now())
-             RETURNING path, owner, acquired_at, expires_at",
+             RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
         )
         .bind(repo.as_str())
         .bind(path.as_str())
@@ -2224,7 +2281,7 @@ impl MetadataStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND expires_at > COALESCE($3, now())
-             RETURNING path, owner, acquired_at, expires_at",
+             RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
         )
         .bind(repo.as_str())
         .bind(path.as_str())
@@ -2243,7 +2300,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn list_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
         let rows = sqlx::query(
-            "SELECT path, owner, acquired_at, expires_at FROM locks
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE repo = $1 AND expires_at > COALESCE($2, now()) ORDER BY path",
         )
         .bind(repo.as_str())
@@ -2262,7 +2319,7 @@ impl MetadataStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<Lock>> {
         let rows = sqlx::query(
-            "SELECT path, owner, acquired_at, expires_at FROM locks
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE repo = $1 AND expires_at > COALESCE($2, now())
                AND ($3::text IS NULL OR path COLLATE \"C\" > $3)
              ORDER BY path COLLATE \"C\" LIMIT $4",
@@ -2291,7 +2348,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn list_lapsed_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
         let rows = sqlx::query(
-            "SELECT path, owner, acquired_at, expires_at FROM locks
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE repo = $1 AND expires_at <= COALESCE($2, now())
              ORDER BY path COLLATE \"C\"",
         )
@@ -2305,15 +2362,17 @@ impl MetadataStore for PgMetadataStore {
 
     async fn list_locks_of(
         &self,
-        owner: &UserId,
+        holder: &Holder,
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
-            "SELECT repo, path, owner, acquired_at, expires_at FROM locks
-             WHERE owner = $1 AND expires_at > COALESCE($2, now()) ORDER BY repo COLLATE \"C\", path COLLATE \"C\"",
+            "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
+             WHERE owner = $1 AND ($3::text IS NULL OR agent = $3) AND expires_at > COALESCE($2, now())
+             ORDER BY repo COLLATE \"C\", path COLLATE \"C\"",
         )
-        .bind(owner.as_str())
+        .bind(holder.account().as_str())
         .bind(self.bound_now(now))
+        .bind(agent_of(holder))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2328,7 +2387,7 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
-            "SELECT l.repo, l.path, l.owner, l.acquired_at, l.expires_at FROM locks l
+            "SELECT l.repo, l.path, l.owner, l.acquired_at, l.expires_at, l.agent, l.agent_name FROM locks l
              JOIN repositories r ON r.id = l.repo
              WHERE r.owner = $1 AND l.expires_at > COALESCE($2, now())
              ORDER BY l.repo COLLATE \"C\", l.path COLLATE \"C\"",
@@ -2453,7 +2512,7 @@ impl MetadataStore for PgMetadataStore {
         repo: &RepoId,
         branch: &str,
         commits: Vec<PushedCommit>,
-        pusher: &UserId,
+        pusher: &Claimant,
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
@@ -2465,7 +2524,7 @@ impl MetadataStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut seq = next_commit(&mut tx, repo).await?;
         if branch == DEFAULT_BRANCH {
-            ensure_default_branch(&mut tx, repo, pusher, now).await?;
+            ensure_default_branch(&mut tx, repo, pusher.account(), now).await?;
         }
         let head: Option<Option<String>> =
             sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND name = $2")
@@ -2483,7 +2542,7 @@ impl MetadataStore for PgMetadataStore {
             .bind(repo.as_str())
             .bind(branch)
             .bind(now)
-            .bind(pusher.as_str())
+            .bind(pusher.account().as_str())
             .execute(&mut *tx)
             .await;
             match inserted {
@@ -2592,7 +2651,8 @@ impl MetadataStore for PgMetadataStore {
         let mut rows = Vec::with_capacity(last_use.len());
         for path in last_use.keys() {
             let row = sqlx::query(
-                "SELECT owner, expires_at, expires_at > COALESCE($3, clock_timestamp()) AS live
+                "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                        expires_at > COALESCE($3, clock_timestamp()) AS live
                  FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
             )
             .bind(repo.as_str())
@@ -2601,7 +2661,11 @@ impl MetadataStore for PgMetadataStore {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
-            let lock = row.filter(|r| r.get::<bool, _>("live"));
+            let lock = row
+                .filter(|r| r.get::<bool, _>("live"))
+                .as_ref()
+                .map(lock_from)
+                .transpose()?;
             rows.push((RepoPath::from_stored(path.clone())?, lock));
         }
         let unlocked: Vec<&RepoPath> = rows
@@ -2630,14 +2694,9 @@ impl MetadataStore for PgMetadataStore {
         let mut held = HashSet::new();
         for (path, lock) in &rows {
             match lock {
-                Some(r) => {
-                    let owner: String = r.get("owner");
-                    if owner != pusher.as_str() {
-                        return Err(PynError::LockHeld {
-                            path: path.clone(),
-                            owner: UserId::new(owner),
-                            expires_at: r.get("expires_at"),
-                        });
+                Some(lock) => {
+                    if !pusher.holds(lock) {
+                        return Err(pusher.refusal(lock));
                     }
                     held.insert(path.as_str().to_string());
                 }

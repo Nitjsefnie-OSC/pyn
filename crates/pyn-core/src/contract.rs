@@ -135,6 +135,8 @@ pub use batch::*;
 pub use folding::*;
 pub use new_files::*;
 pub use readded::*;
+mod agents;
+pub use agents::*;
 
 use crate::ObjectBackend as _;
 
@@ -516,7 +518,7 @@ pub async fn files_lists_heads_and_locks(store: Store) {
             (
                 f.path.as_str(),
                 f.revision.map(|r| r.0),
-                f.lock.as_ref().map(|l| l.owner.as_str()),
+                f.lock.as_ref().map(|l| l.holder.account().as_str()),
             )
         })
         .collect();
@@ -597,7 +599,7 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
                 e.kind,
                 e.mode,
                 e.last_change.as_ref().map(|r| r.message.as_str()),
-                e.lock.as_ref().map(|l| l.owner.as_str()),
+                e.lock.as_ref().map(|l| l.holder.account().as_str()),
                 e.locked_count,
             )
         })
@@ -623,7 +625,10 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
         .map(|e| (e.name.as_str(), e.locked_count, e.lock.is_some()))
         .collect();
     assert_eq!(counts, [("deep", Some(1), false), ("m.umap", None, true)]);
-    assert_eq!(content[1].lock.as_ref().unwrap().owner, user("carol"));
+    assert_eq!(
+        content[1].lock.as_ref().unwrap().holder.account(),
+        &user("carol")
+    );
     assert!(content[1].last_change.is_none());
 
     let mixed = svc.tree(Some(&path("Mixed"))).await.unwrap();
@@ -744,7 +749,7 @@ pub async fn summary_counts_files_locks_and_file_activity(store: Store) {
     let locks: Vec<_> = s
         .locks
         .iter()
-        .map(|l| (l.path.as_str(), l.owner.as_str()))
+        .map(|l| (l.path.as_str(), l.holder.account().as_str()))
         .collect();
     assert_eq!(locks, [("Content/m.umap", "carol")]);
     let acts: Vec<_> = s
@@ -1276,7 +1281,7 @@ pub async fn lock_path_locks_exclusive_at_head_and_leaves_shared_paths_advisory(
     put_on(&h, "main", "alice", &ex, "v1", None).await;
 
     let lock = h.svc.lock_path(&ex, &user("bob")).await.unwrap();
-    assert_eq!(lock.owner, user("bob"));
+    assert_eq!(lock.holder.account(), &user("bob"));
     assert_eq!(h.svc.lock_of(&ex).await.unwrap(), Some(lock));
     let err = h.svc.lock_path(&ex, &user("alice")).await.unwrap_err();
     assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
@@ -1314,7 +1319,7 @@ pub async fn force_unlock_removes_a_live_lock_and_says_why(store: Store) {
         .force_unlock(&m, &user("maya"), "alice is on leave")
         .await
         .unwrap();
-    assert_eq!(removed.owner, user("alice"));
+    assert_eq!(removed.holder.account(), &user("alice"));
     assert!(h.svc.locks().await.unwrap().is_empty());
     h.svc.checkout(&m, &user("bob"), None).await.unwrap();
 
@@ -2165,7 +2170,10 @@ pub async fn a_users_live_locks_are_listed_across_repositories(store: Store) {
         .unwrap();
 
     let now = h.clock.now();
-    let mine = store.list_locks_of(&user("alice"), now).await.unwrap();
+    let mine = store
+        .list_locks_of(&crate::Holder::person(user("alice")), now)
+        .await
+        .unwrap();
     let listed: Vec<_> = mine
         .iter()
         .map(|(r, l)| (r.as_str(), l.path.as_str()))
@@ -2178,10 +2186,13 @@ pub async fn a_users_live_locks_are_listed_across_repositories(store: Store) {
             ("other", "Content/b.umap")
         ]
     );
-    assert!(mine.iter().all(|(_, l)| l.owner == user("alice")));
+    assert!(
+        mine.iter()
+            .all(|(_, l)| l.holder.account() == &user("alice"))
+    );
     assert!(
         store
-            .list_locks_of(&user("carol"), now)
+            .list_locks_of(&crate::Holder::person(user("carol")), now)
             .await
             .unwrap()
             .is_empty()
@@ -2191,7 +2202,7 @@ pub async fn a_users_live_locks_are_listed_across_repositories(store: Store) {
     let later = h.clock.now();
     assert!(
         store
-            .list_locks_of(&user("alice"), later)
+            .list_locks_of(&crate::Holder::person(user("alice")), later)
             .await
             .unwrap()
             .is_empty()
@@ -3216,6 +3227,7 @@ fn restricted(name: &str, permissions: &[Permission]) -> Principal {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     }
 }
 
@@ -5199,21 +5211,22 @@ impl MetadataStore for HookedMeta {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_locks: u32,
         max_hold: Option<chrono::Duration>,
         base: Option<crate::LockBase<'_>>,
+        take_over: bool,
         events: Option<crate::LockEventBuilder<'_>>,
-    ) -> crate::Result<crate::Lock> {
+    ) -> crate::Result<crate::LockGrant> {
         let hook = self.before_acquire.lock().unwrap().take();
         if let Some(hook) = hook {
             hook().await;
         }
         self.inner
             .acquire_lock_with_events(
-                repo, path, owner, now, expires_at, max_locks, max_hold, base, events,
+                repo, path, who, now, expires_at, max_locks, max_hold, base, take_over, events,
             )
             .await
     }
@@ -5221,14 +5234,14 @@ impl MetadataStore for HookedMeta {
     async fn renew_locks(
         &self,
         repo: &RepoId,
-        owner: &UserId,
+        who: &crate::Claimant,
         paths: Option<&[RepoPath]>,
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_hold: Option<chrono::Duration>,
     ) -> crate::Result<crate::LeaseRenewal> {
         self.inner
-            .renew_locks(repo, owner, paths, now, expires_at, max_hold)
+            .renew_locks(repo, who, paths, now, expires_at, max_hold)
             .await
     }
 
@@ -5236,12 +5249,12 @@ impl MetadataStore for HookedMeta {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<()> {
         self.inner
-            .release_lock_with_events(repo, path, owner, now, events)
+            .release_lock_with_events(repo, path, who, now, events)
             .await
     }
 
@@ -5277,7 +5290,7 @@ impl MetadataStore for HookedMeta {
         repo: &RepoId,
         branch: &str,
         commits: Vec<crate::PushedCommit>,
-        pusher: &UserId,
+        pusher: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
@@ -5340,22 +5353,22 @@ impl MetadataStore for HookedMeta {
 
     async fn count_expiring_locks_of(
         &self,
-        owner: &UserId,
+        holder: &crate::Holder,
         repos: &[RepoId],
         now: chrono::DateTime<Utc>,
         lead: chrono::Duration,
     ) -> crate::Result<u64> {
         self.inner
-            .count_expiring_locks_of(owner, repos, now, lead)
+            .count_expiring_locks_of(holder, repos, now, lead)
             .await
     }
 
     async fn list_locks_of(
         &self,
-        owner: &UserId,
+        holder: &crate::Holder,
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
-        self.inner.list_locks_of(owner, now).await
+        self.inner.list_locks_of(holder, now).await
     }
 
     async fn list_locks_in_namespace(
@@ -7172,6 +7185,7 @@ pub async fn effective_roles_resolve_across_direct_team_and_owner_grants(store: 
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     };
     assert!(matches!(
         access

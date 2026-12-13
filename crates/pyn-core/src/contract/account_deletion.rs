@@ -37,7 +37,7 @@ pub async fn a_deletion_is_scheduled_with_the_disable_and_restored_whole(store: 
     let first = deletion("alice", true, 5, 100);
     assert_eq!(
         store
-            .schedule_account_deletion_with_events(first.clone(), true, &[])
+            .schedule_account_deletion_with_events(first.clone(), true, &[], None)
             .await
             .unwrap(),
         DeletionSchedule::Scheduled
@@ -51,7 +51,7 @@ pub async fn a_deletion_is_scheduled_with_the_disable_and_restored_whole(store: 
 
     let later = deletion("alice", false, 6, 200);
     store
-        .schedule_account_deletion_with_events(later.clone(), false, &[])
+        .schedule_account_deletion_with_events(later.clone(), false, &[], None)
         .await
         .unwrap();
     assert_eq!(
@@ -95,13 +95,13 @@ pub async fn a_deletion_is_scheduled_with_the_disable_and_restored_whole(store: 
 
     assert_eq!(
         store
-            .schedule_account_deletion_with_events(deletion("nobody", true, 1, 2), true, &[])
+            .schedule_account_deletion_with_events(deletion("nobody", true, 1, 2), true, &[], None)
             .await
             .unwrap(),
         DeletionSchedule::NoAccount
     );
     store
-        .schedule_account_deletion_with_events(deletion("bob", true, 1, 2), false, &[])
+        .schedule_account_deletion_with_events(deletion("bob", true, 1, 2), false, &[], None)
         .await
         .unwrap();
     assert!(store.clear_account_deletion(&user("bob")).await.unwrap());
@@ -113,7 +113,7 @@ pub async fn the_only_active_administrator_cannot_schedule_their_own_deletion(st
     store.set_admin(&user("root"), true).await.unwrap();
     assert_eq!(
         store
-            .schedule_account_deletion_with_events(deletion("root", true, 1, 2), true, &[])
+            .schedule_account_deletion_with_events(deletion("root", true, 1, 2), true, &[], None)
             .await
             .unwrap(),
         DeletionSchedule::LastAdmin
@@ -129,7 +129,7 @@ pub async fn the_only_active_administrator_cannot_schedule_their_own_deletion(st
     store.set_admin(&user("second"), true).await.unwrap();
     assert_eq!(
         store
-            .schedule_account_deletion_with_events(deletion("root", true, 1, 2), true, &[])
+            .schedule_account_deletion_with_events(deletion("root", true, 1, 2), true, &[], None)
             .await
             .unwrap(),
         DeletionSchedule::Scheduled
@@ -143,15 +143,15 @@ pub async fn deletions_are_due_earliest_first_and_long_disabled_accounts_wait_fo
         add(&store, name, minute).await;
     }
     store
-        .schedule_account_deletion_with_events(deletion("b", true, 1, 30), true, &[])
+        .schedule_account_deletion_with_events(deletion("b", true, 1, 30), true, &[], None)
         .await
         .unwrap();
     store
-        .schedule_account_deletion_with_events(deletion("a", false, 1, 20), false, &[])
+        .schedule_account_deletion_with_events(deletion("a", false, 1, 20), false, &[], None)
         .await
         .unwrap();
     store
-        .schedule_account_deletion_with_events(deletion("c", true, 1, 90), true, &[])
+        .schedule_account_deletion_with_events(deletion("c", true, 1, 90), true, &[], None)
         .await
         .unwrap();
 
@@ -347,7 +347,7 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
 
     assert_eq!(
         store
-            .purge_account_with_events(&alice, at(10), at(10_000), &[])
+            .purge_account_with_events(&alice, at(10), at(10_000), &[], None)
             .await
             .unwrap(),
         AccountPurge::NotDisabled,
@@ -355,14 +355,14 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
     );
     assert_eq!(
         store
-            .purge_account_with_events(&user("nobody"), at(10), at(10_000), &[])
+            .purge_account_with_events(&user("nobody"), at(10), at(10_000), &[], None)
             .await
             .unwrap(),
         AccountPurge::NoAccount
     );
     assert_eq!(
         store
-            .purge_account_with_events(&acme, at(10), at(10_000), &[])
+            .purge_account_with_events(&acme, at(10), at(10_000), &[], None)
             .await
             .unwrap(),
         AccountPurge::NoAccount,
@@ -371,11 +371,11 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
     assert!(store.account(&alice).await.unwrap().is_some());
 
     store
-        .schedule_account_deletion_with_events(deletion("alice", true, 5, 6), true, &[])
+        .schedule_account_deletion_with_events(deletion("alice", true, 5, 6), true, &[], None)
         .await
         .unwrap();
     let AccountPurge::Purged(record) = store
-        .purge_account_with_events(&alice, at(10), at(10_000), &[])
+        .purge_account_with_events(&alice, at(10), at(10_000), &[], None)
         .await
         .unwrap()
     else {
@@ -513,11 +513,11 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
     }
 
     store
-        .disable_account_with_events(&user("a"), at(5), None, &[])
+        .disable_account_with_events(&user("a"), at(5), None, &[], None)
         .await
         .unwrap();
     store
-        .schedule_account_deletion_with_events(deletion("b", true, 5, 100), true, &[])
+        .schedule_account_deletion_with_events(deletion("b", true, 5, 100), true, &[], None)
         .await
         .unwrap();
     store
@@ -546,7 +546,7 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
         .await
         .unwrap();
     store
-        .purge_account_with_events(&user("d"), at(6), at(900), &[])
+        .purge_account_with_events(&user("d"), at(6), at(900), &[], None)
         .await
         .unwrap();
 
@@ -612,7 +612,7 @@ pub async fn a_purge_clears_its_addresses_from_server_invitations(store: Access)
         .await
         .unwrap();
     store
-        .purge_account_with_events(&user("gone"), at(4), at(900), &[])
+        .purge_account_with_events(&user("gone"), at(4), at(900), &[], None)
         .await
         .unwrap();
 
@@ -647,7 +647,7 @@ pub async fn name_reservations_expire_become_permanent_and_release_ignoring_case
             .await
             .unwrap();
         store
-            .purge_account_with_events(&user(name), at(purged), at(until), &[])
+            .purge_account_with_events(&user(name), at(purged), at(until), &[], None)
             .await
             .unwrap();
     }

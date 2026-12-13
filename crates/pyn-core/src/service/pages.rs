@@ -7,10 +7,11 @@ use super::branch_status::BranchStatus;
 use super::{RepoService, TREE_PAGE};
 use crate::branch::Branch;
 use crate::error::{PynError, Result};
+use crate::holder::Holder;
 use crate::paging::cut;
 use crate::read_at::ReadAt;
 use crate::tree::TREE_MAX_PATHS;
-use crate::types::{Lock, RepoPath, UserId};
+use crate::types::{Lock, RepoPath};
 
 /// Which branches a branch list keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +41,7 @@ impl BranchView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockView {
     All,
-    HeldBy(UserId),
+    HeldBy(Holder),
     /// Leases that end within this long.
     ExpiringWithin(Duration),
     /// Leases that ran out and are not yet swept, instead of live locks.
@@ -151,7 +152,7 @@ impl RepoService {
         let now = self.clock.now();
         let keeps = |l: &Lock| match view {
             LockView::All | LockView::Stale => true,
-            LockView::HeldBy(user) => &l.owner == user,
+            LockView::HeldBy(holder) => holder.lists(l),
             LockView::ExpiringWithin(lead) => l.expires_at - now < *lead,
         };
         let past = |l: &Lock| after.is_none_or(|a| &l.path > a);

@@ -465,7 +465,7 @@ impl RepoService {
                         &self.repo,
                         branch,
                         commits,
-                        &who.user,
+                        &who.claimant(),
                         now,
                         cap,
                         events.as_deref(),

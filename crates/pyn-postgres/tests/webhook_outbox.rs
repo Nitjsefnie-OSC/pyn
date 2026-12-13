@@ -263,7 +263,7 @@ async fn a_failed_event_append_rolls_the_change_back() {
             .is_none()
     );
     failed(
-        s.disable_account_with_events(&alice, t0(), None, &[bad()])
+        s.disable_account_with_events(&alice, t0(), None, &[bad()], None)
             .await
             .map(|_| ()),
     );

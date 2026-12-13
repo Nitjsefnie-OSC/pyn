@@ -9,8 +9,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use pyn_core::{
-    Credential, GrantLevel, Identity, NewToken, Permission, PynError, Registration, RepoAccess,
-    RepoId, SignUp, SshKeyRecord, TokenExpiry, TokenId, TokenRecord, TokenResource, UserId,
+    AgentAccess, Credential, GrantLevel, Identity, NewToken, Permission, PynError, Registration,
+    RepoAccess, RepoId, SignUp, SshKeyRecord, TokenExpiry, TokenId, TokenRecord, TokenResource,
+    UserId,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -24,12 +25,27 @@ pub(crate) fn names(permissions: &BTreeSet<Permission>) -> Vec<String> {
     permissions.iter().map(|p| p.as_str().to_string()).collect()
 }
 
+/// The grants a token was given; full access has no list.
+fn permissions_dto(t: &TokenRecord) -> Vec<api::TokenPermission> {
+    if t.agent == Some(AgentAccess::Full) {
+        return Vec::new();
+    }
+    t.grants
+        .iter()
+        .map(|(r, l)| api::TokenPermission {
+            resource: r.as_str().to_string(),
+            level: l.as_str().to_string(),
+        })
+        .collect()
+}
+
 async fn token_info(
     s: &AppState,
     who: Option<&Identity>,
     t: TokenRecord,
 ) -> ApiResult<api::TokenInfo> {
     let repos = s.repos.known_addresses(&t.repos, who).await?;
+    let permissions = permissions_dto(&t);
     Ok(api::TokenInfo {
         id: t.id.to_string(),
         user: t.user.to_string(),
@@ -40,14 +56,9 @@ async fn token_info(
             mode: t.repo_access.as_str().to_string(),
             repos,
         },
-        permissions: t
-            .grants
-            .iter()
-            .map(|(r, l)| api::TokenPermission {
-                resource: r.as_str().to_string(),
-                level: l.as_str().to_string(),
-            })
-            .collect(),
+        permissions,
+        agent: t.agent.is_some(),
+        full_access: t.agent == Some(AgentAccess::Full),
         sign_in: t.sign_in,
         created_at: t.created_at,
         expires_at: t.expires_at,
@@ -100,31 +111,50 @@ pub(crate) async fn me(
             Some(_) => None,
             None => s.access.commit_address(&who.user).await?,
         },
-        credential: calling_credential(&who),
+        credential: calling_credential(&s, &who).await?,
         access_session: acting
             .zip(crate::session_api::access_cookie(&headers))
             .map(|(record, cookie)| crate::access_session_api::active(record, cookie)),
     }))
 }
 
-fn calling_credential(who: &Identity) -> Option<api::CallingCredential> {
+async fn calling_credential(
+    s: &AppState,
+    who: &Identity,
+) -> ApiResult<Option<api::CallingCredential>> {
     let kind = match who.credential {
         Credential::Session => api::CredentialKind::Session,
         Credential::AccessSession(_) => api::CredentialKind::AccessSession,
         Credential::Token(_) => api::CredentialKind::Token,
         Credential::Unrestricted => api::CredentialKind::Development,
         // Refused by the route's extractor.
-        Credential::Service(_) => return None,
+        Credential::Service(_) => return Ok(None),
     };
-    Some(api::CallingCredential {
+    let agent = match &who.credential {
+        Credential::Token(t) if t.agent.is_some() => Some(api::AgentCredential {
+            id: t.id.to_string(),
+            name: t.name.clone(),
+            repository_access: api::RepositoryAccess {
+                mode: t.repo_access.as_str().to_string(),
+                repos: s.repos.known_addresses(&t.repos, Some(who)).await?,
+            },
+            permissions: permissions_dto(t),
+            full_access: t.agent == Some(AgentAccess::Full),
+            expires_at: t.expires_at,
+        }),
+        _ => None,
+    };
+    Ok(Some(api::CallingCredential {
         kind,
         full_scope: who.is_full_scope(),
-    })
+        agent,
+    }))
 }
 
 #[utoipa::path(post, tag = "Tokens and SSH keys", summary = "Create an access token", path = "/v1/tokens", request_body = api::CreateTokenRequest, responses(
     (status = 200, body = api::CreatedToken),
-    (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown resource, level or access mode, a level above the resource's top one, a selected repository the owner does not own, an organization permission for an owner that is not an organization, an account permission for an owner that is not the caller's own account, a repository permission with public repository access, or both expires_at and never"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown resource, level or access mode, a level above the resource's top one, a selected repository the owner does not own, an organization permission for an owner that is not an organization, an account permission for an owner that is not the caller's own account, a repository permission with public repository access, both expires_at and never, or for an agent token an owner, public access, a permission that is not a repository one, permissions with full_access, or a name with surrounding spaces or control characters"),
+    (status = 409, body = api::ErrorBody, description = "agent_token_exists: a working agent token of the caller has that name, ignoring case"),
     (status = 403, body = api::ErrorBody, description = "forbidden: a grant adds nothing the caller holds in a selected repository"),
     (status = 403, body = api::ErrorBody, description = "not_org_member: the owner is an organization the caller is not in; not_org_owner: an organization grant that needs an owner (every write, invitations, audit log, creation policy) from a caller who is only a member"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
@@ -179,6 +209,16 @@ pub(crate) async fn create_token(
         repo_access: RepoAccess::from_str(&req.repository_access.mode)?,
         repos,
         grants,
+        agent: match (req.agent, req.full_access) {
+            (true, true) => Some(AgentAccess::Full),
+            (true, false) => Some(AgentAccess::Granted),
+            (false, true) => {
+                return Err(
+                    PynError::InvalidRequest("full_access is for an agent token".into()).into(),
+                );
+            }
+            (false, false) => None,
+        },
     };
     let cookie = crate::session_api::session_cookie(&headers);
     let (record, token) = s

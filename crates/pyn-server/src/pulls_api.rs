@@ -121,7 +121,10 @@ async fn detail_dto(
             repo.service.head_of(&p.head).await.ok().flatten(),
         ),
     };
-    let mut locks: Vec<api::Lock> = d.locks.into_iter().map(lock_dto).collect();
+    let mut locks: Vec<api::Lock> = {
+        let viewer = viewer.claimant();
+        d.locks.into_iter().map(|l| lock_dto(l, &viewer)).collect()
+    };
     crate::self_service_api::annotate_held(s, viewer, locks.iter_mut()).await?;
     let (outcome, conflicts) = match d.mergeability {
         Some(m) => (

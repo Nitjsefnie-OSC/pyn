@@ -327,7 +327,14 @@ async fn every_lock_route_shows_an_outsider_the_locked_path_and_a_member_its_hol
             for lock in locks {
                 assert_eq!(
                     keys(lock),
-                    ["acquired_at", "expires_at", "identity", "owner", "path"],
+                    [
+                        "acquired_at",
+                        "expires_at",
+                        "identity",
+                        "owner",
+                        "path",
+                        "yours"
+                    ],
                     "{route}"
                 );
                 assert_eq!(lock["owner"], HOLDER, "{route}");

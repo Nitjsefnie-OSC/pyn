@@ -346,7 +346,7 @@ pub async fn a_push_reports_the_locks_its_policy_releases(store: Store) {
 
     assert_eq!(pushed.released_locks.len(), 1);
     assert_eq!(pushed.released_locks[0].path, a);
-    assert_eq!(pushed.released_locks[0].owner, user("bob"));
+    assert_eq!(pushed.released_locks[0].holder.account(), &user("bob"));
     assert!(h.svc.locks().await.unwrap().is_empty());
 }
 
@@ -431,6 +431,7 @@ pub async fn changing_the_policy_in_a_push_needs_the_policy_permission(store: St
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     };
     let err = push(&h, &writer, "main", &[&commit]).await.unwrap_err();
     assert!(
@@ -540,6 +541,7 @@ pub async fn a_policy_file_pushed_to_another_branch_is_just_a_file(store: Store)
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     };
     let policy_path = path(POLICY);
     h.svc

@@ -384,6 +384,7 @@ pub async fn a_pushed_merge_names_commits_the_server_has(store: Store) {
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     };
     let err = h
         .svc
@@ -532,6 +533,7 @@ pub async fn a_policy_file_a_pushed_merge_adopts_applies_on_the_default_branch(s
         acting_admin: None,
         outsider: false,
         narrowed: false,
+        agent: None,
     };
     let err = h
         .svc

@@ -536,6 +536,7 @@ pub async fn a_fork_names_its_source_only_to_a_caller_who_may_know_of_it(
             revoked_at: None,
             last_used_at: None,
             sign_in,
+            agent: None,
         })
     };
     let access_session = |name: &str| {

@@ -15,6 +15,7 @@ use crate::deletion::{
     remove_unreferenced_avatar,
 };
 use crate::error::{PynError, Result};
+use crate::holder::AgentView;
 use crate::limit_events::DomainEvent;
 use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, StorageCaps, Usage};
 use crate::object::ObjectStore;
@@ -279,7 +280,8 @@ impl Repositories {
         Ok(self.objects.store(&Space::repo(&scope, Area::Content)))
     }
 
-    /// Removes the leases that ran out and queues `lock.expired` for each; returns how many were removed.
+    /// Removes the leases that ran out, queueing `lock.expired` for each, and the locks of agent tokens that ended
+    /// without releasing them; returns how many were removed.
     pub async fn sweep_expired_locks(&self) -> Result<usize> {
         let lapsed = self.meta.lapsed_locks(self.clock.now(), 500).await?;
         let mut removed = 0;
@@ -296,7 +298,8 @@ impl Repositories {
                 removed += 1;
             }
         }
-        Ok(removed)
+        let orphaned = self.access.release_orphaned_agent_locks().await?;
+        Ok(removed + usize::try_from(orphaned).unwrap_or(usize::MAX))
     }
 
     /// Queues `lock.expiring` for each live lease ending within the lead that has none yet; returns how many.
@@ -628,6 +631,7 @@ impl Repositories {
                 acting_admin: None,
                 outsider: true,
                 narrowed: true,
+                agent: who.and_then(Identity::agent).map(AgentView::to_caller),
             }),
             _ => None,
         })
@@ -848,7 +852,7 @@ impl Repositories {
         default_branch: Option<&str>,
         import_policy: Option<String>,
     ) -> Result<RepoRecord> {
-        actor.require_namespace_management()?;
+        actor.require_new_repository(owner)?;
         if let Some(text) = &import_policy {
             if starter.is_some() {
                 return Err(PynError::InvalidRequest(
@@ -1106,9 +1110,8 @@ impl Repositories {
         Ok((self.with_roles(found, who).await?, next))
     }
 
-    /// One page of the caller's live locks in every repository they can read and the credential covers, ordered by
-    /// address then path, after `after` (`owner/name/path`). A token owned by the account with `account_locks` read
-    /// covers every repository its creator can read.
+    /// One page of the live locks `Holder::lists` gives the caller, in every repository they can read and the credential
+    /// covers (an `account_locks` read token: its creator), by address then path, after `after` (`owner/name/path`).
     pub async fn locks_of(
         &self,
         who: &Identity,
@@ -1141,7 +1144,12 @@ impl Repositories {
         let repos: Vec<_> = repos.into_iter().collect();
         let expiring_soon = self
             .meta
-            .count_expiring_locks_of(&who.user, &repos, now, self.lock_expiring_lead())
+            .count_expiring_locks_of(
+                who.claimant().holder(),
+                &repos,
+                now,
+                self.lock_expiring_lead(),
+            )
             .await?;
         Ok(LockCounts {
             held: all.len() as u64,
@@ -1156,6 +1164,7 @@ impl Repositories {
             user: who.user.clone(),
             credential: Credential::Session,
         };
+        let claimant = who.claimant();
         let who = if who.holds_account_grant(crate::access::needs::ACCOUNT_LOCKS_READ) {
             &creator
         } else {
@@ -1163,7 +1172,11 @@ impl Repositories {
         };
         let mut out = Vec::new();
         let mut readable: HashMap<crate::RepoId, Option<RepoRecord>> = HashMap::new();
-        for (id, lock) in self.meta.list_locks_of(&who.user, self.clock.now()).await? {
+        let held = self
+            .meta
+            .list_locks_of(claimant.holder(), self.clock.now())
+            .await?;
+        for (id, lock) in held {
             if !self.access.covers(&id, who).await? {
                 continue;
             }

@@ -61,13 +61,17 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
         None => {
             let hooks = Arc::new(MemoryWebhookStore::new());
             let audit = Arc::new(MemoryAuditStore::new());
+            let meta = Arc::new(
+                MemoryMetadataStore::new()
+                    .with_outbox(hooks.clone())
+                    .with_audit_ids(&audit),
+            );
+            let access = MemoryAccessStore::new()
+                .with_outbox(hooks.clone())
+                .with_locks(meta.clone());
             Stores {
-                meta: Arc::new(
-                    MemoryMetadataStore::new()
-                        .with_outbox(hooks.clone())
-                        .with_audit_ids(&audit),
-                ),
-                access: Arc::new(MemoryAccessStore::new().with_outbox(hooks.clone())),
+                meta,
+                access: Arc::new(access),
                 audit,
                 limits: Arc::new(MemoryRateLimitStore::new()),
                 webhooks: hooks,

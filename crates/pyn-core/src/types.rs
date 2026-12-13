@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PynError, Result};
+use crate::holder::{Claimant, Holder};
 use crate::rules::Mode;
 use pyn_object::{FileMode, ObjectId, is_git_dir_name, safepath::is_local_state};
 
@@ -298,7 +299,7 @@ pub struct NewRevision {
 pub struct ChangesetItem {
     pub revision: NewRevision,
     pub expected_head: Option<RevisionId>,
-    pub lock_holder: Option<UserId>,
+    pub lock_holder: Option<Claimant>,
 }
 
 /// Which commits a listing keeps. Every field narrows the result; `Default` keeps everything.
@@ -366,7 +367,7 @@ pub struct PushedCommit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
     pub path: RepoPath,
-    pub owner: UserId,
+    pub holder: Holder,
     pub acquired_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }

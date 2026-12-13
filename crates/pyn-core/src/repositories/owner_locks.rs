@@ -93,6 +93,10 @@ impl Repositories {
         filter: &OwnerLockFilter,
         reason: &str,
     ) -> Result<ForcedReleases> {
+        // An agent without the grant is refused as a whole, not lock by lock.
+        if who.agent().is_some() {
+            who.require_grant(LOCKS_ADMIN)?;
+        }
         if reason.trim().is_empty() {
             return Err(PynError::InvalidRequest(
                 "a reason is required to force an unlock".into(),
@@ -156,13 +160,14 @@ impl Repositories {
         let hide_outsiders = members_only || filter.on_people();
         let mut out = Vec::new();
         for (id, lock) in self.meta.list_locks_in_namespace(owner, now).await? {
-            let selected = filter
-                .holder
-                .as_ref()
-                .is_none_or(|h| lock.owner.as_str().eq_ignore_ascii_case(h.as_str()))
-                && filter
-                    .older_than
-                    .is_none_or(|d| lock.acquired_at <= now - d)
+            let selected = filter.holder.as_ref().is_none_or(|h| {
+                lock.holder
+                    .account()
+                    .as_str()
+                    .eq_ignore_ascii_case(h.as_str())
+            }) && filter
+                .older_than
+                .is_none_or(|d| lock.acquired_at <= now - d)
                 && expiring.is_none_or(|d| lock.expires_at <= now + d);
             if !selected {
                 continue;

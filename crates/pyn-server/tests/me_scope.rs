@@ -406,7 +406,11 @@ async fn me_says_what_made_the_call_and_whether_it_is_full_scope() {
         let said = r.json::<api::Account>().credential;
         assert_eq!(
             said,
-            Some(api::CallingCredential { kind, full_scope }),
+            Some(api::CallingCredential {
+                kind,
+                full_scope,
+                agent: None
+            }),
             "{}",
             r.raw()
         );

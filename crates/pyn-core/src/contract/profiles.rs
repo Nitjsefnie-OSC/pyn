@@ -475,7 +475,7 @@ pub async fn the_people_search_lists_active_accounts_and_matches_only_what_is_vi
         purge_at: at(99),
     };
     store
-        .schedule_account_deletion_with_events(deletion, false, &[])
+        .schedule_account_deletion_with_events(deletion, false, &[], None)
         .await
         .unwrap();
 

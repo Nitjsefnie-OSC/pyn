@@ -88,7 +88,7 @@ impl RepoService {
         };
         self.run_interleave(a.path).await;
         Ok(
-            WriteGuard::new(who.user.clone(), a.stamp, review, exclusive)
+            WriteGuard::new(who.claimant(), a.stamp, review, exclusive)
                 .with_written(written, rules),
         )
     }
@@ -160,14 +160,11 @@ impl RepoService {
         let now = self.clock.now();
         for at in [path, other] {
             if let Some(lock) = self.meta.get_lock(&self.repo, at, now).await? {
-                if lock.owner == who.user {
-                    return Ok(());
-                }
-                return Err(PynError::LockHeld {
-                    path: lock.path,
-                    owner: lock.owner,
-                    expires_at: lock.expires_at,
-                });
+                let claimant = who.claimant();
+                return match claimant.holds(&lock) {
+                    true => Ok(()),
+                    false => Err(claimant.refusal(&lock)),
+                };
             }
         }
         Err(PynError::LockRequired(path.clone()))

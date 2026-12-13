@@ -53,6 +53,21 @@ pub struct Lock {
     /// contain. A warning; the lock is granted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmerged_changes: Vec<UnmergedChange>,
+    /// Whether the calling credential holds the lock: use this, not a comparison of `owner`, which names the account for
+    /// its agent tokens too. Absent from a server without agent tokens, in an access session and for an outsider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yours: Option<bool>,
+    /// The agent token that holds it, shown only to the account it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<LockAgent>,
+}
+
+/// An agent token holding a lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LockAgent {
+    /// The token's id.
+    pub id: String,
+    pub name: String,
 }
 
 /// A change to a locked path on another branch that has not been merged.
@@ -66,7 +81,8 @@ pub struct UnmergedChange {
     pub at: DateTime<Utc>,
 }
 
-/// A live lock the caller holds, with the repository it is in.
+/// A live lock the caller holds, with the repository it is in. A person's include those of their agents; an agent token
+/// lists only its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MyLock {
     pub owner: String,
@@ -74,6 +90,12 @@ pub struct MyLock {
     pub path: String,
     pub acquired_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// As `Lock.yours`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yours: Option<bool>,
+    /// As `Lock.agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<LockAgent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -658,6 +680,10 @@ pub struct CheckoutRequest {
     /// branch if omitted.
     #[serde(default)]
     pub branch: Option<String>,
+    /// Also take the path from one of the caller's own agents that holds it, in one step and as a new lease. Any other
+    /// holder still refuses (`lock_held`), and it gives an agent token nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_over: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1123,11 +1149,29 @@ pub struct Account {
 }
 
 /// The credential behind a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CallingCredential {
     pub kind: CredentialKind,
     /// Whether it manages the account: a web session, a sign-in token (`pyn login`) or the development identity.
     pub full_scope: bool,
+    /// Set when the credential is an agent token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentCredential>,
+}
+
+/// What the calling agent token is and may do, within what its account may at that moment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AgentCredential {
+    /// The token's id.
+    pub id: String,
+    pub name: String,
+    pub repository_access: RepositoryAccess,
+    /// The grants it was given; empty with `full_access`.
+    pub permissions: Vec<TokenPermission>,
+    pub full_access: bool,
+    /// Absent means the token never expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1986,7 +2030,8 @@ pub struct RepositoryAccess {
     /// `public` (none beyond the public repositories every token can read), `all` (every repository the owner
     /// has now and later) or `selected` (only `repos`).
     pub mode: String,
-    /// `owner/name` of each selected repository, all owned by the token's owner; empty unless `selected`.
+    /// `owner/name` of each selected repository, all owned by the token's owner (any the account can use for an agent
+    /// token); empty unless `selected`.
     #[serde(default)]
     pub repos: Vec<String>,
 }
@@ -2005,7 +2050,17 @@ pub struct CreateTokenRequest {
     pub repository_access: RepositoryAccess,
     /// Metadata read is implied for `all` and `selected`, which need at least one repository permission; `public`
     /// takes no repository permissions. Organization and account permissions go with any repository access.
+    #[serde(default)]
     pub permissions: Vec<TokenPermission>,
+    /// Make it an agent token, whose locks are its own. It takes repository permissions only, with `selected` or `all`
+    /// repositories of any owner the caller can use, and no `owner`; the caller's rights in each are its ceiling on every
+    /// request. Its name is unique among the caller's working agent tokens, ignoring case.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
+    /// For an agent token, instead of `permissions`: everything the caller may do in its repositories and, with `all`,
+    /// creating repositories and managing organizations. Never account management or server administration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_access: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2018,7 +2073,15 @@ pub struct TokenInfo {
     /// The resource owner.
     pub owner: String,
     pub repository_access: RepositoryAccess,
+    /// Empty for an agent token with `full_access`.
     pub permissions: Vec<TokenPermission>,
+    /// An agent token. Present only in the account's own listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
+    /// An agent token that may do everything its account may in its repositories. Present only in the account's own
+    /// listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_access: bool,
     /// Issued by `pyn login`: a full-scope credential rather than a fine-grained token.
     pub sign_in: bool,
     pub created_at: DateTime<Utc>,
@@ -2485,6 +2548,9 @@ pub struct ServerCapabilities {
     /// first.
     #[serde(default)]
     pub push_side_commits: bool,
+    /// `POST /v1/tokens` makes agent tokens; an older server ignores `agent` and makes an ordinary token.
+    #[serde(default)]
+    pub agent_tokens: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3079,6 +3145,21 @@ pub struct ErrorBody {
     /// after a right password. Empty when none is usable here (a passkey-only account on a server without passkeys).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<SecondFactorMethod>>,
+    /// The lock that refused the request; present only with `lock_held`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<BlockingLock>,
+}
+
+/// A lock someone else holds, as a refusal names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BlockingLock {
+    pub path: String,
+    /// The account that holds it.
+    pub owner: String,
+    pub expires_at: DateTime<Utc>,
+    /// The agent token that holds it, shown only to the account it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<LockAgent>,
 }
 
 /// A way to pass a password sign-in's second step.
@@ -3559,6 +3640,7 @@ mod tests {
             packed_transfer: true,
             push_restores: true,
             push_side_commits: true,
+            agent_tokens: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

@@ -5180,7 +5180,7 @@
         ],
         "responses": {
           "200": {
-            "description": "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path",
+            "description": "live locks in repositories the caller can read (a scoped token: only its repositories; an agent token: only its own locks), ordered by repository then path",
             "content": {
               "application/json": {
                 "schema": {
@@ -11579,7 +11579,7 @@
             }
           },
           "409": {
-            "description": "lock_held, lock_limit_reached or stale_base",
+            "description": "lock_held, lock_limit_reached or stale_base; with lock_held, `lock` names the holder",
             "content": {
               "application/json": {
                 "schema": {
@@ -13646,7 +13646,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted",
+            "description": "`mine`: only the caller's locks, those of their agent tokens included (an agent token: only its own; none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted",
             "required": false,
             "schema": {
               "type": "string"
@@ -17237,7 +17237,7 @@
         "tags": [
           "Locks"
         ],
-        "summary": "Unlock a path the caller holds",
+        "summary": "Unlock a path the caller, or one of their own agent tokens, holds",
         "operationId": "release",
         "parameters": [
           {
@@ -20598,7 +20598,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: an unknown resource, level or access mode, a level above the resource's top one, a selected repository the owner does not own, an organization permission for an owner that is not an organization, an account permission for an owner that is not the caller's own account, a repository permission with public repository access, or both expires_at and never",
+            "description": "invalid_request: an unknown resource, level or access mode, a level above the resource's top one, a selected repository the owner does not own, an organization permission for an owner that is not an organization, an account permission for an owner that is not the caller's own account, a repository permission with public repository access, both expires_at and never, or for an agent token an owner, public access, a permission that is not a repository one, permissions with full_access, or a name with surrounding spaces or control characters",
             "content": {
               "application/json": {
                 "schema": {
@@ -20619,6 +20619,16 @@
           },
           "404": {
             "description": "repo_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "agent_token_exists: a working agent token of the caller has that name, ignoring case",
             "content": {
               "application/json": {
                 "schema": {
@@ -22014,6 +22024,47 @@
           }
         }
       },
+      "AgentCredential": {
+        "type": "object",
+        "description": "What the calling agent token is and may do, within what its account may at that moment.",
+        "required": [
+          "id",
+          "name",
+          "repository_access",
+          "permissions",
+          "full_access"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absent means the token never expires."
+          },
+          "full_access": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "description": "The token's id."
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenPermission"
+            },
+            "description": "The grants it was given; empty with `full_access`."
+          },
+          "repository_access": {
+            "$ref": "#/components/schemas/RepositoryAccess"
+          }
+        }
+      },
       "Announcement": {
         "type": "object",
         "description": "A note a server administrator published to every signed-in user.",
@@ -22273,6 +22324,39 @@
           }
         }
       },
+      "BlockingLock": {
+        "type": "object",
+        "description": "A lock someone else holds, as a refusal names it.",
+        "required": [
+          "path",
+          "owner",
+          "expires_at"
+        ],
+        "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LockAgent",
+                "description": "The agent token that holds it, shown only to the account it belongs to."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "owner": {
+            "type": "string",
+            "description": "The account that holds it."
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
       "Branch": {
         "type": "object",
         "description": "A branch: a name pointing at a commit. The default branch's `.pyn/pyn.toml` is the repository's policy.",
@@ -22462,6 +22546,17 @@
           "full_scope"
         ],
         "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentCredential",
+                "description": "Set when the credential is an agent token."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "full_scope": {
             "type": "boolean",
             "description": "Whether it manages the account: a web session, a sign-in token (`pyn login`) or the development identity."
@@ -22764,6 +22859,10 @@
           },
           "path": {
             "type": "string"
+          },
+          "take_over": {
+            "type": "boolean",
+            "description": "Also take the path from one of the caller's own agents that holds it, in one step and as a new lease. Any other\nholder still refuses (`lock_held`), and it gives an agent token nothing."
           }
         }
       },
@@ -23466,10 +23565,13 @@
         "type": "object",
         "required": [
           "name",
-          "repository_access",
-          "permissions"
+          "repository_access"
         ],
         "properties": {
+          "agent": {
+            "type": "boolean",
+            "description": "Make it an agent token, whose locks are its own. It takes repository permissions only, with `selected` or `all`\nrepositories of any owner the caller can use, and no `owner`; the caller's rights in each are its ceiling on every\nrequest. Its name is unique among the caller's working agent tokens, ignoring case."
+          },
           "description": {
             "type": [
               "string",
@@ -23483,6 +23585,10 @@
             ],
             "format": "date-time",
             "description": "When the token expires; without it and without `never` the token lasts 30 days."
+          },
+          "full_access": {
+            "type": "boolean",
+            "description": "For an agent token, instead of `permissions`: everything the caller may do in its repositories and, with `all`,\ncreating repositories and managing organizations. Never account management or server administration."
           },
           "name": {
             "type": "string"
@@ -24071,6 +24177,17 @@
           },
           "code": {
             "type": "string"
+          },
+          "lock": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockingLock",
+                "description": "The lock that refused the request; present only with `lock_held`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "message": {
             "type": "string"
@@ -24742,6 +24859,17 @@
             "format": "date-time",
             "description": "Member-only."
           },
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LockAgent",
+                "description": "The agent token that holds it, shown only to the account it belongs to."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expires_at": {
             "type": [
               "string",
@@ -24777,6 +24905,13 @@
               "$ref": "#/components/schemas/UnmergedChange"
             },
             "description": "Only in the response to a lock request: other branches whose revision of the path the locking branch does not\ncontain. A warning; the lock is granted."
+          },
+          "yours": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the calling credential holds the lock: use this, not a comparison of `owner`, which names the account for\nits agent tokens too. Absent from a server without agent tokens, in an access session and for an outsider."
           }
         }
       },
@@ -24823,6 +24958,23 @@
             "type": "string"
           },
           "repo_id": {
+            "type": "string"
+          }
+        }
+      },
+      "LockAgent": {
+        "type": "object",
+        "description": "An agent token holding a lock.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The token's id."
+          },
+          "name": {
             "type": "string"
           }
         }
@@ -25721,7 +25873,7 @@
       },
       "MyLock": {
         "type": "object",
-        "description": "A live lock the caller holds, with the repository it is in.",
+        "description": "A live lock the caller holds, with the repository it is in. A person's include those of their agents; an agent token\nlists only its own.",
         "required": [
           "owner",
           "name",
@@ -25733,6 +25885,17 @@
           "acquired_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LockAgent",
+                "description": "As `Lock.agent`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "expires_at": {
             "type": "string",
@@ -25746,6 +25909,13 @@
           },
           "path": {
             "type": "string"
+          },
+          "yours": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "As `Lock.yours`."
           }
         }
       },
@@ -29530,7 +29700,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`owner/name` of each selected repository, all owned by the token's owner; empty unless `selected`."
+            "description": "`owner/name` of each selected repository, all owned by the token's owner (any the account can use for an agent\ntoken); empty unless `selected`."
           }
         }
       },
@@ -30126,6 +30296,10 @@
           "version"
         ],
         "properties": {
+          "agent_tokens": {
+            "type": "boolean",
+            "description": "`POST /v1/tokens` makes agent tokens; an older server ignores `agent` and makes an ordinary token."
+          },
           "local_commits": {
             "type": "boolean",
             "description": "The server accepts pushed commits and serves fetches (`/push`, `/fetch`), so a client may keep commits locally."
@@ -31300,6 +31474,10 @@
           "created_at"
         ],
         "properties": {
+          "agent": {
+            "type": "boolean",
+            "description": "An agent token. Present only in the account's own listing."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -31317,6 +31495,10 @@
             ],
             "format": "date-time",
             "description": "Absent means the token never expires."
+          },
+          "full_access": {
+            "type": "boolean",
+            "description": "An agent token that may do everything its account may in its repositories. Present only in the account's own\nlisting."
           },
           "id": {
             "type": "string"
@@ -31339,7 +31521,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TokenPermission"
-            }
+            },
+            "description": "Empty for an agent token with `full_access`."
           },
           "repository_access": {
             "$ref": "#/components/schemas/RepositoryAccess"

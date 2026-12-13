@@ -948,6 +948,7 @@ async fn a_token_reads_public_repositories_it_does_not_cover_but_never_writes_to
                 repo_access: access,
                 repos,
                 grants,
+                agent: None,
             };
             let (_, raw) = w.access.create_token(alice, req).await.unwrap();
             w.access.identify(&raw).await.unwrap()

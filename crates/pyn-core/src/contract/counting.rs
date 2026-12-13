@@ -49,18 +49,19 @@ impl MetadataStore for CountingStore {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_locks: u32,
         max_hold: Option<chrono::Duration>,
         base: Option<crate::LockBase<'_>>,
+        take_over: bool,
         events: Option<crate::LockEventBuilder<'_>>,
-    ) -> crate::Result<crate::Lock> {
+    ) -> crate::Result<crate::LockGrant> {
         self.count();
         self.inner
             .acquire_lock_with_events(
-                repo, path, owner, now, expires_at, max_locks, max_hold, base, events,
+                repo, path, who, now, expires_at, max_locks, max_hold, base, take_over, events,
             )
             .await
     }
@@ -68,7 +69,7 @@ impl MetadataStore for CountingStore {
     async fn renew_locks(
         &self,
         repo: &RepoId,
-        owner: &UserId,
+        who: &crate::Claimant,
         paths: Option<&[RepoPath]>,
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
@@ -76,7 +77,7 @@ impl MetadataStore for CountingStore {
     ) -> crate::Result<crate::LeaseRenewal> {
         self.count();
         self.inner
-            .renew_locks(repo, owner, paths, now, expires_at, max_hold)
+            .renew_locks(repo, who, paths, now, expires_at, max_hold)
             .await
     }
 
@@ -84,13 +85,13 @@ impl MetadataStore for CountingStore {
         &self,
         repo: &RepoId,
         path: &RepoPath,
-        owner: &UserId,
+        who: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<()> {
         self.count();
         self.inner
-            .release_lock_with_events(repo, path, owner, now, events)
+            .release_lock_with_events(repo, path, who, now, events)
             .await
     }
 
@@ -128,7 +129,7 @@ impl MetadataStore for CountingStore {
         repo: &RepoId,
         branch: &str,
         commits: Vec<crate::PushedCommit>,
-        pusher: &UserId,
+        pusher: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
@@ -197,24 +198,24 @@ impl MetadataStore for CountingStore {
 
     async fn count_expiring_locks_of(
         &self,
-        owner: &UserId,
+        holder: &crate::Holder,
         repos: &[RepoId],
         now: chrono::DateTime<Utc>,
         lead: chrono::Duration,
     ) -> crate::Result<u64> {
         self.count();
         self.inner
-            .count_expiring_locks_of(owner, repos, now, lead)
+            .count_expiring_locks_of(holder, repos, now, lead)
             .await
     }
 
     async fn list_locks_of(
         &self,
-        owner: &UserId,
+        holder: &crate::Holder,
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
         self.count();
-        self.inner.list_locks_of(owner, now).await
+        self.inner.list_locks_of(holder, now).await
     }
 
     async fn list_locks_in_namespace(

@@ -397,8 +397,13 @@ A workspace finds that out once with a probe file and keeps the answer in `.pyn/
 `core.ignorecase`. On a case-sensitive disk both case variants are written.
 
 A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file
-that is a link where a new version arrives is replaced rather than followed. A downloaded symbolic link whose target is
-absolute, or climbs above the workspace root, is refused. In a git repository links are made as git makes them, but nothing is written through a link that is already there.
+that is a link where a new version arrives is replaced rather than followed. Links themselves are made as git makes them,
+wherever they point: to an absolute path, out of the workspace, or to nothing. Only a target that no disk can hold (empty, with a NUL byte, or
+of 4096 bytes and more) is refused. A `.pyn/pyn.toml` that is a link is not read in the workspace, like a linked `.pyn/ignore`. The same holds in a git repository.
+
+What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and
+`pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses
+and leaves that file alone.
 
 ## Settings
 

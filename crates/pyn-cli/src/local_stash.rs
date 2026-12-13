@@ -249,7 +249,7 @@ impl Stashes<'_> {
             let key = path.clone().into_bytes();
             let in_index = index.entries.contains_key(path);
             let file = self.ws.abs(path);
-            let found = match localfile::exists(&file) {
+            let found = match self.ws.has(path) {
                 true => Some(localfile::read(&file)?),
                 false => None,
             };
@@ -495,8 +495,6 @@ impl Stashes<'_> {
         }
         targets.extend(untracked.into_iter().map(|p| (p, None)));
         self.check_targets(&targets)?;
-        let held = [index, &work, &extra].into_iter().flatten();
-        self.check_links(held.filter(|(p, e)| local.committed.get(*p) != Some(*e)))?;
         self.ws
             .check_collisions((work.keys()).chain(extra.keys()))
             .map_err(|e| fails(format!("{e:#}")))?;
@@ -691,21 +689,6 @@ impl Stashes<'_> {
         for entry in targets.values().flatten() {
             self.store.blob(self.backend, &entry.id.to_hex())?;
         }
-        self.check_links(targets.iter().filter_map(|(p, e)| Some((p, e.as_ref()?))))
-    }
-
-    /// Refuses a link that cannot be written back.
-    fn check_links<'f>(
-        &self,
-        files: impl IntoIterator<Item = (&'f Vec<u8>, &'f Entry)>,
-    ) -> Result<()> {
-        for (path, entry) in files {
-            if entry.mode == FileMode::Symlink {
-                let to = self.store.blob(self.backend, &entry.id.to_hex())?;
-                pyn_gitwork::check_link_target(path, &to)
-                    .map_err(|e| fails(format!("{e}; nothing was changed")))?;
-            }
-        }
         Ok(())
     }
 
@@ -722,8 +705,9 @@ impl Stashes<'_> {
     }
 
     fn on_disk(&self, path: &[u8]) -> Result<Option<Entry>> {
-        let file = self.ws.abs(&name(path));
-        if !localfile::exists(&file) {
+        let path = name(path);
+        let file = self.ws.abs(&path);
+        if !self.ws.has(&path) {
             return Ok(None);
         }
         let (mode, bytes) = localfile::read(&file)?;
@@ -746,6 +730,7 @@ impl Stashes<'_> {
     /// Whether a file is at `path`, or a folder that keeps files once those in `gone` are removed.
     fn is_taken(&self, path: &str, gone: &BTreeSet<&str>) -> bool {
         match std::fs::symlink_metadata(self.ws.abs(path)) {
+            Ok(_) if self.ws.beyond_link(path) => false,
             Ok(meta) => !meta.is_dir() || (self.ws.check_replacing([path], [path], gone)).is_err(),
             Err(_) => false,
         }

@@ -84,6 +84,12 @@ pub fn upload(backend: &dyn Backend, path: &Path) -> Result<(api::FileMode, Stri
 pub fn apply(path: &Path, link: &str, mode: api::FileMode) -> Result<()> {
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::PermissionsExt;
+    if is_symlink(path) {
+        anyhow::bail!(
+            "{} is a symbolic link, not the file just written",
+            path.display()
+        );
+    }
     match mode {
         api::FileMode::Symlink => {
             let target = std::fs::read(path)?;
@@ -153,5 +159,19 @@ mod tests {
         apply(&l, "l", api::FileMode::Symlink).unwrap();
         assert_eq!(mode_of(&l).unwrap(), api::FileMode::Symlink);
         assert_eq!(std::fs::read_link(&l).unwrap(), Path::new("run.sh"));
+    }
+
+    #[test]
+    fn apply_never_changes_what_a_link_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, l) = (dir.path().join("f"), dir.path().join("l"));
+        std::fs::write(&f, "keep").unwrap();
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        let before = std::fs::metadata(&f).unwrap().permissions();
+        for mode in [api::FileMode::Executable, api::FileMode::Symlink] {
+            apply(&l, "l", mode).unwrap_err();
+        }
+        assert!(is_symlink(&l));
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions(), before);
     }
 }

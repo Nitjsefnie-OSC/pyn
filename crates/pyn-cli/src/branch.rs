@@ -977,7 +977,7 @@ pub(crate) fn plan(
     for path in paths {
         let (known, want) = (state.get(path), wanted.get(path).copied());
         let target = ws.abs(path);
-        let on_disk = localfile::exists(&target);
+        let on_disk = ws.has(path);
         let modified = match known {
             Some(k) if on_disk => {
                 let (file_mode, bytes) = localfile::read(&target)?;
@@ -1334,7 +1334,7 @@ fn loses_content(
     incoming: Option<(&str, api::FileMode)>,
 ) -> Result<bool> {
     let abs = ws.abs(path);
-    if !localfile::exists(&abs) {
+    if !ws.has(path) {
         return Ok(false);
     }
     let (file_mode, bytes) = localfile::read(&abs)?;

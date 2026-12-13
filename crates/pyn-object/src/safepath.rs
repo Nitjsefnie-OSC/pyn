@@ -34,8 +34,8 @@ pub enum Reason {
     TooLong,
     TooDeep,
     LinkEmpty,
-    LinkAbsolute,
-    LinkEscapes,
+    LinkNul,
+    LinkTooLong,
 }
 
 impl Reason {
@@ -54,8 +54,8 @@ impl Reason {
             Self::TooLong => "the path is too long",
             Self::TooDeep => "the path is nested too deeply",
             Self::LinkEmpty => "the symbolic link has no target",
-            Self::LinkAbsolute => "the symbolic link target is absolute",
-            Self::LinkEscapes => "the symbolic link target leaves the work tree",
+            Self::LinkNul => "the symbolic link target has a NUL byte",
+            Self::LinkTooLong => "the symbolic link target is too long",
         }
     }
 }
@@ -186,32 +186,19 @@ pub fn check_path_as(path: &[u8], windows: bool) -> Result<(), UnsafePath> {
     Ok(())
 }
 
-/// Checks the target of a symbolic link at `link`: relative, and never above the work tree root lexically.
+/// Checks that a symbolic link at `link` can hold `target`. Where it points is free, as in git: no path is written
+/// through a link.
 pub fn check_link_target(link: &[u8], target: &[u8]) -> Result<(), UnsafePath> {
-    let bad = |reason| Err(UnsafePath::new(link, reason));
-    if target.is_empty() {
-        return bad(Reason::LinkEmpty);
-    }
-    if matches!(target.first(), Some(b'/' | b'\\')) || has_drive(target) {
-        return bad(Reason::LinkAbsolute);
-    }
-    if target.contains(&b'\\') || has_control(target) {
-        return bad(Reason::Control);
-    }
-    let mut depth = link.iter().filter(|b| **b == b'/').count();
-    for part in target.split(|b| *b == b'/') {
-        match part {
-            b"" | b"." => {}
-            b".." => {
-                if depth == 0 {
-                    return bad(Reason::LinkEscapes);
-                }
-                depth -= 1;
-            }
-            _ => depth += 1,
-        }
-    }
-    Ok(())
+    let reason = if target.is_empty() {
+        Reason::LinkEmpty
+    } else if target.contains(&0) {
+        Reason::LinkNul
+    } else if target.len() >= MAX_PATH_BYTES {
+        Reason::LinkTooLong
+    } else {
+        return Ok(());
+    };
+    Err(UnsafePath::new(link, reason))
 }
 
 fn has_control(bytes: &[u8]) -> bool {
@@ -438,39 +425,23 @@ mod tests {
     }
 
     #[test]
-    fn link_targets_stay_inside_the_work_tree() {
-        let ok = [
-            ("l", "a"),
-            ("l", "a/b"),
-            ("d/l", "../x"),
-            ("d/l", "../d/x"),
-            ("a/b/l", "../../c"),
-            ("l", "./a/../b"),
-            ("l", "a/.."),
-            ("d/l", "x/../../y"),
-        ];
-        for (link, target) in ok {
+    fn a_link_may_point_anywhere_but_must_be_one_a_disk_can_hold() {
+        for target in ["a", "../../x", "/usr/bin/python3", "C:/x", "a\\b", "a\nb"] {
             assert_eq!(
-                check_link_target(link.as_bytes(), target.as_bytes()),
+                check_link_target(b"d/l", target.as_bytes()),
                 Ok(()),
-                "{link} -> {target}"
+                "{target}"
             );
         }
+        let long = "a".repeat(MAX_PATH_BYTES);
         let bad = [
-            ("l", "", Reason::LinkEmpty),
-            ("l", "/etc", Reason::LinkAbsolute),
-            ("l", "\\x", Reason::LinkAbsolute),
-            ("l", "C:/x", Reason::LinkAbsolute),
-            ("l", "..", Reason::LinkEscapes),
-            ("l", "../x", Reason::LinkEscapes),
-            ("d/l", "../../x", Reason::LinkEscapes),
-            ("d/l", "a/../../../x", Reason::LinkEscapes),
-            ("l", "a\\b", Reason::Control),
-            ("l", "a\0b", Reason::Control),
+            ("", Reason::LinkEmpty),
+            ("a\0b", Reason::LinkNul),
+            (long.as_str(), Reason::LinkTooLong),
         ];
-        for (link, target, want) in bad {
-            let got = check_link_target(link.as_bytes(), target.as_bytes());
-            assert_eq!(got.map_err(|e| e.reason), Err(want), "{link} -> {target}");
+        for (target, want) in bad {
+            let got = check_link_target(b"l", target.as_bytes());
+            assert_eq!(got.map_err(|e| e.reason), Err(want));
         }
     }
 }

@@ -124,16 +124,6 @@ fn clone_to(env: &Env, name: &str) -> PathBuf {
     pyn_git::canonicalize(&ws).unwrap()
 }
 
-fn try_clone(env: &Env, name: &str) -> (PathBuf, String) {
-    let ws = env.dir("clones").join(name);
-    let err = env.fails(
-        &env.dir("home"),
-        "alice",
-        &["clone", &env.source(REPO), ws.to_str().unwrap()],
-    );
-    (ws, err)
-}
-
 fn snapshot(root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
@@ -241,9 +231,25 @@ fn update_refuses_to_write_through_a_linked_folder() {
     );
 }
 
+/// Everything in the folder: names, content and permissions.
+fn seen(dir: &Path) -> Vec<(PathBuf, String, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut all: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let path = e.unwrap().path();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            let text = std::fs::read_to_string(&path).unwrap();
+            (path, text, mode)
+        })
+        .collect();
+    all.sort();
+    all
+}
+
 #[test]
-fn clone_refuses_a_link_that_leaves_the_workspace() {
-    for target in ["../../outside", "/etc/passwd", "a/../../../b"] {
+fn a_clone_makes_a_link_wherever_it_points() {
+    for target in ["../../outside", "/etc/passwd", "a/../../../b", "C:\\x"] {
         let env = start();
         env.seed("alice", "Source/ok.txt", "one", None);
         let seeded = clone_to(&env, "seeded");
@@ -251,13 +257,265 @@ fn clone_refuses_a_link_that_leaves_the_workspace() {
         env.ok(&seeded, "alice", &["add", "Source/l"]);
         env.ok(&seeded, "alice", &["commit", "Source/l", "-m", "link"]);
         env.ok(&seeded, "alice", &["push"]);
-        let (ws, err) = try_clone(&env, "ws");
-        assert!(err.contains("symbolic link target"), "{target}: {err}");
-        assert!(
-            !ws.join("Source/l").exists() && !ws.join("Source/l").is_symlink(),
-            "{target}"
+        let ws = clone_to(&env, "ws");
+        assert_eq!(
+            std::fs::read_link(ws.join("Source/l")).unwrap(),
+            Path::new(target)
         );
+        assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
     }
+}
+
+#[test]
+fn nothing_outside_changes_through_a_link() {
+    let env = start();
+    env.seed("alice", "ok.txt", "one", None);
+    let outside = env.dir("outside");
+    std::fs::write(outside.join("f"), "keep").unwrap();
+    let before = seen(&outside);
+    let ws = clone_to(&env, "ws");
+    let run = |args: &[&str]| {
+        env.ok(&ws, "alice", args);
+        assert_eq!(seen(&outside), before, "{args:?}");
+    };
+
+    // On one branch `out` is a link to the folder and `file` one to its file, on the other they are a folder and a file.
+    run(&["switch", "-c", "links"]);
+    symlink(&outside, ws.join("out")).unwrap();
+    symlink(outside.join("f"), ws.join("file")).unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "links"]);
+    run(&["switch", "-c", "folders", "main"]);
+    std::fs::create_dir(ws.join("out")).unwrap();
+    std::fs::write(ws.join("out/f"), "in").unwrap();
+    std::fs::write(ws.join("out/new"), "in").unwrap();
+    std::fs::write(ws.join("file"), "in").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "folders"]);
+    run(&["branch", "keep"]);
+    for _ in 0..2 {
+        run(&["switch", "links"]);
+        assert!(ws.join("out").is_symlink() && ws.join("file").is_symlink());
+        run(&["switch", "folders"]);
+        assert_eq!(std::fs::read_to_string(ws.join("out/f")).unwrap(), "in");
+        assert!(!ws.join("out").is_symlink() && !ws.join("file").is_symlink());
+    }
+    run(&["reset", "--hard", "--yes", "links"]);
+    run(&["reset", "--hard", "--yes", "HEAD@{1}"]);
+
+    // A link put in the place of the folder by hand.
+    for args in [
+        &["status"][..],
+        &["add", "out/f"],
+        &["commit", "-am", "x"],
+        &["restore", "out/f"],
+        &["reset", "--hard", "--yes"],
+        &["reset", "--hard", "--yes", "main"],
+        &["stash"],
+        &["stash", "-u"],
+        &["switch", "main"],
+        &["switch", "--force", "main"],
+        &["merge", "main"],
+        &["rm", "-f", "out/f"],
+        &["mv", "out/f", "g"],
+    ] {
+        env.run(&ws, "alice", &["switch", "--force", "folders"]);
+        env.run(&ws, "alice", &["reset", "--hard", "--yes", "keep"]);
+        let _ = std::fs::remove_file(ws.join("out"));
+        let _ = std::fs::remove_dir_all(ws.join("out"));
+        symlink(&outside, ws.join("out")).unwrap();
+        env.run(&ws, "alice", args);
+        assert_eq!(seen(&outside), before, "{args:?}");
+    }
+}
+
+/// A link a push turns into a file, a folder or another link is replaced, never written through.
+#[test]
+fn a_link_that_became_a_file_upstream_is_replaced() {
+    for bring in [
+        &[&["pull"][..]][..],
+        &[&["pull", "--rebase"]],
+        &[&["update"]],
+        &[&["fetch"], &["merge", "origin/main"]],
+    ] {
+        let env = start();
+        env.seed("alice", "ok.txt", "one", None);
+        let outside = env.dir("outside");
+        std::fs::write(outside.join("f"), "keep").unwrap();
+        let before = seen(&outside);
+        let theirs = clone_to(&env, "theirs");
+        let links = ["file", "run", "dir", "link"];
+        for name in links {
+            symlink(outside.join("f"), theirs.join(name)).unwrap();
+        }
+        symlink(
+            theirs.join(".pyn/local_only/config.toml"),
+            theirs.join("state"),
+        )
+        .unwrap();
+        env.ok(&theirs, "alice", &["add", "."]);
+        env.ok(&theirs, "alice", &["commit", "-m", "links"]);
+        env.ok(&theirs, "alice", &["push"]);
+        let ws = clone_to(&env, "ws");
+        assert!(links.iter().all(|name| ws.join(name).is_symlink()));
+
+        for name in links.iter().chain(&["state"]) {
+            std::fs::remove_file(theirs.join(name)).unwrap();
+        }
+        std::fs::write(theirs.join("file"), "new").unwrap();
+        std::fs::write(theirs.join("run"), "new").unwrap();
+        std::fs::write(theirs.join("state"), "new").unwrap();
+        std::fs::set_permissions(
+            theirs.join("run"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::create_dir(theirs.join("dir")).unwrap();
+        std::fs::write(theirs.join("dir/f"), "new").unwrap();
+        symlink("ok.txt", theirs.join("link")).unwrap();
+        let config = std::fs::read(theirs.join(".pyn/local_only/config.toml")).unwrap();
+        env.ok(&theirs, "alice", &["add", "-A"]);
+        env.ok(&theirs, "alice", &["commit", "-m", "files"]);
+        env.ok(&theirs, "alice", &["push"]);
+
+        for args in bring {
+            env.ok(&ws, "alice", args);
+        }
+        assert_eq!(seen(&outside), before, "{bring:?}");
+        assert_eq!(
+            std::fs::read(theirs.join(".pyn/local_only/config.toml")).unwrap(),
+            config,
+            "{bring:?}"
+        );
+        for name in ["file", "run", "state", "dir/f"] {
+            assert!(!ws.join(name).is_symlink(), "{bring:?} {name}");
+            assert_eq!(std::fs::read_to_string(ws.join(name)).unwrap(), "new");
+        }
+        assert_eq!(
+            std::fs::read_link(ws.join("link")).unwrap(),
+            Path::new("ok.txt")
+        );
+        assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
+    }
+}
+
+/// The temporary files of a pull take no file's place, and fit beside a name of the greatest length.
+#[test]
+fn a_pull_leaves_every_other_file_and_takes_the_longest_names() {
+    let env = start();
+    let (small, large) = ("s".repeat(255), "l".repeat(255));
+    env.seed("alice", "a", "one", None);
+    let theirs = clone_to(&env, "theirs");
+    std::fs::write(theirs.join(&small), "one").unwrap();
+    std::fs::write(theirs.join(&large), vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(theirs.join("b.pyn-new"), "tracked").unwrap();
+    std::fs::write(theirs.join("b"), "one").unwrap();
+    env.ok(&theirs, "alice", &["add", "."]);
+    env.ok(&theirs, "alice", &["commit", "-m", "long"]);
+    env.ok(&theirs, "alice", &["push"]);
+    let ws = clone_to(&env, "ws");
+    for beside in ["a.pyn-new", "a.pyn-part"] {
+        std::fs::write(ws.join(beside), "mine").unwrap();
+    }
+    for name in ["a", "b", &small] {
+        std::fs::write(theirs.join(name), "two").unwrap();
+    }
+    std::fs::write(theirs.join(&large), vec![8u8; 3 << 20]).unwrap();
+    env.ok(&theirs, "alice", &["commit", "-am", "two"]);
+    env.ok(&theirs, "alice", &["push"]);
+    env.ok(&ws, "alice", &["pull"]);
+    for name in ["a", "b", &small] {
+        assert_eq!(std::fs::read_to_string(ws.join(name)).unwrap(), "two");
+    }
+    assert_eq!(std::fs::read(ws.join(&large)).unwrap(), vec![8u8; 3 << 20]);
+    assert_eq!(
+        env.ok(&ws, "alice", &["status", "--porcelain"]),
+        "?? a.pyn-new\n?? a.pyn-part\n"
+    );
+    for beside in ["a.pyn-new", "a.pyn-part"] {
+        assert_eq!(std::fs::read_to_string(ws.join(beside)).unwrap(), "mine");
+    }
+}
+
+#[test]
+fn a_file_that_replaces_a_link_to_a_read_only_file_is_writable() {
+    let env = start();
+    env.seed("alice", "Source/ok.txt", "one", None);
+    let policy = "[meta]\ndefault = \"shared\"\n";
+    env.seed("alice", ".pyn/pyn.toml", policy, None);
+    let target = env.dir("outside").join("f");
+    std::fs::write(&target, "keep").unwrap();
+    let mut perms = std::fs::metadata(&target).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&target, perms).unwrap();
+    let ws = clone_to(&env, "ws");
+    let run = |args: &[&str]| env.ok(&ws, "alice", args);
+    symlink(&target, ws.join("Source/l")).unwrap();
+    run(&["add", "Source/l"]);
+    run(&["commit", "-m", "link"]);
+    run(&["switch", "-c", "t"]);
+    std::fs::remove_file(ws.join("Source/l")).unwrap();
+    std::fs::write(ws.join("Source/l"), "file").unwrap();
+    run(&["commit", "-am", "file"]);
+    run(&["switch", "main"]);
+    std::fs::write(ws.join("Source/ok.txt"), "two").unwrap();
+    run(&["commit", "-am", "two"]);
+    run(&["cherry-pick", "t"]);
+    let meta = std::fs::symlink_metadata(ws.join("Source/l")).unwrap();
+    assert!(meta.is_file() && !meta.permissions().readonly());
+}
+
+#[test]
+fn what_is_behind_a_link_is_not_part_of_the_workspace() {
+    let env = start();
+    env.seed("alice", "out/f", "in", None);
+    let outside = env.dir("outside");
+    std::fs::write(outside.join("f"), "keep").unwrap();
+    let ws = clone_to(&env, "ws");
+    std::fs::remove_dir_all(ws.join("out")).unwrap();
+    symlink(&outside, ws.join("out")).unwrap();
+    assert_eq!(
+        env.ok(&ws, "alice", &["status", "--porcelain"]),
+        " D out/f\n?? out\n"
+    );
+    let err = env.fails(&ws, "alice", &["add", "out/f"]);
+    assert!(err.contains("beyond a symbolic link"), "{err}");
+    env.ok(&ws, "alice", &["add", "-A"]);
+    assert_eq!(
+        env.ok(&ws, "alice", &["status", "--porcelain"]),
+        "A  out\nD  out/f\n"
+    );
+    env.ok(&ws, "alice", &["commit", "-m", "link"]);
+    env.ok(&ws, "alice", &["push"]);
+    let other = clone_to(&env, "other");
+    assert_eq!(std::fs::read_link(other.join("out")).unwrap(), outside);
+}
+
+#[test]
+fn a_lock_on_a_link_leaves_the_file_it_points_to_alone() {
+    let env = start();
+    env.seed("alice", "ok.txt", "one", None);
+    let outside = env.dir("outside");
+    std::fs::write(outside.join("f"), "keep").unwrap();
+    let before = seen(&outside);
+    let ws = clone_to(&env, "ws");
+    std::fs::create_dir_all(ws.join("Content")).unwrap();
+    symlink(outside.join("f"), ws.join("Content/l.umap")).unwrap();
+    env.ok(&ws, "alice", &["add", "Content/l.umap"]);
+    env.ok(&ws, "alice", &["commit", "-m", "link"]);
+    env.ok(&ws, "alice", &["push"]);
+    for args in [
+        &["lock", "Content/l.umap"][..],
+        &["unlock", "Content/l.umap"],
+        &["edit", "Content/l.umap"],
+        &["update"],
+    ] {
+        env.run(&ws, "alice", args);
+        assert_eq!(seen(&outside), before, "{args:?}");
+    }
+    let other = clone_to(&env, "other");
+    assert!(other.join("Content/l.umap").is_symlink());
+    assert_eq!(seen(&outside), before);
 }
 
 #[test]

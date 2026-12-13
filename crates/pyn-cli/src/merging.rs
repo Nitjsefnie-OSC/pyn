@@ -607,7 +607,7 @@ fn drop_files(ws: &Workspace, gone: &BTreeSet<String>) -> Result<()> {
         let Some(known) = state.get(path) else {
             continue;
         };
-        if localfile::exists(&ws.abs(path)) {
+        if ws.has(path) {
             let target = ws.dest(path)?;
             let (file_mode, bytes) = localfile::read(&target)?;
             if known.changed(file_mode, &bytes) {
@@ -644,7 +644,7 @@ fn clean_or_bail(ws: &Workspace, report: &api::MergeReport, gone: &BTreeSet<Stri
     )?;
     for path in gone {
         let abs = ws.abs(path);
-        if let Some(known) = state.get(path).filter(|_| localfile::exists(&abs)) {
+        if let Some(known) = state.get(path).filter(|_| ws.has(path)) {
             let (file_mode, bytes) = localfile::read(&abs)?;
             if known.changed(file_mode, &bytes) {
                 blocked.push(format!("\t{path}"));
@@ -654,14 +654,14 @@ fn clean_or_bail(ws: &Workspace, report: &api::MergeReport, gone: &BTreeSet<Stri
     for path in touched {
         let abs = ws.abs(path);
         match state.get(path) {
-            Some(known) if localfile::exists(&abs) => {
+            Some(known) if ws.has(path) => {
                 let (file_mode, bytes) = localfile::read(&abs)?;
                 if known.changed(file_mode, &bytes) {
                     blocked.push(format!("\t{path}"));
                 }
             }
             Some(_) => blocked.push(format!("\t{path}")),
-            None if localfile::exists(&abs) => blocked.push(format!("\t{path}")),
+            None if ws.has(path) => blocked.push(format!("\t{path}")),
             None => {}
         }
     }
@@ -882,7 +882,7 @@ fn adopt(
         .collect();
     for entry in adopted {
         let abs = ws.abs(&entry.path);
-        let holds = localfile::exists(&abs) && {
+        let holds = ws.has(&entry.path) && {
             let (file_mode, bytes) = localfile::read(&abs)?;
             hash_of(&bytes) == entry.content && !localfile::mode_differs(entry.file_mode, file_mode)
         };
@@ -1278,7 +1278,7 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     ws.check_collisions(wanted.keys().copied())?;
     let untracked: Vec<&str> = restored
         .into_iter()
-        .filter(|p| !files.contains_key(*p) && localfile::exists(&ws.abs(p)))
+        .filter(|p| !files.contains_key(*p) && ws.has(p))
         .collect();
     if !untracked.is_empty() {
         bail!(

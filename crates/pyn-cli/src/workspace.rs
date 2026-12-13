@@ -346,11 +346,17 @@ impl Workspace {
         if let Some(on) = self.cached_read_only() {
             return on;
         }
-        std::fs::read_to_string(self.dir.join("pyn.toml"))
-            .ok()
-            .and_then(|text| crate::policy::Policy::parse(&text))
+        self.policy()
             .and_then(|p| p.exclusive_read_only())
             .unwrap_or(true)
+    }
+
+    /// The policy of the work tree's `.pyn/pyn.toml`; none when that is a link, which is not followed.
+    pub fn policy(&self) -> Option<crate::policy::Policy> {
+        let path = self.dir.join("pyn.toml");
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        let text = regular.then(|| std::fs::read_to_string(&path))?.ok()?;
+        crate::policy::Policy::parse(&text)
     }
 
     pub fn remember_exclusive_read_only(&self, on: bool) -> Result<()> {
@@ -409,19 +415,10 @@ impl Workspace {
     /// there is replaced and never followed.
     pub fn write_file(&self, repo_path: &str, bytes: &[u8]) -> Result<PathBuf> {
         let file = self.dest_with_parents(repo_path)?;
-        let mut name = file.file_name().unwrap_or_default().to_owned();
-        name.push(".pyn-new");
-        let tmp = file.with_file_name(name);
-        match std::fs::remove_file(&tmp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        let (tmp, mut out) =
+            new_beside(&file).with_context(|| format!("writing {}", file.display()))?;
         let written = (|| -> std::io::Result<()> {
             use std::io::Write;
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
             out.write_all(bytes)?;
             out.flush()?;
             drop(out);
@@ -476,6 +473,19 @@ impl Workspace {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a folder above `repo_path` is a symbolic link; what is behind it is not part of the workspace.
+    pub fn beyond_link(&self, repo_path: &str) -> bool {
+        let folders = repo_path.match_indices('/').map(|(at, _)| &repo_path[..at]);
+        folders
+            .map(|folder| self.abs(folder))
+            .any(|folder| crate::localfile::is_symlink(&folder))
+    }
+
+    /// Whether the workspace has a file or a link at `repo_path`, reached through no link.
+    pub fn has(&self, repo_path: &str) -> bool {
+        crate::localfile::exists(&self.abs(repo_path)) && !self.beyond_link(repo_path)
     }
 
     /// The absolute path to change for `repo_path`, once it passes the path check and no existing ancestor below the
@@ -683,6 +693,22 @@ impl IgnoreRules {
         path.match_indices('/')
             .any(|(at, _)| path.get(..at).is_some_and(|dir| self.matches(dir, true)))
             || self.matches(path, is_dir)
+    }
+}
+
+/// A new file in the folder of `file`. The name is short and never one that exists: a name of the greatest length still
+/// fits, and no file of the person is taken for a leftover.
+fn new_beside(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = file.with_file_name(format!(".pyn-new-{}-{n}", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        match options.write(true).create_new(true).open(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            opened => return opened.map(|out| (tmp, out)),
+        }
     }
 }
 
@@ -934,6 +960,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w.scan().unwrap(), [".pyn/ignore", "a.cpp"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_file_that_is_a_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(&dir.path().join("w")).unwrap();
+        let text = "[exclusive]\nread_only = false\n";
+        let (outside, policy) = (dir.path().join("outside"), ws.dir.join("pyn.toml"));
+        std::fs::write(&outside, text).unwrap();
+        std::fs::write(&policy, text).unwrap();
+        assert!(ws.policy().is_some());
+        std::fs::remove_file(&policy).unwrap();
+        std::os::unix::fs::symlink(&outside, &policy).unwrap();
+        assert!(ws.policy().is_none() && ws.exclusive_read_only());
     }
 
     #[cfg(unix)]

@@ -176,7 +176,7 @@ fn changed(
         return Ok(false);
     };
     let abs = ws.abs(path);
-    if !localfile::exists(&abs) {
+    if !ws.has(path) {
         return Ok(true);
     }
     let (mode, bytes) = localfile::read(&abs)?;

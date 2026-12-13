@@ -3759,7 +3759,7 @@ fn run(cli: Cli) -> Result<()> {
             let mut entries = Vec::new();
             let mut hashes = Vec::new();
             for path in named {
-                let (file_mode, hash) = localfile::upload(&backend, &w.abs(&path))?;
+                let (file_mode, hash) = localfile::upload(&backend, &w.dest(&path)?)?;
                 entries.push(api::ChangesetEntry {
                     path: path.clone(),
                     content: hash.clone(),
@@ -3797,7 +3797,7 @@ fn run(cli: Cli) -> Result<()> {
             let explicit_file = file.is_some();
             let file = match (file, &ws) {
                 (Some(file), _) => file,
-                (None, Some(w)) => w.abs(&path),
+                (None, Some(w)) => w.dest(&path)?,
                 (None, None) => bail!("name the file to upload, or run this inside a workspace"),
             };
             if let Some(w) = &ws

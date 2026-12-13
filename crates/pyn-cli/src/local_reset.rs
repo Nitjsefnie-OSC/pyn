@@ -269,7 +269,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         for (path, known) in &state {
             let entry = wanted.get(path.as_bytes()).copied();
             let abs = ws.abs(path);
-            let same = match (&entry, localfile::exists(&abs)) {
+            let same = match (&entry, ws.has(path)) {
                 (Some(_), true) => {
                     let (mode, bytes) = localfile::read(&abs)?;
                     !known.changed(mode, &bytes)
@@ -345,7 +345,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         let Some(entry) = old else {
             if kind == Kind::Hard {
                 let abs = ws.abs(&path);
-                if localfile::exists(&abs) {
+                if ws.has(&path) {
                     set_read_only(&abs, false)?;
                     std::fs::remove_file(&abs)?;
                 }

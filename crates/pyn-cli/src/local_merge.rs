@@ -383,8 +383,7 @@ pub(crate) fn materialize(
         .zip(&keys)
         .filter(|(n, _)| !force.contains(*n))
         .filter(|(n, k)| {
-            dirty.contains(*n)
-                || (!state.contains_key(*n) && to.contains_key(*k) && localfile::exists(&ws.abs(n)))
+            dirty.contains(*n) || (!state.contains_key(*n) && to.contains_key(*k) && ws.has(n))
         })
         .map(|(n, _)| n)
         .collect();
@@ -405,8 +404,9 @@ pub(crate) fn materialize(
     order.sort_by_key(|(_, key)| to.contains_key(*key));
     for (name, key) in order {
         let abs = ws.abs(name);
-        let was_read_only = localfile::exists(&abs)
-            && std::fs::metadata(&abs).is_ok_and(|m| m.permissions().readonly());
+        let was_read_only = ws.has(name)
+            && std::fs::symlink_metadata(&abs)
+                .is_ok_and(|m| m.is_file() && m.permissions().readonly());
         match to.get(key) {
             Some(entry) => {
                 let bytes = match working.get(key) {
@@ -1735,7 +1735,7 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let known = ws.load_state()?;
     let force: BTreeSet<String> = touched
         .iter()
-        .filter(|p| known.contains_key(*p) || !localfile::exists(&ws.abs(p)))
+        .filter(|p| known.contains_key(*p) || !ws.has(p))
         .cloned()
         .collect();
     materialize(
@@ -1837,7 +1837,7 @@ pub fn take_side(
             bail!("{path} does not exist on that side of the merge");
         };
         let bytes = store.blob(backend, &side.id)?;
-        let abs = ws.abs(path);
+        let abs = ws.dest(path)?;
         set_read_only(&abs, false)?;
         ws.write_file(path, &bytes)?;
         localfile::apply(&abs, path, side.mode)?;

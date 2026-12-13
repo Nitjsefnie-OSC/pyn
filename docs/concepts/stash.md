@@ -91,8 +91,8 @@ An exclusive file you changed without holding its lock stops `--autostash` as it
 - A conflicted file is not marked unmerged in the staging area, which PYN does only while a merge is in progress: it shows as
   modified. Git refuses `commit` until it is settled; `pyn commit` records the rest of the stash, which is staged, without it.
   As in git, `pyn commit -a` takes the markers in.
-- A link with an absolute target, and two names that differ only in how an accent is written, could not be written back: such
-  a stash is refused (exit `1`) before anything changes. Ignore the file or name the others.
+- Two names that differ only in how an accent is written could not be written back: such a stash is refused (exit `1`) before
+  anything changes. Ignore one of the files or name the others.
 - While a merge, or a rebase or pull that stopped in a conflict, is not concluded, `push`, `pop` and `apply` are refused (exit `128`).
 - Conflict markers show the common base too (`|||||||`), as after every merge in a pyn workspace.
 - A folder with untracked files in the place of a tracked file, or a file in the place of a folder that the stash writes to,

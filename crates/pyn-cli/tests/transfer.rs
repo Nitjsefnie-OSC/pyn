@@ -84,7 +84,9 @@ fn an_interrupted_download_continues_from_the_partial_file() {
 
     let dest = env.dir("out").join("big.bin");
     std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-    std::fs::write(dest.with_file_name("big.bin.pyn-part"), &data[..1_000_000]).unwrap();
+    let hash = pyn_object::hash_object_sha256(pyn_object::Kind::Blob, b"big.bin");
+    let part = dest.with_file_name(format!(".pyn-part-{}", &hex::encode(hash)[..16]));
+    std::fs::write(&part, &data[..1_000_000]).unwrap();
     env.ok(
         &home,
         "alice",
@@ -98,12 +100,12 @@ fn an_interrupted_download_continues_from_the_partial_file() {
         ],
     );
     assert_eq!(std::fs::read(&dest).unwrap(), data);
-    assert!(!dest.with_file_name("big.bin.pyn-part").exists());
+    assert!(!part.exists());
 
     std::fs::remove_file(&dest).unwrap();
     let mut wrong = data[..500_000].to_vec();
     wrong[10] ^= 0xff;
-    std::fs::write(dest.with_file_name("big.bin.pyn-part"), wrong).unwrap();
+    std::fs::write(&part, wrong).unwrap();
     env.ok(
         &home,
         "alice",

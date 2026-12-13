@@ -228,6 +228,12 @@ struct Plan {
 }
 
 fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<Plan> {
+    for n in (0..specs.spec.len()).filter(|n| !specs.spec.item_is_exclude(*n)) {
+        if ws.beyond_link(&String::from_utf8_lossy(specs.spec.item_path(n))) {
+            let typed = String::from_utf8_lossy(specs.spec.original(n));
+            bail!("pathspec '{typed}' is beyond a symbolic link");
+        }
+    }
     let state = ws.load_state()?;
     let conflicted = crate::merging::conflicted(ws);
     let mut ops = BTreeMap::new();
@@ -237,13 +243,10 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
             continue;
         }
         let file = ws.abs(path);
-        if args.update
-            && localfile::exists(&file)
-            && index.entries.get(path).is_some_and(|s| s.deleted)
-        {
+        if args.update && ws.has(path) && index.entries.get(path).is_some_and(|s| s.deleted) {
             continue;
         }
-        if !localfile::exists(&file) {
+        if !ws.has(path) {
             if conflicted.contains(path) && !crate::merging::is_local(ws) {
                 eprintln!(
                     "warning: {path} was deleted; a merge conflict cannot be resolved by deleting the file, so it is not staged"
@@ -615,7 +618,7 @@ fn select_paths(
     // A staged new file has no tracked state for the plan to compare it with.
     for path in named.iter().filter(|p| !state.contains_key(*p)) {
         let file = ws.abs(path);
-        if localfile::exists(&file) {
+        if ws.has(path) {
             let (file_mode, bytes) = localfile::read(&file)?;
             ops.insert(path.clone(), Op::Put { file_mode, bytes });
         } else {

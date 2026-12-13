@@ -813,9 +813,49 @@ fn an_autostash_of_an_older_pyn_comes_back_or_becomes_a_stash() {
     }
 }
 
+/// Links as a virtual environment has them, and others that lead out of the repository or nowhere.
+fn link_out(dir: &Path) {
+    fs::create_dir_all(dir.join(".venv/bin")).unwrap();
+    for (name, to) in [
+        (".venv/bin/python", "/usr/bin/python3"),
+        (".venv/up", "../../elsewhere"),
+        (".venv/odd", "C:\\x\ty"),
+    ] {
+        std::os::unix::fs::symlink(to, dir.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_link_comes_back_wherever_it_points() {
+    for args in [&["stash", "-u"][..], &["stash"], &["stash", "--staged"]] {
+        let t = twin();
+        t.write("t", "mine\n");
+        t.each(link_out);
+        if args != ["stash", "-u"] {
+            t.step(&["add", "."]);
+        }
+        let before = files(&t.pyn);
+        t.step(args);
+        same(&t);
+        assert!(!t.pyn.join(".venv").exists());
+        t.step(&["stash", "pop"]);
+        same(&t);
+        assert_eq!(files(&t.pyn), before);
+    }
+
+    let t = two_branches(true);
+    t.each(|dir| {
+        fs::remove_file(dir.join("t")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/env", dir.join("t")).unwrap();
+    });
+    t.step(&["rebase", "--autostash", "HEAD~1"]);
+    same(&t);
+    let to = fs::read_link(t.pyn.join("t")).unwrap();
+    assert_eq!(to, Path::new("/usr/bin/env"));
+}
+
 #[test]
 fn what_could_not_be_written_back_is_not_stashed() {
-    use std::os::unix::fs::symlink;
     let t = twin();
     t.write("t", "mine\n");
     let refused = |args: &[&str]| {
@@ -826,12 +866,6 @@ fn what_could_not_be_written_back_is_not_stashed() {
         assert_eq!(files(&t.pyn), before);
         assert_eq!(t.pyn_ok(&["stash", "list"]), "");
     };
-    symlink("/usr/bin/env", t.pyn.join("tool")).unwrap();
-    refused(&["stash", "-u"]);
-    t.pyn_ok(&["add", "tool"]);
-    refused(&["stash"]);
-    refused(&["stash", "--staged"]);
-    t.pyn_ok(&["rm", "-f", "tool"]);
     for name in ["caf\u{e9}", "cafe\u{301}"] {
         fs::write(t.pyn.join(name), "x").unwrap();
     }

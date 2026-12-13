@@ -130,7 +130,7 @@ Over HTTP a client can send a large file as chunks (decision #76: plain HTTP, no
    returns that id to use in a commit. The CLI also hashes the file itself while cutting it and checks the two agree.
 
 Repeating the sequence after a failure uploads only what is still missing. `GET .../content` sends `X-Pyn-Content` (the
-content's blob id) and honours `Range`, so the CLI downloads through a `.pyn-part` file, continues a partial one with a `Range`
+content's blob id) and honours `Range`, so the CLI downloads through a `.pyn-part-<hash>` file beside it, continues a partial one with a `Range`
 request, verifies the blob id, and only then moves the file into place. Files at or under 1 MiB use the single `PUT`; every
 larger upload the CLI makes (check-in, commit, push, merge resolution, conversion) goes up as chunks, so no request for a
 file's content carries more than 4 MiB, under the request body limits of the proxies and tunnels a server is often behind

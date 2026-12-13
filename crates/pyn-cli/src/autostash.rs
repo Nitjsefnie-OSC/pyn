@@ -35,7 +35,7 @@ fn changes(ws: &Workspace) -> Result<Changes> {
             continue;
         }
         let file = ws.abs(path);
-        let same = localfile::exists(&file) && {
+        let same = ws.has(path) && {
             let (mode, bytes) = localfile::read(&file)?;
             match (staged, state.get(path)) {
                 (Some(staged), _) => !staged.differs(mode, &bytes),

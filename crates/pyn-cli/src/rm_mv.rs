@@ -110,7 +110,7 @@ fn check_removable(
     let (mut staged, mut cache, mut local) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let file = ws.abs(path);
-        if !localfile::exists(&file) || file.is_dir() {
+        if !ws.has(path) || file.is_dir() {
             continue;
         }
         let (mode, content) = localfile::read(&file)?;
@@ -161,6 +161,9 @@ fn check_removable(
 }
 
 fn remove_file(ws: &Workspace, path: &str) -> Result<()> {
+    if ws.beyond_link(path) {
+        return Ok(());
+    }
     let file = ws.abs(path);
     if std::fs::symlink_metadata(&file).is_ok_and(|m| !m.is_dir()) {
         std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;

@@ -231,7 +231,7 @@ pub fn tree_of_disk<'a>(ws: &Workspace, paths: impl Iterator<Item = &'a String>)
     let mut tree = Tree::new();
     for path in paths {
         let file = ws.abs(path);
-        if !localfile::exists(&file) {
+        if !ws.has(path) {
             continue;
         }
         let (mode, bytes) = localfile::read(&file)?;

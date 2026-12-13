@@ -1086,7 +1086,7 @@ pub(crate) fn dirty_paths(ws: &Workspace) -> Result<HashSet<String>> {
     let mut dirty = HashSet::new();
     for (path, known) in ws.load_state()? {
         let abs = ws.abs(&path);
-        if localfile::exists(&abs) {
+        if ws.has(&path) {
             let (mode, bytes) = localfile::read(&abs)?;
             if known.changed(mode, &bytes) {
                 dirty.insert(path);

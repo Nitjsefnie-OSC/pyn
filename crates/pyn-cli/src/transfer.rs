@@ -292,10 +292,11 @@ pub fn upload_file(api: &Api, path: &Path) -> Result<String> {
     assemble(api, chunks, &expected, &shown)
 }
 
+/// The partial file of `dest`: the same on every try, and short enough for a name of the greatest length.
 fn part_path(dest: &Path) -> PathBuf {
-    let mut name = dest.file_name().unwrap_or_default().to_owned();
-    name.push(".pyn-part");
-    dest.with_file_name(name)
+    let name = dest.file_name().unwrap_or_default();
+    let hash = hash_of(name.as_encoded_bytes());
+    dest.with_file_name(format!(".pyn-part-{}", hash.get(..16).unwrap_or(&hash)))
 }
 
 /// Opens the partial file without following a link: appends to a regular file, otherwise starts a new one.
@@ -313,6 +314,9 @@ fn open_part(part: &Path, append: bool) -> std::io::Result<File> {
 }
 
 fn hash_file(path: &Path) -> Result<String> {
+    if crate::localfile::is_symlink(path) {
+        bail!("{} became a symbolic link", path.display());
+    }
     let mut file = File::open(path)?;
     let mut hasher = ObjectHasher::blob(ALGORITHM, file.metadata()?.len());
     let mut buf = vec![0u8; 256 << 10];
@@ -325,7 +329,7 @@ fn hash_file(path: &Path) -> Result<String> {
     }
 }
 
-/// Downloads `path` at `revision` (the head if `None`) to `dest` through a `.pyn-part` file, continuing a partial one,
+/// Downloads `path` at `revision` (the head if `None`) to `dest` through a `.pyn-part-` file, continuing a partial one,
 /// and checks the content against the hash the server reports. Returns the revision and the content hash.
 pub fn download(
     api: &Api,

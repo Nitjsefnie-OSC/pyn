@@ -272,6 +272,34 @@ fn pull_leaves_modified_files_alone() {
     assert_eq!(r.read("big.bin"), b"my edit");
 }
 
+#[cfg(unix)]
+#[test]
+fn pull_never_writes_beyond_a_link_and_replaces_a_link_it_meets() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new();
+    r.add_remote();
+    let content = vec![7u8; 50_000];
+    r.write("d/big.bin", &content);
+    r.write("f.bin", &content);
+    r.commit_all("one");
+    r.ok(&["lfs", "push"]);
+    let pointer = r.read("d/big.bin");
+    r.forget_store();
+    r.ok(&["lfs", "fetch"]);
+
+    let elsewhere = r.dir.parent().unwrap().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("big.bin"), &pointer).unwrap();
+    fs::write(elsewhere.join("kept.bin"), &pointer).unwrap();
+    fs::remove_dir_all(r.dir.join("d")).unwrap();
+    symlink(&elsewhere, r.dir.join("d")).unwrap();
+    fs::remove_file(r.dir.join("f.bin")).unwrap();
+    symlink(elsewhere.join("kept.bin"), r.dir.join("f.bin")).unwrap();
+    r.ok(&["lfs", "pull"]);
+    assert_eq!(fs::read(elsewhere.join("big.bin")).unwrap(), pointer);
+    assert_eq!(fs::read(elsewhere.join("kept.bin")).unwrap(), pointer);
+}
+
 #[test]
 fn fetch_without_a_remote_is_an_error() {
     let r = Repo::new();

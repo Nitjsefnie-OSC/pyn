@@ -385,8 +385,16 @@ fn create(
         if local.clean(path) {
             continue;
         }
-        let file = fs_path(git.repo.root()?, path);
-        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
+        let root = git.repo.root()?;
+        if pyn_gitwork::beyond_link(root, path) {
+            return Err(Refused(format!(
+                "'{}' is beyond a symbolic link; nothing was changed",
+                path_string(path)
+            ))
+            .into());
+        }
+        if std::fs::symlink_metadata(fs_path(root, path))
+            .is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
         {
             let existing = work.get(&(path.clone(), 0)).cloned();
             work.insert((path.clone(), 0), stage_file(git, path, existing.as_ref())?);
@@ -395,7 +403,7 @@ fn create(
         }
     }
     let work_tree = tree_of_entries(git, work, version)?;
-    check_writes(&untracked)?;
+    check_writes(git, &untracked)?;
     let changed = if scope.limited() {
         local
             .paths()
@@ -810,7 +818,7 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
         &Settings::configured(git),
         true,
     )?;
-    check_writes(merged.paths.keys().chain(restore_untracked.keys()))?;
+    check_writes(git, merged.paths.keys().chain(restore_untracked.keys()))?;
     let ours = git.repo.index_leaves(&opened.index);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
     let touched_outside = merged.paths.iter().any(|(p, r)| {
@@ -831,7 +839,7 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
             "this stash changes paths outside the sparse-checkout patterns, which pyn does not support together with --index or a conflict yet"
         );
     }
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let ignores = super::stage::Ignores {
         ignore: git.repo.ignore()?,
     };
@@ -1001,8 +1009,9 @@ fn staged_index(git: &GitHome, version: u32, merged: &Merge) -> Result<Index> {
             continue;
         };
         let mut entry = IndexEntry::new(path.clone(), raw_mode(e.mode), e.id);
-        let file = fs_path(git.repo.root()?, path);
-        if let Ok(meta) = std::fs::symlink_metadata(&file)
+        let root = git.repo.root()?;
+        let file = fs_path(root, path);
+        if let Ok(meta) = pyn_gitwork::worktree_meta(root, path)
             && e.mode != FileMode::Gitlink
             && (meta.is_file() || meta.file_type().is_symlink())
             && git.repo.hash_worktree_entry(path, &file, Some(e.id))? == (e.mode, e.id)

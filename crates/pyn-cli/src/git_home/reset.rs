@@ -156,7 +156,7 @@ fn plan(
     to: &BTreeMap<Vec<u8>, Entry>,
 ) -> Result<std::result::Result<BTreeMap<Vec<u8>, Act>, Blocked>> {
     let leaves = git.repo.index_leaves(&opened.index);
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let modified = |p: &Vec<u8>| matches!(dirty.get(p), Some(Kind::Modified | Kind::TypeChange));
     let unmerged: BTreeSet<&Vec<u8>> = opened
         .index
@@ -374,7 +374,7 @@ fn reset_logging(git: &GitHome, cwd: &Path, args: &ResetArgs, log: bool) -> Resu
             };
             let cone = super::sparse::Cone::of(git, &opened.index)?;
             acts.retain(|p, _| !cone.out(p));
-            check_writes(to.keys().chain(acts.keys()))?;
+            check_writes(git, to.keys().chain(acts.keys()))?;
             convert::refuse_unsupported(
                 git,
                 acts.iter().filter_map(|(p, a)| match a {

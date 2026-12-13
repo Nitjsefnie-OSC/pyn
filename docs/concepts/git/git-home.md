@@ -111,8 +111,8 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   default branch is merged into them; until then it shows as untracked on a branch without it. If the repository's policy
   makes `.pyn/ignore` exclusive during the move and someone else holds a lock on it, the command warns and leaves it in the folder to lock and commit. The
   `.gitignore` files stay, and PYN no longer reads them.
-- **Regular files only:** the command reads and writes under `.pyn/` only folders and regular files. A symbolic link or
-  anything else there, or a folder where a file belongs, stops it with nothing changed.
+- **Regular files only:** the command reads and writes `.pyn/pyn.toml`, `.pyn/ignore` and `.pyn/local_only/` only as folders and
+  regular files. A symbolic link or anything else there, or a folder where a file belongs, stops it with nothing changed.
 - **No locks during the move:** the history is sent before the policy, under the new repository's
   [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
   makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and
@@ -136,7 +136,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
   UTF-8, or empty, or with a message over 64 KiB), a path or branch name the server does not take (a Windows device name, a
-  file under `.pyn/` other than the two it shares, a branch named as the folder of another), one path in two spellings, a `.pyn/pyn.toml` that is not valid, more than one
+  file in `.pyn/local_only/`, a branch named as the folder of another), one path in two spellings, a `.pyn/pyn.toml` that is not valid, more than one
   root commit, a shallow clone, and an operation in progress (merge, rebase, cherry-pick, revert, bisect).
   The pushes are planned and judged by the server's rules before the first one, and exactly those are sent. Where the server
   would refuse one way to cut the history, others are tried: cuts in other places, larger pushes, another branch first. The move is

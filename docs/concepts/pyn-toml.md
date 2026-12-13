@@ -173,10 +173,11 @@ separate files (`separate name` when a file has one spelling).
 A path written by a check-in, changeset, push or lock is at most 4096 bytes, each segment at most 255 bytes, and holds no
 control characters (C0, DEL or C1). Two names are reserved: a segment that is `.git` or its Windows short name `git~N`, compared case-insensitively
 and after dropping the characters NTFS and HFS+ ignore (trailing dots and spaces, a `:stream` suffix), at any depth,
-and the `.pyn/local_only` prefix (also case-insensitive), which belongs to a workspace's machine-local state.
-`.pyn/pyn.toml` and `.pyn/ignore` stay valid. A write that moves a branch also refuses any path a client could not write
-into a work tree on some platform: anything else under `.pyn/`, Windows device names, reserved characters and trailing
-dots or spaces ([write rules](enforcement.md#the-rules)). A refused path is `400 invalid_path`; a reserved segment is named in the message. Paths already in a repository's history
+and the folder `.pyn/local_only`, compared the same way (its short names are `LOCAL_~N` and `LO` with four hex digits and `~N`),
+which belongs to a workspace's machine-local state. [Any other file in `.pyn/`](workspace.md#shared-and-local-files) is an
+ordinary path. A write that moves a branch also refuses any path a client could not write
+into a work tree on some platform: `.pyn` itself or another spelling of it, another spelling of `.pyn/pyn.toml` or `.pyn/ignore`
+or a path below one, Windows device names, reserved characters and trailing dots or spaces ([write rules](enforcement.md#the-rules)). A refused path is `400 invalid_path`; a reserved segment is named in the message. Paths already in a repository's history
 are still readable, listable, unlockable and removable whatever their name.
 
 ## Precedence

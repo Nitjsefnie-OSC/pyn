@@ -364,6 +364,7 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
     candidates
         .retain(|p| !state.contains_key(p) && !ignored.contains(p) && picks.picks(p.as_bytes()));
     for path in candidates {
+        pyn_gitwork::check_path(path.as_bytes())?;
         let (file_mode, bytes) = localfile::read(&ws.abs(&path))?;
         let staged_same = index
             .entries
@@ -493,6 +494,10 @@ fn apply(
                 if args.dry_run {
                     continue;
                 }
+                crate::local_store::refuse_linked_pyn_file(
+                    path.as_bytes(),
+                    file_mode == api::FileMode::Symlink,
+                )?;
                 if conflicted.contains(&path) && crate::merging::has_markers(&ws.abs(&path)) {
                     eprintln!("warning: {path} still has conflict markers");
                 }
@@ -593,6 +598,10 @@ pub fn stage_content(
     bytes: &[u8],
     file_mode: api::FileMode,
 ) -> Result<()> {
+    crate::local_store::refuse_linked_pyn_file(
+        path.as_bytes(),
+        file_mode == api::FileMode::Symlink,
+    )?;
     let mut index = Index::load(ws)?;
     let mut state = ws.load_state()?;
     let hash = hash_of(bytes);

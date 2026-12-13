@@ -14,10 +14,12 @@ use pyn_object::{Kind, ObjectId};
 use tempfile::{TempDir, tempdir};
 
 /// Name parts of the offending path, and whether the reference tree writer accepts them.
-const CASES: [(&[&[u8]], bool); 7] = [
+const CASES: [(&[&[u8]], bool); 9] = [
     (&[b".git", b"config"], true),
     (&[b"sub", b".GIT", b"hooks"], true),
     (&[b".pyn", b"local_only", b"config.toml"], true),
+    (&[b".pyn", b"LOCAL_~1", b"config.toml"], true),
+    (&[b".PYN", b"Local_Only", b"config.toml"], true),
     (&[b"sub", b"a\\b"], true),
     (&[b"sub", b"x\x1b[2Jy"], true),
     (&[b"sub", b".."], false),

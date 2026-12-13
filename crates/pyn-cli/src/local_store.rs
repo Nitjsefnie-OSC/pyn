@@ -83,8 +83,40 @@ pub(crate) fn file_mode(mode: api::FileMode) -> FileMode {
     }
 }
 
-/// The tree objects of `files`, children first, and the root's id.
+/// Fails for a path in `.pyn/local_only/`, which holds credentials and settings and is never part of a commit.
+pub(crate) fn refuse_local_state(paths: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Result<()> {
+    for path in paths {
+        let path = path.as_ref();
+        if pyn_gitwork::is_local_state(path) {
+            let path = String::from_utf8_lossy(path);
+            bail!(
+                "{path:?} is in pyn's local folder and is never committed; take it out with `pyn rm --cached`"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Fails for `.pyn/pyn.toml` or `.pyn/ignore` recorded as a symbolic link; pyn reads both as regular files.
+pub(crate) fn refuse_linked_pyn_file(path: &[u8], link: bool) -> Result<()> {
+    if link && matches!(path, b".pyn/pyn.toml" | b".pyn/ignore") {
+        let path = String::from_utf8_lossy(path);
+        bail!("{path:?} must be a regular file, not a symbolic link");
+    }
+    Ok(())
+}
+
+/// The tree objects of `files` for a new commit, children first, and the root's id.
 pub(crate) fn build_trees(files: &Files) -> Result<(ObjectId, Trees)> {
+    for (path, entry) in files {
+        refuse_linked_pyn_file(path, entry.mode == FileMode::Symlink)?;
+    }
+    rebuild_trees(files)
+}
+
+/// [`build_trees`] for a commit that already exists, whose history is stored as the server has it.
+fn rebuild_trees(files: &Files) -> Result<(ObjectId, Trees)> {
+    refuse_local_state(files.keys())?;
     let flat: Vec<(&[u8], Entry)> = files.iter().map(|(p, e)| (p.as_slice(), *e)).collect();
     let mut out = Vec::new();
     let root = build_level(&flat, &mut out, 1)?;
@@ -386,7 +418,7 @@ impl LocalStore {
                 );
             }
         }
-        let (root, trees) = build_trees(&files)?;
+        let (root, trees) = rebuild_trees(&files)?;
         if root == git.tree {
             return Ok(trees);
         }
@@ -400,7 +432,7 @@ impl LocalStore {
                 },
             );
         }
-        let (root, trees) = build_trees(&files)?;
+        let (root, trees) = rebuild_trees(&files)?;
         if root != git.tree {
             bail!(
                 "the tree of commit {} cannot be rebuilt from what the server returns, so it is not stored",
@@ -770,6 +802,40 @@ mod tests {
             .resolve("refs/remotes/origin/main")
             .unwrap();
         assert_eq!(tracking, Some(head));
+    }
+
+    #[test]
+    fn history_with_a_link_at_a_file_pyn_reads_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let mut c = commit(
+            None,
+            &[(".pyn/ignore", "x")],
+            &[(".pyn/ignore", "x", false)],
+            1_000,
+        );
+        let files: Files = BTreeMap::from([(
+            b".pyn/ignore".to_vec(),
+            Entry {
+                mode: FileMode::Symlink,
+                id: parse_id(&blob_id(b"x")).unwrap(),
+            },
+        )]);
+        assert!(build_trees(&files).is_err());
+        c.tree = rebuild_trees(&files).unwrap().0.to_hex();
+        let body = git_commit(&c).unwrap().encode(ALGORITHM).unwrap();
+        c.id = hash_object(ALGORITHM, Kind::Commit, &body)
+            .unwrap()
+            .to_hex();
+        c.revisions[0].commit = c.id.clone();
+        c.revisions[0].file_mode = api::FileMode::Symlink;
+        let fake = Fake {
+            commits: vec![c.clone()],
+            ..Fake::default()
+        };
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        assert_eq!(store.repo.head_commit().unwrap().unwrap().to_hex(), c.id);
     }
 
     #[test]

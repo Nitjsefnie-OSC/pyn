@@ -82,8 +82,9 @@ the extension or in Unicode form (`409 path_collision`). A lock covers every cas
 [paths that name one file](pyn-toml.md#paths-that-name-one-file).
 
 **Paths.** A write may not bring a path onto a branch that a client could not write into a work tree on every platform:
-under `.pyn/` only `.pyn/pyn.toml` and `.pyn/ignore`, spelled exactly so (only the `.pyn` component is compared
-ignoring case, so `.PYN/x` and `.pyn/PYN.toml` are refused too; its Windows short name `pyn~N` at the root is refused), no `.git` or `git~N` component, no Windows
+nothing in `.pyn/local_only/`, in any spelling of that name; `.pyn` itself only as a folder spelled exactly so (`.PYN/x` and its
+Windows short name `pyn~N` at the root are refused); `.pyn/pyn.toml` and `.pyn/ignore` only as files spelled exactly so
+(`.pyn/PYN.toml` is refused); no `.git` or `git~N` component, no Windows
 device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`, with any extension), no `:`, `<`, `>`, `"`,
 `|`, `?` or `*`, no component ending in a dot or a space, and no drive prefix. Such a path is refused with
 `400 invalid_path`, also when a merge or fast-forward would bring it from a branch an older server let it onto. Removing

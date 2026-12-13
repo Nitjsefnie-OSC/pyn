@@ -843,8 +843,9 @@ fn disk_blob(
     path: &[u8],
     recorded: Option<&Entry>,
 ) -> Result<Option<Blob>> {
-    let file = fs_path(git.repo.root()?, path);
-    let Ok(meta) = std::fs::symlink_metadata(&file) else {
+    let root = git.repo.root()?;
+    let file = fs_path(root, path);
+    let Ok(meta) = pyn_gitwork::worktree_meta(root, path) else {
         return Ok(None);
     };
     if meta.is_dir()

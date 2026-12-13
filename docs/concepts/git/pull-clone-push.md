@@ -168,6 +168,8 @@ with no `git` program (see [Transports and credentials](transports.md)). It prin
 and exits `0` when every ref was pushed, `1` when a ref was rejected or failed, `128` on a fatal error and `129` on a usage
 error.
 
+**Local state.** `pyn push` refuses, naming the commit, when a commit the remote lacks holds `.pyn/local_only` (in any spelling), which git would send: it is this machine's settings and credentials. Take it out of that commit and push again; commits the remote already has are not checked. This is a difference from git.
+
 **Which remote.** `<repository>` is a remote name or a URL. Without one: `branch.<name>.pushRemote`, then `remote.pushDefault`,
 then `branch.<name>.remote`, else `origin`; with none configured it is `fatal: No configured push destination.` (`128`). The
 URLs are the remote's `pushurl`, else its `url`; every one is pushed to in turn. `url.<base>.pushInsteadOf` and `insteadOf` are

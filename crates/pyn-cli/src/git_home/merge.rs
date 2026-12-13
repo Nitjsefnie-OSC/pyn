@@ -1280,7 +1280,7 @@ pub(super) fn apply_merge_as(
 ) -> Result<std::result::Result<Applied, Refusal>> {
     let (talk, write) = (run != Run::Silent, run != Run::Rehearse);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
-    check_writes(merged.paths.keys())?;
+    check_writes(git, merged.paths.keys())?;
     check_collisions(git, merged.paths.keys())?;
     let head_leaves = git.repo.flatten(ours_tree, &Pathspec::default())?;
 
@@ -1296,7 +1296,7 @@ pub(super) fn apply_merge_as(
             index_check: true,
         }));
     }
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let ignores = super::stage::Ignores {
         ignore: git.repo.ignore()?,
     };
@@ -1513,7 +1513,7 @@ fn abort(git: &GitHome) -> Result<()> {
     let cone = super::sparse::Cone::of(git, &opened.index)?;
     let mut entries: Entries = entries_of(&opened.index);
     let leaves = git.repo.index_leaves(&opened.index);
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let unmerged: std::collections::BTreeSet<Vec<u8>> = opened
         .index
         .entries
@@ -1546,7 +1546,7 @@ fn abort(git: &GitHome) -> Result<()> {
             names.join("', '")
         );
     }
-    check_writes(&redo)?;
+    check_writes(git, &redo)?;
     convert::refuse_unsupported(
         git,
         redo.iter()

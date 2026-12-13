@@ -1751,6 +1751,20 @@ fn conversion_only_uses_regular_files_under_the_pyn_folder() {
 
 #[cfg(unix)]
 #[test]
+fn files_and_links_of_the_pyn_folder_move_with_the_history() {
+    let env = start_empty();
+    let dir = plain(&env, "shared");
+    commit(&dir, ".pyn/CODEOWNERS", b"* @alice\n", "owners");
+    link(Path::new("CODEOWNERS"), &dir.join(".pyn/owners"));
+    git(&dir, &["add", ".pyn/owners"]);
+    git(&dir, &["commit", "-q", "-m", "a link"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, ".pyn/CODEOWNERS"), "* @alice\n");
+    assert_eq!(get_file(&env, ".pyn/owners"), "CODEOWNERS");
+}
+
+#[cfg(unix)]
+#[test]
 fn files_reached_through_a_link_are_left_alone() {
     let env = start_empty();
     let outside = env.dir("elsewhere");

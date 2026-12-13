@@ -92,6 +92,51 @@ fn is_executable(_: &Metadata) -> bool {
     false
 }
 
+/// Whether a folder above `path` is a symbolic link; what is behind it is not part of the work tree.
+pub fn beyond_link(root: &Path, path: &[u8]) -> bool {
+    let folders = path.iter().enumerate().filter(|(_, b)| **b == b'/');
+    folders
+        .filter_map(|(at, _)| path.get(..at).filter(|folder| !folder.is_empty()))
+        .any(|folder| {
+            std::fs::symlink_metadata(fs_path(root, folder))
+                .is_ok_and(|m| m.file_type().is_symlink())
+        })
+}
+
+/// What is at `path` in the work tree, links not followed; not found when it is [`beyond_link`].
+pub fn worktree_meta(root: &Path, path: &[u8]) -> std::io::Result<Metadata> {
+    if beyond_link(root, path) {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    std::fs::symlink_metadata(fs_path(root, path))
+}
+
+/// [`beyond_link`] for the paths of an index, whose files mostly share the folder of the one before.
+struct Folders<'a> {
+    root: &'a Path,
+    last: Option<(Vec<u8>, bool)>,
+}
+
+impl Folders<'_> {
+    fn beyond_link(&mut self, path: &[u8]) -> bool {
+        let Some(folder) = path
+            .iter()
+            .rposition(|b| *b == b'/')
+            .and_then(|at| path.get(..at))
+        else {
+            return false;
+        };
+        if let Some((last, linked)) = &self.last
+            && last == folder
+        {
+            return *linked;
+        }
+        let linked = beyond_link(self.root, path);
+        self.last = Some((folder.to_vec(), linked));
+        linked
+    }
+}
+
 /// The git file mode of a work tree file as it stands, symlinks not followed; `None` for a folder or special file.
 pub fn worktree_mode(meta: &Metadata) -> Option<FileMode> {
     if meta.file_type().is_symlink() {
@@ -296,7 +341,7 @@ impl Repo {
             }
             row(&mut rows, path).staged = Some(kind);
         }
-        for (path, kind) in self.worktree_changes_with(&index, Some(&modules), true)? {
+        for (path, kind) in self.worktree_changes_with(&index, Some(&modules), (true, false))? {
             row(&mut rows, path).unstaged = Some(kind);
         }
         for e in index
@@ -404,9 +449,25 @@ impl Repo {
     }
 
     /// Like [`Self::unstaged_changes`], but as `git ls-files -m` decides: a file whose size differs from the index
-    /// entry's is modified without comparing its converted content.
+    /// entry's is modified without comparing its converted content, and one beyond a link is looked at.
     pub fn unstaged_changes_by_stat(&self, index: &Index) -> Result<BTreeMap<Vec<u8>, Kind>> {
-        self.worktree_changes_with(index, Some(&self.submodules()), true)
+        self.worktree_changes_with(index, Some(&self.submodules()), (true, true))
+    }
+
+    /// Like [`Self::unstaged_changes`], for a command that writes or removes files: as git does there, a file reached
+    /// through a link is a local change to keep, not a deleted file. It is not read.
+    pub fn unstaged_changes_to_keep(&self, index: &Index) -> Result<BTreeMap<Vec<u8>, Kind>> {
+        let root = self.root()?;
+        let mut changes = self.unstaged_changes(index)?;
+        for (path, kind) in &mut changes {
+            if *kind == Kind::Deleted
+                && beyond_link(root, path)
+                && std::fs::symlink_metadata(fs_path(root, path)).is_ok()
+            {
+                *kind = Kind::Modified;
+            }
+        }
+        Ok(changes)
     }
 
     fn worktree_changes(
@@ -414,14 +475,14 @@ impl Repo {
         index: &Index,
         modules: Option<&Submodules<'_>>,
     ) -> Result<BTreeMap<Vec<u8>, Kind>> {
-        self.worktree_changes_with(index, modules, false)
+        self.worktree_changes_with(index, modules, (false, false))
     }
 
     fn worktree_changes_with(
         &self,
         index: &Index,
         modules: Option<&Submodules<'_>>,
-        size_decides: bool,
+        (size_decides, through_links): (bool, bool),
     ) -> Result<BTreeMap<Vec<u8>, Kind>> {
         let root = self.root()?;
         let file_mode = self.bool_setting("core.filemode", true);
@@ -439,6 +500,7 @@ impl Repo {
             ctime: full && self.bool_setting("core.trustCtime", true),
         };
         let mut out = BTreeMap::new();
+        let mut folders = Folders { root, last: None };
         for e in &index.entries {
             if e.stage > 0 {
                 out.insert(e.path.clone(), Kind::Unmerged);
@@ -450,6 +512,7 @@ impl Repo {
                     index_time,
                     size_decides,
                     stat,
+                    gone: !through_links && folders.beyond_link(&e.path),
                 },
                 modules,
             )? {
@@ -471,6 +534,7 @@ impl Repo {
             index_time,
             size_decides,
             stat,
+            gone,
         } = scan;
         if e.assume_valid || e.skip_worktree {
             return Ok(None);
@@ -480,6 +544,9 @@ impl Repo {
             && modules.ignore(&e.path, SubmoduleIgnore::None)? == SubmoduleIgnore::All
         {
             return Ok(None);
+        }
+        if gone {
+            return Ok(Some(Kind::Deleted));
         }
         let path = fs_path(root, &e.path);
         let meta = match std::fs::symlink_metadata(&path) {
@@ -573,6 +640,8 @@ struct Scan {
     index_time: Option<u64>,
     size_decides: bool,
     stat: StatCheck,
+    /// The entry is beyond a link.
+    gone: bool,
 }
 
 struct Walk<'a> {

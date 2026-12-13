@@ -300,7 +300,7 @@ fn status(git: &GitHome) -> Result<()> {
         if head.get(&e.path).map(|h| h.id) != Some(e.id) {
             staged.push(format!("{shown} ({})", describe(&blob)));
         }
-        let Ok(file) = std::fs::read(fs_path(root, &e.path)) else {
+        let Some(file) = read_regular(root, &e.path) else {
             continue;
         };
         let pointer = Pointer::parse(&blob);
@@ -338,6 +338,14 @@ fn fetch(git: &GitHome, args: &FetchArgs) -> Result<()> {
     Ok(())
 }
 
+/// The content of a regular file in the work tree; none for a link, a folder or anything beyond a link.
+fn read_regular(root: &Path, path: &[u8]) -> Option<Vec<u8>> {
+    let meta = pyn_gitwork::worktree_meta(root, path).ok()?;
+    meta.is_file()
+        .then(|| std::fs::read(fs_path(root, path)).ok())
+        .flatten()
+}
+
 fn pull(git: &GitHome, remote: Option<&str>) -> Result<()> {
     let remote = remote_or_default(git, remote)?;
     let pointers = wanted(git, &[])?;
@@ -350,14 +358,18 @@ fn pull(git: &GitHome, remote: Option<&str>) -> Result<()> {
             continue;
         }
         let file = fs_path(root, &path);
-        let Ok(current) = std::fs::read(&file) else {
+        let (Some(current), Ok(name)) =
+            (read_regular(root, &path), String::from_utf8(path.clone()))
+        else {
             continue;
         };
         if Pointer::parse(&current).as_ref() != Some(&p) {
             continue;
         }
         if let Some(content) = store.get(&p)? {
-            std::fs::write(&file, content)
+            let permissions = std::fs::metadata(&file)?.permissions();
+            git.ws.write_file(&name, &content)?;
+            std::fs::set_permissions(&file, permissions)
                 .with_context(|| format!("writing {}", file.display()))?;
             written += 1;
         }

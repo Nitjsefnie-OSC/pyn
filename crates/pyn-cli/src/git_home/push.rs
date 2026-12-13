@@ -904,6 +904,34 @@ fn push_one(
         }
     }
 
+    let outgoing: Vec<ObjectId> = entries
+        .iter()
+        .filter(|e| e.status == Status::Pending)
+        .filter_map(|e| peel_commit(git, &e.new?))
+        .collect();
+    let mut known_tips: Vec<ObjectId> = Vec::new();
+    if !outgoing.is_empty() {
+        known_tips.extend(remote.iter().filter_map(|(_, id)| peel_commit(git, id)));
+        if let Some(r) = &target.remote {
+            let prefix = format!("refs/remotes/{}/", r.name);
+            known_tips.extend(
+                git.repo
+                    .refs()
+                    .list(&prefix)?
+                    .iter()
+                    .filter_map(|(_, id)| peel_commit(git, id)),
+            );
+        }
+    }
+    if let Some(bad) = holding_local_state(git, &outgoing, &known_tips) {
+        eprintln!(
+            "error: commit {bad} holds `.pyn/local_only`, this machine's settings and credentials, which are never pushed; \
+             take it out of that commit (`pyn rm -r --cached .pyn/local_only`, then amend or rebase) and push again"
+        );
+        fail(&[]);
+        return Ok(true);
+    }
+
     git.warn_if_hooks_off(&["pre-push"]);
     if !args.no_verify && pre_push_vetoed(git, &round, url, &entries)? {
         fail(&[]);
@@ -1026,6 +1054,45 @@ fn push_one(
         eprintln!("Everything up-to-date");
     }
     Ok(failed)
+}
+
+/// The first commit `tips` send beyond what `known_tips` reach whose tree holds `.pyn/local_only`, however spelled.
+fn holding_local_state(
+    git: &GitHome,
+    tips: &[ObjectId],
+    known_tips: &[ObjectId],
+) -> Option<ObjectId> {
+    if tips.is_empty() {
+        return None;
+    }
+    let known = commits_from(git, known_tips, &HashSet::new());
+    let mut sent: Vec<ObjectId> = commits_from(git, tips, &known).into_iter().collect();
+    sent.sort_by_key(ToString::to_string);
+    let mut clean = HashSet::new();
+    sent.into_iter().find(|id| {
+        let Ok(tree) = git.repo.commit(id).and_then(|c| git.repo.tree(&c.tree)) else {
+            return false;
+        };
+        tree.iter()
+            .filter(|e| {
+                e.mode.is_tree() && pyn_object::names_dir(&pyn_object::fold_name(&e.name), "pyn")
+            })
+            .any(|e| {
+                if clean.contains(&e.id) {
+                    return false;
+                }
+                let held = git.repo.tree(&e.id).is_ok_and(|inner| {
+                    inner.iter().any(|c| {
+                        let path = [e.name.as_slice(), b"/", c.name.as_slice()].concat();
+                        pyn_gitwork::is_local_state(&path)
+                    })
+                });
+                if !held {
+                    clean.insert(e.id);
+                }
+                held
+            })
+    })
 }
 
 /// Runs `pre-push` with one line per ref about to be sent; true when it exited nonzero.

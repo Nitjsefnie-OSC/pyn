@@ -108,11 +108,26 @@ enum Act {
 pub(super) type Moved = std::result::Result<Index, Blocked>;
 
 /// Refuses the whole set when any path is not safe to write, remove or rename in the work tree.
-pub(super) fn check_writes<P: AsRef<[u8]>>(paths: impl IntoIterator<Item = P>) -> Result<()> {
-    paths
-        .into_iter()
-        .try_for_each(|p| pyn_gitwork::check_path(p.as_ref()))
-        .map_err(|e| Unsafe(e).into())
+pub(super) fn check_writes<P: AsRef<[u8]>>(
+    git: &GitHome,
+    paths: impl IntoIterator<Item = P>,
+) -> Result<()> {
+    let root = git.repo.root().ok();
+    let linked = git.ws.linked_local_only();
+    for p in paths {
+        let p = p.as_ref();
+        pyn_gitwork::check_path(p).map_err(Unsafe)?;
+        if let (Some(root), Some(real)) = (root, &linked)
+            && crate::workspace::Workspace::within(real, &fs_path(root, p))
+        {
+            return Err(Unsafe(pyn_gitwork::UnsafePath {
+                path: String::from_utf8_lossy(p).into_owned(),
+                reason: pyn_gitwork::Reason::Reserved,
+            })
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a tree holding two paths that would be one file here: `core.ignorecase`, else whether the git directory
@@ -245,7 +260,7 @@ fn plan(
         }
     }
     let leaves = repo.index_leaves(&opened.index);
-    let dirty = repo.unstaged_changes(&opened.index)?;
+    let dirty = repo.unstaged_changes_to_keep(&opened.index)?;
     let is_gitlink = |p: &Vec<u8>| leaves.get(p).is_some_and(|e| e.mode == FileMode::Gitlink);
     // A submodule at another commit than the index records is not a local change to a checkout.
     let clean = |p: &Vec<u8>| match dirty.get(p) {
@@ -464,7 +479,7 @@ fn write_converted(
     mode: FileMode,
     bytes: &[u8],
 ) -> Result<std::fs::Metadata> {
-    check_writes([path])?;
+    check_writes(git, [path])?;
     let root = git.repo.root()?;
     let file = fs_path(root, path);
     let converted;
@@ -532,7 +547,7 @@ pub(super) fn remove_entry_file_keeping(
     path: &[u8],
     keep: Option<&Path>,
 ) -> Result<()> {
-    check_writes([path])?;
+    check_writes(git, [path])?;
     touches_attributes(git, path);
     let root = git.repo.root()?;
     let file = fs_path(root, path);
@@ -568,13 +583,13 @@ pub(super) fn move_tree(
     let spec = Pathspec::default();
     let old = git.repo.flatten(old, &spec)?;
     let new = git.repo.flatten(new, &spec)?;
-    check_writes(new.keys())?;
+    check_writes(git, new.keys())?;
     check_collisions(git, new.keys())?;
     let acts = match plan(git, opened, &old, &new, mode, sparse.as_ref())? {
         Ok(acts) => acts,
         Err(blocked) => return Ok(Err(blocked)),
     };
-    check_writes(acts.keys())?;
+    check_writes(git, acts.keys())?;
     let wanted: Vec<ObjectId> = acts
         .values()
         .filter_map(|a| match a {

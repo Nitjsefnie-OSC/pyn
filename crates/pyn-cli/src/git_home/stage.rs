@@ -3,19 +3,19 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::Metadata;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{Index, IndexEntry, Timestamp, stat_word};
 use pyn_gitwork::{
-    Entry, Kind, Level, MagicSet, Pathspec, Tracker, fs_path, parse_rules, worktree_mode,
+    Entry, Kind, Level, MagicSet, Pathspec, Tracker, beyond_link, fs_path, is_local_state,
+    parse_rules, worktree_meta, worktree_mode,
 };
 use pyn_object::{FileMode, Kind as ObjectKind, ObjectId, Signature, TreeEntry, encode_tree};
 
 use super::{Exits, GitHome, Refused, path_string};
 
 pub(super) const GITLINK: u32 = 0o160000;
-const LOCAL_ONLY: &str = ".pyn/local_only";
 /// States that a commit made by pyn would silently ignore, so it refuses them.
 pub(super) const IN_PROGRESS: [&str; 6] = [
     "MERGE_HEAD",
@@ -265,6 +265,10 @@ pub(super) fn dir_entries(path: &Path) -> Result<Vec<(Vec<u8>, std::fs::FileType
     Ok(out)
 }
 
+fn is_pyn_dir(path: &[u8]) -> bool {
+    !path.contains(&b'/') && pyn_object::names_dir(&pyn_object::fold_name(path), "pyn")
+}
+
 /// What a walk over the work tree found that the index does not track.
 #[derive(Default)]
 struct Found {
@@ -281,6 +285,7 @@ struct Walk<'a> {
     dirs: &'a HashSet<Vec<u8>>,
     gitlinks: &'a HashSet<&'a [u8]>,
     force: bool,
+    linked_local_only: Option<PathBuf>,
 }
 
 impl Walk<'_> {
@@ -303,9 +308,19 @@ impl Walk<'_> {
                 continue;
             }
             let path = child(dir, &name);
+            if is_local_state(&path) || (kind.is_symlink() && is_pyn_dir(&path)) {
+                continue;
+            }
             if kind.is_dir() {
-                if path == LOCAL_ONLY.as_bytes()
-                    || self.gitlinks.contains(path.as_slice())
+                let real = fs_path(root, &path);
+                if self
+                    .linked_local_only
+                    .as_ref()
+                    .is_some_and(|l| std::fs::canonicalize(&real).is_ok_and(|p| p == *l))
+                {
+                    continue;
+                }
+                if self.gitlinks.contains(path.as_slice())
                     || !self.enters(&path)
                     || (!self.force && self.ignores.ignore.is_ignored(levels, &path, true))
                 {
@@ -352,7 +367,7 @@ fn plan(git: &GitHome, index: &Index, specs: &Specs, update: bool, force: bool) 
         }
         match kind {
             Kind::Unmerged => {
-                let present = std::fs::symlink_metadata(fs_path(git.repo.root()?, &path)).is_ok();
+                let present = worktree_meta(git.repo.root()?, &path).is_ok();
                 ops.insert(path, if present { Op::Put } else { Op::Remove })
             }
             Kind::Deleted => ops.insert(path, Op::Remove),
@@ -412,6 +427,7 @@ fn plan(git: &GitHome, index: &Index, specs: &Specs, update: bool, force: bool) 
         dirs: &dirs,
         gitlinks: &gitlinks,
         force,
+        linked_local_only: git.ws.linked_local_only(),
     };
     let mut found = Found::default();
     walk.folder(b"", &mut Vec::new(), &mut found)?;
@@ -473,9 +489,9 @@ pub(super) fn stage_file_with(
     existing: Option<&IndexEntry>,
     renormalize: bool,
 ) -> Result<IndexEntry> {
-    let file = fs_path(git.repo.root()?, path);
-    let meta =
-        std::fs::symlink_metadata(&file).with_context(|| format!("reading {}", file.display()))?;
+    let root = git.repo.root()?;
+    let file = fs_path(root, path);
+    let meta = worktree_meta(root, path).with_context(|| format!("reading {}", file.display()))?;
     if meta.is_dir() && existing.is_some_and(|e| e.mode == GITLINK) {
         let sub = pyn_gitwork::Repo::open(&file, None, None)?;
         let id = sub
@@ -588,6 +604,7 @@ fn apply(
                 }
             }
             Op::Put => {
+                crate::local_store::refuse_local_state([path])?;
                 if dry_run || verbose {
                     println!("add '{name}'");
                 }
@@ -599,6 +616,7 @@ fn apply(
                             .find(|entry| entry.mode == GITLINK)
                     });
                     let mut entry = stage_file_with(git, path, existing, renormalize)?;
+                    crate::local_store::refuse_linked_pyn_file(path, entry.mode == 0o120000)?;
                     if intent {
                         entry.id = git.repo.objects().write(ObjectKind::Blob, b"")?;
                         entry.intent_to_add = true;
@@ -625,19 +643,6 @@ pub(super) fn untracked_files(git: &GitHome, index: &Index) -> Result<Vec<Vec<u8
         .collect())
 }
 
-/// Whether a folder on the way to `text` is a symbolic link in the work tree.
-fn beyond_symlink(git: &GitHome, text: &[u8]) -> Result<bool> {
-    let root = git.repo.root()?;
-    Ok(text
-        .iter()
-        .enumerate()
-        .filter(|(i, b)| **b == b'/' && *i > 0)
-        .any(|(i, _)| {
-            std::fs::symlink_metadata(fs_path(root, text.get(..i).unwrap_or_default()))
-                .is_ok_and(|m| m.file_type().is_symlink())
-        }))
-}
-
 /// `pyn add`: returns whether some named path was refused (the exit status is then 1, as in git).
 pub fn add(git: &GitHome, cwd: &Path, options: &AddOptions) -> Result<bool> {
     let opened = git.open_index()?;
@@ -645,7 +650,7 @@ pub fn add(git: &GitHome, cwd: &Path, options: &AddOptions) -> Result<bool> {
         spec: git.pathspec(cwd, &options.paths, false)?,
     };
     for n in 0..specs.spec.len() {
-        if beyond_symlink(git, specs.spec.item_path(n))? {
+        if beyond_link(git.repo.root()?, specs.spec.item_path(n)) {
             bail!(
                 "pathspec '{}' is beyond a symbolic link",
                 String::from_utf8_lossy(specs.spec.original(n))
@@ -781,6 +786,15 @@ pub fn restore_staged(
     git.save_index(&opened, &index)
 }
 
+/// [`write_dir`] for the whole tree, which never holds the workspace's local state.
+fn write_root(git: &GitHome, items: &[(&[u8], FileMode, ObjectId)]) -> Result<ObjectId> {
+    crate::local_store::refuse_local_state(items.iter().map(|item| item.0))?;
+    for (path, mode, _) in items {
+        crate::local_store::refuse_linked_pyn_file(path, *mode == FileMode::Symlink)?;
+    }
+    write_dir(git, items, 0)
+}
+
 fn write_dir(
     git: &GitHome,
     items: &[(&[u8], FileMode, ObjectId)],
@@ -834,7 +848,7 @@ pub(super) fn write_tree(git: &GitHome, index: &Index) -> Result<ObjectId> {
         .map(|e| (e.path.as_slice(), leaf_mode(e.mode), e.id))
         .collect();
     items.sort_by(|a, b| a.0.cmp(b.0));
-    write_dir(git, &items, 0)
+    write_root(git, &items)
 }
 
 /// Writes the trees for a map of paths to entries and returns the root tree.
@@ -843,7 +857,7 @@ pub(super) fn write_leaves(git: &GitHome, leaves: &BTreeMap<Vec<u8>, Entry>) -> 
         .iter()
         .map(|(p, e)| (p.as_slice(), e.mode, e.id))
         .collect();
-    write_dir(git, &items, 0)
+    write_root(git, &items)
 }
 
 pub(super) fn local_offset_minutes() -> i32 {

@@ -141,7 +141,7 @@ fn taking_theirs_sets_the_edit_aside_and_json_reports_each_step() {
 }
 
 #[test]
-fn taking_theirs_on_the_policy_file_sets_the_edit_aside_under_local_only() {
+fn taking_theirs_on_the_policy_file_sets_the_edit_aside_beside_it() {
     const POLICY: &str = ".pyn/pyn.toml";
     let one = "[meta]\ndefault = \"exclusive\"\n";
     let two = "[meta]\ndefault = \"exclusive\"\n[shared]\npaths = [\"Notes/\"]\n";
@@ -188,9 +188,9 @@ fn taking_theirs_on_the_policy_file_sets_the_edit_aside_under_local_only() {
 
     let doc = json(&env.ok(&ws, "alice", &["lock", "--take-theirs", POLICY, "--json"]));
     assert_eq!(doc["kept"], "theirs");
-    assert_eq!(doc["set_aside"], ".pyn/local_only/pyn.toml.mine");
+    assert_eq!(doc["set_aside"], ".pyn/pyn.toml.mine");
     assert_eq!(read(&ws, POLICY), two);
-    assert_eq!(read(&ws, ".pyn/local_only/pyn.toml.mine"), "# mine\n");
+    assert_eq!(read(&ws, ".pyn/pyn.toml.mine"), "# mine\n");
     let (_, counts) = status_of(&env, &ws, POLICY);
     assert_eq!(counts["needs_resolve"], 0);
 

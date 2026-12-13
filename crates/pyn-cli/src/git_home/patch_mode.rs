@@ -270,8 +270,9 @@ fn read_side(git: &GitHome, entry: &Entry) -> Result<Option<Side>> {
 }
 
 fn read_worktree(git: &GitHome, path: &[u8], index: Option<&Entry>) -> Result<Option<Side>> {
-    let file = fs_path(git.repo.root()?, path);
-    let Ok(meta) = std::fs::symlink_metadata(&file) else {
+    let root = git.repo.root()?;
+    let file = fs_path(root, path);
+    let Ok(meta) = pyn_gitwork::worktree_meta(root, path) else {
         return Ok(None);
     };
     let Some(mut mode) = worktree_mode(&meta) else {

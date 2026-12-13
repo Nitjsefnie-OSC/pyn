@@ -104,8 +104,12 @@ struct Write {
     restored_from: Option<RevisionId>,
 }
 
-fn check_file_mode(mode: FileMode) -> Result<()> {
+fn check_file_mode(path: &RepoPath, mode: FileMode) -> Result<()> {
+    let read_by_pyn = matches!(path.as_str(), ".pyn/pyn.toml" | ".pyn/ignore");
     match mode {
+        FileMode::Symlink if read_by_pyn => Err(PynError::InvalidRequest(format!(
+            "{path} must be a regular file, not a symbolic link"
+        ))),
         FileMode::Regular | FileMode::Executable | FileMode::Symlink => Ok(()),
         other => Err(PynError::InvalidRequest(format!(
             "file mode {} cannot be recorded for a file",
@@ -1597,7 +1601,7 @@ impl RepoService {
         message: String,
     ) -> Result<Recorded> {
         self.ensure_writable().await?;
-        check_file_mode(file_mode)?;
+        check_file_mode(path, file_mode)?;
         self.referenced_size(&content).await?;
         let recorded = self
             .commit(
@@ -1690,7 +1694,7 @@ impl RepoService {
             }
         }
         for e in &entries {
-            check_file_mode(e.file_mode)?;
+            check_file_mode(&e.path, e.file_mode)?;
             self.head(&e.path).await?;
         }
         let now = self.clock.now();
@@ -1917,6 +1921,7 @@ impl RepoService {
                 "r{source} is already the head"
             )));
         }
+        check_file_mode(path, old.file_mode)?;
         self.referenced_size(&old.content).await?;
         let message = message.unwrap_or_else(|| format!("Restore r{source}"));
         let recorded = self

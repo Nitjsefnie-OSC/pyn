@@ -348,7 +348,7 @@ fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
     for (path, entry) in &files {
         let mut e = IndexEntry::new(path.clone(), raw_mode(entry.mode), entry.id);
         let file = pyn_gitwork::fs_path(&root, path);
-        if let Ok(meta) = std::fs::symlink_metadata(&file) {
+        if let Ok(meta) = pyn_gitwork::worktree_meta(&root, path) {
             let same = git
                 .repo
                 .hash_worktree_entry(path, &file, Some(entry.id))

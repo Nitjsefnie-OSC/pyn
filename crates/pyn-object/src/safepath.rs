@@ -9,15 +9,12 @@ use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::fold::fold_key;
-use crate::name::{fold_name, names_dir};
+use crate::name::{fold_name, is_git_dir_name, names_dir, names_local_only, names_pyn_file};
 
 /// Most `/`-separated components a path may have.
 pub const MAX_DEPTH: usize = 1024;
 /// Most bytes a path may have.
 pub const MAX_PATH_BYTES: usize = 4096;
-
-/// Files of the `.pyn` folder that a repository tracks; everything else under that name is local state.
-const PYN_SHARED: [&[u8]; 2] = [b".pyn/pyn.toml", b".pyn/ignore"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -173,10 +170,7 @@ pub fn check_path_as(path: &[u8], windows: bool) -> Result<(), UnsafePath> {
         if i == 0 && has_drive(part) {
             return bad(Reason::DrivePrefix);
         }
-        let folded = fold_name(part);
-        if names_dir(&folded, "git")
-            || (i == 0 && names_dir(&folded, "pyn") && !PYN_SHARED.contains(&path))
-        {
+        if is_git_dir_name(part) || (i == 0 && misuses_pyn_folder(path)) {
             return bad(Reason::Reserved);
         }
         if windows && windows_unstorable(part) {
@@ -184,6 +178,35 @@ pub fn check_path_as(path: &[u8], windows: bool) -> Result<(), UnsafePath> {
         }
     }
     Ok(())
+}
+
+/// The first component when it is the root's `.pyn`, however spelled, with what follows it.
+fn pyn_folder(path: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let mut halves = path.splitn(2, |b| *b == b'/');
+    let first = halves.next()?;
+    names_dir(&fold_name(first), "pyn").then(|| (first, halves.next()))
+}
+
+/// Whether `path` is the folder of machine-local state, `.pyn/local_only`, or in it, in any spelling that names it on
+/// some disk. Nothing there is ever part of a repository.
+pub fn is_local_state(path: &[u8]) -> bool {
+    pyn_folder(path).is_some_and(|(_, rest)| {
+        let next = rest.and_then(|r| r.split(|b| *b == b'/').next());
+        next.is_some_and(names_local_only)
+    })
+}
+
+/// Whether `path` is not a file a repository may hold in `.pyn/`: the folder itself or another spelling of it, the local
+/// state, and the two files pyn reads there under another spelling or as a folder.
+fn misuses_pyn_folder(path: &[u8]) -> bool {
+    let Some((first, rest)) = pyn_folder(path) else {
+        return false;
+    };
+    let Some(rest) = rest.filter(|_| first == b".pyn") else {
+        return true;
+    };
+    let name = rest.split(|b| *b == b'/').next().unwrap_or(rest);
+    is_local_state(path) || names_pyn_file(name).is_some_and(|file| rest != file.as_bytes())
 }
 
 /// Checks that a symbolic link at `link` can hold `target`. Where it points is free, as in git: no path is written
@@ -250,6 +273,17 @@ mod tests {
             "\u{e9}t\u{e9}/\u{65e5}\u{672c}",
             ".pyn/pyn.toml",
             ".pyn/ignore",
+            ".pyn/.DS_Store",
+            ".pyn/CODEOWNERS",
+            ".pyn/templates/issue.md",
+            ".pyn/pipelines/build.toml",
+            ".pyn/hooks/pre-commit",
+            ".pyn/other",
+            ".pyn/ignore.bak",
+            ".pyn/pyn.toml.mine",
+            ".pyn/local_only_notes",
+            ".pyn/a/local_only/x",
+            ".pyn/.pyn/local_only/x",
         ] {
             for windows in [false, true] {
                 assert_eq!(reason(p.as_bytes(), windows), None, "{p} {windows}");
@@ -328,10 +362,26 @@ mod tests {
             ".pyn",
             ".pyn/local_only/config.toml",
             ".PYN/pyn.toml",
-            ".pyn/other",
+            ".pyn/local_only",
+            ".pyn/LOCAL_ONLY/state/files.toml",
+            ".pyn/local_only./config.toml",
+            ".pyn/local_only /config.toml",
+            ".pyn/local_only::$INDEX_ALLOCATION/config.toml",
+            ".pyn/local\u{200d}_only/config.toml",
+            ".pyn/local\u{ad}_only/config.toml",
+            ".pyn/LOCAL_~1/config.toml",
+            ".pyn/LO1A2B~1/config.toml",
+            ".PYN/CODEOWNERS",
+            "pyn~1/CODEOWNERS",
+            ".pyn/.git/config",
             ".pyn/pyn.toml/x",
+            ".pyn/ignore/x",
+            ".pyn/PYN.toml",
+            ".pyn/pyn~1.tom",
+            ".pyn/Ignore",
             ".Pyn",
             "PYN~1/x",
+            "PY1A2B~1/x",
             ".p\u{200c}yn",
             ".pyn.",
         ] {
@@ -342,6 +392,29 @@ mod tests {
                     "{p} {windows}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn local_state_is_recognized_whatever_else_the_path_breaks() {
+        for p in [
+            ".pyn/local_only",
+            ".PYN/Local_Only/config.toml",
+            "PYN~1/LOCAL_~1/x",
+            ".pyn./local_only./x",
+            "PY1A2B~1/local_only/x",
+            "py1a2b~3/LOCAL_~1",
+        ] {
+            assert!(is_local_state(p.as_bytes()), "{p}");
+        }
+        for p in [
+            ".pyn",
+            ".pyn/pyn.toml",
+            ".pyn/x/local_only",
+            "a/.pyn/local_only/x",
+            "local_only/x",
+        ] {
+            assert!(!is_local_state(p.as_bytes()), "{p}");
         }
     }
 

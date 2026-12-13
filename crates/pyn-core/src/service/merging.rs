@@ -769,6 +769,7 @@ impl RepoService {
             let Some(r) = by_path.get(&p.path) else {
                 continue;
             };
+            super::check_file_mode(&r.path, r.file_mode)?;
             self.referenced_size(&r.content).await?;
             p.verdict = if p.mode == Mode::Exclusive
                 && matches!(

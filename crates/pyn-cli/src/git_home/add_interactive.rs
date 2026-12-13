@@ -430,7 +430,7 @@ fn worktree_bytes(git: &GitHome, path: &[u8]) -> Vec<u8> {
         return Vec::new();
     };
     let file = fs_path(root, path);
-    match std::fs::symlink_metadata(&file) {
+    match pyn_gitwork::worktree_meta(root, path) {
         Ok(meta) if meta.is_symlink() => link_target(&file).unwrap_or_default(),
         Ok(meta) if meta.is_file() => git
             .repo
@@ -619,7 +619,7 @@ impl Session<'_> {
         let mut entries = entries_of(&opened.index);
         let root = self.git.repo.root()?;
         for (row, _) in items.rows.iter().zip(&items.selected).filter(|(_, s)| **s) {
-            if std::fs::symlink_metadata(fs_path(root, &row.name)).is_err() {
+            if pyn_gitwork::worktree_meta(root, &row.name).is_err() {
                 remove_entry(&mut entries, &row.name);
                 continue;
             }

@@ -303,7 +303,7 @@ fn write_patterns(git: &GitHome, text: &[u8]) -> Result<()> {
 /// changes outside the patterns are left, with a warning.
 pub(super) fn reconcile(git: &GitHome, patterns: Option<&Patterns>) -> Result<()> {
     let opened = git.open_index()?;
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let root = git.repo.root()?;
     let mut entries: Entries = entries_of(&opened.index);
     let mut left: Vec<Vec<u8>> = Vec::new();
@@ -340,7 +340,7 @@ pub(super) fn reconcile(git: &GitHome, patterns: Option<&Patterns>) -> Result<()
         }
         bail!("Please move or remove them before you update the sparse-checkout.");
     }
-    super::worktree::check_writes(writes.iter().map(|(p, _)| p))?;
+    super::worktree::check_writes(git, writes.iter().map(|(p, _)| p))?;
     convert::refuse_unsupported(git, writes.iter().map(|(p, e)| (p.as_slice(), e.mode)))?;
     for path in &hide {
         remove_entry_file(git, path)?;

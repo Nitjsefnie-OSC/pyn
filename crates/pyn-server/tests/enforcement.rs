@@ -580,9 +580,18 @@ async fn a_push_of_a_path_no_client_can_write_is_refused_on_every_push_route() {
     for text in ["a", "x"] {
         w.upload(text).await;
     }
-    for (n, bad) in [".pyn/hooks", "Content/CON.uasset", "a:b"]
-        .into_iter()
-        .enumerate()
+    for (n, bad) in [
+        ".pyn",
+        ".pyn/local_only/config.toml",
+        ".pyn/Local_Only/config.toml",
+        ".pyn/local_only./config.toml",
+        ".pyn/LOCAL_~1/config.toml",
+        ".pyn/PYN.toml",
+        "Content/CON.uasset",
+        "a:b",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let commit = build(&[("Source/a.txt", "a"), (bad, "x")], Vec::new(), n as i64);
         w.call("POST", "/push", &w.bob, push_body(&commit, None))
@@ -606,6 +615,15 @@ async fn a_push_of_a_path_no_client_can_write_is_refused_on_every_push_route() {
     )
     .await;
     assert!(r.json::<api::CommitPage>().commits.is_empty());
+
+    let shared = build(
+        &[(".pyn/CODEOWNERS", "x"), ("Source/a.txt", "a")],
+        Vec::new(),
+        9,
+    );
+    w.call("POST", "/push", &w.bob, push_body(&shared, None))
+        .await
+        .ok("any other file of the pyn folder");
 }
 
 /// pyn#1751 over HTTP: `/merge` refuses to fast-forward a path someone else has locked, and lands once it is free.

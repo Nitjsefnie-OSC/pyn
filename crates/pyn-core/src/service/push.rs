@@ -939,7 +939,7 @@ impl RepoService {
                 policy = Some(new);
             }
             if !c.removed {
-                super::check_file_mode(c.mode)?;
+                super::check_file_mode(&c.path, c.mode)?;
             }
             let size = self.stored_size(&c.id).await?;
             items.push(NewRevision {

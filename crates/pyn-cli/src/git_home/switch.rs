@@ -780,6 +780,7 @@ fn restore_paths(git: &GitHome, cwd: &Path, paths: &[String], r: Restore) -> Res
     };
     if r.to_worktree {
         check_writes(
+            git,
             sources
                 .keys()
                 .filter(|p| in_spec(p))

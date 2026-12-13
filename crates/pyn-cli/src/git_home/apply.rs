@@ -771,7 +771,7 @@ impl<'g> Session<'g> {
 
     fn write_all(&mut self) -> Result<()> {
         let git = self.git;
-        check_writes(self.overlay.keys())?;
+        check_writes(git, self.overlay.keys())?;
         if !self.opts.cached {
             self.check_folders_free()?;
             convert::refuse_unsupported(

@@ -152,10 +152,13 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
     out
 }
 
-const UNSAFE: [&str; 5] = [
+const UNSAFE: [&str; 8] = [
     "sub/.git/config",
     ".GIT/hooks/x",
     ".pyn/local_only/config.toml",
+    ".pyn/Local_Only/config.toml",
+    ".pyn/local_only./config.toml",
+    ".pyn/LOCAL_~1/config.toml",
     "docs/git~1/x",
     "notes/a\u{1b}[2Jb.txt",
 ];

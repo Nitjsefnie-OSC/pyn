@@ -93,7 +93,7 @@ pub fn rm(git: &GitHome, cwd: &Path, args: &RmArgs) -> Result<()> {
         remove_entry(&mut entries, path);
     }
     if !args.cached {
-        check_writes(&matched)?;
+        check_writes(git, &matched)?;
         let root = git.repo.root()?;
         if let Some(dir) = matched
             .iter()
@@ -125,7 +125,7 @@ fn check_removable(
     };
     let spec = Pathspec::new(paths.iter().cloned());
     let head = git.repo.flatten(tree.as_ref(), &spec)?;
-    let dirty = git.repo.unstaged_changes(index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(index)?;
     let (mut staged, mut cache, mut local) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let Some(entry) = index
@@ -196,7 +196,7 @@ pub fn mv(git: &GitHome, cwd: &Path, args: &MvArgs) -> Result<()> {
         }
     }
     let pairs = mv_plan::plan(git.repo.root()?, &tracked, &unmerged, args, &named)?;
-    check_writes(pairs.iter().flat_map(|p| [&p.src, &p.dst]))?;
+    check_writes(git, pairs.iter().flat_map(|p| [&p.src, &p.dst]))?;
     let mut entries = entries_of(&opened.index);
     let mut failure = None;
     for pair in &pairs {

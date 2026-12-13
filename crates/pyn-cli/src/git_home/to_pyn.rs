@@ -1034,10 +1034,11 @@ pub(super) fn refuse_unexpected(dir: &Path, expected: &[(&str, bool)]) -> Result
     Ok(())
 }
 
-/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
+/// Stops unless what the conversion uses in `.pyn` and all of `local_only` is folders and regular files, so no read or
+/// write there can leave it.
 fn refuse_irregular(dir: &Path) -> Result<()> {
     refuse_unexpected(dir, &OWN_PATHS)?;
-    let mut folders = vec![dir.to_path_buf()];
+    let mut folders = vec![dir.join("local_only")];
     while let Some(folder) = folders.pop() {
         if kind(&folder)?.is_none() {
             continue;

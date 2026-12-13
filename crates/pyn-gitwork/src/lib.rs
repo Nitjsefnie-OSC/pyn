@@ -37,10 +37,13 @@ pub use pyn_gitattr::attributes::{
 pub use pyn_gitattr::wildmatch::{matches as wildmatch, matches_fold as wildmatch_fold};
 pub use pyn_object::safepath::{
     Collision, MAX_DEPTH, MAX_PATH_BYTES, Reason, UnsafePath, check_collisions, check_link_target,
-    check_path, check_path_as, check_paths,
+    check_path, check_path_as, check_paths, is_local_state,
 };
 pub use repo::{AttrSource, Head, Repo, global_attributes};
 pub use revmark::DETACHED_REF;
-pub use status::{Conflict, Kind, Status, StatusEntry, fs_path, hash_worktree_file, worktree_mode};
+pub use status::{
+    Conflict, Kind, Status, StatusEntry, beyond_link, fs_path, hash_worktree_file, worktree_meta,
+    worktree_mode,
+};
 pub use submodule::{SubmoduleIgnore, SubmoduleStatus, Submodules};
 pub use tree::{Change, Entry, MAX_TREE_DEPTH};

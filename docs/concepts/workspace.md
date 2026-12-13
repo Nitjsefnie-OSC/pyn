@@ -14,6 +14,7 @@ anything related to pyn.
 .pyn/
   pyn.toml          the repository's collaboration policy (shared)
   ignore            paths pyn leaves alone (shared)
+  ...               any other file the team puts here (shared)
   local_only/       never tracked
     ignore          personal ignore patterns, added to the shared ignore
     config.toml     workspace settings: server, repository, identity
@@ -28,8 +29,39 @@ The ignore file is `.pyn/ignore`, not a `.pynignore` in the project root.
 
 ## Shared and local files
 
-Everything in `.pyn/` is shared and tracked as part of the repository, except the `local_only/` folder (a reserved name: the server refuses new writes under it, see [path rules](pyn-toml.md#path-rules-for-new-writes)), which is never
-tracked. A file's place in the tree says which it is.
+The place of a file in `.pyn/` says what it is. Everything directly in it, or in a folder of its own, is shared: an ordinary
+file of the repository that is added, committed, pushed, cloned and switched like any other. `local_only/` belongs to one
+machine and is never part of a commit.
+
+| Path | Committed | For |
+| --- | --- | --- |
+| `.pyn/pyn.toml` | yes | [the policy](#the-policy-file) |
+| `.pyn/ignore` | yes | [the ignore rules](#the-ignore-file) |
+| `.pyn/CODEOWNERS` | yes | planned: code owners |
+| `.pyn/templates/` | yes | planned: issue and pull request templates |
+| `.pyn/pipelines/` | yes | planned: pipelines |
+| `.pyn/hooks/` | yes | planned: shared hooks; PYN runs nothing from this folder |
+| any other file in `.pyn/` | yes | kept and shown like any file, with no meaning to PYN |
+| `.pyn/local_only/` | never | settings, state, local history, cache, personal ignore rules |
+
+The planned names have no effect yet: PYN keeps such a file as it keeps any other.
+
+The files a person edits are those directly in `.pyn/`. Those in `local_only/` are written by PYN: change settings with
+`pyn config`, and leave the rest alone (only the [personal ignore file](#personal-ignore) is meant to be edited by hand).
+
+- The [ignore rules](#the-ignore-file) apply in `.pyn/` as elsewhere, so a line `.DS_Store` in `.pyn/ignore` hides one there too.
+- `local_only` is reserved in every spelling that names the same folder on some disk: another case, ignorable Unicode
+  characters, trailing dots or spaces, a Windows short name (`LOCAL_~1`). `pyn add`, `commit` and `stash` never take a file
+  from it, no command writes one there from a commit or a server, and the server refuses a write that has one
+  ([path rules](pyn-toml.md#path-rules-for-new-writes)).
+- `pyn.toml` and `ignore` are read by name, so only those exact spellings are accepted (`.pyn/PYN.toml` is refused), and
+  each has to be a regular file, not a folder or a link: `pyn add` and `commit` refuse a link there, and so does the server
+  for every write. History that already holds one still clones.
+- If `.pyn` itself is a link to a folder in the work tree, that folder's `local_only/` is still local state: no command stages
+  it or writes into it, and the link is not recorded.
+- A link elsewhere that leads to a file in `.pyn/` is fine: after `ln -s .pyn/ignore .pynignore` the link is committed as a
+  link, and an edit through it reaches the real file. The other way round is not: `.pyn/ignore` and `.pyn/pyn.toml` have to
+  be the real files ([symbolic links](#symbolic-links)).
 
 ## Overriding settings
 
@@ -144,7 +176,9 @@ whether or not the server answers; and setting a server for your user later leav
 ## In a git repository
 
 In a git repository `.pyn/` holds only pyn's own state, in `local_only/`, and `pyn convert` hides it from git by adding `.pyn/` to
-`.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. See
+`.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. A shared
+file can still be added by name (`pyn add -f .pyn/CODEOWNERS`), as with any ignored file, but nothing in `local_only/`: git has no such rule, so
+where git itself staged one, `pyn add`, `commit` and `stash` stop and name it until `pyn rm --cached` takes it out. See
 [git compatibility](git/git-home.md) for how pyn tells a git repository from a pyn server workspace.
 
 ## The `repo_tool` marker
@@ -196,10 +230,8 @@ you are inside the workspace and take paths relative to your current directory.
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
     still modified, and the next commit publishes it as the revision after the head.
   - `pyn lock --take-theirs <path>` moves the copy to `<path>.mine` (refused if that file exists), takes it out of the
-    staged changes and writes the head revision in its place, writable under the lock. A tracked file of `.pyn/` (the
-    policy file is exclusive under the starter policy) cannot have a `.mine` beside it, since every other name there is
-    reserved, so its copy goes to `.pyn/local_only/<name>.mine` instead: `.pyn/local_only/pyn.toml.mine` for the policy.
-    The command, and `set_aside` with `--json`, name the file it wrote.
+    staged changes and writes the head revision in its place, writable under the lock. The command, and `set_aside` with
+    `--json`, name the file it wrote.
 
   On a terminal `pyn lock` asks which side to keep (`m`, `t`, or `l` to decide later); otherwise, and always with `--json`,
   it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag
@@ -282,7 +314,9 @@ is not checked when the link is stored; only a target that no disk can hold (emp
 more) is refused. A link with an absolute target, or one that leads out of the workspace, is still just a path: `pyn clone`,
 `pyn update`, a pull, a switch or a stash makes the link, and on a computer where that target exists it resolves; one without
 it has a link that points nowhere until the target is there again. This is why links in a repository are best kept relative
-to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused.
+to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. The files of a
+tracked folder that was replaced by a link are deleted files; [a git repository](git/files.md) works the same way, and there
+`pyn stash` is refused until that is committed or undone, as in git.
 
 pyn never writes, renames or deletes anything through a link. A path whose folder on the way is a link is refused before
 anything changes, with an error such as:
@@ -451,17 +485,17 @@ git. `.pyn/ignore` takes precedence: a line there, `!` or not, decides a path it
 rest. It is never versioned or pushed and affects only that workspace. `.pyn/local_only/` itself is always ignored and
 never needs an entry.
 
-The split elsewhere in `.pyn/` follows the same rule: the policy (`pyn.toml`) and the shared ignore are repository
-content, while `config.toml`, `state/` and `cache/` are per-machine and live only in `local_only/`.
+The split elsewhere in `.pyn/` follows the same rule: the policy (`pyn.toml`), the shared ignore and any other file there are
+repository content, while `config.toml`, `state/` and `cache/` are per-machine and live only in `local_only/`.
 
 ## Paths written to the work tree
 
 Every command that writes, removes or renames a file in a workspace checks the whole set of paths first and, if any is
 refused, stops with an error that names it and changes nothing. A path is refused when it is empty or has an empty, `.` or `..` component,
 is absolute or starts with a drive or share prefix, contains a backslash or a control character, has more than 1024 components or 4096
-bytes, or has a first component of `.pyn` (other than the shared `.pyn/pyn.toml` and `.pyn/ignore`) or any component of `.git`.
+bytes, has a component of `.git`, is in `.pyn/local_only/`, or is another spelling of `.pyn`, `.pyn/pyn.toml` or `.pyn/ignore`.
 Names are compared case-insensitively and after the folding that macOS and Windows apply (ignorable Unicode characters, short
-names such as `git~1`, trailing dots and spaces). On Windows, device names such as `con` and the characters `: < > " | ? *` are refused
+names such as `git~1`, trailing dots and spaces), and those Linux applies on a disk that ignores case. On Windows, device names such as `con` and the characters `: < > " | ? *` are refused
 too. The same check applies in a git repository.
 
 A command also refuses, before changing anything, a set holding two paths that would be one file on its disk, and names

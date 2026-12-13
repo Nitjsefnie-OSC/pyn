@@ -180,6 +180,8 @@ pub fn plan(
         };
         let verdict = if src.is_empty() {
             Err("bad source")
+        } else if pyn_gitwork::beyond_link(root, src) || pyn_gitwork::beyond_link(root, &target) {
+            Err("beyond a symbolic link")
         } else if pairs.iter().any(|p| p.dst == target) {
             Err("multiple sources for the same target")
         } else {

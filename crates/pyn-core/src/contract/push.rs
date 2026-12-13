@@ -81,7 +81,7 @@ fn snapshot_tree(files: &Files) -> crate::commit_record::TreeBuild {
         files
             .iter()
             .map(|(p, (mode, id))| TreeChange {
-                path: path(p),
+                path: crate::RepoPath::from_stored(p.as_str()).unwrap(),
                 mode: *mode,
                 id: *id,
                 removed: false,

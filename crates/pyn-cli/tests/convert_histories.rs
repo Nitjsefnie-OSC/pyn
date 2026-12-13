@@ -1270,10 +1270,10 @@ fn names_the_server_does_not_take_are_refused_before_anything_is_sent() {
     refused(&env, &device, &[&line, "docs/aux.txt"]);
 
     let local = plain(&env, "local");
-    commit(&local, ".pyn/notes", b"1", "a file of ours");
-    git(&local, &["rm", "-q", "--cached", ".pyn/notes"]);
+    commit(&local, ".pyn/local_only/x", b"1", "local state");
+    git(&local, &["rm", "-q", "--cached", ".pyn/local_only/x"]);
     git(&local, &["commit", "-q", "-m", "untrack"]);
-    refused(&env, &local, &[".pyn/notes"]);
+    refused(&env, &local, &[".pyn/local_only/x"]);
 
     let long = plain(&env, "long");
     let branch = format!("{}/{}", "a".repeat(120), "b".repeat(120));

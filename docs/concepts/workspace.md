@@ -69,7 +69,7 @@ see [git compatibility](git-compatibility.md) for the options that create the re
 
 A repository that `pyn init` starts with no server needs no server, account or network. Its whole history is in the
 [local store](#the-local-store) (`.pyn/local_only/store/`), so commits have the ids they would have on a server. It starts on
-the branch `main`, which has no commit until the first one (`pyn branch -m <name>` or `pyn switch -c <name>` before that
+the branch `main` (or the name given by `pyn init -b <name>`), which has no commit until the first one (`pyn branch -m <name>` or `pyn switch -c <name>` before that
 renames it).
 
 ```bash

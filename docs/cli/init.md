@@ -24,5 +24,7 @@ pyn init [OPTIONS] [DIRECTORY]
 
 ## Options
 
+- `-b, --initial-branch <NAME>`: Name the first branch this instead of `main`.
+- `-q, --quiet`: Print nothing but errors.
 - `--create-on-server`: Create the repository named by `--repo` on the server without asking.
 - `--no-create-on-server`: Never ask to create the repository on the server.

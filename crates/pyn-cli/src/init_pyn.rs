@@ -9,7 +9,9 @@ use clap::Args;
 use crate::client::Api;
 use crate::repo_tool::{self, RepoTool};
 use crate::workspace::{Settings, Workspace, resolve};
-use crate::{RepoCommand, address, credentials, git_home, http_transport, standalone, userconfig};
+use crate::{
+    RepoCommand, address, branch, credentials, git_home, http_transport, standalone, userconfig,
+};
 
 /// The starter policy; a test keeps it equal to the server's `DEFAULT_INITIAL_POLICY`.
 pub(crate) const POLICY: &str = r#"# Collaboration policy: which paths are shared (merged, edited concurrently) and which are exclusive
@@ -125,6 +127,12 @@ pub(crate) fn choose_default(
 pub struct InitArgs {
     /// The folder to start the repository in; created if missing. The current folder if omitted.
     directory: Option<PathBuf>,
+    /// Name the first branch this instead of `main`.
+    #[arg(short = 'b', long = "initial-branch", value_name = "NAME")]
+    initial_branch: Option<String>,
+    /// Print nothing but errors.
+    #[arg(short, long)]
+    quiet: bool,
     /// Create the repository named by `--repo` on the server without asking.
     #[arg(long)]
     create_on_server: bool,
@@ -188,6 +196,13 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let yours = Settings::load(&userconfig::path()?).context("the user settings cannot be read")?;
     let server = resolve(remote.server, None, yours.server.as_ref(), None);
     let create = decide(args, server.as_deref(), remote.repo.as_deref())?;
+    let initial_branch = args
+        .initial_branch
+        .clone()
+        .unwrap_or_else(|| branch::DEFAULT_BRANCH.to_string());
+    if args.initial_branch.is_some() && server.is_some() {
+        crate::usage_error("`--initial-branch` cannot be used when a server is set");
+    }
     if git_home::is_tracked(&target)? || target.join(".pyn").exists() {
         let hint = if target.ancestors().any(|p| p.join(".git").exists()) {
             "; `pyn convert` adopts a git repository"
@@ -200,6 +215,9 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         );
         std::process::exit(128);
     }
+    if server.is_none() {
+        crate::local_branches::check_branch_name(&initial_branch)?;
+    }
     std::fs::create_dir_all(&target)
         .with_context(|| format!("cannot mkdir {}", target.display()))?;
     let root = pyn_git::canonicalize(&target)?;
@@ -208,9 +226,11 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .with_context(|| format!("writing {}", ws.dir.join("pyn.toml").display()))?;
     repo_tool::set(&ws, RepoTool::Pyn)?;
     if server.is_none() {
-        standalone::start(&ws)?;
+        standalone::start(&ws, &initial_branch)?;
     }
-    println!("Initialized empty pyn repository in {}", ws.dir.display());
+    if !args.quiet {
+        println!("Initialized empty pyn repository in {}", ws.dir.display());
+    }
     if let (Create::Yes, Some(server), Some(repo)) = (create, server, remote.repo) {
         create_on_server(
             &ws,

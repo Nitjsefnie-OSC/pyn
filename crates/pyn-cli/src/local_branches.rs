@@ -30,6 +30,17 @@ fn reserved(name: &str) -> bool {
     first.eq_ignore_ascii_case(DETACHED)
 }
 
+/// Refuses a name that no local pyn branch can have.
+pub(crate) fn check_branch_name(name: &str) -> Result<()> {
+    if name.starts_with('-')
+        || reserved(name)
+        || pyn_git::check_ref_name(&format!("{HEADS}{name}")).is_err()
+    {
+        bail!("'{name}' is not a valid branch name");
+    }
+    Ok(())
+}
+
 /// Whether two branch names are one file, on a disk that ignores case (`folds`) or not.
 pub(crate) fn same_branch(a: &str, b: &str, folds: bool) -> bool {
     a == b || (folds && a.to_lowercase() == b.to_lowercase())
@@ -476,10 +487,7 @@ impl LocalStore {
 
     /// Refuses a name that no branch can have.
     pub(crate) fn check_name(&self, name: &str) -> Result<()> {
-        if reserved(name) || pyn_git::check_ref_name(&format!("{HEADS}{name}")).is_err() {
-            bail!("'{name}' is not a valid branch name");
-        }
-        Ok(())
+        check_branch_name(name)
     }
 
     /// The server's tip the branch follows, or for a branch with no upstream the newest commit of it the server has.

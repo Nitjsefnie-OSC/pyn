@@ -221,7 +221,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`bundle list-heads`](bundle.md#pyn-bundle-list-heads) | `pyn bundle list-heads <FILE> [REFNAMES]...` | List the refs a bundle holds. |
 | [`bundle unbundle`](bundle.md#pyn-bundle-unbundle) | `pyn bundle unbundle <FILE> [REFNAMES]...` | Store a bundle's objects in this repository and list its refs. |
 | [`status`](status.md) | `pyn status [--revision <REVISION>] [-s] [--porcelain[=<PORCELAIN>]] [-b] [OPTIONS] [PATHS]...` | Show what changed in this workspace, and what differs from the server when there is one. |
-| [`init`](init.md) | `pyn init [--create-on-server] [--no-create-on-server] [DIRECTORY]` | Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository). |
+| [`init`](init.md) | `pyn init [-b <NAME>] [-q] [--create-on-server] [--no-create-on-server] [DIRECTORY]` | Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository). |
 | [`init-git`](init-git.md) | `pyn init-git [-b <NAME>] [--object-format <FORMAT>] [-q] [--bare] [--separate-git-dir <DIR>] [DIRECTORY]` | Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder. |
 | [`convert`](convert.md) | `pyn convert [--home <HOME>] [-y] [--exclusive <GLOB>...] [--default-branch <BRANCH>] [--default-from <BRANCH>]` | Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository. |
 | [`update`](update.md) | `pyn update [--revision <REVISION>] [PATHS]...` | Fetch new and newer files; files with local changes are left alone. |

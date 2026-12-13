@@ -44,13 +44,13 @@ impl std::fmt::Display for NotConnected {
 
 impl std::error::Error for NotConnected {}
 
-/// Makes the new workspace a repository of its own: an empty store on an unborn default branch.
-pub fn start(ws: &Workspace) -> Result<()> {
-    let path = LocalStore::create(ws, branch::DEFAULT_BRANCH)?.config_file();
+/// Makes the new workspace a repository of its own: an empty store on an unborn branch.
+pub fn start(ws: &Workspace, branch: &str) -> Result<()> {
+    let path = LocalStore::create(ws, branch)?.config_file();
     let mut config = ConfigFile::read(&path)?;
     config.set(SECTION, None, KEY, "true")?;
     config.write(&path)?;
-    branch::record(ws, branch::DEFAULT_BRANCH)?;
+    branch::record(ws, branch)?;
     Settings {
         local_store: Some("true".into()),
         ..Settings::default()

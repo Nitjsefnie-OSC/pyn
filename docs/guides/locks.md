@@ -98,5 +98,6 @@ reason in that repository's audit log; one you may not remove is reported and th
 - [Exclusive files and locks](../concepts/README.md#exclusive-files-and-locks), [leases and renewal](../concepts/README.md#leases-and-renewal)
   and [force unlock](../concepts/README.md#force-unlock-and-the-audit-log).
 - [Shared and exclusive paths](../concepts/shared-and-exclusive.md#what-the-server-enforces): what the server enforces.
+- [Work with coding agents](work-with-coding-agents.md): locks of their own for each agent.
 - [Lock limit](../concepts/pyn-toml.md#lock-limit) and [lease cap](../concepts/pyn-toml.md#lease-cap).
 - [Lock events](../concepts/events/locks.md#lock-events) and [troubleshooting locks](../troubleshooting.md#locks-and-commits).

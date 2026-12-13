@@ -56,6 +56,7 @@
     - guides/resolve-a-merge-conflict.md
     - guides/review-and-merge-a-pull-request.md
     - guides/token-for-ci.md
+    - guides/work-with-coding-agents.md
     - guides/oversee-a-repository.md
     - guides/oversee-an-organization.md
     - guides/audit-and-integrity.md

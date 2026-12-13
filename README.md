@@ -67,6 +67,12 @@ Remotes (`push`, `pull`, `fetch`), stash, per-branch policy and git import and e
 commit must be based on the revision its branch has, so a stale edit is rejected rather than silently overwriting someone
 else's work. Rows in the compatibility table marked *planned* are the roadmap.
 
+## Coding agents
+
+Give each coding agent its own token, with locks of its own: `pyn token create agent-1 --agent --read-write --repos alice/game`.
+Two agents of one person then stop each other on exclusive paths, and the server enforces it. It works with any agent that can
+run commands, adds nothing to commits, and each agent needs a clone of its own. See [work with coding agents](https://docs.pynlab.cloud/server/latest/guides/work-with-coding-agents).
+
 ## Quickstart
 
 New to version control? [Start here](https://docs.pynlab.cloud/server/latest/start-here/) explains it in plain language. Ready to try it? The [quickstart](https://docs.pynlab.cloud/server/latest/quickstart) goes from nothing to two people and a lock in about ten minutes. Coming from another tool: [git, Perforce or Unity Version Control](https://docs.pynlab.cloud/server/latest/coming-from); building a game: [engines](https://docs.pynlab.cloud/server/latest/engines).

@@ -142,6 +142,8 @@ POST /v1/tokens
 
 ## Agent tokens
 
+For a walk-through, see [work with coding agents](../../guides/work-with-coding-agents.md).
+
 An **agent token** is for a coding agent, script or bot that works beside you. It is created with `agent: true`, its name is the
 agent's name, and **the locks it takes are its own**: another agent of yours is refused like anyone else, and so are you until
 the lock is released or you take it over ([agents and locks](../README.md#agents-and-locks)). Without `agent` nothing changes: the

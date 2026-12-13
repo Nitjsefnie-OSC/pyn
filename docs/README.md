@@ -27,7 +27,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Troubleshooting: errors and what to do](troubleshooting.md)
 - How-to guides: [make a folder exclusive](guides/make-a-folder-exclusive.md), [take, renew and release a lock](guides/locks.md),
   [resolve a merge conflict](guides/resolve-a-merge-conflict.md), [review and merge a pull request](guides/review-and-merge-a-pull-request.md),
-  [create a token for CI](guides/token-for-ci.md)
+  [create a token for CI](guides/token-for-ci.md), [work with coding agents](guides/work-with-coding-agents.md)
 - Who can see and override what: [oversee a repository](guides/oversee-a-repository.md),
   [oversee an organization](guides/oversee-an-organization.md),
   [what a server administrator can do](guides/administer-a-server.md), [audit logs and integrity](guides/audit-and-integrity.md)

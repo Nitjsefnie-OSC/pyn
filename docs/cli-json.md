@@ -27,8 +27,8 @@ field here means what it means there.
 
 | Command | Document |
 | --- | --- |
-| `whoami` in a repository | `{"version", "user", "user_id", "repo", "permissions": [string]}` |
-| `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool}` |
+| `whoami` in a repository | `{"version", "user", "user_id", "repo", "permissions": [string], "agent": Agent or null}` |
+| `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool, "agent": Agent or null}` |
 | `version --check` | `{"version", "update": UpdateStatus}` (see [below](#version---check)) |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
@@ -48,7 +48,14 @@ field here means what it means there.
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
 | `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
-`Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
+`Agent` is `{id, name, repository_access, permissions, full_access, expires_at, access}`, present when the credential is an
+[agent token](concepts/access/tokens.md#agent-tokens); `access` is `read only`, `read and write`, `full access` or the grants.
+`Lock` and `MyLock` carry `yours` (the caller's credential holds it: use it, not `owner`, which is the account for an agent's
+lock too) and, to the account an agent belongs to, `agent: {id, name}`; both are left out by an older server. An agent token
+that is read only gets the error code `agent_read_only` from `lock`, `unlock` and `push` before anything is sent, a
+`--full-access` agent without a terminal and without `--yes` gets `confirmation_required`, and `agent_tokens_unsupported`
+means the server cannot make agent tokens. The server's `agent_tokens_blocked` (the organization does not allow them) and
+`agent_not_allowed` (the person has to do it) pass through. `Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
 (the server leaves the rest out; text output shows the holder as `someone`). Where the server lists locks (`locks`,
 `files`, `ls`, `summary`, `OwnerLock` and a `lock_held` error) it also carries `identity`, the holder's public
 `{user, display_name, avatar_url}`. `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is

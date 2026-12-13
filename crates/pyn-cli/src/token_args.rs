@@ -59,6 +59,16 @@ fn is_repository(resource: &str) -> bool {
     REPOSITORY.contains(&resource)
 }
 
+/// Fails unless `repo` is `owner/name`.
+pub fn check_repo_form(repo: &str) -> Result<()> {
+    ensure!(
+        repo.split_once('/')
+            .is_some_and(|(o, n)| !o.is_empty() && !n.is_empty()),
+        "repository {repo:?} must be owner/name"
+    );
+    Ok(())
+}
+
 /// The owner of every named repository, which must be one account or organization.
 pub fn owner_of(repos: &[String]) -> Result<String> {
     let mut owners = repos.iter().map(|r| {
@@ -154,6 +164,82 @@ pub fn access(
     ))
 }
 
+/// What `pyn token create --agent` was given.
+pub struct AgentChoice {
+    pub name: String,
+    pub repos: Vec<String>,
+    pub all_repos: bool,
+    pub permissions: Vec<String>,
+    pub read_write: bool,
+    pub full_access: bool,
+    pub yes: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub never: bool,
+}
+
+/// The request for an agent token: read only unless told otherwise, repositories of any owner, no resource owner.
+pub fn agent_request(
+    c: &AgentChoice,
+    current_repo: Result<&str, &str>,
+) -> Result<api::CreateTokenRequest> {
+    let write = |resource: &str| api::TokenPermission {
+        resource: resource.into(),
+        level: "write".into(),
+    };
+    let permissions = match (c.full_access, c.read_write, c.permissions.is_empty()) {
+        (true, _, _) => Vec::new(),
+        (_, true, _) => vec![write("contents"), write("locks")],
+        (_, _, false) => {
+            let grants = permissions(&c.permissions)?;
+            if let Some(other) = grants.iter().find(|p| !is_repository(&p.resource)) {
+                bail!(
+                    "an agent takes repository permissions only ({}); {} is not one",
+                    REPOSITORY.join(", "),
+                    other.resource
+                );
+            }
+            grants
+        }
+        _ => ["contents", "locks"]
+            .map(|resource| api::TokenPermission {
+                resource: resource.into(),
+                level: "read".into(),
+            })
+            .to_vec(),
+    };
+    let repository_access = if c.all_repos {
+        api::RepositoryAccess {
+            mode: "all".into(),
+            repos: Vec::new(),
+        }
+    } else {
+        let mut repos = c.repos.clone();
+        if repos.is_empty() {
+            repos.push(
+                current_repo
+                    .map_err(|m| anyhow::anyhow!(m.to_string()))?
+                    .to_string(),
+            );
+        }
+        repos.iter().try_for_each(|r| check_repo_form(r))?;
+        api::RepositoryAccess {
+            mode: "selected".into(),
+            repos,
+        }
+    };
+    Ok(api::CreateTokenRequest {
+        name: c.name.clone(),
+        description: None,
+        owner: None,
+        expires_at: c.expires_at,
+        never: c.never,
+        repository_access,
+        permissions,
+        agent: true,
+        full_access: c.full_access,
+    })
+}
+
 /// Checks that organization and account resources fit the owner, when it is known to be the caller's account or not.
 pub fn check_owner_kind(owner: Option<&str>, perms: &[api::TokenPermission]) -> Result<()> {
     let org = perms
@@ -203,6 +289,63 @@ pub fn expiry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choice() -> AgentChoice {
+        AgentChoice {
+            name: "agent-1".into(),
+            repos: Vec::new(),
+            all_repos: false,
+            permissions: Vec::new(),
+            read_write: false,
+            full_access: false,
+            yes: false,
+            expires_at: None,
+            never: false,
+        }
+    }
+
+    #[test]
+    fn an_agent_is_read_only_on_the_current_repository_unless_told() {
+        let req = agent_request(&choice(), Ok("alice/game")).unwrap();
+        assert_eq!(req.repository_access.repos, ["alice/game"]);
+        assert!(req.permissions.iter().all(|p| p.level == "read"));
+        assert!(req.agent && !req.full_access && req.owner.is_none());
+    }
+
+    #[test]
+    fn an_agent_may_span_owners_but_names_repositories_as_owner_name() {
+        let mut c = choice();
+        c.repos = vec!["alice/game".into(), "studio/tools".into()];
+        assert_eq!(
+            agent_request(&c, Err("none"))
+                .unwrap()
+                .repository_access
+                .repos
+                .len(),
+            2
+        );
+        c.repos = vec!["game".into()];
+        assert!(agent_request(&c, Err("none")).is_err());
+    }
+
+    #[test]
+    fn an_agent_takes_the_access_it_was_given() {
+        let mut c = choice();
+        c.read_write = true;
+        c.all_repos = true;
+        let req = agent_request(&c, Err("none")).unwrap();
+        assert_eq!(req.repository_access.mode, "all");
+        assert!(req.permissions.iter().all(|p| p.level == "write"));
+        let mut c = choice();
+        c.full_access = true;
+        c.repos = vec!["a/x".into(), "a/y".into()];
+        let req = agent_request(&c, Err("none")).unwrap();
+        assert!(req.full_access && req.permissions.is_empty());
+        let mut c = choice();
+        c.permissions = vec!["org_members:read".into()];
+        assert!(agent_request(&c, Ok("a/x")).is_err());
+        assert!(agent_request(&choice(), Err("none")).is_err());
+    }
 
     fn p(t: &str) -> Result<api::TokenPermission> {
         permission(t)

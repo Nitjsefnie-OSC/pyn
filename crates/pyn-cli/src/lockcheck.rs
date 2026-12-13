@@ -15,6 +15,20 @@ pub(crate) struct Gap {
 }
 
 impl Gap {
+    /// The one warning every command gives for a path it cannot publish.
+    pub fn note(&self) -> String {
+        match &self.holder {
+            Some(h) => format!(
+                "note: {} is locked by {h}; your change cannot be pushed or merged with their version",
+                self.path
+            ),
+            None => format!(
+                "note: {} needs its lock before it can be pushed: `pyn lock {}`",
+                self.path, self.path
+            ),
+        }
+    }
+
     pub fn describe(&self) -> String {
         match &self.holder {
             Some(h) => format!("{} is locked by {h}", self.path),
@@ -56,7 +70,10 @@ impl Locks {
             Some(l) if l.held_by(&self.me) => None,
             Some(l) => Some(Gap {
                 path: path.to_string(),
-                holder: Some(l.holder().to_string()),
+                holder: Some(match &l.agent {
+                    Some(a) => format!("your agent {}", a.name),
+                    None => l.holder().to_string(),
+                }),
             }),
             None => (!new && !holds_spelling(self.files.values(), &self.me, path)).then(|| Gap {
                 path: path.to_string(),
@@ -78,29 +95,72 @@ pub(crate) fn holds_spelling<'a>(
     })
 }
 
+/// The most `pyn edit` waits for the server before going on as without one.
+pub(crate) const LOOKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `pyn edit` on a workspace: names who holds the files and asks before making them writable. Says nothing and goes on
+/// when the server cannot be reached.
+pub(crate) fn guard_edit(
+    backend: &dyn Backend,
+    ws: &crate::workspace::Workspace,
+    paths: &[String],
+    yes: bool,
+) -> Result<()> {
+    if backend.pyn_server("edit").is_err() {
+        return Ok(());
+    };
+    let state = ws.load_state()?;
+    let Ok(locks) = crate::transport::within(LOOKUP_LIMIT, || Locks::fetch(backend)) else {
+        return Ok(());
+    };
+    let taken: Vec<Gap> = state
+        .keys()
+        .filter(|k| {
+            paths.iter().any(|p| {
+                let under = format!("{}/", p.trim_end_matches('/'));
+                p.is_empty() || *k == p || k.starts_with(&under)
+            })
+        })
+        .filter_map(|k| locks.gap(k, None, false))
+        .filter(|g| g.holder.is_some())
+        .collect();
+    if taken.is_empty() || yes {
+        taken.iter().for_each(|g| eprintln!("{}", g.note()));
+        return Ok(());
+    }
+    taken.iter().for_each(|g| eprintln!("{}", g.note()));
+    if !crate::can_ask() {
+        return Err(crate::agents::Coded {
+            code: "confirmation_required",
+            message: "someone else holds these files; pass --yes to make them writable anyway"
+                .into(),
+        }
+        .into());
+    }
+    let mut err = std::io::stderr();
+    if !crate::pr::ask(
+        "Make them writable anyway? [y/N] ",
+        &mut std::io::stdin().lock(),
+        &mut err,
+    )? {
+        anyhow::bail!("not confirmed; nothing was made writable");
+    }
+    Ok(())
+}
+
 /// The fold keys of the files `paths` names, for telling a new file from another spelling of one.
 pub(crate) fn fold_keys<'a>(paths: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
     paths.into_iter().map(pyn_object::fold_key).collect()
 }
 
-/// Prints, for each path, that it can be staged or committed offline but publishing needs the lock; says nothing when
-/// the server cannot be asked. Returns the server's listing it read.
+/// Prints, for each path, why it cannot be published yet; says nothing when the server cannot be asked. Returns the server's listing it read.
 pub(crate) fn note_offline(backend: &dyn Backend, paths: &[&String]) -> Option<Locks> {
     if paths.is_empty() {
         return None;
     }
     let locks = Locks::fetch(backend).ok()?;
     for gap in paths.iter().filter_map(|p| locks.gap(p, None, false)) {
-        match &gap.holder {
-            Some(h) => eprintln!(
-                "note: {} is locked by {h}; you can work on it offline, but a push is refused while they hold it",
-                gap.path
-            ),
-            None => eprintln!(
-                "note: {} is exclusive and you do not hold its lock; you can work on it offline, but publishing needs the lock: `pyn lock {}`",
-                gap.path, gap.path
-            ),
-        }
+        eprintln!("{}", gap.note());
     }
     Some(locks)
 }

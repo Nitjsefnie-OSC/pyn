@@ -213,8 +213,10 @@ you are inside the workspace and take paths relative to your current directory.
   so changing it makes the next `pyn update` or `pyn status` rewrite the bit on the exclusive files you do not lock. With no
   server to ask, the work tree's own `.pyn/pyn.toml` decides. `pyn status --json` carries it as `exclusive_read_only`. The read-only bit is a
   courtesy and not the guarantee (anyone can `chmod` the file); the server still publishes an exclusive path only for the
-  account that holds its lock. To work offline, `pyn edit <path>...` (files or folders) makes the exclusive files writable
-  with no server and no lock, and says the lock is needed to publish; it does not take one.
+  account that holds its lock. To start before taking the lock, `pyn edit <path>...` (files or folders) makes the exclusive files writable
+  without taking one. When the server answers within 3 seconds and someone else holds one of the files, it names the
+  holder and asks first (`--yes` skips the question; when stdin and stderr are not terminals it refuses and names `--yes`); when the server does not
+  answer in that time it goes on as without one. It says the lock is needed to publish.
 - **No base revisions to remember.** `lock` and `commit` use the revision the workspace has. If the server has moved on
   and the local copy is unchanged (tracked, on disk, not staged, not in a local commit), `pyn lock` takes the lock on the
   branch's head revision and then writes that revision over the copy, writable, in one step: the lock is granted against the
@@ -253,8 +255,10 @@ you are inside the workspace and take paths relative to your current directory.
   workspace with no differences and no locks prints `everything is up to date`.
   Files that are one where case or Unicode form is ignored are listed after it, even when clean
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
-- **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path
-  that publishing a change needs it (`pyn lock <path>`; another holder is named). A new file needs no lock
+- **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path:
+  `<path> is locked by <holder>; your change cannot be pushed or merged with their version`, or, when nobody holds it,
+  `<path> needs its lock before it can be pushed: pyn lock <path>`. Restoring a file and `lockable` files in a git repository
+  say the same. A new file needs no lock
   ([new files](enforcement.md#new-files-need-no-lock)). A file a local commit changed that the server has since deleted
   is not new, and keeping it needs the lock. `pyn status` marks a file that needs one: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how

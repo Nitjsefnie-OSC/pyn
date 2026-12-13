@@ -390,7 +390,9 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         Command::Locking(Locking::Lock { paths, .. }) => {
             crate::each_path(&paths, "locked", |p| super::lfs_lock::lock(git, cwd, p))
         }
-        Command::Locking(Locking::Edit { paths }) => super::lfs_lock::edit(git, cwd, &paths),
+        Command::Locking(Locking::Edit { paths, yes }) => {
+            super::lfs_lock::edit(git, cwd, &paths, yes)
+        }
         Command::Locking(Locking::Unlock { all: true, .. }) => needs_server("unlock --all"),
         Command::Locking(Locking::Unlock {
             reason: Some(_), ..

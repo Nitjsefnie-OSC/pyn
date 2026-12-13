@@ -213,6 +213,8 @@ pub struct ApiError {
     pub message: String,
     /// The second-factor methods a `second_factor_required` listed.
     pub methods: Option<Vec<api::SecondFactorMethod>>,
+    /// The lock a `lock_held` named.
+    pub lock: Option<api::BlockingLock>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -280,11 +282,20 @@ pub fn ok(resp: Reply) -> Result<Reply> {
             if e.code == "account_pending_deletion" {
                 message.push_str(" (run `pyn account restore`)");
             }
+            if e.code == "agent_not_allowed" {
+                message.push_str("; this one has to be done by the person, not an agent");
+            }
+            if e.code == "agent_tokens_blocked" {
+                message = format!(
+                    "the organization that owns this repository does not allow agent tokens ({message})"
+                );
+            }
             Err(ApiError {
                 code: crate::sanitize::text(&e.code).into_owned(),
                 status,
                 message,
                 methods: e.methods,
+                lock: e.lock,
             }
             .into())
         }

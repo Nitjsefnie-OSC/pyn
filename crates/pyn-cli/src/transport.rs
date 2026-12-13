@@ -4,7 +4,7 @@ use crate::route::Route;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -208,6 +208,30 @@ impl Reply {
 
     pub fn copy_to(&mut self, out: &mut dyn Write) -> Result<u64> {
         Ok(std::io::copy(&mut self.body, out)?)
+    }
+}
+
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with every request on this thread limited to `limit` in total.
+pub fn within<T>(limit: std::time::Duration, f: impl FnOnce() -> T) -> T {
+    let before = DEADLINE.replace(Some(std::time::Instant::now() + limit));
+    let out = f();
+    DEADLINE.set(before);
+    out
+}
+
+/// The time left for a request, or an error once the limit of [`within`] has run out.
+pub fn time_left() -> Result<Option<std::time::Duration>> {
+    match DEADLINE.get() {
+        None => Ok(None),
+        Some(at) => {
+            let left = at.saturating_duration_since(std::time::Instant::now());
+            ensure!(!left.is_zero(), "the server did not answer in time");
+            Ok(Some(left))
+        }
     }
 }
 

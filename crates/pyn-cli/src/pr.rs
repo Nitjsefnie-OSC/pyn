@@ -452,7 +452,7 @@ fn lock_section<'a>(
 fn lock_table(locks: &[&api::Lock]) -> String {
     let rows: Vec<Vec<String>> = locks
         .iter()
-        .map(|l| vec![l.holder().to_string(), l.until(), l.path.clone()])
+        .map(|l| vec![l.who(), l.until(), l.path.clone()])
         .collect();
     table::render(&["HOLDER", "EXPIRES", "PATH"], &rows)
 }

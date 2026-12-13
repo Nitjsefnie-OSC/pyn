@@ -144,6 +144,9 @@ impl Transport for HttpTransport {
         } else if let Some(body) = call.body {
             req = req.body(body);
         }
+        if let Some(left) = crate::transport::time_left()? {
+            req = req.timeout(left);
+        }
         let resp = req.send().map_err(|e| {
             let refused = pyn_tls::version_refused(&e);
             // A builder error here is an address no request can be made to, such as one without `http://`.
@@ -209,6 +212,19 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn a_request_within_a_limit_gives_up_when_it_runs_out() {
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        let begun = std::time::Instant::now();
+        let out = crate::transport::within(std::time::Duration::from_millis(300), || {
+            http.send(Call::new(reqwest::Method::GET, "/v1/me"))
+        });
+        assert!(out.is_err());
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

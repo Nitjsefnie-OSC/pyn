@@ -1417,6 +1417,20 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
             "An exclusive path needs your live lock when you push; a lease can lapse while you work.\n\
              hint: Run `pyn lock <path>` for the path named above, then push again.",
         ),
+        "lock_held" if let Some(lock) = e.lock.as_ref().filter(|l| l.agent.is_some()) => {
+            let hint = if crate::agents::is_agent() {
+                "Another agent of your account holds the lock on an exclusive path in your commits."
+            } else {
+                "One of your agents holds the lock on an exclusive path in your commits.\n\
+                 hint: Run `pyn unlock <path>` to release it, or `pyn lock --take-over <path>` to take it, then push again."
+            };
+            let text = format!(
+                " ! [rejected]        {branch} -> {branch} (locked by {})\nerror: failed to push some refs: {}\nhint: {hint}\nnothing was pushed; the server is unchanged",
+                crate::agents::holder(lock),
+                e.message
+            );
+            return LockRejected(text).into();
+        }
         "lock_held" => (
             format!(" ! [rejected]        {branch} -> {branch} (locked by someone else)"),
             "Another person holds the lock on an exclusive path in your commits.\n\
@@ -1645,6 +1659,7 @@ fn push_branch(
                 status: 409,
                 message: "the local branch does not build on the server's latest commit".into(),
                 methods: None,
+                lock: None,
             }
             .into(),
             branch,
@@ -2268,6 +2283,7 @@ mod tests {
             status: 409,
             message: "Content/m.umap is locked".into(),
             methods: None,
+            lock: None,
         }
         .into()
     }

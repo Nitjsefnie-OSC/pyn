@@ -632,7 +632,7 @@ pub fn status(
             }
             format!(
                 "{} \u{b7} {}",
-                if by_me { "you" } else { lock.holder() },
+                if by_me { "you".to_string() } else { lock.who() },
                 lock.expires_at.map_or_else(|| "-".to_string(), time_left)
             )
         });
@@ -1240,7 +1240,7 @@ pub fn edit(ws: &Workspace, paths: &[String]) -> Result<()> {
             } else {
                 set_read_only(&target, false)?;
                 println!(
-                    "{hit} is writable for offline work; it is still exclusive, so publishing needs the lock: `pyn lock {hit}`"
+                    "{hit} is writable; it is still exclusive, so publishing needs the lock: `pyn lock {hit}`"
                 );
             }
         }

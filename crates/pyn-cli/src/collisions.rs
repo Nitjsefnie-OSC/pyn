@@ -82,6 +82,7 @@ mod tests {
             status: 404,
             message: "no such branch".into(),
             methods: None,
+            lock: None,
         };
         assert!(explain(coded.into()).is::<ApiError>());
         let down = HttpError {

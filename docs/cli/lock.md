@@ -30,3 +30,4 @@ pyn lock [OPTIONS] [PATH]...
 - `--keep-mine`: For a copy edited on an older revision: keep your changes as the next revision of the head.
 - `--take-theirs`: For a copy edited on an older revision: take the head and set your copy aside as `<file>.mine`.
 - `--renew`: Extend the lease of locks you hold instead of taking one; takes no new slot.
+- `--take-over`: Take the lock from one of your own agents that holds it, in one step. Anyone else's lock still refuses.

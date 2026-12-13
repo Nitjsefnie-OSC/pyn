@@ -291,9 +291,9 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`files`](files.md) | `pyn files` | List files with their mode, head revision and lock. |
 | [`ls`](ls.md) | `pyn ls [--ref <REF>] [PATH]` | List a folder of the repository (the root by default) with each entry's mode, last change and lock. |
 | [`summary`](summary.md) | `pyn summary` | Show the repository summary: counts, locks and recent activity. |
-| [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [PATH]...` | Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold. |
+| [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [--take-over] [PATH]...` | Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold. |
 | [`unlock`](unlock.md) | `pyn unlock [--force] [--reason <REASON>] [--all] [--owner <OWNER>] [--holder <HOLDER>] [OPTIONS] [PATHS]...` | Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn server a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming. |
-| [`edit`](edit.md) | `pyn edit <PATHS>...` | Make a read-only exclusive file writable for offline work, without the server and without taking a lock. |
+| [`edit`](edit.md) | `pyn edit [--yes] <PATHS>...` | Make a read-only exclusive file writable without taking its lock. |
 | [`add`](add.md) | `pyn add [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-u \| -A] [-n] [-v] [-f] [-p] [OPTIONS] [PATHS]...` | Stage changes for the next commit: paths, folders or `.`. An exclusive path needs your lock only to publish. |
 | [`rm`](rm.md) | `pyn rm [-n] [-q] [--cached] [-f] [-r] [--ignore-unmatch] [--pathspec-from-file <FILE>] [OPTIONS] [PATHS]...` | Remove files from the work tree and stage the removal (`--cached` keeps the files). Exclusive paths need your lock. |
 | [`mv`](mv.md) | `pyn mv [-f] [-n] [-k] [-v] <PATHS>...` | Rename or move files and folders; on a pyn server the move is staged as a deletion and an addition. |
@@ -308,7 +308,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |
 | [`verify`](verify.md) | `pyn verify [-v] [PATH]` | Check that history is intact: every revision's hash and its link to the one before, and the audit log's chain. |
 | [`token`](token.md) | `pyn token <COMMAND>` | Manage your API tokens. |
-| [`token create`](token.md#pyn-token-create) | `pyn token create --permissions <PERMISSIONS>... [--owner <OWNER>] [--access <ACCESS>] [OPTIONS] <NAME>` | Create a token. It is shown once, and cannot be changed afterwards. |
+| [`token create`](token.md#pyn-token-create) | `pyn token create [--permissions <PERMISSIONS>... \| --read-write \| --full-access] [OPTIONS] <NAME>` | Create a token. It is shown once, and cannot be changed afterwards. |
 | [`token list`](token.md#pyn-token-list) | `pyn token list [--for <FOR_USER>]` | List your tokens, or another user's with --for (needs manage_users in a repository they belong to). |
 | [`token revoke`](token.md#pyn-token-revoke) | `pyn token revoke <ID>` | Revoke a token by id. |
 | [`setup`](setup.md) | `pyn setup [--setup-token <SETUP_TOKEN>] [--email <EMAIL>] [--server-name <SERVER_NAME>] [OPTIONS] <USERNAME>` | Run first-run setup on a new server: creates the first administrator and records the essentials. |

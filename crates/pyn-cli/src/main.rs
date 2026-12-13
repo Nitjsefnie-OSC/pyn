@@ -10,6 +10,7 @@ mod account;
 mod activity;
 mod address;
 mod admin;
+mod agents;
 mod autostash;
 mod backend;
 mod branch;
@@ -571,6 +572,9 @@ enum Locking {
         /// Extend the lease of locks you hold instead of taking one; takes no new slot.
         #[arg(long)]
         renew: bool,
+        /// Take the lock from one of your own agents that holds it, in one step. Anyone else's lock still refuses.
+        #[arg(long, conflicts_with = "renew")]
+        take_over: bool,
     },
     /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn
     /// server a reason).
@@ -595,10 +599,16 @@ enum Locking {
         #[arg(long, requires = "all")]
         yes: bool,
     },
-    /// Make a read-only exclusive file writable for offline work, without the server and without taking a lock.
+    /// Make a read-only exclusive file writable without taking its lock.
+    ///
+    /// When the server can be reached and someone else holds the lock, it names them and asks first; `--yes` skips the
+    /// question, which is needed without a terminal.
     Edit {
         #[arg(required = true)]
         paths: Vec<String>,
+        /// Make the files writable even when someone else holds their lock, without asking.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1417,17 +1427,32 @@ enum TokenCommand {
     Create {
         name: String,
         /// Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read and write, and admin for locks; metadata, audit, org_audit and account_locks take read only, policy and account_profile write only.
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',', required_unless_present = "agent", conflicts_with_all = ["read_write", "full_access"])]
         permissions: Vec<String>,
         /// The resource owner: your account (the default) or an organization you belong to; taken from --repos when those are given.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "agent")]
         owner: Option<String>,
         /// Repository access: public, all (every repository of the owner) or selected. Selected when --repos is given, or when permissions name repository resources; public otherwise.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["agent", "all_repos"])]
         access: Option<String>,
-        /// Comma-separated repositories (owner/name) of a selected token; the current repository by default.
-        #[arg(long, value_delimiter = ',')]
+        /// Comma-separated repositories (owner/name) of a selected token; the current repository by default. An agent may name repositories of several owners.
+        #[arg(long, value_delimiter = ',', conflicts_with = "all_repos")]
         repos: Vec<String>,
+        /// Make an agent token: its name is the agent's, and the locks it takes are its own. Read only unless told otherwise.
+        #[arg(long)]
+        agent: bool,
+        /// An agent that reaches every repository you can use, now and later.
+        #[arg(long, requires = "agent")]
+        all_repos: bool,
+        /// An agent that may write files and take locks.
+        #[arg(long, requires = "agent", conflicts_with = "full_access")]
+        read_write: bool,
+        /// An agent that may do everything you may in its repositories, never account management. Asks before it makes one.
+        #[arg(long, requires = "agent")]
+        full_access: bool,
+        /// Confirm --full-access without asking, as is needed without a terminal.
+        #[arg(long, requires = "full_access")]
+        yes: bool,
         /// Expire the token after this many days; 30 by default.
         #[arg(long, conflicts_with_all = ["never", "expires"])]
         expires_days: Option<i64>,
@@ -2188,9 +2213,14 @@ fn acts_on_repository(command: &Command) -> bool {
         access,
         repos,
         permissions,
+        agent,
+        all_repos,
         ..
     })) = command
     {
+        if *agent {
+            return repos.is_empty() && !all_repos;
+        }
         return token_args::takes_current_repo(access.as_deref(), repos, permissions);
     }
     matches!(
@@ -3008,6 +3038,22 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Identity(Identity::Whoami) => {
             let api = backend.pyn_server("whoami")?;
+            let agent = agents::caller(api);
+            let mut agent_json = serde_json::json!(agent);
+            if let (Some(a), Some(doc)) = (agent, agent_json.as_object_mut()) {
+                doc.insert("access".into(), agents::access(a).into());
+            }
+            let agent_lines = |out: &mut Vec<String>| {
+                let Some(a) = agent else { return };
+                out.push(format!("agent {} ({})", a.name, agents::access(a)));
+                out.push(match a.repository_access.mode.as_str() {
+                    "all" => "repositories: all you can use".to_string(),
+                    _ => format!("repositories: {}", a.repository_access.repos.join(", ")),
+                });
+                if let Some(at) = a.expires_at {
+                    out.push(format!("expires: {}", time::local(at)));
+                }
+            };
             if api.repo.is_some() {
                 let me: api::Me = api.send(api.get(&api.repo_route("/me")?))?.json()?;
                 if json_out::on() {
@@ -3016,9 +3062,13 @@ fn run(cli: Cli) -> Result<()> {
                         "user_id": me.user_id,
                         "repo": api.repo,
                         "permissions": me.permissions,
+                        "agent": agent_json,
                     }));
                 } else {
                     println!("{}\t{}", me.user, me.permissions.join(","));
+                    let mut lines = Vec::new();
+                    agent_lines(&mut lines);
+                    lines.iter().for_each(|l| println!("{l}"));
                 }
             } else {
                 let me: api::Account = api.send(api.get("/v1/me"))?.json()?;
@@ -3028,6 +3078,7 @@ fn run(cli: Cli) -> Result<()> {
                         "user_id": me.id,
                         "display_name": me.profile.display_name,
                         "admin": me.admin,
+                        "agent": agent_json,
                     }));
                     return Ok(());
                 }
@@ -3035,6 +3086,9 @@ fn run(cli: Cli) -> Result<()> {
                     Some(name) => println!("{} ({})", me.user, sanitize::text(&name)),
                     None => println!("{}", me.user),
                 }
+                let mut lines = Vec::new();
+                agent_lines(&mut lines);
+                lines.iter().for_each(|l| println!("{l}"));
             }
         }
         Command::Identity(Identity::Version { check: false }) => {
@@ -3110,12 +3164,13 @@ fn run(cli: Cli) -> Result<()> {
                         format!("{}/{}", l.owner, l.name),
                         time::local(l.acquired_at),
                         time::local(l.expires_at),
+                        l.agent.map_or("-".to_string(), |a| a.name),
                         l.path,
                     ]
                 })
                 .collect();
             table::show(
-                &["REPOSITORY", "ACQUIRED", "EXPIRES", "PATH"],
+                &["REPOSITORY", "ACQUIRED", "EXPIRES", "AGENT", "PATH"],
                 &rows,
                 "no locks",
             );
@@ -3136,9 +3191,10 @@ fn run(cli: Cli) -> Result<()> {
                 json_out::print_as("locks", &locks);
                 return Ok(());
             }
+            lock_view::learn_viewer(api, &locks);
             let rows: Vec<Vec<String>> = locks
                 .into_iter()
-                .map(|l| vec![l.holder().to_string(), l.until(), l.path])
+                .map(|l| vec![l.who(), l.until(), l.path])
                 .collect();
             table::show(&["OWNER", "EXPIRES", "PATH"], &rows, "no locks");
         }
@@ -3162,11 +3218,12 @@ fn run(cli: Cli) -> Result<()> {
                 s.shared_files
             );
             if !s.locks.is_empty() {
+                lock_view::learn_viewer(api, &s.locks);
                 println!();
                 let rows: Vec<Vec<String>> = s
                     .locks
                     .iter()
-                    .map(|l| vec![l.holder().to_string(), l.path.clone()])
+                    .map(|l| vec![l.who(), l.path.clone()])
                     .collect();
                 println!("{}", table::render(&["LOCKED BY", "PATH"], &rows));
             }
@@ -3255,6 +3312,9 @@ fn run(cli: Cli) -> Result<()> {
         Command::Syncing(Syncing::Push(mut args)) => {
             let request = args.take_server();
             require_bare(&args, "push");
+            if let Ok(api) = backend.pyn_server("push") {
+                agents::refuse_read_only(api, "push")?;
+            }
             match ws.as_ref().filter(|w| w.settings().local_store_on()) {
                 Some(w) => local_sync::push(&backend, w, request)
                     .map_err(|e| standalone::name_way_back(w, e))?,
@@ -3491,6 +3551,7 @@ fn run(cli: Cli) -> Result<()> {
             paths, renew: true, ..
         }) => {
             let api = backend.pyn_server("lock --renew")?;
+            agents::refuse_read_only(api, "take or renew locks")?;
             let body = api::RenewRequest {
                 paths: paths.iter().map(|p| rp(p)).collect::<Result<_>>()?,
             };
@@ -3531,6 +3592,7 @@ fn run(cli: Cli) -> Result<()> {
             base,
             keep_mine,
             take_theirs,
+            take_over,
             ..
         }) => {
             let side = match (keep_mine, take_theirs) {
@@ -3539,6 +3601,7 @@ fn run(cli: Cli) -> Result<()> {
                 _ => None,
             };
             let api = backend.pyn_server("lock")?;
+            agents::refuse_read_only(api, "take locks")?;
             each_path(&paths, "locked", |path| {
                 let path = rp(path)?;
                 let known = ws
@@ -3553,7 +3616,7 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
-                        take_over: false,
+                        take_over,
                         path: path.clone(),
                         base_commit: base.commit,
                         base_revision: base.revision,
@@ -3605,6 +3668,7 @@ fn run(cli: Cli) -> Result<()> {
                             behind_hint(e, ws.is_some())
                         }
                     })
+                    .map_err(agents::reword)
                     .map_err(|e| held_by(api, &path, e))?;
                 let mut extra = serde_json::json!({});
                 let mut said = l
@@ -3695,12 +3759,13 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             })?;
         }
-        Command::Locking(Locking::Edit { paths }) => {
+        Command::Locking(Locking::Edit { paths, yes }) => {
             let w = in_workspace("edit")?;
             let paths = paths
                 .iter()
                 .map(|p| w.repo_prefix(&cwd, p))
                 .collect::<Result<Vec<_>>>()?;
+            lockcheck::guard_edit(&backend, w, &paths, yes)?;
             sync::edit(w, &paths)?;
         }
         Command::Editing(Editing::Add { patch: true, .. }) => {
@@ -4268,6 +4333,7 @@ fn run(cli: Cli) -> Result<()> {
             ..
         }) => {
             let api = backend.pyn_server("unlock")?;
+            agents::refuse_read_only(api, "release locks")?;
             each_path(&paths, "unlocked", |path| {
                 let path = rp(path)?;
                 let body = api::ReleaseRequest { path: path.clone() };
@@ -4516,14 +4582,17 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
         json_out::print_as("files", &backend.list_files()?);
         return Ok(());
     }
-    let rows: Vec<Vec<String>> = backend
-        .list_files()?
+    let files = backend.list_files()?;
+    if let Ok(api) = backend.pyn_server("files") {
+        lock_view::learn_viewer(api, files.iter().filter_map(|f| f.lock.as_ref()));
+    }
+    let rows: Vec<Vec<String>> = files
         .into_iter()
         .map(|f| {
             vec![
                 sync::mode_name(f.mode).to_string(),
                 f.revision.map_or("-".to_string(), |r| format!("r{r}")),
-                f.lock.map_or("-".to_string(), |l| l.holder().to_string()),
+                f.lock.map_or("-".to_string(), |l| l.who()),
                 f.path,
             ]
         })
@@ -4545,6 +4614,9 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
         }));
         return Ok(());
     }
+    if let Ok(api) = backend.pyn_server("ls") {
+        lock_view::learn_viewer(api, listing.entries.iter().filter_map(|e| e.lock.as_ref()));
+    }
     let rows: Vec<Vec<String>> = listing
         .entries
         .iter()
@@ -4556,9 +4628,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             };
             vec![
                 format!("{:?}", e.mode).to_lowercase(),
-                e.lock
-                    .as_ref()
-                    .map_or("-".to_string(), |l| l.holder().to_string()),
+                e.lock.as_ref().map_or("-".to_string(), |l| l.who()),
                 format!("{}{slash}", e.name),
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(
@@ -6048,6 +6118,68 @@ fn invitation_command(api: &Api, cmd: InvitationCommand) -> Result<()> {
     Ok(())
 }
 
+fn agent_token(api: &Api, choice: token_args::AgentChoice) -> Result<()> {
+    agents::require_support(api)?;
+    if agents::caller(api).is_some() {
+        return Err(agents::Coded {
+            code: "agent_cannot_make_agents",
+            message: "an agent cannot make agents; the person it belongs to makes one with \
+                      `pyn token create <name> --agent --read-write`"
+                .into(),
+        }
+        .into());
+    }
+    let body = token_args::agent_request(
+        &choice,
+        api.repo.as_deref().ok_or(if api.on_git {
+            "this is a git repository, so name the repositories the agent is for with --repos owner/name, or use --all-repos"
+        } else {
+            "name the repositories the agent is for with --repos owner/name, or use --all-repos"
+        }),
+    )?;
+    if choice.full_access && !choice.yes {
+        confirm_full_access(&choice.name)?;
+    }
+    let made: api::CreatedToken = api
+        .send_sensitive(api.request(Method::POST, "/v1/tokens").json(&body))?
+        .json()?;
+    println!("{}", made.token);
+    eprintln!(
+        "agent {} created ({}); this is the only time its token is shown",
+        made.info.name,
+        agents::describe(made.info.full_access, &made.info.permissions)
+    );
+    Ok(())
+}
+
+fn confirm_full_access(name: &str) -> Result<()> {
+    let mut err = std::io::stderr();
+    use std::io::Write;
+    writeln!(
+        err,
+        "Full access lets agent {name} do everything in the daily work on its repositories, now and later, as far as you may, \
+         including their ordinary settings and webhooks. It never deletes, transfers, renames, archives or changes the \
+         visibility of a repository, and never touches organizations, people, roles, teams, credentials or secrets."
+    )?;
+    if !can_ask() {
+        return Err(agents::Coded {
+            code: "confirmation_required",
+            message:
+                "--full-access needs your confirmation: pass --yes to give it without a terminal"
+                    .into(),
+        }
+        .into());
+    }
+    if !pr::ask(
+        "Give it full access? [y/N] ",
+        &mut std::io::stdin().lock(),
+        &mut err,
+    )? {
+        bail!("not confirmed; no agent was created");
+    }
+    Ok(())
+}
+
 fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
     match cmd {
         TokenCommand::Create {
@@ -6056,10 +6188,33 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
             owner,
             access,
             repos,
+            agent,
+            all_repos,
+            read_write,
+            full_access,
+            yes,
             expires_days,
             expires,
             never,
         } => {
+            let (expires_at, never) =
+                token_args::expiry(expires_days, expires.as_deref(), never, chrono::Utc::now())?;
+            if agent {
+                return agent_token(
+                    api,
+                    token_args::AgentChoice {
+                        name,
+                        repos,
+                        all_repos,
+                        permissions,
+                        read_write,
+                        full_access,
+                        yes,
+                        expires_at,
+                        never,
+                    },
+                );
+            }
             let permissions = token_args::permissions(&permissions)?;
             let (repository_access, owner) = token_args::access(
                 access.as_deref(),
@@ -6073,8 +6228,6 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
                 }),
             )?;
             token_args::check_owner_kind(owner.as_deref(), &permissions)?;
-            let (expires_at, never) =
-                token_args::expiry(expires_days, expires.as_deref(), never, chrono::Utc::now())?;
             let body = api::CreateTokenRequest {
                 agent: false,
                 full_access: false,
@@ -6116,9 +6269,15 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
                         }
                         (_, mode) => mode.to_string(),
                     };
+                    let kind = match (t.agent, t.full_access) {
+                        (_, true) => "agent (full access)",
+                        (true, _) => "agent",
+                        _ => "token",
+                    };
                     vec![
                         t.id.to_string(),
                         state.to_string(),
+                        kind.to_string(),
                         t.owner,
                         t.expires_at.map_or("never".to_string(), time::local),
                         access,
@@ -6135,6 +6294,7 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
                 &[
                     "ID",
                     "STATE",
+                    "KIND",
                     "OWNER",
                     "EXPIRES",
                     "ACCESS",
@@ -6360,6 +6520,12 @@ fn changes_workspace(command: &Command) -> bool {
 fn interactive() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// Whether a question can be put to someone: the answer is read from stdin and the question goes to stderr.
+fn can_ask() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 fn config_command(

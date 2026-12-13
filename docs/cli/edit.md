@@ -1,12 +1,14 @@
 ---
 title: "pyn edit"
-description: "Make a read-only exclusive file writable for offline work, without the server and without taking a lock."
+description: "Make a read-only exclusive file writable without taking its lock."
 audience: user
 ---
 
 # pyn edit
 
-Make a read-only exclusive file writable for offline work, without the server and without taking a lock.
+Make a read-only exclusive file writable without taking its lock.
+
+When the server can be reached and someone else holds the lock, it names them and asks first; `--yes` skips the question, which is needed without a terminal.
 
 See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md).
 
@@ -19,3 +21,7 @@ pyn edit [OPTIONS] <PATHS>...
 ## Arguments
 
 - `<PATHS>...`
+
+## Options
+
+- `--yes`: Make the files writable even when someone else holds their lock, without asking.

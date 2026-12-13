@@ -39,7 +39,7 @@ repository.
      `pyn update` and `pyn pull` bring it up to date whether or not anyone holds the lock. He can open it, play it or
      build against it. What he does not see is Ana's work in progress until she publishes it.
    - **He can edit it, but cannot publish it.** The read-only bit is a convenience, not the guarantee: `pyn edit` makes
-     the file writable, and Ben can change it and even commit locally. The server, which is the source of truth, refuses
+     the file writable (it names Ana as the holder first and asks, `--yes` skips the question), and Ben can change it and even commit locally. The server, which is the source of truth, refuses
      his `pyn push` of that file until he holds its lock. If Ana publishes first, his edit is based on an older version
      and a level cannot be merged, so he keeps one side, his or hers
      ([a copy edited on an older revision](workspace.md#working-in-a-workspace)). Working around the lock is allowed,

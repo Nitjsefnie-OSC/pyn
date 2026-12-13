@@ -167,10 +167,12 @@ pub fn lock(git: &GitHome, cwd: &Path, arg: &str) -> Result<()> {
     Ok(())
 }
 
-/// `pyn edit <path>...`: makes `lockable` files writable without the server and without taking a lock.
-pub fn edit(git: &GitHome, cwd: &Path, args: &[String]) -> Result<()> {
+/// `pyn edit <path>...`: makes `lockable` files writable without taking a lock. Names who holds them when the LFS server
+/// answers, and asks first.
+pub fn edit(git: &GitHome, cwd: &Path, args: &[String], yes: bool) -> Result<()> {
     let lockable = lockable_paths(git);
     let root = git.repo.root()?;
+    let mut writable = Vec::new();
     for arg in args {
         let path = git.ws.repo_prefix(cwd, arg)?;
         let under = format!("{}/", path.trim_end_matches('/'));
@@ -181,14 +183,63 @@ pub fn edit(git: &GitHome, cwd: &Path, args: &[String]) -> Result<()> {
         if hits.is_empty() {
             println!("{path} is not lockable, so it is already writable");
         }
-        for hit in hits {
-            set_writable(root, hit, true);
-            println!(
-                "{hit} is writable for offline work; publishing a change needs its lock: `pyn lock {hit}`"
-            );
+        writable.extend(hits);
+    }
+    let held = held_by_others(git, &writable);
+    for (path, owner) in &held {
+        eprintln!(
+            "{}",
+            crate::lockcheck::Gap {
+                path: path.clone(),
+                holder: Some(owner.clone()),
+            }
+            .note()
+        );
+    }
+    if !held.is_empty() && !yes {
+        if !crate::can_ask() {
+            return Err(crate::agents::Coded {
+                code: "confirmation_required",
+                message: "someone else holds these files; pass --yes to make them writable anyway"
+                    .into(),
+            }
+            .into());
+        }
+        let mut err = std::io::stderr();
+        if !crate::pr::ask(
+            "Make them writable anyway? [y/N] ",
+            &mut std::io::stdin().lock(),
+            &mut err,
+        )? {
+            bail!("not confirmed; nothing was made writable");
         }
     }
+    for hit in writable {
+        set_writable(root, hit, true);
+        println!("{hit} is writable; publishing a change needs its lock: `pyn lock {hit}`");
+    }
     Ok(())
+}
+
+/// The paths among `paths` another account holds, with the holder; empty when the LFS server cannot be asked.
+fn held_by_others(git: &GitHome, paths: &[&String]) -> Vec<(String, String)> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let refname = current_ref(git);
+    let Ok(mut client) = open_client(git, None, None, false) else {
+        return Vec::new();
+    };
+    client.limit_total_time(crate::lockcheck::LOOKUP_LIMIT);
+    let Ok(Some(v)) = client.verify_locks(refname.as_deref()) else {
+        return Vec::new();
+    };
+    let keys: BTreeSet<String> = paths.iter().map(|p| fold_key(p)).collect();
+    v.theirs
+        .into_iter()
+        .filter(|l| keys.contains(&fold_key(&l.path)))
+        .map(|l| (l.path, l.owner.name))
+        .collect()
 }
 
 /// `pyn unlock <path>`: releases the lock and makes a `lockable` file read-only again; `force` removes another user's.

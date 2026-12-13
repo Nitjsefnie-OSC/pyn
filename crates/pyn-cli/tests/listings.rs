@@ -60,7 +60,10 @@ fn locks_mine_lists_every_repository_with_the_path_last() {
     );
 
     let mine = cell_rows(&env.ok(&home, "alice", &["locks", "--mine"]));
-    assert_eq!(mine[0], ["REPOSITORY", "ACQUIRED", "EXPIRES", "PATH"]);
+    assert_eq!(
+        mine[0],
+        ["REPOSITORY", "ACQUIRED", "EXPIRES", "AGENT", "PATH"]
+    );
     let tail: Vec<_> = mine[1..]
         .iter()
         .map(|r| (r[0].as_str(), r[r.len() - 1].as_str()))
@@ -171,6 +174,7 @@ fn administration_listings_have_stable_columns() {
         [
             "ID",
             "STATE",
+            "KIND",
             "OWNER",
             "EXPIRES",
             "ACCESS",
@@ -179,9 +183,10 @@ fn administration_listings_have_stable_columns() {
         ]
     );
     assert_eq!(tokens[1][1], "active");
-    assert_eq!(tokens[1][2], "alice");
+    assert_eq!(tokens[1][2], "token");
+    assert_eq!(tokens[1][3], "alice");
     assert_eq!(
-        tokens[1][4..],
+        tokens[1][5..],
         ["selected:alice/game", "ci", "metadata:read,contents:read"]
     );
 

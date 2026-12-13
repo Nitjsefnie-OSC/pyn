@@ -210,6 +210,17 @@ revoking it, its locks are released as when a lease lapses: a `lock.expired` eve
 creation and revocation. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`,
 `permissions` or `full_access`, `expires_at`).
 
+**On the command line.** `pyn token create agent-1 --agent --repos alice/game,studio/arena` (or `--all-repos`; the current repository
+by default) makes a **read-only** agent. `--read-write` gives it `contents:write` and `locks:write`, `--permissions` the
+repository permissions of other tokens, and `--full-access` everything its person may do in the daily work on its repositories. At most
+one of the three; more is a usage error. `--full-access` prints what it means and asks, or needs `--yes` without a terminal
+(`confirmation_required`). The secret is printed alone on standard output. A server without `agent_tokens` in its capabilities is
+refused (`agent_tokens_unsupported`). `pyn token list` has a `KIND` column, `pyn whoami` run as an agent says so with its
+repositories and access, and a read-only agent is refused by `lock`, `unlock` and `push` before anything is sent
+(`agent_read_only`). `pyn lock --take-over <path>` takes a lock from your own agent; `pyn unlock <path>` releases it. In an
+organization that blocks agent tokens the server answers `agent_tokens_blocked`, and for what only a person may do,
+`agent_not_allowed`; the CLI says so.
+
 ## Full-scope credentials
 
 Account management is limited to a full-scope credential: a web session or a sign-in token from `pyn login`. A fine-grained

@@ -144,6 +144,7 @@ pub struct Client {
     extra_headers: Vec<(String, String)>,
     concurrency: usize,
     tus: bool,
+    deadline: Option<std::time::Instant>,
 }
 
 /// A bounded redirect policy that never leads to plain `http` on another machine without the opt-out.
@@ -243,6 +244,7 @@ impl Client {
             extra_headers,
             concurrency,
             tus,
+            deadline: None,
         })
     }
 
@@ -287,6 +289,11 @@ impl Client {
         RemoteUrl::Http(self.base.clone()).display()
     }
 
+    /// Limits every request from now on to `limit` in total.
+    pub fn limit_total_time(&mut self, limit: std::time::Duration) {
+        self.deadline = Some(std::time::Instant::now() + limit);
+    }
+
     /// Sends the request `make` builds; credentials go only to the endpoint's host, and a 401 asks the next source.
     pub(crate) fn send(
         &self,
@@ -313,6 +320,13 @@ impl Client {
                 (st.auth.clone(), st.generation)
             };
             let mut req = make(&self.http)?;
+            if let Some(at) = self.deadline {
+                let left = at.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(lfs("the server did not answer in time".to_string()));
+                }
+                req = req.timeout(left);
+            }
             for (n, v) in headers {
                 req = req.header(n.as_str(), v.as_str());
             }

@@ -31,10 +31,10 @@ fn a_token_takes_owner_expiry_access_and_grants() {
         ],
     );
     let row = row_of(&env, &home, "alice", "ci");
-    assert_eq!(row[2], "alice");
-    assert_eq!(row[4], "selected:alice/game");
-    assert!(row[3].contains("2999"), "{row:?}");
-    assert_eq!(row[6], "metadata:read,contents:write,locks:admin");
+    assert_eq!(row[3], "alice");
+    assert_eq!(row[5], "selected:alice/game");
+    assert!(row[4].contains("2999"), "{row:?}");
+    assert_eq!(row[7], "metadata:read,contents:write,locks:admin");
 
     env.ok(
         &home,
@@ -51,7 +51,7 @@ fn a_token_takes_owner_expiry_access_and_grants() {
         ],
     );
     let row = row_of(&env, &home, "alice", "forever");
-    assert_eq!((row[3].as_str(), row[4].as_str()), ("never", "all"));
+    assert_eq!((row[4].as_str(), row[5].as_str()), ("never", "all"));
 
     env.ok(
         &home,
@@ -66,7 +66,7 @@ fn a_token_takes_owner_expiry_access_and_grants() {
     );
     let row = row_of(&env, &home, "alice", "keys");
     assert_eq!(
-        (row[4].as_str(), row[6].as_str()),
+        (row[5].as_str(), row[7].as_str()),
         ("public", "account_ssh_keys:write")
     );
 }
@@ -90,8 +90,8 @@ fn a_token_can_belong_to_an_organization() {
         ],
     );
     let row = row_of(&env, &home, "alice", "teams");
-    assert_eq!((row[2].as_str(), row[4].as_str()), ("acme", "public"));
-    assert_eq!(row[6], "org_members:read,org_teams:write");
+    assert_eq!((row[3].as_str(), row[5].as_str()), ("acme", "public"));
+    assert_eq!(row[7], "org_members:read,org_teams:write");
 
     let err = env.fails(
         &home,

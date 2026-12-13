@@ -120,7 +120,8 @@ impl Repositories {
                 ..AuditQuery::default()
             };
             for (scope, event) in self.audit.list_across(&scopes, &audit).await? {
-                if let (AuditScope::Repo(id), Some(kind)) = (scope, ActivityKind::of(event.action))
+                if let (AuditScope::Repo(id), Some(kind)) =
+                    (scope, event.action.known().and_then(ActivityKind::of))
                 {
                     found.push((id, kind, ActivityEvent::Audit(event)));
                 }

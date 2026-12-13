@@ -9657,6 +9657,59 @@
         "x-pyn-reach": "org_scoped:org_administration:write"
       }
     },
+    "/v1/owners/{owner}": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Look up whether a name is a user or an organization",
+        "operationId": "get_owner",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "a user's or an organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "readable signed out on a public server; the canonical name and what it belongs to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicOwner"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "credentials were sent but are not valid, or signed out on a private server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "owner_not_found: no such name, or an account that is disabled or not yet approved, with the same answer for each",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "optional_sign_in"
+      }
+    },
     "/v1/owners/{owner}/force-unlock": {
       "post": {
         "tags": [
@@ -13970,7 +14023,7 @@
             }
           },
           "409": {
-            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member; role_changed: the person's role changed while this was checked",
+            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member, also when they leave the organization while this is checked; role_changed: the person was given another role while this was checked (asking for the role they now have is a 204)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20088,19 +20141,37 @@
         ],
         "summary": "Get the current web session",
         "operationId": "current",
+        "parameters": [
+          {
+            "name": "optional",
+            "in": "query",
+            "description": "`true` answers `200` with `null`, not `401`, when there is no live session",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "also answers while the account is scheduled for deletion, so it can be restored",
+            "description": "also answers while the account is scheduled for deletion, so it can be restored; `null` only with `optional=true` and no live session",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionInfo"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }
           },
           "401": {
-            "description": "not signed in",
+            "description": "not signed in, without `optional=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27285,6 +27356,23 @@
           }
         }
       },
+      "PublicOwner": {
+        "type": "object",
+        "description": "A user or an organization, by name.",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OwnerKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The canonical name."
+          }
+        }
+      },
       "PublicProfile": {
         "type": "object",
         "description": "An account's public profile as the caller may see it: no email address, and only the repositories and\norganizations the caller may know about.",
@@ -27375,6 +27463,17 @@
         "properties": {
           "kind": {
             "$ref": "#/components/schemas/MergeConflictKind"
+          },
+          "mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mode",
+                "description": "The path's mode under the policy the merge is judged by. Absent from a server that does not report it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "path": {
             "type": "string"

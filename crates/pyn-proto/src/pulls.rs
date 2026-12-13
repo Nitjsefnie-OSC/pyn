@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
-    Lock, MergeConflictKind, MergeFastForward, MergeOutcome, PublicIdentity, PullReviewState,
+    Lock, MergeConflictKind, MergeFastForward, MergeOutcome, Mode, PublicIdentity, PullReviewState,
     PullReviewStatus,
 };
 
@@ -58,6 +58,9 @@ pub struct PullRequestPage {
 pub struct PullConflict {
     pub path: String,
     pub kind: MergeConflictKind,
+    /// The path's mode under the policy the merge is judged by. Absent from a server that does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
 }
 
 /// One pull request with what the page for it shows.
@@ -186,4 +189,19 @@ pub struct MergePullRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CommentPullRequest {
     pub body: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conflict_from_a_server_that_reports_no_mode_still_reads() {
+        let read = |json| serde_json::from_str::<PullConflict>(json).unwrap().mode;
+        assert_eq!(read(r#"{"path":"a","kind":"binary"}"#), None);
+        assert_eq!(
+            read(r#"{"path":"a","kind":"binary","mode":"exclusive"}"#),
+            Some(Mode::Exclusive)
+        );
+    }
 }

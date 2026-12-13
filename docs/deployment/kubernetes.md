@@ -255,6 +255,18 @@ helm install pyn       deploy/helm/pyn -n pyn -f values.yaml --set mode=router -
 
 Two slots share one database, so a migration runs while the other release is still serving. Every migration must leave the schema usable by the previous release's server (decision #1821): changes are staggered over two releases, **expand** in release N (add only: new columns nullable or with a default, new tables and indexes) and **contract** in N+1 or later (drop or rename what N stopped using). A rollback to the previous release is safe only until its contract step has shipped; the release notes say when that point passes. Never swap back to a slot whose release predates a contract migration that already ran. Restoring a backup is the only way back past it ([backups](backups.md#restore)).
 
+The same holds for values in existing columns: a release never writes a value that the previous release cannot parse. A new setting value, role, scope, state or kind takes two releases: N reads it, N+1 is the first to write it. Until then N neither offers it nor accepts it in a request.
+
+A server still copes with the unknown values it is most likely to meet after a rollback. It lists and verifies an audit action it does not know exactly as it is stored, and these values do not stop it from starting: it logs a warning and uses the strictest value it knows.
+
+| Stored value it does not know | What the server does |
+| --- | --- |
+| `registration` | registration is closed |
+| `access_mode` | the server is private |
+| a scope of a service credential | the credential works without that scope |
+
+The stored value stays as it is until an administrator changes it. Elsewhere a request that reads an unknown value fails, and v0.4.6 and earlier fail on all of them, the audit log and the start included: this is a safety net, not a reason to skip the rule.
+
 One setting limits a rollback without any contract step: a release from before repositories could [choose their default branch](../concepts/branches.md#changing-the-default-branch) reads policy from `main`. Do not roll back to one, or swap to a slot running one, while any repository has another default branch.
 
 A server starts on a database that a newer release has migrated: it logs a warning naming the migrations it does not have, leaves them in place, and still refuses to start when a migration it does have differs from the one applied. Only releases after v0.3.3 do this. v0.3.3 and earlier stop at start with `migration <n> was previously applied but is missing in the resolved migrations`, so once a newer release has added a migration they cannot be restarted, rescheduled or rolled back to: running copies keep serving, and the way back to them is a backup. Rollback therefore works only to a release after v0.3.3, within the expand and contract limit above.

@@ -101,7 +101,7 @@ async fn creating_a_repository_makes_the_creator_its_admin() {
     assert_eq!(open.record, rec);
     assert_eq!(open.service.repo(), &rec.id);
     let log = events(&w, &rec.id).await;
-    let actions: Vec<_> = log.iter().map(|e| e.action).collect();
+    let actions: Vec<_> = log.iter().map(|e| e.action.known().unwrap()).collect();
     assert_eq!(
         actions,
         [AuditAction::RepoCreated, AuditAction::MemberAdded]
@@ -520,7 +520,7 @@ async fn an_invitation_belongs_to_its_repository() {
     let logged = events(&w, &one.id).await;
     let actions: Vec<_> = logged
         .iter()
-        .map(|e| e.action)
+        .map(|e| e.action.known().unwrap())
         .filter(|a| matches!(a, AuditAction::InviteCreated | AuditAction::InviteRevoked))
         .collect();
     assert_eq!(
@@ -529,8 +529,8 @@ async fn an_invitation_belongs_to_its_repository() {
         "newest first, and only in the repository concerned"
     );
     assert!(events(&w, &two.id).await.iter().all(|e| !matches!(
-        e.action,
-        AuditAction::InviteCreated | AuditAction::InviteRevoked
+        e.action.known(),
+        Some(AuditAction::InviteCreated | AuditAction::InviteRevoked)
     )));
 }
 

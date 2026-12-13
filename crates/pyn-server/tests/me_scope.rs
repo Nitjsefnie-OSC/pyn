@@ -477,3 +477,32 @@ async fn sessions_are_listed_and_ended_one_or_all_by_a_full_scope_credential() {
     }
     assert!(list(&w.full).await.is_empty(), "the sign-in token stays");
 }
+
+#[tokio::test]
+async fn an_optional_session_read_answers_null_where_the_plain_one_is_refused() {
+    let w = world().await;
+    let read = async |cred: &Cred, query: &str| {
+        let uri = format!("/v1/session{query}");
+        let r = call(&w.app, cred, "GET", &uri, None).await;
+        (r.status, r.json::<serde_json::Value>())
+    };
+    let ended = web_session(&w.app).await;
+    let r = call(&w.app, &ended, "DELETE", "/v1/session", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+
+    for cred in [&Cred::SignedOut, &ended, &w.full] {
+        assert_eq!(
+            read(cred, "?optional=true").await,
+            (StatusCode::OK, serde_json::Value::Null)
+        );
+        for query in ["", "?optional=false"] {
+            let (status, body) = read(cred, query).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{query}");
+            assert_eq!(body["code"], "unauthenticated", "{query}");
+        }
+    }
+    let plain = read(&w.session, "").await;
+    assert_eq!(plain.0, StatusCode::OK);
+    assert!(plain.1["csrf_token"].is_string());
+    assert_eq!(read(&w.session, "?optional=true").await, plain);
+}

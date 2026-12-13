@@ -193,7 +193,7 @@ impl World {
             .unwrap()
             .into_iter()
             .rev()
-            .map(|e| (e.action, e.detail))
+            .map(|e| (e.action.known().unwrap(), e.detail))
             .collect()
     }
 }

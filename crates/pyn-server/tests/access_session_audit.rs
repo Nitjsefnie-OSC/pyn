@@ -497,7 +497,7 @@ async fn every_audited_write_a_session_makes_names_the_administrator() {
     }
     for e in &events {
         assert!(
-            REACHABLE.contains(&e.action),
+            REACHABLE.iter().any(|a| e.action == *a),
             "{} is not classified reachable",
             e.action
         );

@@ -804,8 +804,8 @@ async fn freezing_and_unfreezing_are_audited_and_unfreezing_an_open_owner_is_a_n
         .into_iter()
         .filter(|e| {
             matches!(
-                e.action,
-                AuditAction::OwnerFrozen | AuditAction::OwnerUnfrozen
+                e.action.known(),
+                Some(AuditAction::OwnerFrozen | AuditAction::OwnerUnfrozen)
             )
         })
         .collect();

@@ -33,6 +33,17 @@ impl AccessService {
             .ok_or_else(|| PynError::UserNotFound(user.to_string()))
     }
 
+    /// The canonical name and kind of an organization or active user. A missing name and an account that is disabled
+    /// or not yet approved take one path to the same `OwnerNotFound`.
+    pub async fn public_owner(&self, name: &UserId) -> Result<(UserId, AccountKind)> {
+        self.store
+            .account(name)
+            .await?
+            .filter(|a| a.kind == AccountKind::Org || a.status() == AccountStatus::Active)
+            .map(|a| (a.user, a.kind))
+            .ok_or_else(|| PynError::OwnerNotFound(name.to_string()))
+    }
+
     /// For each name, the active user account's canonical name and profile; `None` for any other.
     pub async fn public_profiles(
         &self,

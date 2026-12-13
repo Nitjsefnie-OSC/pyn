@@ -671,10 +671,12 @@ async fn start_end_and_reach_are_in_both_logs_in_the_hash_chain() {
             .iter()
             .filter(|e| {
                 matches!(
-                    e.action,
-                    AuditAction::AccessSessionStarted
-                        | AuditAction::AccessSessionReached
-                        | AuditAction::AccessSessionEnded
+                    e.action.known(),
+                    Some(
+                        AuditAction::AccessSessionStarted
+                            | AuditAction::AccessSessionReached
+                            | AuditAction::AccessSessionEnded
+                    )
                 )
             })
             .collect();

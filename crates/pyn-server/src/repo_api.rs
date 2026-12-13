@@ -879,7 +879,7 @@ pub(crate) async fn list_members(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "needs manage_users and every permission the role grants"),
     (status = 404, body = api::ErrorBody, description = "user_not_found: the account must already exist, it is never created here"),
-    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member; role_changed: the person's role changed while this was checked"),
+    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member, also when they leave the organization while this is checked; role_changed: the person was given another role while this was checked (asking for the role they now have is a 204)"),
 ))]
 pub(crate) async fn set_member(
     State(s): State<AppState>,

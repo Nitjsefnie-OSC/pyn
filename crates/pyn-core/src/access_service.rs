@@ -143,6 +143,16 @@ pub enum OrgMemberChange {
     LastOwner,
 }
 
+/// The outcome of replacing a direct role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleReplace {
+    Done,
+    /// The direct role is no longer the expected one.
+    Changed,
+    /// The person does not belong to the organization the role is for.
+    NotMember,
+}
+
 /// The outcome of removing the administrator flag from an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminRevoke {
@@ -197,15 +207,17 @@ pub trait AccessStore: Send + Sync {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()>;
 
-    /// `set_role_with_events` only while the user's direct role is still `expected`; false, and nothing written, otherwise.
+    /// `set_role_with_events` only while the user's direct role is still `expected` and, with `member_of`, they belong to
+    /// that organization; a `remove_org_member` at the same time runs wholly before or after. Nothing is written otherwise.
     async fn replace_role_with_events(
         &self,
         repo: &RepoId,
         user: &UserId,
+        member_of: Option<&UserId>,
         expected: Option<Role>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<bool>;
+    ) -> Result<RoleReplace>;
 
     /// Takes the user's direct role away while it is still `expected`, queueing the event in the same transaction; false,
     /// and nothing written, otherwise.
@@ -2835,7 +2847,8 @@ impl AccessService {
         Ok(())
     }
 
-    /// Gives an existing account `role`; an unknown name is `UserNotFound` and nothing is written.
+    /// Gives an existing account `role`; an unknown name is `UserNotFound` and nothing is written. A role another request
+    /// gave them meanwhile is a success when it is this one.
     pub async fn set_user_role(
         &self,
         actor: &Principal,
@@ -2848,7 +2861,7 @@ impl AccessService {
         self.require_can_grant(actor, repo, role).await?;
         let before = self.store.role_of(repo, user).await?;
         self.require_can_change(actor, repo, user, before).await?;
-        self.require_grantable(repo, user).await?;
+        let org = self.require_grantable(repo, user).await?;
         if !self.store.user_exists(user).await? {
             return Err(PynError::UserNotFound(user.to_string()));
         }
@@ -2865,12 +2878,21 @@ impl AccessService {
                 Some(_) => None,
             })
             .await?;
-        if !self
+        let replaced = self
             .store
-            .replace_role_with_events(repo, user, before, role, events.as_deref())
-            .await?
-        {
-            return Err(PynError::RoleChanged);
+            .replace_role_with_events(repo, user, org.as_ref(), before, role, events.as_deref())
+            .await?;
+        match (replaced, org) {
+            (RoleReplace::Done, _) => {}
+            (RoleReplace::NotMember, Some(org)) => {
+                return Err(organizations::not_org_member(&org, user));
+            }
+            (RoleReplace::NotMember | RoleReplace::Changed, _) => {
+                return match self.store.role_of(repo, user).await? {
+                    Some(now) if now == role => Ok(()),
+                    _ => Err(PynError::RoleChanged),
+                };
+            }
         }
         self.record_role(repo, actor.into(), user, before, role)
             .await

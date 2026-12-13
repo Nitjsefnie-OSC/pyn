@@ -97,7 +97,7 @@ pub use access_service::{
     MAX_SERVER_INVITE_DAYS, MailCheck, MailFailure, NewServerInvitation, NewToken, OidcBegin,
     OidcFinish, OidcStart, OrgAdd, OrgDeleteMark, OrgMemberChange, OwnerFreezeState, OwnerLimits,
     PasskeyAssertion, PasskeyAttestation, PasskeyCreation, PasskeyRegistered, PasskeyRequest,
-    RateLimits, Registration, RepoMember, RevokeAll, Revoked, SERVER_AUDIT_ID,
+    RateLimits, Registration, RepoMember, RevokeAll, Revoked, RoleReplace, SERVER_AUDIT_ID,
     ServiceCredentialLimits, SetupRequest, SetupStatus, SignUp, TeamDetail, TestEmail, TokenExpiry,
     generate_setup_token,
 };
@@ -129,6 +129,7 @@ pub use announcement::{
 };
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
+    StoredAction,
 };
 pub use auth::AuthProvider;
 pub use branch::{Branch, DEFAULT_BRANCH, validate_branch_name};

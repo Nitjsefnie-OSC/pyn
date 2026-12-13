@@ -411,6 +411,52 @@ impl FromStr for AuditAction {
     }
 }
 
+/// An action as a log holds it. A newer release sharing the database may have written one this release does not know.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StoredAction {
+    Known(AuditAction),
+    Other(String),
+}
+
+impl StoredAction {
+    pub fn from_stored(text: &str) -> Self {
+        text.parse()
+            .map_or_else(|_| Self::Other(text.to_string()), Self::Known)
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(action) => action.as_str(),
+            Self::Other(text) => text,
+        }
+    }
+
+    pub fn known(&self) -> Option<AuditAction> {
+        match self {
+            Self::Known(action) => Some(*action),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+impl From<AuditAction> for StoredAction {
+    fn from(action: AuditAction) -> Self {
+        Self::Known(action)
+    }
+}
+
+impl PartialEq<AuditAction> for StoredAction {
+    fn eq(&self, other: &AuditAction) -> bool {
+        self.known() == Some(*other)
+    }
+}
+
+impl fmt::Display for StoredAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Who an audited action is attributed to: the account, and the administrator acting as it in an access session.
 /// Every audit helper takes this, so a caller that holds an identity cannot record the account alone by omission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,7 +506,7 @@ pub struct AuditEvent {
     pub actor: UserId,
     /// The administrator who acted as `actor` in an access session; covered by the hash.
     pub acting_admin: Option<UserId>,
-    pub action: AuditAction,
+    pub action: StoredAction,
     pub path: Option<RepoPath>,
     pub detail: String,
     /// Times the event names (`expires_at`, ...), kept out of `detail`; covered by the hash.

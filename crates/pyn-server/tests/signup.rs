@@ -12,8 +12,8 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, MemoryEmailSender, RateLimits, RegistrationMode,
-    Repositories, Rules, SystemClock,
+    AccessConfig, AccessMode, AccessService, AuthProvider, MemoryEmailSender, RateLimits,
+    RegistrationMode, Repositories, Rules, SystemClock,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -874,4 +874,70 @@ async fn administrators_see_the_protections_before_opening_registration() {
         fields(send(&s.app, public).await),
         ("closed".into(), false, false)
     );
+}
+
+#[tokio::test]
+async fn an_owner_name_answers_its_kind_and_every_other_name_the_same_not_found() {
+    let s = server_with(true, |c| {
+        c.require_approval = true;
+        c.access_mode = AccessMode::Public;
+    });
+    for name in ["alice", "bob", "carol", "dave"] {
+        let body = sign_up(name, &format!("{name}@example.org"));
+        let r = send(&s.app, post("/v1/register", body, None)).await;
+        assert_eq!(r.status, StatusCode::CREATED);
+        if name != "dave" {
+            let token = serde_json::json!({"token": token_in(&s.mail)});
+            let r = send(&s.app, post("/v1/register/verify", token, None)).await;
+            assert_eq!(r.json::<api::Registered>().status, "pending_approval");
+        }
+    }
+    for (uri, body) in [
+        ("/v1/admin/users/alice/approve", None),
+        ("/v1/admin/users/bob/approve", None),
+        (
+            "/v1/admin/users/bob/disable",
+            Some(serde_json::json!({"reason": "left"})),
+        ),
+    ] {
+        let r = send(&s.app, as_admin("POST", uri, body)).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}");
+    }
+    let body = serde_json::json!({"name": "acme"});
+    let r = send(&s.app, as_user("alice", "POST", "/v1/orgs", Some(body))).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+
+    let uri = |name: &str| format!("/v1/owners/{name}");
+    let signed_out = |name: &str| Request::get(uri(name)).body(Body::empty()).unwrap();
+    for (asked, name, kind) in [
+        ("alice", "alice", "user"),
+        ("Alice", "alice", "user"),
+        ("acme", "acme", "org"),
+    ] {
+        for req in [
+            signed_out(asked),
+            as_user("alice", "GET", &uri(asked), None),
+        ] {
+            let r = send(&s.app, req).await;
+            assert_eq!(r.status, StatusCode::OK, "{asked}");
+            assert_eq!(
+                r.json::<serde_json::Value>(),
+                serde_json::json!({"name": name, "kind": kind})
+            );
+        }
+    }
+    let answer = async |name: &str| {
+        let r = send(&s.app, signed_out(name)).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{name}");
+        assert_eq!(r.code(), "owner_not_found", "{name}");
+        String::from_utf8(r.body).unwrap().replace(name, "NAME")
+    };
+    let missing = answer("ghost").await;
+    for (name, why) in [
+        ("bob", "disabled"),
+        ("carol", "unapproved"),
+        ("dave", "unverified"),
+    ] {
+        assert_eq!(answer(name).await, missing, "{why}");
+    }
 }

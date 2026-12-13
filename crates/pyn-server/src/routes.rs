@@ -508,6 +508,11 @@ fn table() -> Vec<Entry> {
             freeze_api::lift_repo_restriction,
         ),
         get(
+            "/v1/owners/{owner}",
+            Reach::OptionalSignIn,
+            crate::owners_api::get_owner,
+        ),
+        get(
             "/v1/owners/{owner}/freeze",
             Reach::FullScopeOrService(ServiceScope::ManageFreeze),
             freeze_api::owner_freeze,

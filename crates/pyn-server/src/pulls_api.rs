@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::caller::{RepoCaller, RepoReader};
 use crate::request_limits::WriteSlots;
 use crate::self_service_api::identities;
-use crate::{ApiResult, AppState, RepoAddress, lock_dto};
+use crate::{ApiResult, AppState, RepoAddress, lock_dto, mode_dto};
 
 pub(crate) type Idents = HashMap<UserId, api::PublicIdentity>;
 
@@ -128,9 +128,10 @@ async fn detail_dto(
             Some(outcome_dto(m.outcome)),
             m.conflicts
                 .into_iter()
-                .map(|(path, kind)| api::PullConflict {
+                .map(|(path, mode, kind)| api::PullConflict {
                     path: path.to_string(),
                     kind: conflict_kind(kind),
+                    mode: Some(mode_dto(mode)),
                 })
                 .collect(),
         ),

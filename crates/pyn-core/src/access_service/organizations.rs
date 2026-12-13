@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::deletion::Removal;
+use crate::repo::RepoRecord;
 
 /// A trimmed, lowercase search term; blank is none, and one over `MAX_PEOPLE_QUERY_CHARS` is refused.
 pub(crate) fn search_term(query: Option<&str>) -> Result<Option<String>> {
@@ -13,6 +14,13 @@ pub(crate) fn search_term(query: Option<&str>) -> Result<Option<String>> {
         )));
     }
     Ok(query.map(str::to_lowercase))
+}
+
+pub(super) fn not_org_member(org: &UserId, user: &UserId) -> PynError {
+    PynError::UserNotOrgMember {
+        org: org.to_string(),
+        user: user.to_string(),
+    }
 }
 
 impl AccessService {
@@ -382,9 +390,10 @@ impl AccessService {
             self.require_org_owner(org, &actor.user).await?;
         }
         self.ensure_owner_writable(org).await?;
-        let mut granted = Vec::new();
+        let (mut granted, mut ids) = (Vec::new(), Vec::new());
         if let Some(registry) = &self.registry {
             for repo in registry.list_repos(Some(org)).await? {
+                ids.push(repo.id.clone());
                 if self.store.role_of(&repo.id, user).await?.is_some() {
                     granted.push(repo);
                 }
@@ -397,9 +406,9 @@ impl AccessService {
                 &crate::repo_policy::CreationSubject::User(user.clone()),
             )
             .await?;
-        let ids: Vec<_> = granted.iter().map(|r| r.id.clone()).collect();
         let change = self.store.remove_org_member(org, user, &ids).await?;
         self.member_change(org, user, change)?;
+        granted.extend(self.drop_late_roles(org, user).await?);
         let mut detail = if actor.user == *user {
             format!("{user} left")
         } else {
@@ -422,6 +431,25 @@ impl AccessService {
         .await
     }
 
+    /// Takes away direct roles in repositories created while `user` was being removed, which the removal did not list.
+    /// No new one can follow: giving a role and creating a repository both check the membership that is now gone.
+    async fn drop_late_roles(&self, org: &UserId, user: &UserId) -> Result<Vec<RepoRecord>> {
+        let mut dropped = Vec::new();
+        if let Some(registry) = &self.registry {
+            for repo in registry.list_repos(Some(org)).await? {
+                if let Some(role) = self.store.role_of(&repo.id, user).await?
+                    && self
+                        .store
+                        .remove_role_with_events(&repo.id, user, role, None)
+                        .await?
+                {
+                    dropped.push(repo);
+                }
+            }
+        }
+        Ok(dropped)
+    }
+
     fn member_change(
         &self,
         org: &UserId,
@@ -438,23 +466,25 @@ impl AccessService {
         }
     }
 
-    /// A direct grant on an organization's repository goes only to a member of that organization.
-    pub(super) async fn require_grantable(&self, repo: &RepoId, user: &UserId) -> Result<()> {
+    /// A direct grant on an organization's repository goes only to a member of that organization, which is returned.
+    pub(super) async fn require_grantable(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+    ) -> Result<Option<UserId>> {
         let Some(registry) = &self.registry else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(record) = registry.get_repo(repo).await? else {
-            return Ok(());
+            return Ok(None);
         };
-        if self.is_org(&record.owner).await?
-            && self.store.org_role(&record.owner, user).await?.is_none()
-        {
-            return Err(PynError::UserNotOrgMember {
-                org: record.owner.to_string(),
-                user: user.to_string(),
-            });
+        if !self.is_org(&record.owner).await? {
+            return Ok(None);
         }
-        Ok(())
+        if self.store.org_role(&record.owner, user).await?.is_none() {
+            return Err(not_org_member(&record.owner, user));
+        }
+        Ok(Some(record.owner))
     }
 
     pub(super) async fn is_org_repo(&self, repo: &RepoId) -> Result<bool> {

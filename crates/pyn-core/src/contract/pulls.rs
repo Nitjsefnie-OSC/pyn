@@ -8,7 +8,7 @@ use crate::pull::{
 };
 use crate::review::ReviewState;
 use crate::service::{MergePull, OpenPull, SubmitReview};
-use crate::{PynError, RevisionId};
+use crate::{Mode, PynError, RevisionId};
 
 fn limited(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
@@ -585,11 +585,25 @@ pub async fn a_conflicted_pull_request_reports_the_paths_and_refuses_to_merge(st
     branch_at(&h, "f").await;
     put_on(&h, "main", "alice", &a, "main\n", Some(1)).await;
     put_on(&h, "f", "alice", &a, "feature\n", Some(1)).await;
+    let map = path("Content/a.umap");
+    for branch in ["main", "f"] {
+        h.svc
+            .checkout_on(branch, &map, &user("alice"), None)
+            .await
+            .unwrap();
+        put_on(&h, branch, "alice", &map, branch, None).await;
+    }
     h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
     let detail = h.svc.pull_detail(1).await.unwrap();
     let m = detail.mergeability.unwrap();
     assert_eq!(m.outcome, MergeOutcome::Conflicted);
-    assert_eq!(m.conflicts, [(a, ConflictKind::Content)]);
+    assert_eq!(
+        m.conflicts,
+        [
+            (map, Mode::Exclusive, ConflictKind::Binary),
+            (a, Mode::Shared, ConflictKind::Content)
+        ]
+    );
     let err = h
         .svc
         .merge_pull(&writer("alice"), 1, MergePull::default())

@@ -63,6 +63,7 @@ pub mod origin;
 mod outsiders;
 mod owner_locks_api;
 mod owner_path;
+mod owners_api;
 mod pack_api;
 mod passkeys_api;
 pub mod passwords;
@@ -240,6 +241,7 @@ struct RepoAddress {
         profile_api::get_org_avatar,
         repo_api::my_locks,
         repo_api::my_lock_summary,
+        owners_api::get_owner,
         owner_locks_api::owner_locks,
         owner_locks_api::owner_force_unlock,
         activity_api::my_activity,
@@ -696,6 +698,7 @@ struct RepoAddress {
         api::UpdateOrgProfileRequest,
         api::ProfileVisibility,
         api::PublicProfile,
+        api::PublicOwner,
         api::MyLock,
         api::OwnerLock,
         api::OwnerLockPage,
@@ -1055,6 +1058,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::WebhookDeliveryNotFound { .. }
         | PynError::UserNotFound(_)
         | PynError::ResourceOwnerNotFound(_)
+        | PynError::OwnerNotFound(_)
         | PynError::EmailNotFound
         | PynError::AvatarNotFound(_)
         | PynError::IconNotFound(_)

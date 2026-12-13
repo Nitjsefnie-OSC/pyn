@@ -550,7 +550,11 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
         println!("mergeability: {text}");
     }
     for c in &p.conflicts {
-        println!("  conflict  {}", c.path);
+        let mode = match c.mode {
+            Some(api::Mode::Exclusive) => " (exclusive)",
+            _ => "",
+        };
+        println!("  conflict  {}{mode}", c.path);
     }
     if !p.locks.is_empty() {
         let (header, shown) = lock_section(&p.locks, caller(api).as_ref());

@@ -1,10 +1,8 @@
-use std::str::FromStr;
-
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::{
     AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, PynError, RepoPath,
-    Result, UserId,
+    Result, StoredAction, UserId,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -137,7 +135,7 @@ fn event(r: &PgRow) -> Result<AuditEvent> {
         at: r.get("at"),
         actor: UserId::new(r.get::<String, _>("actor")),
         acting_admin: r.get::<Option<String>, _>("acting_admin").map(UserId::new),
-        action: AuditAction::from_str(r.get("action"))?,
+        action: StoredAction::from_stored(r.get("action")),
         path: r
             .get::<Option<String>, _>("path")
             .map(RepoPath::from_stored)

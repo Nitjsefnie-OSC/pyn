@@ -94,7 +94,7 @@ async fn log(w: &World) -> Vec<(String, AuditAction, String)> {
     events.reverse();
     events
         .into_iter()
-        .map(|e| (e.actor.to_string(), e.action, e.detail))
+        .map(|e| (e.actor.to_string(), e.action.known().unwrap(), e.detail))
         .collect()
 }
 

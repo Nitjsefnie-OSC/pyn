@@ -15,6 +15,7 @@ use crate::pull::{
     NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent, PullFilter,
     PullRequest, PullState, PullTransition, validate_body, validate_title,
 };
+use crate::rules::Mode;
 use crate::types::{Commit, Lock, RepoPath, Revision, UserId};
 
 #[derive(Debug, Clone)]
@@ -42,7 +43,8 @@ pub struct MergePull {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMergeability {
     pub outcome: MergeOutcome,
-    pub conflicts: Vec<(RepoPath, ConflictKind)>,
+    /// Each path with the mode the merge judges it by.
+    pub conflicts: Vec<(RepoPath, Mode, ConflictKind)>,
 }
 
 #[derive(Debug, Clone)]
@@ -245,7 +247,7 @@ impl RepoService {
             conflicts: report
                 .conflicts
                 .into_iter()
-                .map(|c| (c.path, c.kind))
+                .map(|c| (c.path, c.mode, c.kind))
                 .collect(),
         })
     }

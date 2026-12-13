@@ -1,10 +1,9 @@
 //! One-time hashing of revisions and audit events that predate the hash columns.
 
 use pyn_core::{
-    AuditAction, AuditEvent, AuditScope, RepoPath, Result, Revision, RevisionHash, UserId,
+    AuditEvent, AuditScope, RepoPath, Result, Revision, RevisionHash, StoredAction, UserId,
 };
 use sqlx::{PgPool, Row};
-use std::str::FromStr;
 
 use crate::num::key;
 use crate::{REVISION_COLUMNS, db, revision_from};
@@ -84,7 +83,7 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<()> {
                         at: r.get("at"),
                         actor: UserId::new(r.get::<String, _>("actor")),
                         acting_admin: None,
-                        action: AuditAction::from_str(r.get("action"))?,
+                        action: StoredAction::from_stored(r.get("action")),
                         path: r
                             .get::<Option<String>, _>("path")
                             .map(RepoPath::from_stored)

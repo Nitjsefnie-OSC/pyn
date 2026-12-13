@@ -146,7 +146,7 @@ pub async fn a_deleted_tag_frees_its_name_and_leaves_the_commit(store: Store) {
         .await
         .unwrap()
         .into_iter()
-        .map(|e| e.action)
+        .map(|e| e.action.known().unwrap())
         .filter(|a| matches!(a, AuditAction::TagCreated | AuditAction::TagDeleted))
         .collect();
     assert_eq!(

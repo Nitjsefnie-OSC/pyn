@@ -367,7 +367,7 @@ async fn changes_are_audited_and_no_secret_or_url_path_is_recorded() {
         .unwrap();
     let mut actions: Vec<AuditAction> = events
         .iter()
-        .map(|e| e.action)
+        .map(|e| e.action.known().unwrap())
         .filter(|a| a.as_str().starts_with("webhook_"))
         .collect();
     actions.reverse();

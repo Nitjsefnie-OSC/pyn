@@ -290,7 +290,9 @@ async fn owners_create_repositories_and_outsiders_are_refused() {
     );
     let log = events(&w, AuditScope::Repo(rec.id.clone())).await;
     assert_eq!(
-        log.iter().map(|e| e.action).collect::<Vec<_>>(),
+        log.iter()
+            .map(|e| e.action.known().unwrap())
+            .collect::<Vec<_>>(),
         [AuditAction::RepoCreated]
     );
 
@@ -528,7 +530,9 @@ async fn an_organization_is_deleted_only_when_it_owns_no_repositories() {
     assert!(w.access.orgs_of(&user("alice")).await.unwrap().is_empty());
     let log = events(&w, AuditScope::Org(user("acme"))).await;
     assert_eq!(
-        log.iter().map(|e| e.action).collect::<Vec<_>>(),
+        log.iter()
+            .map(|e| e.action.known().unwrap())
+            .collect::<Vec<_>>(),
         [AuditAction::OrgDeleted, AuditAction::OrgCreated],
         "the log stays after the organization is gone"
     );

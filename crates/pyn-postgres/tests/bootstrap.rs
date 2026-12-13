@@ -66,7 +66,7 @@ async fn bootstrap_events(pg: &Arc<PgMetadataStore>) -> Vec<AuditAction> {
         .unwrap()
         .into_iter()
         .filter(|e| e.actor.to_string() == BOOTSTRAP_ACTOR)
-        .map(|e| e.action)
+        .map(|e| e.action.known().unwrap())
         .collect()
 }
 

@@ -17,7 +17,9 @@ proxy) or when `PYN_PUBLIC_URL` (or the address recorded by setup) is `https://`
 is not https and it is bound beyond loopback. A session lasts `PYN_SESSION_DAYS` (30 by default), or `PYN_SESSION_REMEMBER_DAYS` (90 by default, never shorter) when the sign-in sent `"remember": true` ("stay signed in"; `POST /v1/session` and the passkey sign-in finish take it, and absent or false keeps the usual lifetime). The lifetime is fixed when the session starts: using it never extends it, and `SessionInfo.expires_at` and the cookie's `Max-Age` both report it. A session that makes no request for 14 days ends sooner. After a [rollback](../../deployment/kubernetes.md#migrations-and-rollback) to a release without this limit, requests served by it are not recorded, so on upgrading again a session used only through it can count as idle and its holder signs in again. A session resolves to the user's current role in the repository being
 used on every request, so a role change applies at once. `GET /v1/session` returns the signed-in user and a CSRF token
 (what the user may do in one repository is `GET /v1/repos/{owner}/{name}/me`); `DELETE /v1/session` signs out and removes
-the session on the server.
+the session on the server. Without a live session `GET /v1/session` answers `401 unauthenticated`; a page that only wants to
+know whether someone is signed in asks `GET /v1/session?optional=true`, which answers `200` with `null` instead, on a `private`
+server too. Every other answer is the same with and without the parameter.
 
 A request authenticated by the cookie alone must carry the CSRF token in an `X-Pyn-CSRF` header on every POST, PUT, PATCH
 and DELETE, or the server answers 403 `csrf_failed`. The check is skipped only when the request is authenticated by a bearer

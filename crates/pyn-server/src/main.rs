@@ -623,8 +623,12 @@ async fn main() -> anyhow::Result<()> {
     for warning in access.startup_warnings() {
         tracing::warn!("{warning}");
     }
-    if let Some(warning) = access.two_factor_without_key_warning().await? {
-        tracing::warn!("{warning}");
+    match access.two_factor_without_key_warning().await {
+        Ok(Some(warning)) => tracing::warn!("{warning}"),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "cannot tell whether two-factor authentication is required without a key")
+        }
     }
     if let Some(warning) = access.single_admin_warning().await? {
         tracing::warn!("{warning}");

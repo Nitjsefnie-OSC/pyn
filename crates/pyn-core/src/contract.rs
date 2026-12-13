@@ -126,6 +126,8 @@ pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
 mod batch;
+mod member_roles;
+pub use member_roles::*;
 mod folding;
 mod new_files;
 mod readded;
@@ -748,7 +750,7 @@ pub async fn summary_counts_files_locks_and_file_activity(store: Store) {
     let acts: Vec<_> = s
         .activity
         .iter()
-        .map(|e| (e.actor.as_str(), e.action))
+        .map(|e| (e.actor.as_str(), e.action.known().unwrap()))
         .collect();
     assert_eq!(
         acts,
@@ -1488,7 +1490,10 @@ pub async fn operations_are_recorded_in_the_audit_log(store: Store) {
         })
         .await
         .unwrap();
-    let actions: Vec<_> = log.iter().map(|e| (e.action, e.actor.as_str())).collect();
+    let actions: Vec<_> = log
+        .iter()
+        .map(|e| (e.action.known().unwrap(), e.actor.as_str()))
+        .collect();
     assert_eq!(
         actions,
         [
@@ -5104,6 +5109,8 @@ type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>
 struct HookedMeta {
     inner: Store,
     after_read: Mutex<Option<(usize, Hook)>>,
+    after_repo_read: Mutex<Option<(usize, Hook)>>,
+    after_repo_list: Mutex<Option<(usize, Hook)>>,
     before_update: Mutex<Option<Hook>>,
     before_fork: Mutex<Option<Hook>>,
     before_create: Mutex<Option<Hook>>,
@@ -5119,6 +5126,8 @@ impl HookedMeta {
         Arc::new(Self {
             inner,
             after_read: Mutex::new(None),
+            after_repo_read: Mutex::new(None),
+            after_repo_list: Mutex::new(None),
             before_update: Mutex::new(None),
             before_fork: Mutex::new(None),
             before_create: Mutex::new(None),
@@ -5139,9 +5148,23 @@ impl HookedMeta {
         *self.before_fork.lock().unwrap() = Some(hook);
     }
 
+    /// The same for reads of one repository's record.
+    fn after_repo_read(&self, skip: usize, hook: Hook) {
+        *self.after_repo_read.lock().unwrap() = Some((skip, hook));
+    }
+
+    /// Runs `hook` once the next repository listing has returned.
+    fn after_repo_list(&self, hook: Hook) {
+        *self.after_repo_list.lock().unwrap() = Some((0, hook));
+    }
+
     async fn branch_read(&self) {
+        Self::count_read(&self.after_read).await;
+    }
+
+    async fn count_read(slot: &Mutex<Option<(usize, Hook)>>) {
         let hook = {
-            let mut slot = self.after_read.lock().unwrap();
+            let mut slot = slot.lock().unwrap();
             match slot.as_mut() {
                 Some((0, _)) => slot.take().map(|(_, hook)| hook),
                 Some((skip, _)) => {
@@ -5927,7 +5950,9 @@ impl MetadataStore for HookedMeta {
     }
 
     async fn get_repo(&self, id: &RepoId) -> crate::Result<Option<RepoRecord>> {
-        self.inner.get_repo(id).await
+        let found = self.inner.get_repo(id).await;
+        Self::count_read(&self.after_repo_read).await;
+        found
     }
 
     async fn repos_by_id(&self, ids: &[RepoId]) -> crate::Result<Vec<RepoRecord>> {
@@ -5935,7 +5960,9 @@ impl MetadataStore for HookedMeta {
     }
 
     async fn list_repos(&self, owner: Option<&UserId>) -> crate::Result<Vec<RepoRecord>> {
-        self.inner.list_repos(owner).await
+        let found = self.inner.list_repos(owner).await;
+        Self::count_read(&self.after_repo_list).await;
+        found
     }
 
     async fn list_public_repos(
@@ -9483,18 +9510,19 @@ pub async fn organization_repository_creation_resolves_owner_base_and_rules(stor
 }
 
 pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: Access) {
+    use crate::RoleReplace::{Changed, Done};
     let (repo, bob) = (RepoId::new("role-race"), user("bob"));
     store.ensure_user(&bob, at(0)).await.unwrap();
     let held = async || store.role_of(&repo, &bob).await.unwrap();
     for (expected, role, done, left) in [
-        (Some(Role::Reader), Role::Admin, false, None),
-        (None, Role::Reader, true, Some(Role::Reader)),
-        (None, Role::Admin, false, Some(Role::Reader)),
-        (Some(Role::Writer), Role::Admin, false, Some(Role::Reader)),
-        (Some(Role::Reader), Role::Writer, true, Some(Role::Writer)),
+        (Some(Role::Reader), Role::Admin, Changed, None),
+        (None, Role::Reader, Done, Some(Role::Reader)),
+        (None, Role::Admin, Changed, Some(Role::Reader)),
+        (Some(Role::Writer), Role::Admin, Changed, Some(Role::Reader)),
+        (Some(Role::Reader), Role::Writer, Done, Some(Role::Writer)),
     ] {
         let replaced = store
-            .replace_role_with_events(&repo, &bob, expected, role, None)
+            .replace_role_with_events(&repo, &bob, None, expected, role, None)
             .await
             .unwrap();
         assert_eq!(
@@ -9506,10 +9534,17 @@ pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: 
     for _ in 0..10 {
         store.set_role(&repo, &bob, Role::Reader).await.unwrap();
         let (promoted, removed) = tokio::join!(
-            store.replace_role_with_events(&repo, &bob, Some(Role::Reader), Role::Admin, None),
+            store.replace_role_with_events(
+                &repo,
+                &bob,
+                None,
+                Some(Role::Reader),
+                Role::Admin,
+                None
+            ),
             store.remove_role_with_events(&repo, &bob, Role::Reader, None),
         );
-        let (promoted, removed) = (promoted.unwrap(), removed.unwrap());
+        let (promoted, removed) = (promoted.unwrap() == Done, removed.unwrap());
         assert!(promoted != removed, "exactly one sees the reader role");
         assert_eq!(held().await, promoted.then_some(Role::Admin));
     }
@@ -12141,6 +12176,9 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_direct_role_is_replaced_only_while_it_is_the_one_expected);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_never_outlives_the_membership_it_was_given_under);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_created_during_a_removal_leaves_the_former_member_no_role);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_someone_else_just_gave_is_a_success_when_it_is_the_one_asked_for);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; creation_rules_are_validated_audited_and_dropped_with_their_subject);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_members_stop_at_the_cap);
@@ -12391,7 +12429,9 @@ pub async fn audit_events_list_across_scopes_newest_first(store: Audit) {
     };
     let all = list(None, 10, vec![]).await;
     assert_eq!(
-        all.iter().map(|(s, e)| (s, e.action)).collect::<Vec<_>>(),
+        all.iter()
+            .map(|(s, e)| (s, e.action.known().unwrap()))
+            .collect::<Vec<_>>(),
         [
             (&game, AuditAction::BranchCreated),
             (&art, AuditAction::TagCreated),
@@ -12411,7 +12451,10 @@ pub async fn audit_events_list_across_scopes_newest_first(store: Audit) {
     )
     .await;
     assert_eq!(
-        picked.iter().map(|(_, e)| e.action).collect::<Vec<_>>(),
+        picked
+            .iter()
+            .map(|(_, e)| e.action.known().unwrap())
+            .collect::<Vec<_>>(),
         [AuditAction::TagCreated, AuditAction::Checkout]
     );
     let older = list(Some(picked[1].1.id), 10, vec![AuditAction::Checkin]).await;
@@ -12473,7 +12516,7 @@ pub async fn audit_scopes_keep_repository_organization_and_server_logs_apart(sto
             .await
             .unwrap()
             .into_iter()
-            .map(|e| e.action)
+            .map(|e| e.action.known().unwrap())
             .collect();
         assert_eq!(found, expected, "{scope:?}");
     }

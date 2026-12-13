@@ -824,7 +824,7 @@ async fn the_server_audit_log_names_each_factor_change() {
     let actions: Vec<_> = log
         .iter()
         .rev()
-        .map(|e| e.action)
+        .map(|e| e.action.known().unwrap())
         .filter(|a| {
             matches!(
                 a,

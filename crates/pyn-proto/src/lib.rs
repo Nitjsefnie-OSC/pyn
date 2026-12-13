@@ -16,6 +16,8 @@ mod diff;
 pub use diff::*;
 mod owner_locks;
 pub use owner_locks::*;
+mod owners;
+pub use owners::*;
 mod events;
 pub use events::*;
 mod pulls;

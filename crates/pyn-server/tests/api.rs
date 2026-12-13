@@ -6016,6 +6016,14 @@ async fn a_conflicted_merge_writes_nothing_until_every_conflict_is_resolved() {
     assert_eq!(conflict.inputs.ours.as_ref().unwrap().revision, Some(3));
     assert_eq!(conflict.inputs.theirs.as_ref().unwrap().revision, Some(2));
 
+    let pull = serde_json::json!({"title": "Topic", "head": "topic"});
+    let r = send(&app, "POST", &format!("{base}/pulls"), &alice, Some(pull)).await;
+    let pull: serde_json::Value = body_json(r).await;
+    assert_eq!(
+        pull["conflicts"],
+        serde_json::json!([{"path": "a.txt", "kind": "content", "mode": "shared"}])
+    );
+
     let r = send(
         &app,
         "POST",

@@ -611,7 +611,7 @@ async fn a_disabled_account_loses_every_way_in_and_can_be_enabled_again() {
     w.svc.login("alice", PASSWORD, None).await.unwrap();
 
     let events = w.svc.server_audit(&root, &audit_query()).await.unwrap();
-    let actions: Vec<_> = events.iter().map(|e| e.action).collect();
+    let actions: Vec<_> = events.iter().map(|e| e.action.known().unwrap()).collect();
     assert_eq!(
         actions,
         [AuditAction::AccountEnabled, AuditAction::AccountDisabled]
@@ -855,7 +855,13 @@ async fn administrators_are_granted_and_revoked_with_an_audit_trail() {
     let seen: Vec<_> = log
         .iter()
         .rev()
-        .map(|e| (e.actor.to_string(), e.action, e.detail.clone()))
+        .map(|e| {
+            (
+                e.actor.to_string(),
+                e.action.known().unwrap(),
+                e.detail.clone(),
+            )
+        })
         .collect();
     assert_eq!(
         seen,

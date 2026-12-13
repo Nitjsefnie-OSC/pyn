@@ -1,6 +1,6 @@
 //! Web sessions: an HttpOnly cookie plus a CSRF header on state-changing requests.
 
-use crate::extract::Path;
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
@@ -10,12 +10,13 @@ use axum::response::{IntoResponse, Response};
 use pyn_core::device_proof::DEVICE_PROOF_DAYS;
 use pyn_core::{PynError, SessionRecord, UserId, account, session_credential};
 use pyn_proto as api;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::caller::{AdminCaller, FullScopeCaller, SessionCaller};
 use crate::client::{Client, ViaProxy};
 use crate::origin::{self, Source};
-use crate::{ApiResult, AppState};
+use crate::{ApiError, ApiResult, AppState};
 
 pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, api::SESSION_COOKIE)
@@ -250,16 +251,29 @@ async fn session_response_with(
     Ok(res)
 }
 
-#[utoipa::path(get, tag = "Sign-in", summary = "Get the current web session", path = "/v1/session", responses(
-    (status = 200, body = api::SessionInfo, description = "also answers while the account is scheduled for deletion, so it can be restored"),
-    (status = 401, body = api::ErrorBody, description = "not signed in"),
+#[derive(Deserialize)]
+pub(crate) struct CurrentQuery {
+    #[serde(default)]
+    optional: bool,
+}
+
+#[utoipa::path(get, tag = "Sign-in", summary = "Get the current web session", path = "/v1/session",
+    params(("optional" = Option<bool>, Query, description = "`true` answers `200` with `null`, not `401`, when there is no live session")),
+    responses(
+    (status = 200, body = Option<api::SessionInfo>, description = "also answers while the account is scheduled for deletion, so it can be restored; `null` only with `optional=true` and no live session"),
+    (status = 401, body = api::ErrorBody, description = "not signed in, without `optional=true`"),
 ))]
 pub(crate) async fn current(
     State(s): State<AppState>,
-    SessionCaller(record): SessionCaller,
-) -> ApiResult<Json<api::SessionInfo>> {
+    Query(q): Query<CurrentQuery>,
+    caller: Result<SessionCaller, ApiError>,
+) -> ApiResult<Json<Option<api::SessionInfo>>> {
+    let SessionCaller(record) = match caller {
+        Err(ApiError(PynError::Unauthenticated(_))) if q.optional => return Ok(Json(None)),
+        found => found?,
+    };
     let change = s.access.password_change_required(&record.user).await?;
-    Ok(Json(info(&record, change)))
+    Ok(Json(Some(info(&record, change))))
 }
 
 #[utoipa::path(delete, tag = "Sign-in", summary = "End the current web session", path = "/v1/session", responses(

@@ -174,6 +174,8 @@ async fn a_private_server_refuses_what_a_signed_out_visitor_could_read() {
         "/v1/users",
         "/v1/users/alice",
         "/v1/users/alice/avatar",
+        "/v1/owners/alice",
+        "/v1/owners/ghost",
         "/v1/orgs/acme/avatar",
         "/v1/explore/repos",
     ] {
@@ -194,6 +196,7 @@ async fn a_private_server_refuses_what_a_signed_out_visitor_could_read() {
     for uri in [
         "/v1/users",
         "/v1/users/alice",
+        "/v1/owners/alice",
         "/v1/repos/alice/open/tree",
         "/v1/explore/repos",
     ] {

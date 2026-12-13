@@ -82,7 +82,10 @@ async fn server_actions(w: &World) -> Vec<AuditAction> {
         .await
         .unwrap();
     events.reverse();
-    events.into_iter().map(|e| e.action).collect()
+    events
+        .into_iter()
+        .map(|e| e.action.known().unwrap())
+        .collect()
 }
 
 fn code_in(body: &str) -> String {

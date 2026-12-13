@@ -295,6 +295,8 @@ pub enum PynError {
     InvalidVerification(String),
     #[error("no account {0}")]
     UserNotFound(String),
+    #[error("no user or organization {0}")]
+    OwnerNotFound(String),
     #[error("no resource owner {0}")]
     ResourceOwnerNotFound(String),
     #[error("resource owner {0} already exists")]
@@ -666,6 +668,7 @@ impl PynError {
             Self::AccountOwnsResources { .. } => "account_owns_resources",
             Self::InvalidVerification(_) => "invalid_verification",
             Self::UserNotFound(_) => "user_not_found",
+            Self::OwnerNotFound(_) => "owner_not_found",
             Self::ResourceOwnerNotFound(_) => "resource_owner_not_found",
             Self::ResourceOwnerExists(_) => "resource_owner_exists",
             Self::ResourceOwnerNotEmpty(_) => "resource_owner_not_empty",

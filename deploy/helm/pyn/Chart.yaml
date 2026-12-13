@@ -3,8 +3,8 @@ name: pyn
 description: The PYN server and web app, with PostgreSQL and the object store kept outside the chart.
 type: application
 # The chart version and appVersion follow the workspace version of a release (scripts/check-helm-versions.sh).
-version: 0.4.6
-appVersion: v0.4.6
+version: 0.4.7
+appVersion: v0.4.7
 kubeVersion: ">=1.25.0-0"
 home: https://docs.pynlab.cloud
 sources:

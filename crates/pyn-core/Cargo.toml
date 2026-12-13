@@ -22,13 +22,13 @@ globset = "0.4.20"
 hex = "0.4.3"
 hmac = "0.13.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
-pyn-chunk = { version = "0.4.6", path = "../pyn-chunk" }
-pyn-diff = { version = "0.4.6", path = "../pyn-diff" }
-pyn-gitattr = { version = "0.4.6", path = "../pyn-gitattr" }
-pyn-hash = { version = "0.4.6", path = "../pyn-hash" }
-pyn-merge = { version = "0.4.6", path = "../pyn-merge" }
-pyn-object = { version = "0.4.6", path = "../pyn-object" }
-pyn-webauthn = { version = "0.4.6", path = "../pyn-webauthn" }
+pyn-chunk = { version = "0.4.7", path = "../pyn-chunk" }
+pyn-diff = { version = "0.4.7", path = "../pyn-diff" }
+pyn-gitattr = { version = "0.4.7", path = "../pyn-gitattr" }
+pyn-hash = { version = "0.4.7", path = "../pyn-hash" }
+pyn-merge = { version = "0.4.7", path = "../pyn-merge" }
+pyn-object = { version = "0.4.7", path = "../pyn-object" }
+pyn-webauthn = { version = "0.4.7", path = "../pyn-webauthn" }
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11.0"
 sha2 = "0.11.0"

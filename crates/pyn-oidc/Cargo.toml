@@ -14,8 +14,8 @@ aws-lc-rs = { version = "1.18.1", optional = true }
 axum = { version = "0.8.9", optional = true }
 base64 = { version = "0.23.1", optional = true }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
-pyn-core = { version = "0.4.6", path = "../pyn-core" }
-pyn-tls = { version = "0.4.6", path = "../pyn-tls" }
+pyn-core = { version = "0.4.7", path = "../pyn-core" }
+pyn-tls = { version = "0.4.7", path = "../pyn-tls" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "form"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

@@ -255,7 +255,7 @@ web:
   image:
     repository: ghcr.io/avalon-initiative/pyn-web
     # Released apart from the server; pick the tag you run.
-    tag: v0.4.7
+    tag: v0.4.9
     pullPolicy: IfNotPresent
   replicas: 2
   # Empty points at this release's server Service by its full name, <service>.<namespace>.svc.<clusterDomain>. One address, no path.

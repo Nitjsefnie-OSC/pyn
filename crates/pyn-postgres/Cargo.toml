@@ -10,9 +10,9 @@ autotests = false
 async-trait = "0.1.92"
 chrono = "0.4.45"
 futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
-pyn-core = { version = "0.4.6", path = "../pyn-core" }
-pyn-object = { version = "0.4.6", path = "../pyn-object" }
-pyn-tls = { version = "0.4.6", path = "../pyn-tls" }
+pyn-core = { version = "0.4.7", path = "../pyn-core" }
+pyn-object = { version = "0.4.7", path = "../pyn-object" }
+pyn-tls = { version = "0.4.7", path = "../pyn-tls" }
 sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "chrono", "migrate", "macros", "tls-rustls-aws-lc-rs"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "io-util", "net", "time"] }

@@ -8,10 +8,10 @@ autotests = false
 
 [dependencies]
 flate2 = "1.1.10"
-pyn-git = { version = "0.4.6", path = "../pyn-git" }
-pyn-gitwire = { version = "0.4.6", path = "../pyn-gitwire" }
-pyn-object = { version = "0.4.6", path = "../pyn-object" }
-pyn-tls = { version = "0.4.6", path = "../pyn-tls" }
+pyn-git = { version = "0.4.7", path = "../pyn-git" }
+pyn-gitwire = { version = "0.4.7", path = "../pyn-gitwire" }
+pyn-object = { version = "0.4.7", path = "../pyn-object" }
+pyn-tls = { version = "0.4.7", path = "../pyn-tls" }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
 rpassword = "7.5.4"
 serde = { version = "1.0.229", features = ["derive"] }

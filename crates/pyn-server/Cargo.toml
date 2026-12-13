@@ -14,17 +14,17 @@ base64 = "0.23.1"
 chrono = "0.4.45"
 hex = "0.4.3"
 hmac = "0.13.0"
-pyn-chunk = { version = "0.4.6", path = "../pyn-chunk" }
-pyn-core = { version = "0.4.6", path = "../pyn-core" }
-pyn-fs = { version = "0.4.6", path = "../pyn-fs" }
-pyn-oidc = { version = "0.4.6", path = "../pyn-oidc" }
-pyn-pack = { version = "0.4.6", path = "../pyn-pack" }
-pyn-postgres = { version = "0.4.6", path = "../pyn-postgres" }
-pyn-proto = { version = "0.4.6", path = "../pyn-proto" }
-pyn-s3 = { version = "0.4.6", path = "../pyn-s3" }
-pyn-smtp = { version = "0.4.6", path = "../pyn-smtp" }
+pyn-chunk = { version = "0.4.7", path = "../pyn-chunk" }
+pyn-core = { version = "0.4.7", path = "../pyn-core" }
+pyn-fs = { version = "0.4.7", path = "../pyn-fs" }
+pyn-oidc = { version = "0.4.7", path = "../pyn-oidc" }
+pyn-pack = { version = "0.4.7", path = "../pyn-pack" }
+pyn-postgres = { version = "0.4.7", path = "../pyn-postgres" }
+pyn-proto = { version = "0.4.7", path = "../pyn-proto" }
+pyn-s3 = { version = "0.4.7", path = "../pyn-s3" }
+pyn-smtp = { version = "0.4.7", path = "../pyn-smtp" }
 # 0.23.48 is the first to put X25519MLKEM768 first for every TLS client (docs/security.md).
-pyn-tls = { version = "0.4.6", path = "../pyn-tls" }
+pyn-tls = { version = "0.4.7", path = "../pyn-tls" }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }

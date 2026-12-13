@@ -8,8 +8,8 @@ license.workspace = true
 [dependencies]
 async-trait = "0.1.92"
 lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
-pyn-core = { version = "0.4.6", path = "../pyn-core" }
-pyn-tls = { version = "0.4.6", path = "../pyn-tls" }
+pyn-core = { version = "0.4.7", path = "../pyn-core" }
+pyn-tls = { version = "0.4.7", path = "../pyn-tls" }
 tokio = { version = "1.53.2", features = ["time"] }
 
 [dev-dependencies]

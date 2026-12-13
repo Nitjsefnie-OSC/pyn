@@ -93,7 +93,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`org policy remove`](org.md#pyn-org-policy-remove) | `pyn org policy remove <ORG> <EFFECT> <KIND> <SUBJECT>` | Remove an allow or deny rule. |
 | [`org settings`](org.md#pyn-org-settings) | `pyn org settings <COMMAND>` | Show and change an organization's repository defaults (owners only). |
 | [`org settings show`](org.md#pyn-org-settings-show) | `pyn org settings show <ORG>` | Show the settings. |
-| [`org settings set`](org.md#pyn-org-settings-set) | `pyn org settings set [--exclusive-read-only <EXCLUSIVE_READ_ONLY>] [--base-role <BASE_ROLE>] <ORG>` | Change the settings; one left out is cleared. |
+| [`org settings set`](org.md#pyn-org-settings-set) | `pyn org settings set [--exclusive-read-only <EXCLUSIVE_READ_ONLY>] [--base-role <BASE_ROLE>] [OPTIONS] <ORG>` | Change the settings; one left out is cleared. |
 | [`org webhook`](org.md#pyn-org-webhook) | `pyn org webhook <ORG> <COMMAND>` | Manage an organization's webhooks: where its events are sent, with signing secrets and a delivery log (owners only). |
 | [`org webhook create`](org.md#pyn-org-webhook-create) | `pyn org webhook <ORG> create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
 | [`org webhook list`](org.md#pyn-org-webhook-list) | `pyn org webhook <ORG> list` | List subscriptions. |

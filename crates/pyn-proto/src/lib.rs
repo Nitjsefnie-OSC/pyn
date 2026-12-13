@@ -1642,7 +1642,7 @@ pub enum ReadOnlySource {
 }
 
 /// An organization's repository defaults; a field that is absent or null is not set by the organization.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OrgSettingsInfo {
     /// Whether the organization's repositories make exclusive files read-only until their lock is held, where a
     /// repository's own `.pyn/pyn.toml` does not say; unset means the built-in default (on).
@@ -1653,9 +1653,17 @@ pub struct OrgSettingsInfo {
     #[serde(default)]
     #[schema(value_type = Option<Role>)]
     pub base_role: Option<String>,
+    /// Whether agent tokens may reach the organization's repositories; on unless turned off.
+    #[serde(default = "agent_tokens_on")]
+    pub agent_tokens: bool,
 }
 
-/// Replaces the organization's settings: a field left out or null is cleared.
+fn agent_tokens_on() -> bool {
+    true
+}
+
+/// Replaces the organization's settings: a field left out or null is cleared, except `agent_tokens`, which stays as it
+/// was so a request that does not know it cannot turn agent tokens back on.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct SetOrgSettingsRequest {
     #[serde(default)]
@@ -1663,6 +1671,10 @@ pub struct SetOrgSettingsRequest {
     #[serde(default)]
     #[schema(value_type = Option<Role>)]
     pub base_role: Option<String>,
+    /// Allows or refuses agent tokens in the organization's repositories. Only a person can change it; refusing
+    /// releases the locks agents hold there.
+    #[serde(default)]
+    pub agent_tokens: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

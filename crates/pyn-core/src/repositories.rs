@@ -15,7 +15,7 @@ use crate::deletion::{
     remove_unreferenced_avatar,
 };
 use crate::error::{PynError, Result};
-use crate::holder::AgentView;
+use crate::holder::{AgentCaller, AgentView};
 use crate::limit_events::DomainEvent;
 use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, StorageCaps, Usage};
 use crate::object::ObjectStore;
@@ -612,6 +612,26 @@ impl Repositories {
             Some(who) => match self.access.principal_in(&record.id, who).await {
                 Ok(p) => Some(p),
                 Err(PynError::Unauthenticated(_)) => None,
+                Err(PynError::AgentTokensBlocked(org)) => {
+                    let public = record.visibility == Visibility::Public;
+                    let person = self.access.role_permissions(&record.id, &who.user).await?;
+                    return match (public, person.is_empty()) {
+                        (true, _) => Ok(Some(Principal {
+                            user: who.user.clone(),
+                            permissions: [Permission::Read].into(),
+                            email: None,
+                            acting_admin: None,
+                            outsider: true,
+                            narrowed: true,
+                            agent: who.agent().map(|a| AgentCaller {
+                                blocked_by: Some(org.clone()),
+                                ..a.to_caller()
+                            }),
+                        })),
+                        (false, true) => Ok(None),
+                        (false, false) => Err(PynError::AgentTokensBlocked(org)),
+                    };
+                }
                 Err(e) => return Err(e),
             },
             None => None,

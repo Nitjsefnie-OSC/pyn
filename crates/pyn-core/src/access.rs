@@ -357,7 +357,16 @@ impl Principal {
         if self.has(permission) {
             Ok(())
         } else {
+            self.require_unblocked()?;
             Err(PynError::Forbidden(permission))
+        }
+    }
+
+    /// Refuses an agent token the organization turned off, whatever anyone else may do here.
+    pub fn require_unblocked(&self) -> Result<()> {
+        match self.agent.as_ref().and_then(|a| a.blocked_by.clone()) {
+            Some(org) => Err(PynError::AgentTokensBlocked(org)),
+            None => Ok(()),
         }
     }
 
@@ -418,6 +427,8 @@ pub struct TokenRecord {
     pub sign_in: bool,
     /// Set on an agent token: its locks are its own, and its person is the only ceiling on where it reaches.
     pub agent: Option<AgentAccess>,
+    /// The organizations that do not allow agent tokens, as read when the token was identified; never stored.
+    pub agents_blocked_by: BTreeSet<UserId>,
 }
 
 /// What an agent token may do, within what its person may at that moment.
@@ -492,6 +503,9 @@ impl TokenRecord {
         let Some(access) = self.agent else {
             return false;
         };
+        if self.agent_blocked_by(&target).is_some() {
+            return false;
+        }
         let all = self.repo_access == RepoAccess::All;
         match target {
             AgentTarget::Repository { id, .. } => {
@@ -503,7 +517,22 @@ impl TokenRecord {
         }
     }
 
+    /// Whether the organization `target` is under has turned agent tokens off.
+    pub fn agent_blocked_by(&self, target: &AgentTarget<'_>) -> Option<UserId> {
+        let owner = match target {
+            AgentTarget::Repository { owner, .. } => Some(*owner),
+            AgentTarget::Organization(org) => Some(*org),
+            AgentTarget::NewRepository(owner) => *owner,
+        };
+        owner
+            .filter(|o| self.agents_blocked_by.contains(*o))
+            .cloned()
+    }
+
     fn require_agent_target(&self, target: AgentTarget<'_>) -> Result<()> {
+        if let Some(org) = self.agent_blocked_by(&target) {
+            return Err(PynError::AgentTokensBlocked(org));
+        }
         match self.agent_may_reach(target) {
             true => Ok(()),
             false => Err(PynError::FullSignInRequired),
@@ -2082,6 +2111,7 @@ pub mod fixtures {
             last_used_at: None,
             sign_in: false,
             agent: None,
+            agents_blocked_by: Default::default(),
         }
     }
 
@@ -2189,6 +2219,7 @@ mod tests {
                 last_used_at: None,
                 sign_in: false,
                 agent: None,
+                agents_blocked_by: Default::default(),
             }),
         };
         use GrantLevel::*;
@@ -2256,6 +2287,7 @@ mod tests {
                 last_used_at: None,
                 sign_in: false,
                 agent: None,
+                agents_blocked_by: Default::default(),
             }),
         };
         let (acme, beta) = (UserId::new("acme"), UserId::new("beta"));

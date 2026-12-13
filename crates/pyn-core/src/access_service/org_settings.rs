@@ -1,7 +1,7 @@
 //! An organization's repository defaults, read and changed by its owners.
 
 use super::*;
-use crate::org_settings::ReadOnlyDefault;
+use crate::org_settings::{OrgSettingsChange, ReadOnlyDefault};
 
 impl AccessService {
     /// The organization's repository defaults. Owners only.
@@ -17,13 +17,22 @@ impl AccessService {
         &self,
         actor: &Identity,
         org: &UserId,
-        settings: OrgSettings,
+        change: impl Into<OrgSettingsChange>,
     ) -> Result<OrgSettings> {
+        actor.refuse_agent()?;
         actor.require_org_grant(org, ORG_ADMINISTRATION_WRITE)?;
         self.org(org).await?;
         self.require_org_owner(org, &actor.user).await?;
         self.ensure_owner_writable(org).await?;
-        let old = self.store.set_org_settings(org, settings).await?;
+        let (old, settings) = self
+            .store
+            .set_org_settings(
+                org,
+                change.into(),
+                self.clock.now(),
+                Some(&self.agent_release_event()),
+            )
+            .await?;
         let show = |v: Option<String>| v.unwrap_or_else(|| "unset".to_string());
         let mut changes = Vec::new();
         if old.exclusive_read_only != settings.exclusive_read_only {
@@ -38,6 +47,14 @@ impl AccessService {
                 "base_role: {} -> {}",
                 show(old.base_role.map(|r| r.to_string())),
                 show(settings.base_role.map(|r| r.to_string()))
+            ));
+        }
+        if old.agent_tokens != settings.agent_tokens {
+            let word = |on: bool| if on { "on" } else { "off" };
+            changes.push(format!(
+                "agent_tokens: {} -> {}",
+                word(old.agent_tokens),
+                word(settings.agent_tokens)
             ));
         }
         for detail in changes {

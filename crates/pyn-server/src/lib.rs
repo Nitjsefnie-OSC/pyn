@@ -1016,6 +1016,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ServiceCredentialNotAllowed
         | PynError::AccessSessionNotAllowed
         | PynError::AgentNotAllowed
+        | PynError::AgentTokensBlocked(_)
         | PynError::AccessSessionEnded
         | PynError::WebSessionRequired
         | PynError::NotNamespaceOwner(_)

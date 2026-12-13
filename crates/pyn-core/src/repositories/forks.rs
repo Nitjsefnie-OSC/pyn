@@ -28,6 +28,7 @@ impl Repositories {
             .open_visible(source_owner, source_name, Some(actor))
             .await?;
         principal.require(Permission::Read)?;
+        principal.require_unblocked()?;
         let source = open.record;
         let target = self
             .creation_target(actor, owner, source.visibility)

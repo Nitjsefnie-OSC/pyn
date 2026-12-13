@@ -1915,6 +1915,51 @@ async fn agent_world(request: serde_json::Value) -> (Router, Cred) {
     (app, Cred::token(&made.token))
 }
 
+/// Reading what anyone reads opens no write: not a comment, a review or a fork, which ask others only to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_agent_writes_nowhere_in_a_public_repository() {
+    let (app, full) = world(Kind::Full, Reach::Open).await;
+    let set = async |method: Method, uri: &str, body: serde_json::Value| {
+        let r = send(&app, &full, &method, uri, Some(body.to_string()), &[]).await;
+        let text = String::from_utf8_lossy(&r.body).into_owned();
+        assert!(r.status.is_success(), "{uri}: {} {text}", r.status);
+        r
+    };
+    set(Method::POST, "/v1/orgs", json!({"name": "shut"})).await;
+    let repo = json!({"owner": "shut", "name": "open", "visibility": "public"});
+    set(Method::POST, "/v1/repos", repo).await;
+    let request = json!({"name": "full", "agent": true, "full_access": true, "repository_access": {"mode": "all"}});
+    let made = set(Method::POST, "/v1/tokens", request).await;
+    let made: api::CreatedToken = serde_json::from_slice(&made.body).unwrap();
+    let agent = Cred::token(&made.token);
+    let off = json!({"agent_tokens": false});
+    set(Method::PUT, "/v1/orgs/shut/settings", off).await;
+
+    let mut problems = Vec::new();
+    let mut writes = 0;
+    for d in declarations() {
+        if !d.path.starts_with("/v1/repos/{owner}/{name}")
+            || !pyn_server::routes::is_write(&d.method, d.path)
+            || never_for_agents(&d)
+        {
+            continue;
+        }
+        writes += 1;
+        let uri = fill(d.path, "game").replace("/alice/game", "/shut/open");
+        let body = match d.path.ends_with("/forks") {
+            true => Some(json!({"owner": "alice", "name": "copy"}).to_string()),
+            false => body_for(&d.method, d.path),
+        };
+        let r = send(&app, &agent, &d.method, &uri, body, &headers_for(d.path)).await;
+        let text = String::from_utf8_lossy(&r.body).into_owned();
+        if r.status != StatusCode::FORBIDDEN || !text.contains("does not allow agent tokens") {
+            problems.push(format!("{} {}: {} {text}", d.method, d.path, r.status));
+        }
+    }
+    assert!(writes > 40, "only {writes} writes");
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 /// A write the route table says no agent token makes; an open route never looks at the credential.
 fn never_for_agents(d: &pyn_server::Declaration) -> bool {
     d.reach != Reach::Open

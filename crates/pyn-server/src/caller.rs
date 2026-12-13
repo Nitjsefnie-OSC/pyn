@@ -478,8 +478,10 @@ impl FromRequestParts<AppState> for OrgCaller {
                 PynError::InvalidRequest("an organization route without an organization".into())
             })?;
         let org = UserId::new(params.get("org").cloned().unwrap_or_default());
-        who.require_org_grant(&org, need)
-            .map_err(|_| PynError::GrantRequired(need))?;
+        who.require_org_grant(&org, need).map_err(|e| match e {
+            PynError::AgentTokensBlocked(_) => e,
+            _ => PynError::GrantRequired(need),
+        })?;
         Ok(Self(who))
     }
 }
@@ -608,7 +610,7 @@ impl FromRequestParts<AppState> for RepoCaller {
         let identity = identify_acting(s, req(parts, s)).await?;
         let (owner, name) = address(parts, s).await?;
         let (repo, principal) = open_visible(s, Some(&identity), &owner, &name).await?;
-        agent_may_call(&identity, req(parts, s).call, need)?;
+        agent_may_call(&identity, &principal, req(parts, s).call, need)?;
         meets(Some(&identity), &repo, &principal, need)?;
         Ok(Self {
             repo,
@@ -626,9 +628,15 @@ impl RepoCaller {
 }
 
 /// A write by an agent token needs a write grant on the resource, also where the route asks others only to read it, such
-/// as a comment on a pull request.
-fn agent_may_call(who: &Identity, call: Option<Call<'_>>, need: GrantNeed) -> ApiResult<()> {
+/// as a comment on a pull request. None writes where the organization turned agent tokens off.
+fn agent_may_call(
+    who: &Identity,
+    principal: &Principal,
+    call: Option<Call<'_>>,
+    need: GrantNeed,
+) -> ApiResult<()> {
     if call.is_none_or(|c| is_write(c.method, c.route)) {
+        principal.require_unblocked()?;
         who.require_agent_write(need)?;
     }
     Ok(())
@@ -730,7 +738,7 @@ impl LfsCaller {
     ) -> ApiResult<(OpenRepo, Principal, Identity)> {
         let identity = identify_acting(&self.state, self.req(headers)).await?;
         let (repo, principal) = open_visible(&self.state, Some(&identity), owner, name).await?;
-        agent_may_call(&identity, self.req(headers).call, self.need)?;
+        agent_may_call(&identity, &principal, self.req(headers).call, self.need)?;
         meets(Some(&identity), &repo, &principal, self.need)?;
         Ok((repo, principal, identity))
     }

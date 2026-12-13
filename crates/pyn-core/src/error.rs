@@ -345,6 +345,8 @@ pub enum PynError {
     AccessSessionNotAllowed,
     #[error("an agent token cannot do this: the person it works for has to do it themselves")]
     AgentNotAllowed,
+    #[error("the organization {0} does not allow agent tokens")]
+    AgentTokensBlocked(UserId),
     #[error("this access session is over; leave it to return to your own session")]
     AccessSessionEnded,
     #[error("this needs a web session: start it from the web app")]
@@ -707,6 +709,7 @@ impl PynError {
             Self::ServiceCredentialNotFound(_) => "service_credential_not_found",
             Self::AccessSessionNotAllowed => "access_session_not_allowed",
             Self::AgentNotAllowed => "agent_not_allowed",
+            Self::AgentTokensBlocked(_) => "agent_tokens_blocked",
             Self::AccessSessionEnded => "access_session_ended",
             Self::WebSessionRequired => "web_session_required",
             Self::AccessSessionNotFound(_) => "access_session_not_found",

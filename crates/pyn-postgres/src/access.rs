@@ -19,13 +19,14 @@ use pyn_core::{
     InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation,
     MembershipEvent, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret,
     OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
-    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
-    PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
-    QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
-    RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts,
-    RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord,
-    SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord,
-    TokenId, TokenRecord, TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    OrgProfileFields, OrgRole, OrgSettings, OrgSettingsChange, OwnerProfile, Permission,
+    Preferences, PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility,
+    PynError, QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal,
+    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role,
+    RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind,
+    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
+    WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -654,6 +655,7 @@ fn token_from(row: &PgRow) -> Result<TokenRecord> {
         revoked_at: row.get("revoked_at"),
         last_used_at: row.get("last_used_at"),
         sign_in: row.get("sign_in"),
+        agents_blocked_by: Default::default(),
     })
 }
 
@@ -1412,43 +1414,74 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings> {
-        let row =
-            sqlx::query("SELECT exclusive_read_only, base_role FROM org_settings WHERE org = $1")
-                .bind(org.as_str())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(db)?;
+        let row = sqlx::query(
+            "SELECT exclusive_read_only, base_role, agent_tokens FROM org_settings WHERE org = $1",
+        )
+        .bind(org.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
         row.as_ref()
             .map(org_settings_row)
             .transpose()
             .map(Option::unwrap_or_default)
     }
 
-    async fn set_org_settings(&self, org: &UserId, settings: OrgSettings) -> Result<OrgSettings> {
+    async fn set_org_settings(
+        &self,
+        org: &UserId,
+        change: OrgSettingsChange,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<(OrgSettings, OrgSettings)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        // Held against every agent write in the organization's repositories, which share-lock this row first.
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(org.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
         let old = sqlx::query(
-            "SELECT exclusive_read_only, base_role FROM org_settings WHERE org = $1 FOR UPDATE",
+            "SELECT exclusive_read_only, base_role, agent_tokens FROM org_settings WHERE org = $1 FOR UPDATE",
         )
         .bind(org.as_str())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
+        let old = old
+            .as_ref()
+            .map(org_settings_row)
+            .transpose()?
+            .unwrap_or_default();
+        let settings = change.applied(old);
         sqlx::query(
-            "INSERT INTO org_settings (org, exclusive_read_only, base_role) VALUES ($1, $2, $3)
+            "INSERT INTO org_settings (org, exclusive_read_only, base_role, agent_tokens) VALUES ($1, $2, $3, $4)
              ON CONFLICT (org) DO UPDATE SET exclusive_read_only = EXCLUDED.exclusive_read_only,
-                                             base_role = EXCLUDED.base_role",
+                                             base_role = EXCLUDED.base_role,
+                                             agent_tokens = EXCLUDED.agent_tokens",
         )
         .bind(org.as_str())
         .bind(settings.exclusive_read_only)
         .bind(settings.base_role.map(Role::as_str))
+        .bind(settings.agent_tokens)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        if !settings.agent_tokens {
+            self.release_agent_locks(&mut tx, Ended::Org(org), now, agents)
+                .await?;
+        }
         tx.commit().await.map_err(db)?;
-        old.as_ref()
-            .map(org_settings_row)
-            .transpose()
-            .map(Option::unwrap_or_default)
+        Ok((old, settings))
+    }
+
+    async fn orgs_blocking_agents(&self) -> Result<Vec<UserId>> {
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT org FROM org_settings WHERE NOT agent_tokens ORDER BY org")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(rows.into_iter().map(UserId::new).collect())
     }
 
     async fn repo_policy(&self, org: &UserId) -> Result<RepoPolicy> {
@@ -4866,5 +4899,6 @@ fn org_settings_row(row: &PgRow) -> Result<OrgSettings> {
             .get::<Option<String>, _>("base_role")
             .map(|r| Role::from_str(&r))
             .transpose()?,
+        agent_tokens: row.get("agent_tokens"),
     })
 }

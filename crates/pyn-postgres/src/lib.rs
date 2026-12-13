@@ -1722,7 +1722,7 @@ impl PgMetadataStore {
         guard: &WriteGuard,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        agents::agent_works(tx, guard.writer(), self.bound_now(now)).await?;
+        agents::agent_works(tx, repo, guard.writer(), self.bound_now(now)).await?;
         if guard.stamp().is_some() {
             let name = default_name(tx, repo).await?;
             let on_default = name == branch;
@@ -1917,7 +1917,7 @@ impl MetadataStore for PgMetadataStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
-            agents::agent_works(&mut tx, who, self.bound_now(now)).await?;
+            agents::agent_works(&mut tx, repo, who, self.bound_now(now)).await?;
             let lease = self.lease_now(&mut tx, now).await?;
             let expires_at = lease + (expires_at - now);
             let spelling = sqlx::query(

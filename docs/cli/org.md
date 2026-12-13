@@ -381,6 +381,7 @@ pyn org settings set [OPTIONS] <ORG>
 
 - `--exclusive-read-only <EXCLUSIVE_READ_ONLY>`: Whether exclusive files are read-only until their lock is held, for repositories whose `.pyn/pyn.toml` does not say. `unset` follows the built-in default (on). Values: `on`, `off`, `unset`.
 - `--base-role <BASE_ROLE>`: The base role new repositories start with: `reader`, `writer`, `maintainer` or `admin`; `none` for none. Existing repositories keep theirs.
+- `--agent-tokens <AGENT_TOKENS>`: Whether agent tokens may reach the organization's repositories. `off` also releases the locks agents hold there; left out keeps the current setting. Values: `on`, `off`, `unset`.
 
 ## pyn org webhook
 

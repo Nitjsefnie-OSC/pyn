@@ -8198,7 +8198,7 @@
             }
           },
           "403": {
-            "description": "not_org_owner, or a token without the organization grant",
+            "description": "not_org_owner, agent_not_allowed, or a token without the organization grant",
             "content": {
               "application/json": {
                 "schema": {
@@ -26188,6 +26188,10 @@
         "type": "object",
         "description": "An organization's repository defaults; a field that is absent or null is not set by the organization.",
         "properties": {
+          "agent_tokens": {
+            "type": "boolean",
+            "description": "Whether agent tokens may reach the organization's repositories; on unless turned off."
+          },
           "base_role": {
             "oneOf": [
               {
@@ -30710,8 +30714,15 @@
       },
       "SetOrgSettingsRequest": {
         "type": "object",
-        "description": "Replaces the organization's settings: a field left out or null is cleared.",
+        "description": "Replaces the organization's settings: a field left out or null is cleared, except `agent_tokens`, which stays as it\nwas so a request that does not know it cannot turn agent tokens back on.",
         "properties": {
+          "agent_tokens": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Allows or refuses agent tokens in the organization's repositories. Only a person can change it; refusing\nreleases the locks agents hold there."
+          },
           "base_role": {
             "oneOf": [
               {

@@ -703,3 +703,212 @@ async fn an_agent_never_does_the_final_things() {
     );
     assert_eq!(repo["description"], "a game");
 }
+
+/// An organization that turned agent tokens off: its agents read what anyone reads in a public repository, are refused
+/// by name for anything else.
+#[tokio::test]
+async fn a_blocked_agent_holds_what_anyone_holds() {
+    let w = world().await;
+    let alice = Identity {
+        user: UserId::new("alice"),
+        credential: Credential::Session,
+    };
+    w.access.create_org(&alice, "acme").await.unwrap();
+    let acme = UserId::new("acme");
+    for (name, visibility) in [("open", Visibility::Public), ("lab", Visibility::Private)] {
+        let made = w
+            .repos
+            .create(&alice, &acme, name, Some(visibility), None)
+            .await
+            .unwrap();
+        w.hooks
+            .create_subscription(
+                NewSubscription {
+                    scope: WebhookScope::Repository(made.id),
+                    name: "all".into(),
+                    url: "https://example.test/hook".into(),
+                    event_types: vec![],
+                    enabled: true,
+                    created_by: UserId::new("alice"),
+                },
+                t0(),
+            )
+            .await
+            .unwrap();
+    }
+    let body = json!({
+        "name": "worker", "agent": true,
+        "repository_access": {"mode": "selected", "repos": ["acme/open", "acme/lab"]},
+        "permissions": [
+            {"resource": "contents", "level": "write"},
+            {"resource": "locks", "level": "write"},
+        ],
+    });
+    let (status, made) = w
+        .call(&w.alice, Method::POST, "/v1/tokens", Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let agent = Cred::token(made["token"].as_str().unwrap());
+    let (status, taken) = w
+        .call(
+            &agent,
+            Method::POST,
+            "/v1/repos/acme/lab/checkout",
+            Some(json!({"path": "Content/a.umap"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{taken}");
+    w.hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::days(1))
+        .await
+        .unwrap();
+    w.clock.advance(Duration::minutes(5));
+    let released_at = pyn_core::Clock::now(w.clock.as_ref());
+    let (status, set) = w
+        .call(
+            &w.alice,
+            Method::PUT,
+            "/v1/orgs/acme/settings",
+            Some(json!({"agent_tokens": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{set}");
+    let (status, kept) = w
+        .call(
+            &w.alice,
+            Method::PUT,
+            "/v1/orgs/acme/settings",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(
+        kept["agent_tokens"], false,
+        "a change that leaves it out keeps it"
+    );
+    let due = w
+        .hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::days(1))
+        .await
+        .unwrap();
+    let expired: Vec<Value> = due
+        .iter()
+        .filter(|e| e.event.event_type == "lock.expired")
+        .map(|e| serde_json::from_str(&e.event.payload).unwrap())
+        .collect();
+    assert_eq!(expired.len(), 1, "{due:?}");
+    let at = released_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let lapse = taken["expires_at"].as_str().unwrap();
+    let text = expired[0].to_string();
+    assert!(
+        text.contains(&at) && !text.contains(lapse),
+        "{text} {lapse}"
+    );
+
+    let blocked = json!("agent_tokens_blocked");
+    let (status, refusal) = w
+        .call(&agent, Method::GET, "/v1/orgs/acme/settings", None)
+        .await;
+    assert_eq!(
+        (status, &refusal["code"]),
+        (StatusCode::FORBIDDEN, &blocked),
+        "{refusal}"
+    );
+    assert!(refusal["message"].as_str().unwrap().contains("acme"));
+    for uri in ["/v1/repos/acme/open", "/v1/repos/acme/open/locks"] {
+        let (status, body) = w.call(&agent, Method::GET, uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    let fetch = w
+        .call(
+            &agent,
+            Method::POST,
+            "/v1/repos/acme/open/fetch",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(fetch.0, StatusCode::OK, "{}", fetch.1);
+    for (method, uri, body) in [
+        (Method::POST, "/v1/repos/acme/open/push", json!({})),
+        (Method::POST, "/v1/repos/acme/open/checkin", json!({})),
+        (
+            Method::POST,
+            "/v1/repos/acme/open/info/lfs/locks",
+            json!({"path": "a.bin"}),
+        ),
+        (
+            Method::POST,
+            "/v1/repos/acme/open/info/lfs/objects/batch",
+            json!({"operation": "upload", "objects": []}),
+        ),
+    ] {
+        let (status, refusal) = w.call(&agent, method, uri, Some(body)).await;
+        let named = refusal["code"] == blocked
+            || refusal["message"] == "the organization acme does not allow agent tokens";
+        assert!(status == StatusCode::FORBIDDEN && named, "{uri}: {refusal}");
+    }
+    for uri in ["/v1/repos/acme/lab", "/v1/repos/acme/lab/locks"] {
+        let (status, refusal) = w.call(&agent, Method::GET, uri, None).await;
+        assert_eq!(
+            (status, &refusal["code"]),
+            (StatusCode::FORBIDDEN, &blocked),
+            "{uri}: {refusal}"
+        );
+    }
+}
+
+/// A long poll that began before the organization turned agent tokens off ends with the refusal, not with events.
+#[tokio::test]
+async fn an_open_long_poll_does_not_outlive_the_setting() {
+    let w = world().await;
+    let alice = Identity {
+        user: UserId::new("alice"),
+        credential: Credential::Session,
+    };
+    w.access.create_org(&alice, "acme").await.unwrap();
+    w.repos
+        .create(
+            &alice,
+            &UserId::new("acme"),
+            "lab",
+            Some(Visibility::Private),
+            None,
+        )
+        .await
+        .unwrap();
+    let body = json!({
+        "name": "worker", "agent": true,
+        "repository_access": {"mode": "selected", "repos": ["acme/lab"]},
+        "permissions": [{"resource": "locks", "level": "read"}],
+    });
+    let (_, made) = w
+        .call(&w.alice, Method::POST, "/v1/tokens", Some(body))
+        .await;
+    let agent = Cred::token(made["token"].as_str().unwrap());
+    let (status, head) = w
+        .call(&agent, Method::GET, "/v1/repos/acme/lab/locks/events", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{head}");
+    let poll = format!(
+        "/v1/repos/acme/lab/locks/events?after={}&wait=2",
+        head["cursor"].as_str().unwrap()
+    );
+    let change = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        w.call(
+            &w.alice,
+            Method::PUT,
+            "/v1/orgs/acme/settings",
+            Some(json!({"agent_tokens": false})),
+        )
+        .await
+    };
+    let ((status, refusal), (set, _)) =
+        tokio::join!(w.call(&agent, Method::GET, &poll, None), change);
+    assert_eq!(set, StatusCode::OK);
+    assert_eq!(
+        (status, &refusal["code"]),
+        (StatusCode::FORBIDDEN, &json!("agent_tokens_blocked")),
+        "{refusal}"
+    );
+}

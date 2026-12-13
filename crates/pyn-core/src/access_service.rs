@@ -7,14 +7,14 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::access::needs::*;
 use crate::access::{
-    AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, Credential, GrantLevel,
-    GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
-    InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd,
-    OrgRole, Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions,
-    RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
-    SessionRecord, SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord,
-    TokenResource, VerificationRecord, account, grant_delta, invite, last_use_is_stale,
-    server_invite, service_credential, session, ssh, token, verification,
+    AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, AgentTarget, Credential,
+    GrantLevel, GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate,
+    InvitationGrant, InviteId, InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation,
+    OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode, RepoAccess,
+    Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord,
+    ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId,
+    TokenRecord, TokenResource, VerificationRecord, account, grant_delta, invite,
+    last_use_is_stale, server_invite, service_credential, session, ssh, token, verification,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -50,7 +50,7 @@ use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
     OidcProvider,
 };
-use crate::org_settings::OrgSettings;
+use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::passwords::{InlinePasswords, PasswordWorker};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
@@ -678,8 +678,19 @@ pub trait AccessStore: Send + Sync {
     /// The organization's repository defaults; nothing set when none were stored.
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings>;
 
-    /// Stores the organization's repository defaults, returning the previous ones.
-    async fn set_org_settings(&self, org: &UserId, settings: OrgSettings) -> Result<OrgSettings>;
+    /// Stores the organization's repository defaults, returning the previous ones and the new ones. Turning agent tokens
+    /// off releases their live locks in the repositories it owns in the same transaction, queueing the event `agents`
+    /// builds for each, and refuses their writes there from then on.
+    async fn set_org_settings(
+        &self,
+        org: &UserId,
+        change: OrgSettingsChange,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<(OrgSettings, OrgSettings)>;
+
+    /// The organizations that have turned agent tokens off, sorted.
+    async fn orgs_blocking_agents(&self) -> Result<Vec<UserId>>;
 
     /// The organization's repository-creation policy; the default when none was set.
     async fn repo_policy(&self, org: &UserId) -> Result<RepoPolicy>;
@@ -2237,10 +2248,35 @@ impl AccessService {
         if last_use_is_stale(record.last_used_at, now) {
             self.store.touch_token(&id, now).await?;
         }
+        let mut record = record;
+        if record.agent.is_some() {
+            record.agents_blocked_by = self
+                .store
+                .orgs_blocking_agents()
+                .await?
+                .into_iter()
+                .collect();
+        }
         Ok(Identity {
             user: record.user.clone(),
             credential: Credential::Token(record),
         })
+    }
+
+    /// `who` with the organizations that turned agent tokens off read afresh, for a request that outlives its check.
+    pub async fn with_current_blocks(&self, who: &Identity) -> Result<Identity> {
+        let mut who = who.clone();
+        if let Credential::Token(record) = &mut who.credential
+            && record.agent.is_some()
+        {
+            record.agents_blocked_by = self
+                .store
+                .orgs_blocking_agents()
+                .await?
+                .into_iter()
+                .collect();
+        }
+        Ok(who)
     }
 
     async fn identify_service(&self, raw: &str, source: Option<IpAddr>) -> Result<Identity> {
@@ -2314,8 +2350,8 @@ impl AccessService {
                 agent: None,
             }),
             Credential::Token(record) => {
-                if !self.token_covers(record, repo).await? {
-                    return Err(unauthenticated("token is not valid for this repository"));
+                if let Some(refusal) = self.token_refusal(record, repo).await? {
+                    return Err(refusal);
                 }
                 let role = self.role_permissions(repo, &who.user).await?;
                 Ok(Principal {
@@ -2334,14 +2370,34 @@ impl AccessService {
     /// Whether the token's owner owns `repo` and its repository access reaches it. Without a registry no
     /// repository has an owner, so only the access mode decides.
     async fn token_covers(&self, record: &TokenRecord, repo: &RepoId) -> Result<bool> {
+        Ok(self.token_refusal(record, repo).await?.is_none())
+    }
+
+    /// Why the token does not reach `repo`; `None` when it does.
+    async fn token_refusal(&self, record: &TokenRecord, repo: &RepoId) -> Result<Option<PynError>> {
         let owner = match &self.registry {
             Some(registry) => match registry.get_repo(repo).await? {
                 Some(r) => r.owner,
-                None => return Ok(record.sign_in),
+                None if record.sign_in => return Ok(None),
+                None => {
+                    return Ok(Some(unauthenticated(
+                        "token is not valid for this repository",
+                    )));
+                }
             },
             None => record.owner.clone(),
         };
-        Ok(record.covers(repo, &owner))
+        if record.covers(repo, &owner) {
+            return Ok(None);
+        }
+        let blocked = record.agent_blocked_by(&AgentTarget::Repository {
+            id: repo,
+            owner: &owner,
+        });
+        Ok(Some(match blocked {
+            Some(org) => PynError::AgentTokensBlocked(org),
+            None => unauthenticated("token is not valid for this repository"),
+        }))
     }
 
     /// Whether the credential may act in `repo`; see `Identity::covers_repo`.
@@ -2735,6 +2791,7 @@ impl AccessService {
             last_used_at: None,
             sign_in: t.sign_in,
             agent: t.agent,
+            agents_blocked_by: Default::default(),
         };
         match &t.started_by {
             None => self.store.create_token(record.clone()).await?,

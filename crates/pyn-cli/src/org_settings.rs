@@ -30,6 +30,10 @@ pub enum OrgSettingsCommand {
         /// Existing repositories keep theirs.
         #[arg(long)]
         base_role: Option<String>,
+        /// Whether agent tokens may reach the organization's repositories. `off` also releases the locks agents hold
+        /// there; left out keeps the current setting.
+        #[arg(long, value_enum)]
+        agent_tokens: Option<Switch>,
     },
 }
 
@@ -45,6 +49,8 @@ fn show(org: &str, settings: &api::OrgSettingsInfo) {
         "exclusive files read-only until locked"
     );
     println!("{org}: {:<40}{role}", "base role of new repositories");
+    let agents = if settings.agent_tokens { "on" } else { "off" };
+    println!("{org}: {:<40}{agents}", "agent tokens");
 }
 
 pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
@@ -59,6 +65,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
             org,
             exclusive_read_only,
             base_role,
+            agent_tokens,
         } => {
             let body = api::SetOrgSettingsRequest {
                 exclusive_read_only: match exclusive_read_only {
@@ -67,6 +74,11 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
                     Some(Switch::Unset) | None => None,
                 },
                 base_role: base_role.filter(|r| r != "none"),
+                agent_tokens: match agent_tokens {
+                    Some(Switch::Off) => Some(false),
+                    Some(Switch::On | Switch::Unset) => Some(true),
+                    None => None,
+                },
             };
             let set: api::OrgSettingsInfo = api
                 .send(

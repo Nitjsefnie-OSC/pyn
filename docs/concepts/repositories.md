@@ -191,17 +191,18 @@ changed by owners only.
 | --- | --- |
 | `exclusive_read_only` | Whether exclusive files are read-only in a work tree until their lock is held. Unset means on; a repository's `meta.exclusive_read_only` overrides it ([order](pyn-toml.md#read-only-default)) |
 | `base_role` | The [base role](access/roles.md#base-role) a new repository of the organization starts with: `reader`, `writer`, `maintainer` or `admin`. Unset means none. It applies at creation only; existing repositories keep their own |
+| `agent_tokens` | Whether [agent tokens](access/tokens.md) may reach the organization's repositories. On until turned off. Off refuses them everywhere in the organization (`403 agent_tokens_blocked`, naming the organization), including pushes already under way and a lock event stream held open, and releases the locks they hold there in the same step; to others that looks like a lapsed lease (`lock.expired` timed at the release, no audit entry). In a public repository a blocked agent reads what anyone reads and its writes answer `agent_tokens_blocked`; a private repository where its person holds no role answers as a name that does not exist. A new agent token cannot be created for a repository of such an organization. A change that leaves `agent_tokens` out keeps the stored value. Only a person can change it, never an agent token |
 
 | Route | Notes |
 | --- | --- |
-| `GET /v1/orgs/{org}/settings` | owners; `{exclusive_read_only, base_role}` (`null` when unset) |
-| `PUT /v1/orgs/{org}/settings` | owners; `{exclusive_read_only, base_role}` replaces the settings, and a field left out or `null` clears it; `200` with the result; an unknown role is `400 invalid_request` |
+| `GET /v1/orgs/{org}/settings` | owners; `{exclusive_read_only, base_role, agent_tokens}` (`null` when unset) |
+| `PUT /v1/orgs/{org}/settings` | owners; `{exclusive_read_only, base_role, agent_tokens}` replaces the settings, and a field left out or `null` clears it, except `agent_tokens`, which stays as it was; `200` with the result; an unknown role is `400 invalid_request` |
 
 A token needs `org_administration` read to read them and write to change them ([access](access/route-reach.md#organization-and-account-routes));
 an organization is frozen against changes like its other settings. A change is recorded in the organization log as
 `org_setting_changed`, one entry per changed setting. Deleting the organization removes its settings. On the command line
-(owners): `pyn org settings show <org>` and `pyn org settings set <org> [--exclusive-read-only on|off|unset] [--base-role <role>|none]`,
-where a setting left out is cleared; a repository's work trees pick a new read-only value up at their next `pyn update` or
+(owners): `pyn org settings show <org>` and `pyn org settings set <org> [--exclusive-read-only on|off|unset] [--base-role <role>|none] [--agent-tokens on|off]`,
+where a setting left out is cleared (`--agent-tokens` is kept); a repository's work trees pick a new read-only value up at their next `pyn update` or
 `pyn status`.
 
 ### Teams

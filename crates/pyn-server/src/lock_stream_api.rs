@@ -62,7 +62,9 @@ fn item(event: OutboxEvent, outsider: bool) -> ApiResult<api::LockStreamEvent> {
 pub(crate) async fn lock_events(
     State(s): State<AppState>,
     RepoReader {
-        repo, principal, ..
+        repo,
+        mut principal,
+        identity,
     }: RepoReader,
     Extension(waiters): Extension<Arc<LockWaiters>>,
     Client(client): Client,
@@ -80,6 +82,7 @@ pub(crate) async fn lock_events(
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT_SECS));
     let mut waiter: Option<crate::lock_waiters::Waiter> = None;
+    let mut waited = false;
     loop {
         let found = s
             .repos
@@ -87,6 +90,19 @@ pub(crate) async fn lock_events(
             .await?;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if !found.is_empty() || left.is_zero() || s.ready.drain.is_draining() {
+            if let (true, Some(who)) = (waited, identity.as_ref().filter(|w| w.agent().is_some())) {
+                let who = s.access.with_current_blocks(who).await?;
+                principal = s
+                    .repos
+                    .principal_for(&repo.record, Some(&who))
+                    .await?
+                    .ok_or_else(|| {
+                        PynError::RepoNotFound(format!(
+                            "{}/{}",
+                            repo.record.owner, repo.record.name
+                        ))
+                    })?;
+            }
             let events = found
                 .into_iter()
                 .map(|e| item(e, principal.outsider))
@@ -98,6 +114,7 @@ pub(crate) async fn lock_events(
         }
         // Joined after the first read and read again before waiting, so no change slips between the two; the wait
         // ends early once the server drains, so the client reconnects instead of holding the shutdown.
+        waited = true;
         match waiter.as_mut() {
             Some(w) => w.changed(left, &s.ready.drain).await,
             None => {

@@ -2,6 +2,8 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use chrono::SubsecRound;
+
 use super::*;
 use crate::RepoPath;
 use crate::access::{AgentAccess, GrantScope};
@@ -57,6 +59,16 @@ impl AccessService {
             false => self.repos_of(&actor.user).await?,
         };
         let mut held = BTreeSet::new();
+        if selected && let Some(registry) = &self.registry {
+            let blocking = self.store.orgs_blocking_agents().await?;
+            for repo in &repos {
+                if let Some(owner) = registry.get_repo(repo).await?.map(|r| r.owner)
+                    && blocking.contains(&owner)
+                {
+                    return Err(PynError::AgentTokensBlocked(owner));
+                }
+            }
+        }
         for repo in &repos {
             let here = self.principal_in(repo, actor).await?.permissions;
             if selected && here.is_empty() {
@@ -75,7 +87,8 @@ impl AccessService {
         Ok(grants)
     }
 
-    /// Builds `lock.expired` for each lock released with an agent token, as for a lapsed lease: no audit entry.
+    /// Builds `lock.expired` for each lock released with an agent token, as for a lapsed lease but timed at the release, in the
+    /// microseconds a stored lease has: no audit entry.
     pub(super) fn agent_release_event(
         &self,
     ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + '_ {
@@ -87,7 +100,7 @@ impl AccessService {
                 repo_id: r.repo_id.clone(),
                 path: r.lock.path.clone(),
                 holder: r.lock.holder.account().clone(),
-                expires_at: r.lock.expires_at,
+                expires_at: self.clock.now().trunc_subsecs(6),
             })
         }
     }

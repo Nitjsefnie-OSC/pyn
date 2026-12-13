@@ -216,7 +216,8 @@ you are inside the workspace and take paths relative to your current directory.
   is `modified` (an edit after what was staged, or since the last update when nothing is staged), `deleted locally` (a deletion not staged yet), `behind (head rN)`, `new` (on the server, not downloaded yet),
   `untracked`, `needs resolve` (see above), or `clean` for a file that is only listed because it is locked. `LOCK` shows the holder (`you` for your
   own locks) and the time left, for example `alice · 7h 59m`. A path that is locked but has no revision yet shows
-  `locked, not checked in yet`; `pyn update` has nothing to fetch for it. Clean, unlocked files are left out, and a
+  `locked, not checked in yet`; `pyn update` has nothing to fetch for it. `REV` is the server's revision the copy builds on,
+  also for a file that a local commit changed, and a file is `behind` only when the server has a newer one than that. Clean, unlocked files are left out, and a
   workspace with no differences and no locks prints `everything is up to date`.
   Files that are one where case or Unicode form is ignored are listed after it, even when clean
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
@@ -238,6 +239,37 @@ you are inside the workspace and take paths relative to your current directory.
 - **`pyn add`, `pyn commit`** stage changes and record them as one commit; see [Staging](#staging). **`pyn commit <path>...`**
   records the named paths as they are on disk, as [Committing named paths](#committing-named-paths) says. Neither publishes:
   `pyn push` does.
+
+## One command at a time
+
+A command that changes what the workspace records (`add`, `rm`, `mv`, `commit`, `restore`, `checkout`, `switch`, `merge`,
+`rebase`, `cherry-pick`, `revert`, `reset`, `pull`, `update`, `migrate`, `convert --home git`, and the forms of `stash`, `branch`,
+`tag`, `reflog` and `config set` that write) runs alone in its workspace, as git keeps others out with `index.lock`. Another one started meanwhile waits for a
+second, then changes nothing and fails with exit `128`:
+
+```text
+fatal: nothing was changed: `pyn pull` (process 4711) is changing this workspace; run the command again when it has ended
+```
+
+Commands that only read, such as `status`, `diff` and `log`, always run. So do `fetch`, `push`, `lock` and `unlock`, which
+wait for their turn only to record a result; a conversion keeps `fetch` and `push` out too, as it removes the store. Two differences from git:
+
+- The system holds the lock for the running process (on `.pyn/local_only/state/workspace.lock`) and lets go of it when the process
+  ends, however it ends. The file may stay; it means nothing by itself and never has to be removed. The lock files of branches that a killed command left in the store are removed by the next
+  command that changes the workspace, once they are two seconds old and no fetch or push is running. On a disk that has no
+  locks, such as some network shares, the file `state/workspace.lock.held` stands in for one, and the message names it, since
+  a killed command leaves it behind.
+- `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
+  runs are not kept out.
+
+The files in `.pyn/local_only/` are written whole and renamed into place, so an interrupted command leaves the old or the new
+one. One that is damaged all the same is dealt with as follows:
+
+| File | What happens |
+| --- | --- |
+| `state/files.toml` | Rebuilt from the last commit, or the merge in progress, with a warning. A file that is as an older commit has it is recorded at that revision. An edited exclusive file that had an older revision is marked as [needing a resolve](#working-in-a-workspace), since nothing says which one the edit builds on. While another command has the workspace, one that only reads goes by a rebuilt record and does not write it. A workspace that [keeps no local commits](#the-local-store) has nothing to rebuild it from, and the message says to clone again. |
+| `state/branch` | The branch is the one the store's `HEAD` is on. |
+| `config.toml`, `state/index.toml`, `state/merge.toml` and the others | The command stops, names the file and says what to do. The files in the working tree are not touched. |
 
 ## Symbolic links
 
@@ -285,12 +317,14 @@ Shared files follow git (decision #245, issue #253): `pyn add <path>...` stages 
 no path, from the whole workspace), `-n` and `--dry-run` list what would be staged, `-v` prints each path, and `-f` stages
 files `.pyn/ignore` hides, which are otherwise refused with exit status `1`. `pyn commit -a` (and `-am "message"`) stages every
 changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` takes paths out of the staged set and
-leaves the files alone. `pyn diff --cached` shows what is staged against the last update, and `pyn diff` shows the edits made
+leaves the files alone. `pyn diff --cached` shows what is staged against the last commit, and `pyn diff` shows the edits made
 since. A tracked file that was deleted is staged as a removal (`add <path>`, `add -u`, `commit -a`; `-n` prints `remove '<path>'`),
 and `pyn commit` records it with the rest; the path leaves the workspace's state at `pyn push`. Without local commits the
 commit goes to the server as a deletion in the changeset, prints `<path> was deleted at revision N` and the workspace stops
 tracking the path. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
-changing one, only with the lock held, and publishing consumes the lock. `pyn update` removes a file the server deleted when the
+changing one, only with the lock held, and publishing consumes the lock. A new file that was staged and is gone again leaves
+the staging index with the next `add` that covers it, and a file staged where a folder was takes the place of everything
+staged or tracked below it (and the other way round), as in git. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
 Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
@@ -604,7 +638,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   them). A commit that is on no branch any more but builds on the published one, such as `HEAD@{1}` after an amend
   ([the reflog](#the-reflog)), can be gone back to as well. Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
   dropped changes staged, `--mixed` (the default) keeps them in the files unstaged and clears the staging area, `--hard` puts
-  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone.
+  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
   name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the
@@ -722,6 +756,9 @@ the user file does not exist:
   identity, shows the recommended or current value in brackets, and a blank answer accepts it;
 - anywhere else (a pipe, CI, a script) the command fails with a message that names the missing `server` setting and the
   ways to set it, and never waits for input.
+
+A user file that does not parse stops every command that reads it, as git stops on a bad configuration file: the message
+names the file and the line, exit `128`, and `pyn config set --global` leaves it as it is.
 
 `pyn config init` runs the same prompt again at any time (terminal only), with the current values as the defaults.
 `pyn config get|set|list` keep editing single values. When the file exists, a missing `server` falls back to the

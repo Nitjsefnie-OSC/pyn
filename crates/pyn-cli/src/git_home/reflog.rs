@@ -87,6 +87,12 @@ struct DeleteArgs {
 }
 
 impl ReflogArgs {
+    /// Whether it removes lines rather than shows them.
+    pub(crate) fn writes(&self) -> bool {
+        use ReflogAction::{Delete, Expire};
+        matches!(self.action, Some(Expire(_) | Delete(_)))
+    }
+
     /// Whether the configured age limits decide what is kept.
     pub(crate) fn reads_limits(&self) -> bool {
         matches!(self.action, Some(ReflogAction::Expire(_)))
@@ -138,7 +144,7 @@ fn run(git: &Logs<'_>, args: ReflogArgs) -> Result<()> {
         Some(ReflogAction::List) => list(git),
         Some(ReflogAction::Exists { name }) => {
             if !git.repo.refs().has_reflog(&name) {
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             }
             Ok(())
         }

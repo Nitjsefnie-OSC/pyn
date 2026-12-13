@@ -60,7 +60,7 @@ pub fn set(ws: &Workspace, tool: RepoTool) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, format!("repo_tool = \"{tool}\"\n"))
+    crate::platform::write_whole(&path, format!("repo_tool = \"{tool}\"\n").as_bytes())
         .with_context(|| format!("writing {}", path.display()))
 }
 

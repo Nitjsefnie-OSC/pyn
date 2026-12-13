@@ -103,7 +103,38 @@ pub fn interrupted(ws: &Workspace) -> bool {
     waiting(ws) && !RUNNING.load(Ordering::Relaxed)
 }
 
-const STILL_ASIDE: &str = "your uncommitted changes are still put aside";
+/// A failure that leaves the changes aside, after that of the command itself if there was one.
+#[derive(Debug)]
+pub struct LeftAside {
+    failed: Option<anyhow::Error>,
+    /// Why the changes could not be put back, if that was tried.
+    why: Option<String>,
+}
+
+impl LeftAside {
+    /// Whether the command itself was refused rather than broken off, which has an exit code of its own.
+    pub fn rejected(&self) -> bool {
+        self.failed.as_ref().is_some_and(|e| e.is::<Rejected>())
+    }
+}
+
+impl std::fmt::Display for LeftAside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(failed) = &self.failed {
+            writeln!(f, "{failed:#}")?;
+        }
+        if let Some(why) = &self.why {
+            writeln!(f, "{why}")?;
+        }
+        write!(
+            f,
+            "your uncommitted changes are still put aside: `pyn rebase --abort` tries again to put them back, and \
+             `pyn rebase --quit` keeps them in the stash"
+        )
+    }
+}
+
+impl std::error::Error for LeftAside {}
 
 pub const WAITING: &str = "a command was interrupted and your uncommitted changes are still put aside; \
      `pyn rebase --abort` puts them back, `pyn rebase --quit` keeps them in the stash";
@@ -133,19 +164,36 @@ pub fn put_aside(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> R
     Ok(())
 }
 
-/// The outcome of a command and of putting the changes back after it, with both errors when both failed.
+/// The outcome of a command and of putting the changes back after it. Once they are back, an earlier failure to do so
+/// no longer counts.
 pub fn settle(result: Result<()>, back: Result<()>) -> Result<()> {
-    let (failed, back) = match (result, back) {
-        (Err(failed), Err(back)) => (failed, back),
-        (result, back) => return result.and(back),
+    let Err(failed) = result else {
+        return back;
     };
-    if failed.to_string().contains(STILL_ASIDE) {
-        return Err(failed);
+    match (failed.downcast::<LeftAside>(), back) {
+        (Ok(left), Ok(())) => left.failed.map_or(Ok(()), Err),
+        (Err(failed), Ok(())) => Err(failed),
+        (Ok(left), Err(_)) => Err(left.into()),
+        (Err(failed), Err(back)) => Err(match back.downcast::<LeftAside>() {
+            Ok(left) => LeftAside {
+                failed: Some(failed),
+                ..left
+            }
+            .into(),
+            Err(back) => anyhow::anyhow!("{failed:#}\n{back:#}"),
+        }),
     }
-    let text = format!("{failed:#}\n{back:#}");
-    Err(match failed.is::<Rejected>() {
-        true => Rejected(text).into(),
-        false => anyhow::anyhow!(text),
+}
+
+/// The outcome of a command that ends what the changes were put aside for, saying so when it fails and leaves them there.
+pub fn ended(ws: &Workspace, result: Result<()>) -> Result<()> {
+    result.map_err(|failed| match waiting(ws) && !failed.is::<LeftAside>() {
+        true => LeftAside {
+            failed: Some(failed),
+            why: None,
+        }
+        .into(),
+        false => failed,
     })
 }
 
@@ -166,7 +214,12 @@ pub fn exists(ws: &Workspace) -> bool {
 
 fn recorded(ws: &Workspace, store: &LocalStore) -> Result<Option<ObjectId>> {
     let id = match std::fs::read_to_string(file(ws)) {
-        Ok(text) => parse_id(text.trim())?,
+        Ok(text) => parse_id(text.trim()).with_context(|| {
+            format!(
+                "{} is damaged; it names the changes put aside, which are still in the store",
+                file(ws).display()
+            )
+        })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", file(ws).display())),
     };
@@ -184,10 +237,11 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
         return Ok(());
     }
     apply(backend, ws, store).map_err(|e| {
-        anyhow::anyhow!(
-            "{e:#}\n{STILL_ASIDE}: `pyn rebase --abort` tries again to put them back, and `pyn rebase --quit` keeps \
-             them in the stash"
-        )
+        LeftAside {
+            failed: None,
+            why: Some(format!("{e:#}")),
+        }
+        .into()
     })
 }
 
@@ -219,4 +273,58 @@ pub fn keep(ws: &Workspace, store: &LocalStore) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aside() -> anyhow::Error {
+        LeftAside {
+            failed: None,
+            why: Some("a.txt is busy".into()),
+        }
+        .into()
+    }
+
+    fn rejected() -> anyhow::Error {
+        Rejected("error: a conflict".into()).into()
+    }
+
+    #[test]
+    fn changes_that_came_back_at_the_second_try_are_not_said_to_be_aside() {
+        assert!(settle(Err(aside()), Ok(())).is_ok());
+        let both = settle(Err(rejected()), Err(aside())).unwrap_err();
+        assert!(both.to_string().contains("still put aside"));
+        let left = settle(Err(both), Ok(())).unwrap_err();
+        assert!(left.is::<Rejected>());
+        assert_eq!(left.to_string(), "error: a conflict");
+    }
+
+    #[test]
+    fn changes_left_aside_are_named_once_after_the_failure_of_the_command() {
+        let both = settle(Err(rejected()), Err(aside())).unwrap_err();
+        let both = settle(Err(both), Err(aside())).unwrap_err();
+        let text = both.to_string();
+        assert_eq!(text.matches("still put aside").count(), 1, "{text}");
+        assert!(
+            text.starts_with("error: a conflict\na.txt is busy\n"),
+            "{text}"
+        );
+        assert!(both.downcast_ref::<LeftAside>().unwrap().rejected());
+    }
+
+    #[test]
+    fn a_command_that_fails_once_its_record_is_gone_names_the_changes_left_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        let failed = || Err(anyhow::anyhow!("the disk is full"));
+        let said = |r: Result<()>| format!("{:#}", r.unwrap_err());
+        assert_eq!(said(ended(&ws, failed())), "the disk is full");
+        std::fs::write(file(&ws), "x\n").unwrap();
+        assert!(said(ended(&ws, failed())).contains("still put aside"));
+        // With the rebase still in progress its own commands put them back.
+        std::fs::write(merging::state_path(&ws), "").unwrap();
+        assert_eq!(said(ended(&ws, failed())), "the disk is full");
+    }
 }

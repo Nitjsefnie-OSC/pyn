@@ -33,6 +33,11 @@ A file you cannot save in your editor is a read-only exclusive file: take the lo
 commit is refused with `lock_required`; lock again and commit before doing anything else. Locks last 8 hours by default; `pyn lock --renew`
 (or locking again as the holder) renews the lease, and `pyn locks --watch` shows `lock.expiring` before it ends.
 
+`... is changing this workspace` means that another PYN command is still running in the same folder; the message names it and its
+process. Run yours again when it has ended. A command that was stopped or killed leaves nothing to clear
+([one command at a time](concepts/workspace.md#one-command-at-a-time)). A message that names a `.lock` file in
+`.pyn/local_only/store/` is about a single branch: if no PYN command is running, remove that file.
+
 ## Transfers and limits
 
 | Code | Meaning | What to do |

@@ -15,7 +15,7 @@ pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if info.payload_as_str().is_some_and(is_closed_stdout_panic) {
-            std::process::exit(0);
+            crate::workspace_lock::exit(0);
         }
         default(info);
     }));
@@ -42,7 +42,7 @@ fn quiet<T>(result: std::io::Result<T>) -> std::io::Result<T> {
     if let Err(e) = &result
         && e.kind() == ErrorKind::BrokenPipe
     {
-        std::process::exit(0);
+        crate::workspace_lock::exit(0);
     }
     result
 }

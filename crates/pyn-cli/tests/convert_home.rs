@@ -146,6 +146,14 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             }
         }
     }
+    // Empty files that stay behind once a command that changes the workspace has run.
+    let state = dir.join(".pyn/local_only/state");
+    for lock in ["workspace.lock", "refs.lock"] {
+        assert!(
+            out.remove(&state.join(lock))
+                .is_none_or(|text| text.is_empty())
+        );
+    }
     out
 }
 

@@ -87,7 +87,7 @@ pub fn note(
             stamp,
         },
     );
-    std::fs::write(file(store), toml::to_string(&notes)?)?;
+    crate::platform::write_whole(&file(store), toml::to_string(&notes)?.as_bytes())?;
     Ok(())
 }
 

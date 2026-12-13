@@ -179,6 +179,7 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
 - A **fast-forward** moves the local branch and writes the files.
 - Otherwise the files are merged per path by the rules above and a **merge commit** is made. Several merge bases are merged
   into a virtual one. Unrelated histories are not refused, and a deletion against an edit can be resolved either way.
+- A permission change on one side and an edit on the other both count, as in git, also in a rebase, a cherry-pick and a pull.
 - An **exclusive** file both sides changed is a conflict, also while you hold its lock; take a side
   (`pyn checkout --ours|--theirs -- <path>`), stage it and conclude with `pyn commit`, which needs the lock.
 - Uncommitted changes to files the merge leaves alone are kept; a merge that would overwrite others is refused.

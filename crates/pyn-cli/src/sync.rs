@@ -79,11 +79,15 @@ pub fn place_blob(
     id: &str,
     me: &str,
 ) -> Result<()> {
-    let bytes = backend.blob(id, None)?;
+    place_bytes(ws, entry, &backend.blob(id, None)?, me)
+}
+
+/// Writes `bytes` as the file of `entry`, leaving what the workspace records of it alone.
+pub fn place_bytes(ws: &Workspace, entry: &api::FileEntry, bytes: &[u8], me: &str) -> Result<()> {
     let target = ws.dest_with_parents(&entry.path)?;
     set_read_only(&target, false)?;
-    ws.write_file(&entry.path, &bytes)?;
-    placed(ws, entry, &target, (0, id.to_string()), me).map(drop)
+    ws.write_file(&entry.path, bytes)?;
+    placed(ws, entry, &target, (0, String::new()), me).map(drop)
 }
 
 /// The state of a file just written to `target`, once its mode and read-only bit are applied.
@@ -430,7 +434,13 @@ pub fn status(
             names: g.names,
         })
         .collect();
-    let state = ws.load_state()?;
+    let mut state = ws.load_state()?;
+    if state
+        .iter()
+        .any(|(p, k)| k.revision == 0 && entries.get(p).is_some_and(|e| e.revision.is_some()))
+    {
+        find_revisions(backend, ws, &mut state)?;
+    }
     let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
     let local: BTreeSet<String> = ws.scan()?.into_iter().collect();
@@ -830,6 +840,29 @@ pub fn status(
     Ok(())
 }
 
+/// Fills in the revisions of files that were brought here while the server could not be asked.
+fn find_revisions(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    state: &mut BTreeMap<String, FileState>,
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(());
+    };
+    let Some(tip) = store.tip(&crate::branch::name(Some(ws)))? else {
+        return Ok(());
+    };
+    for entry in crate::local_switch::entries_at(backend, &store, &tip)? {
+        if let Some(known) = state.get_mut(&entry.path)
+            && known.revision == 0
+            && known.hash == entry.content
+        {
+            known.revision = entry.revision;
+        }
+    }
+    Ok(())
+}
+
 /// The status rows without the columns only a server fills: the revision and the lock.
 fn without_server(rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
     rows.into_iter()
@@ -1117,6 +1150,7 @@ pub fn fast_forward(
         file_mode: head.file_mode,
         lock: Some(lock.clone()),
     };
+    crate::workspace_lock::take_for_locked(ws)?;
     let mut state = ws.load_state()?;
     state.insert(
         head.path.clone(),
@@ -1124,6 +1158,59 @@ pub fn fast_forward(
     );
     ws.save_state(&state)?;
     crate::local_store::refresh(backend, ws)
+}
+
+/// [`fast_forward`] for a copy that has no changes of its own; false, with the copy as it is, once it has some.
+pub fn fast_forward_unmodified(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    head: &api::Revision,
+    lock: &api::Lock,
+) -> Result<bool> {
+    crate::workspace_lock::take_for_locked(ws)?;
+    if !unmodified(ws, &head.path)? || committed(ws, &head.path)? {
+        return Ok(false);
+    }
+    // A large file takes a while, so it is brought beside the copy and the copy is looked at again.
+    let cache = ws.dir.join("local_only").join("cache");
+    std::fs::create_dir_all(&cache)?;
+    let incoming = cache.join(format!("locked-{}", std::process::id()));
+    let placed = (|| {
+        let (_, hash) = backend.download(&head.path, Some(head.id), &incoming)?;
+        if !unmodified(ws, &head.path)? {
+            return Ok(false);
+        }
+        let entry = api::FileEntry {
+            path: head.path.clone(),
+            mode: api::Mode::Exclusive,
+            revision: Some(head.id),
+            file_mode: head.file_mode,
+            lock: Some(lock.clone()),
+        };
+        let target = ws.dest_with_parents(&head.path)?;
+        set_read_only(&target, false)?;
+        crate::platform::replace_file(&incoming, &target)
+            .with_context(|| format!("writing {}", target.display()))?;
+        let file = self::placed(ws, &entry, &target, (head.id, hash), lock.holder())?;
+        let mut state = ws.load_state()?;
+        state.insert(head.path.clone(), file);
+        ws.save_state(&state)?;
+        Ok(true)
+    })();
+    let _ = std::fs::remove_file(&incoming);
+    if matches!(placed, Ok(true)) {
+        crate::local_store::refresh(backend, ws)?;
+    }
+    placed
+}
+
+/// Whether an unpublished local commit changed `path`.
+fn committed(ws: &Workspace, path: &str) -> Result<bool> {
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(false);
+    };
+    let unpublished = store.unpublished(&crate::branch::name(Some(ws)))?;
+    Ok(unpublished.paths.contains_key(path))
 }
 
 pub fn after_lock(ws: &Workspace, path: &str) -> Result<()> {

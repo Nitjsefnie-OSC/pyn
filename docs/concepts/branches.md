@@ -280,7 +280,7 @@ change the server's branches.
 | `pyn switch -` | back to the branch the workspace was on before this one |
 | `pyn switch --detach [<commit>]`, `pyn checkout <commit>` | put HEAD on a commit with no branch (local store only, see below) |
 | `pyn checkout <branch>`, `-b <new> [<start>]`, `-f` | the same, as in git |
-| `pyn checkout -- <path>...` | put files back to the revision the workspace has; `.` is the folder you are in |
+| `pyn checkout -- <path>...` | put files back to what is staged, else to the last commit (also one that is not pushed yet); `.` is the folder you are in |
 | `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified. A file with edits, or one pyn does not track, asks for confirmation (or `--yes`) first, unless it already has that content |
 
 On a disk that ignores case (macOS, Windows) two local branches cannot differ only in case. `pyn branch -m Main` on `main`

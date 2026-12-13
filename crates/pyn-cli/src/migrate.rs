@@ -26,6 +26,7 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         return Ok(());
     }
     backend.pyn_server("commit")?.require_local_commits()?;
+    crate::workspace_lock::take(ws)?;
     // A file the server has and this folder already holds unchanged, as `pyn init` leaves the policy, counts as held.
     let mut state = ws.load_state()?;
     let (_, server) = backend.snapshot(None)?;

@@ -63,6 +63,14 @@ fn index_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only/state/index.toml")
 }
 
+/// What to do about an index that cannot be read; the content it stages is only in files named by their hash.
+fn advice(ws: &Workspace) -> String {
+    format!(
+        "{} is damaged; delete it and stage your changes again with `pyn add`; the files in the working tree are as you left them",
+        index_path(ws).display()
+    )
+}
+
 fn staged_dir(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only/staged")
 }
@@ -76,7 +84,10 @@ impl Index {
     pub fn load(ws: &Workspace) -> Result<Self> {
         match std::fs::read_to_string(index_path(ws)) {
             Ok(text) => {
-                let file: IndexFile = toml::from_str(&text).context("reading the staging index")?;
+                if text.trim().is_empty() {
+                    bail!("{}", advice(ws));
+                }
+                let file: IndexFile = toml::from_str(&text).with_context(|| advice(ws))?;
                 if file.version > INDEX_VERSION {
                     bail!(
                         "the staging index is version {}, newer than this pyn understands",
@@ -128,6 +139,39 @@ impl Index {
         Ok(())
     }
 
+    /// Stages `entry` at `path`. As in git, it takes the place of a file where its folders are and of files below it.
+    pub(crate) fn put(&mut self, state: &BTreeMap<String, FileState>, path: String, entry: Entry) {
+        self.make_room(state, &path);
+        self.entries.insert(path, entry);
+    }
+
+    /// Takes the staged change of `path` back, so that the index has there what the last commit has.
+    pub(crate) fn unstage(&mut self, state: &BTreeMap<String, FileState>, path: &str) {
+        self.entries.remove(path);
+        if state.contains_key(path) {
+            self.make_room(state, path);
+        }
+    }
+
+    fn make_room(&mut self, state: &BTreeMap<String, FileState>, path: &str) {
+        let mut displaced = nested(state, path);
+        displaced.extend(nested(&self.entries, path));
+        for other in displaced {
+            match state.get(&other) {
+                Some(known) => self.entries.insert(
+                    other,
+                    Entry {
+                        hash: String::new(),
+                        file_mode: known.file_mode,
+                        base_revision: Some(known.revision),
+                        deleted: true,
+                    },
+                ),
+                None => self.entries.remove(&other),
+            };
+        }
+    }
+
     /// Forgets the staged entries for `paths`, as after a commit of exactly those paths.
     pub fn forget(ws: &Workspace, paths: &[String]) -> Result<()> {
         let mut index = Self::load(ws)?;
@@ -140,14 +184,28 @@ impl Index {
     }
 }
 
+/// The paths of `map` that cannot be files beside a file at `path`: a folder of it, or anything below it.
+fn nested<V>(map: &BTreeMap<String, V>, path: &str) -> BTreeSet<String> {
+    let below = format!("{path}/");
+    let above = path.match_indices('/').filter_map(|(at, _)| path.get(..at));
+    above
+        .filter(|folder| map.contains_key(*folder))
+        .map(str::to_string)
+        .chain(
+            map.range(below.clone()..)
+                .map(|(p, _)| p.clone())
+                .take_while(|p| p.starts_with(&below)),
+        )
+        .collect()
+}
+
 pub(crate) fn store(ws: &Workspace, hash: &str, bytes: &[u8]) -> Result<()> {
     let dir = staged_dir(ws);
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(hash);
     if !target.exists() {
-        let tmp = dir.join(format!("{hash}.tmp"));
-        std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-        crate::platform::replace_file(&tmp, &target)?;
+        crate::platform::write_whole(&target, bytes)
+            .with_context(|| format!("writing {}", target.display()))?;
     }
     Ok(())
 }
@@ -274,6 +332,13 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
             .is_some_and(|s| !s.differs(file_mode, &bytes));
         if !staged_same {
             ops.insert(path.clone(), Op::Put { file_mode, bytes });
+        }
+    }
+    // A new file that was staged and is gone again leaves the index, as in git.
+    for (path, staged) in &index.entries {
+        let gone = !staged.deleted && !state.contains_key(path) && !ws.has(path);
+        if gone && specs.matches(path) && !conflicted.contains(path) {
+            ops.insert(path.clone(), Op::Unstage);
         }
     }
     if args.update {
@@ -433,7 +498,8 @@ fn apply(
                 }
                 let hash = hash_of(&bytes);
                 store(ws, &hash, &bytes)?;
-                index.entries.insert(
+                index.put(
+                    state,
                     path.clone(),
                     Entry {
                         hash,
@@ -465,7 +531,7 @@ fn apply(
                     println!("unstage '{path}'");
                 }
                 if !args.dry_run {
-                    index.entries.remove(&path);
+                    index.unstage(state, &path);
                 }
             }
         }
@@ -509,7 +575,14 @@ pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
             String::from_utf8_lossy(arg)
         );
     }
+    let picked: Vec<String> = (index.entries.keys())
+        .filter(|p| specs.matches(p))
+        .cloned()
+        .collect();
     index.entries.retain(|p, _| !specs.matches(p));
+    for path in &picked {
+        index.unstage(&state, path);
+    }
     index.save(ws)
 }
 
@@ -521,16 +594,18 @@ pub fn stage_content(
     file_mode: api::FileMode,
 ) -> Result<()> {
     let mut index = Index::load(ws)?;
-    let known = ws.load_state()?.remove(path);
+    let mut state = ws.load_state()?;
     let hash = hash_of(bytes);
-    if known
-        .as_ref()
+    if state
+        .get(path)
         .is_some_and(|k| k.hash == hash && !localfile::mode_differs(k.file_mode, file_mode))
     {
-        index.entries.remove(path);
+        index.unstage(&state, path);
     } else {
+        let known = state.remove(path);
         store(ws, &hash, bytes)?;
-        index.entries.insert(
+        index.put(
+            &state,
             path.to_string(),
             Entry {
                 hash,
@@ -626,10 +701,14 @@ fn select_paths(
         }
     }
     apply(ws, &mut index, &state, ops, &args)?;
+    let added: BTreeMap<String, ()> = (index.entries.iter())
+        .filter(|(p, e)| named.contains(*p) && !e.deleted)
+        .map(|(p, _)| (p.clone(), ()))
+        .collect();
     let (taken, rest) = index
         .entries
         .into_iter()
-        .partition(|(p, _)| named.contains(p));
+        .partition(|(p, e)| named.contains(p) || (e.deleted && !nested(&added, p).is_empty()));
     Ok(Selection {
         index: Index { entries: taken },
         rest: Index { entries: rest },
@@ -657,7 +736,7 @@ pub fn commit(
         } else {
             eprintln!("nothing to commit; the named paths have no changes");
         }
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     let edited;
     let message = match message {
@@ -671,7 +750,7 @@ pub fn commit(
             )?
             else {
                 eprintln!("Aborting commit due to empty commit message.");
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             };
             edited = text;
             &edited
@@ -846,7 +925,7 @@ pub fn amend(
             )?
             else {
                 eprintln!("Aborting commit due to empty commit message.");
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             };
             edited = text;
             &edited
@@ -863,7 +942,7 @@ pub fn amend(
         eprintln!(
             "the amended commit would change no file; drop it with `pyn reset --soft HEAD~1` instead"
         );
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
@@ -895,7 +974,7 @@ fn commit_local(
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {
         eprintln!("nothing to commit; the changes match the local branch");
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)

@@ -75,12 +75,33 @@ pub fn marked_at(ws: &Workspace) -> Result<bool> {
     Ok(marked(&config))
 }
 
-/// Refuses a workspace whose settings do not parse, and one started with no server whose store is turned off or cannot
-/// be read, so that it never passes for a workspace of the user's server.
+/// What to do about settings that cannot be read.
+fn settings_advice(ws: &Workspace, alone: bool) -> String {
+    let path = ws.config_path();
+    let path = path.display();
+    match alone {
+        true => format!(
+            "the workspace settings cannot be read; correct {path} or delete it, as a repository with no server works \
+             without it"
+        ),
+        false => format!(
+            "the workspace settings cannot be read; correct {path}, which holds the server's address, the repository \
+             and the local store as `server = \"<url>\"`, `repo = \"<owner/name>\"` and `local_store = \"true\"`"
+        ),
+    }
+}
+
+/// Refuses a workspace whose settings do not parse or were cut short, and one with no server whose store is off or
+/// cannot be read, so that it never passes for a workspace of the user's server.
 pub fn check(ws: &Workspace) -> Result<()> {
     let path = ws.config_path();
-    let settings = Settings::load(&path).context("the workspace settings cannot be read")?;
-    if settings.repo.is_some() || !marked_at(ws)? {
+    let alone = marked_at(ws)?;
+    let settings = Settings::load(&path).with_context(|| settings_advice(ws, alone))?;
+    let cut_short = std::fs::read_to_string(&path).is_ok_and(|text| text.trim().is_empty());
+    if cut_short && !alone && ws.store_path().join("HEAD").is_file() {
+        bail!("{}: the file is empty", settings_advice(ws, alone));
+    }
+    if settings.repo.is_some() || !alone {
         return Ok(());
     }
     if settings.local_store.is_some() && !settings.local_store_on() {

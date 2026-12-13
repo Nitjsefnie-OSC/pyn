@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 pub const DIR: &str = ".pyn";
 const LOCAL_ONLY: &str = "local_only";
 const STATE_VERSION: u32 = 2;
+const STATE_END: &str = "# end\n";
 
 /// Settings that can be set per workspace or per user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +171,14 @@ struct StateFile {
     files: BTreeMap<String, FileState>,
 }
 
+/// An empty file is one that was cut short, as even a record of no files says its version.
+fn parse_state(text: &str) -> Result<StateFile> {
+    if text.trim().is_empty() {
+        bail!("the file is empty");
+    }
+    Ok(toml::from_str(text)?)
+}
+
 #[derive(Debug, Clone)]
 pub struct Workspace {
     pub root: PathBuf,
@@ -239,8 +248,12 @@ impl Workspace {
         self.dir.join(LOCAL_ONLY).join("store")
     }
 
-    fn state_path(&self) -> PathBuf {
-        self.dir.join(LOCAL_ONLY).join("state").join("files.toml")
+    pub fn state_dir(&self) -> PathBuf {
+        self.dir.join(LOCAL_ONLY).join("state")
+    }
+
+    pub(crate) fn state_path(&self) -> PathBuf {
+        self.state_dir().join("files.toml")
     }
 
     /// Whether the path, or a folder above it, is ignored.
@@ -266,11 +279,40 @@ impl Workspace {
         settings
     }
 
+    /// Whether the record of the files does not parse or was cut short. One that this pyn wrote whole ends in
+    /// [`STATE_END`], which saves reading it twice.
+    pub fn state_damaged(&self) -> bool {
+        match std::fs::read_to_string(self.state_path()) {
+            Ok(text) => !text.ends_with(STATE_END) && parse_state(&text).is_err(),
+            Err(e) => e.kind() == std::io::ErrorKind::InvalidData,
+        }
+    }
+
+    /// What to do about a record of the files that cannot be read.
+    fn state_advice(&self) -> String {
+        let file = self.state_path();
+        let file = file.display();
+        match self.store_path().join("HEAD").is_file() {
+            true => format!(
+                "{file} is damaged; delete it, and the next command rebuilds it from the last commit"
+            ),
+            false => format!(
+                "{file} is damaged, and this workspace keeps no local commits to rebuild it from; clone the repository \
+                 again and copy your changed files into the new folder"
+            ),
+        }
+    }
+
     pub fn load_state(&self) -> Result<BTreeMap<String, FileState>> {
         match std::fs::read_to_string(self.state_path()) {
             Ok(text) => {
-                let state: StateFile =
-                    toml::from_str(&text).context("reading the workspace state")?;
+                let state = match parse_state(&text) {
+                    Ok(state) => state,
+                    Err(e) => {
+                        return crate::state_repair::in_memory()
+                            .ok_or_else(|| e.context(self.state_advice()));
+                    }
+                };
                 let mut files = state.files;
                 if state.version < STATE_VERSION {
                     self.rekey_state(&mut files);
@@ -278,8 +320,14 @@ impl Workspace {
                 self.drop_revisions(&mut files);
                 Ok(files)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(e) => Err(e.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(crate::state_repair::in_memory().unwrap_or_default())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let rebuilt = crate::state_repair::in_memory();
+                rebuilt.map_or_else(|| Err(e).with_context(|| self.state_advice()), Ok)
+            }
+            Err(e) => Err(e).with_context(|| format!("reading {}", self.state_path().display())),
         }
     }
 
@@ -316,10 +364,11 @@ impl Workspace {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = toml::to_string_pretty(&StateFile {
+        let mut text = toml::to_string_pretty(&StateFile {
             version: STATE_VERSION,
             files: files.clone(),
         })?;
+        text.push_str(STATE_END);
         crate::platform::write_whole(&path, text.as_bytes())
             .with_context(|| format!("writing {}", path.display()))
     }
@@ -360,11 +409,15 @@ impl Workspace {
     }
 
     pub fn remember_exclusive_read_only(&self, on: bool) -> Result<()> {
+        if self.cached_read_only() == Some(on) {
+            return Ok(());
+        }
         let path = self.read_only_cache_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, on.to_string()).with_context(|| format!("writing {}", path.display()))
+        crate::platform::write_whole(&path, on.to_string().as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     /// Makes an exclusive file without its lock read-only, or writable when the repository turns that default off.
@@ -397,7 +450,7 @@ impl Workspace {
         std::fs::write(&probe, "").with_context(|| format!("writing {}", probe.display()))?;
         let found = local.join("state").join("CASE-PROBE").exists();
         std::fs::remove_file(&probe)?;
-        std::fs::write(&kept, found.to_string())?;
+        crate::platform::write_whole(&kept, found.to_string().as_bytes())?;
         Ok(found)
     }
 

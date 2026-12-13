@@ -115,6 +115,11 @@ pub trait Backend {
         anyhow::bail!("this home does not serve objects by id")
     }
 
+    /// The content `id` when the workspace's own store holds it, so no server is asked.
+    fn held_blob(&self, _id: &str) -> Option<Vec<u8>> {
+        None
+    }
+
     /// One page of commits and trees a client lacks (`POST .../fetch`).
     fn fetch_page(&self, _request: &api::FetchRequest) -> Result<api::FetchResponse> {
         anyhow::bail!("this home does not serve fetches")

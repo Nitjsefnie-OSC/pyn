@@ -216,6 +216,13 @@ impl Backend for PynServer {
         Ok(bytes)
     }
 
+    fn held_blob(&self, id: &str) -> Option<Vec<u8>> {
+        let store = self.store.as_ref()?;
+        let id = crate::local_store::parse_id(id).ok()?;
+        let found = store.repo().objects().read_local_opt(&id).ok()??;
+        (found.kind == pyn_object::Kind::Blob).then_some(found.data)
+    }
+
     fn fetch_page(&self, request: &api::FetchRequest) -> Result<api::FetchResponse> {
         let api = &self.api;
         api.send(

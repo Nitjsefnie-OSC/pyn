@@ -122,7 +122,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             if !same_branch(&old, &here, folds) {
                 return Ok(());
             }
-            branch::set_current(ws, made)
+            branch::record(ws, made)
         });
         if let Some(lost) = replaced {
             store.note_unreached(&lost);
@@ -352,36 +352,73 @@ pub(crate) fn find_target(
     Ok(tip.map(|tip| (name.to_string(), Target::Remote(tip))))
 }
 
-/// The files of `tip` as snapshot entries: revisions and modes come from the server for what it knows; unpublished
-/// content has revision `0` and the mode the policy file at `tip` gives it.
+/// The newest commits in `known` that `tip` builds on: one, unless it joins lines of the server that are apart.
+fn newest_known(
+    store: &LocalStore,
+    tip: &ObjectId,
+    known: &HashSet<ObjectId>,
+) -> Result<Vec<ObjectId>> {
+    let (mut found, mut seen) = (Vec::new(), HashSet::new());
+    let mut queue = vec![*tip];
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match known.contains(&id) {
+            true => found.push(id),
+            false => queue.extend(store.repo().commit(&id)?.parents),
+        }
+    }
+    if found.len() > 1 {
+        let mut older = HashSet::new();
+        for id in &found {
+            older.extend(store.reach(store.repo().commit(id)?.parents)?);
+        }
+        found.retain(|id| !older.contains(id));
+    }
+    Ok(found)
+}
+
+/// The files of `tip` as snapshot entries: revisions and modes come from the server for what it knows. Unpublished
+/// content has the revision it builds on, `0` for a file the server lacks, and the mode the policy file at `tip` gives it.
 pub(crate) fn entries_at(
     backend: &dyn Backend,
     store: &LocalStore,
     tip: &ObjectId,
 ) -> Result<Vec<api::SnapshotEntry>> {
+    entries_checked(backend, store, tip).map(|(entries, _)| entries)
+}
+
+/// As [`entries_at`], and whether a request to the server failed, which leaves its revisions out.
+pub(crate) fn entries_checked(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    tip: &ObjectId,
+) -> Result<(Vec<api::SnapshotEntry>, bool)> {
     // With no server there is nobody to ask, also when the store holds commits of one.
     let known = match store.standalone() {
         true => HashSet::new(),
         false => store.on_server()?,
     };
-    let (mut at, mut base) = (Some(*tip), None);
-    while let Some(id) = at {
-        if known.contains(&id) {
-            base = Some(id);
-            break;
-        }
-        at = store.repo().commit(&id)?.parents.first().copied();
-    }
-    let server: BTreeMap<String, api::SnapshotEntry> = match base {
-        Some(b) => backend
-            .snapshot(Some(&b.to_hex()))
-            .map(|(_, entries)| entries)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| (e.path.clone(), e))
-            .collect(),
-        None => BTreeMap::new(),
+    let mut server: BTreeMap<String, api::SnapshotEntry> = BTreeMap::new();
+    let bases = match known.is_empty() {
+        true => Vec::new(),
+        false => newest_known(store, tip, &known)?,
     };
+    let mut failed = false;
+    for base in bases {
+        let listed = backend.snapshot(Some(&base.to_hex()));
+        failed |= listed.is_err();
+        for e in listed.map(|(_, entries)| entries).unwrap_or_default() {
+            match server.get_mut(&e.path) {
+                Some(other) if other.revision >= e.revision => {}
+                Some(other) => *other = e,
+                None => {
+                    server.insert(e.path.clone(), e);
+                }
+            }
+        }
+    }
     let tree = store.tree_of(Some(*tip))?;
     let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
     crate::standalone::require_content(store, &files)?;
@@ -402,8 +439,8 @@ pub(crate) fn entries_at(
         let known = server.get(&path);
         let (revision, mode) = match (known, &policy) {
             (Some(s), _) if s.content == content => (s.revision, s.mode),
-            (_, Some(p)) => (0, p.mode_for(&path)),
-            (Some(s), None) => (0, s.mode),
+            (_, Some(p)) => (known.map_or(0, |s| s.revision), p.mode_for(&path)),
+            (Some(s), None) => (s.revision, s.mode),
             (None, None) => (0, api::Mode::Shared),
         };
         out.push(api::SnapshotEntry {
@@ -414,7 +451,7 @@ pub(crate) fn entries_at(
             file_mode: local_sync::api_mode(entry.mode)?,
         });
     }
-    Ok(out)
+    Ok((out, failed))
 }
 
 pub(crate) fn go(

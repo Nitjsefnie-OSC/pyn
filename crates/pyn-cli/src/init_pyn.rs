@@ -213,7 +213,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "fatal: {} is already a pyn workspace or git repository, or inside one{hint}",
             target.display()
         );
-        std::process::exit(128);
+        crate::workspace_lock::exit(128);
     }
     if server.is_none() {
         crate::local_branches::check_branch_name(&initial_branch)?;

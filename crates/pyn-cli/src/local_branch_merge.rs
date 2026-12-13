@@ -441,7 +441,7 @@ pub fn run(
             "{}",
             local_merge::stopped_text(&joined, "pyn merge --abort")
         );
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     let who = signature(backend, Some(ws))?;
     let tip = commit(

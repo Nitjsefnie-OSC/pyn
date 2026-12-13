@@ -275,7 +275,14 @@ fn bytes(backend: &dyn Backend, path: &str, blob: &Blob, probe: bool) -> Result<
             }
             Ok(buf)
         }
-        Source::Remote { revision } => backend.content(path, *revision, probe.then_some(PROBE)),
+        // A local commit's content is recorded at the revision it builds on, which the server has other content for.
+        Source::Remote { revision } => match backend.held_blob(&blob.hash) {
+            Some(mut held) => {
+                held.truncate(if probe { PROBE } else { held.len() });
+                Ok(held)
+            }
+            None => backend.content(path, *revision, probe.then_some(PROBE)),
+        },
         Source::Object { id } => backend.blob(id, probe.then_some(PROBE)),
     }
 }
@@ -934,7 +941,7 @@ pub fn parent_heading(c: &api::Commit, n: usize, part: &str, out: &mut String) {
 pub fn exit_if_check_failed(format: &Format, out: &str) {
     if format.kind == Kind::Check && !out.is_empty() {
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        std::process::exit(2);
+        crate::workspace_lock::exit(2);
     }
 }
 
@@ -952,7 +959,7 @@ pub fn exit_for_diff(differs: bool) {
     let code = i32::from(differs) | (i32::from(CHECK_FAILED.load(Ordering::Relaxed)) << 1);
     if code != 0 {
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        std::process::exit(code);
+        crate::workspace_lock::exit(code);
     }
 }
 

@@ -147,6 +147,8 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
             }
         }
     }
+    // Stays behind empty once a command that changes the workspace has run.
+    out.remove(".pyn/local_only/state/workspace.lock");
     out
 }
 

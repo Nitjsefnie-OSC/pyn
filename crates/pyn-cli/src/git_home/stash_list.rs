@@ -44,7 +44,7 @@ pub(crate) fn locate(repo: &Repo, name: Option<&str>) -> Result<Located> {
     let (n, label, bare) = match name {
         None if all.is_empty() => {
             eprintln!("No stash entries found.");
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         None => (0, "refs/stash@{0}".to_string(), false),
         Some(s) => {

@@ -265,7 +265,7 @@ fn reversed(entry: Entry) -> Entry {
 
 fn access_error(path: &str) -> ! {
     eprintln!("error: Could not access '{path}'");
-    std::process::exit(1);
+    crate::workspace_lock::exit(1);
 }
 
 /// A path argument: where it is and the name it is shown as (a directory loses trailing slashes).

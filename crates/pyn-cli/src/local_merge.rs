@@ -455,6 +455,27 @@ pub(crate) fn materialize(
     Ok(written)
 }
 
+/// The content id and mode the workspace records of each file while `op` is stopped on a conflict; none at a pause,
+/// where it records the branch's tip.
+pub(crate) fn recorded_files(
+    store: &LocalStore,
+    op: &LocalOp,
+) -> Result<Option<BTreeMap<String, (String, api::FileMode)>>> {
+    if op.paused {
+        return Ok(None);
+    }
+    let mut out = BTreeMap::new();
+    for (path, entry) in flat_tree(store, &id_of(&op.result_tree)?)? {
+        out.insert(name(&path), (entry.id.to_hex(), api_mode(entry.mode)?));
+    }
+    for (path, sides) in &op.sides {
+        if let Some(ours) = &sides.ours {
+            out.insert(path.clone(), (ours.id.clone(), ours.mode));
+        }
+    }
+    Ok(Some(out))
+}
+
 /// What a stopped merge needs to be recorded: the commits it joins and the message of the merge commit.
 pub struct Stop {
     pub orig: ObjectId,
@@ -1134,11 +1155,13 @@ fn stop_line(store: &LocalStore, tip: &ObjectId) -> Result<String> {
 /// Runs an `exec` line in the working tree root; a failure, or changes it leaves behind, stops the rebase.
 fn run_exec(ws: &Workspace, line: &str) -> Result<()> {
     eprintln!("Executing: {line}");
-    let ran = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(line)
-        .current_dir(&ws.root)
-        .status();
+    let ran = crate::workspace_lock::released(ws, || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(line)
+            .current_dir(&ws.root)
+            .status()
+    })?;
     if !ran.is_ok_and(|s| s.success()) {
         return Err(Rejected(format!(
             "warning: execution failed: {line}\nYou can fix the problem, and then run\n\n  pyn rebase --continue\n"
@@ -1388,6 +1411,10 @@ fn adopt(ws: &Workspace, index: &Index) -> Result<()> {
 
 /// Concludes the pull in progress with the staged resolutions: the merge commit, or the replayed commit and the rest.
 pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
+    autostash::ended(ws, finish_op(backend, ws, message))
+}
+
+fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
         return resume(backend, ws, &store, &state, &op);
@@ -1662,6 +1689,10 @@ fn resume(
 /// Drops the commit a rebase stopped on and goes on with the next; at an `edit`, `break` or `exec` stop it only
 /// puts the uncommitted changes back.
 pub fn skip(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
+    autostash::ended(ws, skip_op(backend, ws))
+}
+
+fn skip_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.op == Op::Merge {
         bail!("`--skip` drops a commit of a rebase or cherry-pick; there is none in progress");
@@ -1715,6 +1746,10 @@ pub fn skip(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
 
 /// Gives the pull up: the working tree is what it was, and nothing in the local store or on the server changed.
 pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
+    autostash::ended(ws, abort_op(backend, ws))
+}
+
+fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     let orig = id_of(&op.orig)?;
     let at = store.tip(&state.branch)?;
@@ -1781,6 +1816,10 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
 
 /// Forgets the rebase in progress: the branch stays where the replay left it and the files are not touched.
 pub fn quit(ws: &Workspace) -> Result<()> {
+    autostash::ended(ws, quit_op(ws))
+}
+
+fn quit_op(ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     let at = store
         .tip(&state.branch)?

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
@@ -76,7 +76,7 @@ impl Drop for Cleanup {
 
 pub(super) fn fatal(message: &str) -> ! {
     eprintln!("fatal: {message}");
-    std::process::exit(128);
+    crate::workspace_lock::exit(128);
 }
 
 fn confirm(ws: &Workspace, yes: bool) {
@@ -104,7 +104,7 @@ fn confirm(ws: &Workspace, yes: bool) {
     let _ = std::io::stdin().read_line(&mut answer);
     if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
         eprintln!("aborted; nothing was changed");
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
 }
 
@@ -369,6 +369,21 @@ fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
     Ok(writable)
 }
 
+/// The branches, tags and stashes of the store, which the conversion takes along.
+fn kept_refs(store: Option<&LocalStore>) -> Result<Vec<(String, ObjectId)>> {
+    let Some(store) = store else {
+        return Ok(Vec::new());
+    };
+    let refs = store.repo().refs();
+    let mut found = refs.list("refs/heads/")?;
+    found.extend(refs.list("refs/tags/")?);
+    found.extend(
+        refs.resolve("refs/stash")?
+            .map(|id| ("refs/stash".into(), id)),
+    );
+    Ok(found)
+}
+
 pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Result<()> {
     if args.default_branch.is_some() {
         crate::usage_error("`--default-branch` applies to `--home pyn`");
@@ -408,8 +423,16 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     pyn_git::init(&temp, false, ALGORITHM, &current)?;
     let target = Repo::open(&temp, None, None)?;
 
-    let heads = fetch_all(backend, &target)?;
     let store = LocalStore::open(ws);
+    let taken = kept_refs(store.as_ref())?;
+    // An older pyn does not know the lock that keeps other commands out meanwhile.
+    let unmoved = || -> Result<()> {
+        if kept_refs(store.as_ref())? != taken {
+            bail!("a branch, tag or stash changed while the conversion ran; run it again");
+        }
+        Ok(())
+    };
+    let heads = fetch_all(backend, &target)?;
     let plan = match &store {
         Some(s) => merge_store(s, &target, heads, &current)?,
         None => Plan {
@@ -444,6 +467,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
             Some(head) => write_index(&git, head)?,
             None => 0,
         };
+        unmoved()?;
         super::commands::hide_pyn(&git)?;
         ignores.write_exclude(&git_dir)?;
         Ok(writable)
@@ -456,14 +480,27 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         }
     };
 
-    for sub in ["state", "store"] {
-        let path = ws.dir.join("local_only").join(sub);
+    // files.toml makes the folder a pyn workspace, so it goes first: an interrupted conversion then leaves a git repository.
+    let local = ws.dir.join("local_only");
+    let remove = |path: &Path| {
         if path.exists()
-            && let Err(e) = std::fs::remove_dir_all(&path)
+            && let Err(e) = std::fs::remove_dir_all(path)
         {
             eprintln!("warning: could not remove {}: {e}", path.display());
         }
+    };
+    if let Err(e) = std::fs::remove_file(ws.state_path())
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "warning: could not remove {}: {e}",
+            ws.state_path().display()
+        );
     }
+    remove(&local.join("store"));
+    // Windows does not delete the files of a lock that is held.
+    crate::workspace_lock::release();
+    remove(&local.join("state"));
     println!(
         "converted {} to a git repository: {} branches, {commits} commits, {downloaded} files downloaded, HEAD on '{current}'",
         ws.root.display(),

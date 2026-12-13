@@ -2,7 +2,7 @@
 //! a bare 413 as Cloudflare or nginx would, and fails chosen requests with a 502.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -35,6 +35,8 @@ pub struct Front {
     cap: Mutex<Option<usize>>,
     failing: Mutex<Option<Failing>>,
     seen: Mutex<Vec<Seen>>,
+    holding: Mutex<Option<String>>,
+    held: AtomicUsize,
 }
 
 fn bare(status: StatusCode) -> Response {
@@ -62,6 +64,34 @@ impl Front {
             fail,
         });
         self.record();
+    }
+
+    /// Keeps every request whose path contains `part` waiting until [`Front::let_go`].
+    pub fn hold(&self, part: &str) {
+        *self.holding.lock().unwrap() = Some(part.to_string());
+        self.record();
+    }
+
+    pub fn let_go(&self) {
+        *self.holding.lock().unwrap() = None;
+    }
+
+    /// Blocks until a request is being held.
+    pub fn wait_held(&self) {
+        while self.held.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    async fn wait_while_held(&self, path: &str) {
+        let holds = || {
+            let part = self.holding.lock().unwrap();
+            part.as_ref().is_some_and(|part| path.contains(part))
+        };
+        while holds() {
+            self.held.store(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     pub fn stop_failing(&self) {
@@ -94,6 +124,7 @@ impl Front {
         if !self.active.load(Ordering::SeqCst) {
             return next.run(req).await;
         }
+        self.wait_while_held(req.uri().path()).await;
         let (parts, body) = req.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut seen = Seen {

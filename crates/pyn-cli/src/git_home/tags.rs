@@ -48,6 +48,11 @@ pub struct TagArgs {
 }
 
 impl TagArgs {
+    /// Whether it makes or deletes a tag of the local store.
+    pub(crate) fn writes(&self) -> bool {
+        !self.server && !self.list && !self.names.is_empty()
+    }
+
     /// Refuses the flag mixes git rejects with a usage error: `-l` with `-d`, and create-only flags when listing or deleting.
     pub(crate) fn check_modes(&self) {
         if self.delete && self.list {
@@ -115,7 +120,7 @@ pub(crate) fn delete(
         println!("Deleted tag '{name}' (was {})", abbreviations.short(&id));
     }
     if failed {
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     Ok(())
 }

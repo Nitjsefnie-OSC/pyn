@@ -237,7 +237,7 @@ pub fn force_release(
         return Ok(());
     }
     if json_out::on() {
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     Err(crate::git_home::Refused(format!(
         "{} not removed",

@@ -19,7 +19,7 @@ use crate::git_home::{
 use crate::local_merge::{flat, write_trees};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, file_mode};
-use crate::local_sync::{Judge, Step, api_mode};
+use crate::local_sync::{Judge, Step, api_mode, merge_modes};
 use crate::lockcheck::Locks;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
@@ -1229,28 +1229,6 @@ struct Merged {
     files: Files,
     /// What each path both sides changed shows on disk; none leaves the file as it is.
     conflicts: Targets,
-}
-
-type Sides = (Option<Entry>, Option<Entry>, Option<Entry>);
-
-/// Merges the modes of a file apart from its content, as git does: every side gets the merged one. Links and files that
-/// are not on every side stay as they are.
-fn merge_modes(sides: Sides) -> Sides {
-    let (Some(base), Some(ours), Some(theirs)) = sides else {
-        return sides;
-    };
-    if [base, ours, theirs]
-        .iter()
-        .any(|e| e.mode == FileMode::Symlink)
-    {
-        return sides;
-    }
-    let mode = match ours.mode == base.mode {
-        true => theirs.mode,
-        false => ours.mode,
-    };
-    let merged = |e: Entry| Some(Entry { mode, ..e });
-    (merged(base), merged(ours), merged(theirs))
 }
 
 /// The mode of a file that is `mode` on disk and recorded as `known`: a system without modes cannot change it.

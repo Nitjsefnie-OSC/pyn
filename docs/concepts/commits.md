@@ -538,6 +538,8 @@ name a later commit to rewrite only the newest ones. Published history is never 
 - **Nothing to replay.** When the new base is ahead of the branch and there is no commit to replay (`pyn rebase origin/<other>`
   on a branch the other one already contains), the branch moves there, as git's does, and `pyn push` publishes it like
   [a `pyn merge` fast-forward](merging.md#merges-in-a-workspace-with-local-commits).
+- **Another branch.** With `<branch>` the workspace switches to it, once nothing is left that could refuse the rebase: a refused
+  one stays where it was, as in git. A branch that only the server has gets a local one that follows it, which git does not do.
 - **Published commits.** A range that includes a published commit (an `<upstream>` older than the fetched tip, or a sheet line
   naming one) is refused, naming the commit, before anything changes. So is a new base that does not contain the fetched tip,
   and a merge commit. `--rebase-merges`, `--root`, `--fork-point`, `--update-refs` and the sheet commands `label`, `reset`, `merge`

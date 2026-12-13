@@ -254,12 +254,13 @@ fn stage_move(
     let (mode, content) = localfile::read(&ws.abs(to))?;
     match state.get(to) {
         Some(k) if !k.changed(mode, &content) => {
-            index.entries.remove(to);
+            index.unstage(state, to);
         }
         known => {
             let hash = hash_of(&content);
             store(ws, &hash, &content)?;
-            index.entries.insert(
+            index.put(
+                state,
                 to.to_string(),
                 Entry {
                     hash,

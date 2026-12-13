@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use pyn_gitwork::Pathspec;
 use pyn_object::{Kind, ObjectId, RESTORED_FROM, hash_object, parse_restored, restored_header};
 use serde::{Deserialize, Serialize};
@@ -31,24 +31,30 @@ fn file(ws: &Workspace) -> PathBuf {
         .join("restores.toml")
 }
 
-fn load(ws: &Workspace) -> Notes {
-    std::fs::read_to_string(file(ws))
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok())
-        .unwrap_or_default()
+fn load(ws: &Workspace) -> Result<Notes> {
+    let path = file(ws);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).with_context(|| {
+            let how = "delete it and run `pyn restore` again for what it brought back";
+            format!("{} is damaged; {how}", path.display())
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Notes::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 fn save(ws: &Workspace, notes: &Notes) -> Result<()> {
     if let Some(dir) = file(ws).parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(file(ws), toml::to_string(notes)?)?;
-    Ok(())
+    let path = file(ws);
+    crate::platform::write_whole(&path, toml::to_string(notes)?.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Notes that `path` has been given the content of `revision`.
 pub(crate) fn note(ws: &Workspace, path: &str, revision: u64, content: &str) -> Result<()> {
-    let mut notes = load(ws);
+    let mut notes = load(ws)?;
     notes.insert(
         path.to_string(),
         Note {
@@ -61,7 +67,7 @@ pub(crate) fn note(ws: &Workspace, path: &str, revision: u64, content: &str) -> 
 
 /// The headers for the staged paths that still hold what was restored.
 pub(crate) fn headers(ws: &Workspace, staged: &[Staged]) -> Result<Vec<Header>> {
-    let notes = load(ws);
+    let notes = load(ws)?;
     let mut out = Vec::new();
     for s in staged {
         let (Some(note), Some((_, bytes))) = (notes.get(&s.path), &s.content) else {
@@ -76,7 +82,7 @@ pub(crate) fn headers(ws: &Workspace, staged: &[Staged]) -> Result<Vec<Header>> 
 
 /// Drops the notes of the paths a commit has recorded.
 pub(crate) fn forget(ws: &Workspace, staged: &[Staged]) -> Result<()> {
-    let mut notes = load(ws);
+    let mut notes = load(ws)?;
     let before = notes.len();
     for s in staged {
         notes.remove(&s.path);

@@ -554,7 +554,9 @@ fn a_push_and_a_pop_that_are_killed_lose_nothing() {
         t.pyn_ok(&["reset", "--hard", "--yes"]);
         t.pyn_ok(&["stash", "pop"]);
     }
-    assert_eq!(files(&t.pyn), edited);
+    let mut kept = files(&t.pyn);
+    kept.retain(|path, _| !path.starts_with(".pyn-new-"));
+    assert_eq!(kept, edited);
 }
 
 #[test]
@@ -1365,4 +1367,118 @@ fn a_workspace_with_stashes_is_not_turned_into_a_git_repository() {
     s.ok(&["stash", "pop"]);
     s.ok(&args);
     assert_eq!(s.read(CODE), "a1\n");
+}
+
+#[test]
+fn a_quit_that_cannot_write_the_stash_says_that_the_changes_are_still_aside() {
+    let t = two_branches(true);
+    t.commit("t", "M\nb\nc\nd\ne\nf\ng\nh\n", "conflict");
+    edits_elsewhere(&t);
+    let out = t.run_pyn(&["rebase", "--autostash", "side"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let lock = t.store().join("refs/stash.lock");
+    for _ in 0..2 {
+        fs::write(&lock, "").unwrap();
+        let out = t.run_pyn(&["rebase", "--quit"]);
+        let said = text(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            said.contains("stash.lock") && said.contains("still put aside"),
+            "{said}"
+        );
+        assert!(aside(&t).exists());
+    }
+    fs::remove_file(&lock).unwrap();
+    t.pyn_ok(&["rebase", "--quit"]);
+    assert_eq!(t.pyn_ok(&["stash", "list"]), "stash@{0}: autostash\n");
+}
+
+/// Makes `t` executable in both work trees.
+fn chmod(t: &Twin) {
+    use std::os::unix::fs::PermissionsExt;
+    t.each(|dir| {
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(dir.join("t"), mode).unwrap();
+    });
+}
+
+/// `main` makes `t` executable and `side` edits it, or with `swapped` the other way round.
+fn mode_and_edit(swapped: bool) -> Twin {
+    let t = twin();
+    let edit = |t: &Twin| t.write("t", "a\nb\nc\nd\ne\nf\ng\nH\n");
+    t.step(&["switch", "-c", "side"]);
+    if swapped {
+        chmod(&t)
+    } else {
+        edit(&t)
+    }
+    t.step(&["commit", "-am", "side"]);
+    t.step(&["switch", "main"]);
+    if swapped {
+        edit(&t)
+    } else {
+        chmod(&t)
+    }
+    t
+}
+
+fn executable(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(dir.join("t")).unwrap().permissions().mode() & 0o111 == 0o111
+}
+
+#[test]
+fn a_permission_change_and_an_edit_of_one_file_merge() {
+    for swapped in [false, true] {
+        for command in [
+            &["rebase", "--autostash", "side"][..],
+            &["merge", "--autostash", "side"],
+        ] {
+            let t = mode_and_edit(swapped);
+            t.step(command);
+            same(&t);
+            assert!(executable(&t.pyn), "{command:?}");
+            assert_eq!(
+                t.pyn_ok(&["status", "--porcelain"]),
+                " M t\n",
+                "{command:?}"
+            );
+        }
+        for command in [
+            &["rebase", "side"][..],
+            &["merge", "--no-edit", "side"],
+            &["cherry-pick", "side"],
+        ] {
+            let t = mode_and_edit(swapped);
+            t.step(&["commit", "-am", "main"]);
+            t.step(command);
+            same(&t);
+            assert!(executable(&t.pyn) && executable(&t.git), "{command:?}");
+            let text = fs::read_to_string(t.pyn.join("t")).unwrap();
+            assert!(text.ends_with("H\n"), "{command:?}");
+            assert_eq!(t.pyn_ok(&["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
+fn a_conflict_in_a_file_one_side_made_executable_keeps_the_permission() {
+    let t = mode_and_edit(false);
+    t.step(&["commit", "-am", "mode"]);
+    t.step(&["switch", "side"]);
+    t.commit("t", "a\nb\nc\nd\ne\nf\ng\nside\n", "side again");
+    t.step(&["switch", "main"]);
+    t.commit("t", "a\nb\nc\nd\ne\nf\ng\nmain\n", "main");
+    t.stops(&["merge", "side"]);
+    assert!(executable(&t.pyn) && executable(&t.git));
+    assert!(
+        fs::read_to_string(t.pyn.join("t"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
+    t.write("t", "a\nb\nc\nd\ne\nf\ng\nboth\n");
+    t.step(&["add", "t"]);
+    t.step(&["commit", "-m", "merged"]);
+    same(&t);
+    assert!(executable(&t.pyn));
 }

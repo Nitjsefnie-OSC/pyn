@@ -39,7 +39,11 @@ fn file_path(ws: &Workspace) -> PathBuf {
 fn load_all(ws: &Workspace) -> Result<BTreeMap<String, Pending>> {
     match std::fs::read_to_string(file_path(ws)) {
         Ok(text) => Ok(toml::from_str::<File>(&text)
-            .context("reading the paths that need resolving")?
+            .with_context(|| {
+                let file = file_path(ws);
+                let file = file.display();
+                format!("{file} is damaged; delete it and run `pyn lock` again on the exclusive files you edited")
+            })?
             .files),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e.into()),
@@ -55,7 +59,7 @@ fn save_all(ws: &Workspace, files: BTreeMap<String, Pending>) -> Result<()> {
         };
     }
     std::fs::create_dir_all(path.parent().context("state folder")?)?;
-    std::fs::write(&path, toml::to_string_pretty(&File { files })?)
+    crate::platform::write_whole(&path, toml::to_string_pretty(&File { files })?.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -70,6 +74,7 @@ pub fn pending(ws: &Workspace) -> Result<BTreeMap<String, Pending>> {
 }
 
 pub fn mark(ws: &Workspace, path: &str, pending: Pending) -> Result<()> {
+    crate::workspace_lock::take_for_locked(ws)?;
     let mut all = self::pending(ws)?;
     all.insert(path.to_string(), pending);
     save_all(ws, all)
@@ -119,6 +124,7 @@ pub fn lines<'a>(
 
 /// Keep mine: the local copy becomes an edit of `head`, ready to commit as the next revision.
 pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) -> Result<()> {
+    crate::workspace_lock::take_for_locked(ws)?;
     let mut state = ws.load_state()?;
     let known = state
         .get_mut(&head.path)
@@ -166,6 +172,7 @@ pub fn take_theirs(
     head: &api::Revision,
     lock: &api::Lock,
 ) -> Result<String> {
+    crate::workspace_lock::take_for_locked(ws)?;
     let (aside, aside_at) = mine_path(ws, &head.path)?;
     if crate::localfile::exists(&aside_at) {
         bail!(

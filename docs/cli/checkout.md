@@ -21,7 +21,7 @@ pyn checkout [OPTIONS] [ARGS]... [-- <PATHS>...]
 ## Arguments
 
 - `[<ARGS>...]`: A branch to switch to, or with `--` the branch or commit to take the files from; with -b, where the new branch starts.
-- `[<PATHS>...]`: Files to restore: to the revision the workspace has, or to the one the named commit has.
+- `[<PATHS>...]`: Files to restore: to what is staged or the last commit has, or to what the named commit has.
 
 ## Options
 

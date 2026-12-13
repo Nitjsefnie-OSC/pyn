@@ -125,25 +125,50 @@ const LOCK_STALE: Duration = Duration::from_secs(30);
 
 /// An advisory lock around the credentials read-modify-write: a lock file made with `create_new`,
 /// removed on drop. One older than `LOCK_STALE` is taken as left by a crashed process and broken.
-struct Lock {
+pub struct Lock {
     path: PathBuf,
+}
+
+/// The lock around a read and rewrite of the settings file at `path`, whose folder is made if missing.
+pub fn lock_beside(path: &Path) -> Result<Lock> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(".lock");
+    let lock = path.with_file_name(name);
+    Lock::acquire_at((lock, &path), LOCK_WAIT, cfg!(windows), create_lock)
+}
+
+fn create_lock(path: &Path) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true).open(path).map(drop)
 }
 
 impl Lock {
     fn acquire(dir: &Path) -> Result<Lock> {
-        Lock::acquire_with(dir, LOCK_WAIT, cfg!(windows), |path| {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true).open(path).map(drop)
-        })
+        Lock::acquire_with(dir, LOCK_WAIT, cfg!(windows), create_lock)
     }
 
     fn acquire_with(
         dir: &Path,
         wait: Duration,
         windows: bool,
+        create: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<Lock> {
+        let file = dir.join(FILE_NAME);
+        Lock::acquire_at((dir.join(LOCK_NAME), &file), wait, windows, create)
+    }
+
+    /// Takes the lock at `path`, which guards `file`.
+    fn acquire_at(
+        (path, file): (PathBuf, &Path),
+        wait: Duration,
+        windows: bool,
         mut create: impl FnMut(&Path) -> std::io::Result<()>,
     ) -> Result<Lock> {
-        let path = dir.join(LOCK_NAME);
         let started = Instant::now();
         loop {
             let error = match create(&path) {
@@ -172,7 +197,7 @@ impl Lock {
                 }
                 bail!(
                     "another pyn command is updating {}; remove {} if none is running",
-                    dir.join(FILE_NAME).display(),
+                    file.display(),
                     path.display()
                 );
             }

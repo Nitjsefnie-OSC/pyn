@@ -18,6 +18,7 @@ use crate::local_merge::{self, Move, Op, Rewrite};
 use crate::local_pick::{ancestors, walk};
 use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
+use crate::local_switch::Target;
 use crate::local_sync::Rejected;
 use crate::merging;
 use crate::snapshot::short;
@@ -242,7 +243,7 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
             return autostash::put_back(backend, ws, &store);
         }
         if autostash::waiting(ws) && args.quit {
-            return autostash::keep(ws, &store);
+            return autostash::ended(ws, autostash::keep(ws, &store));
         }
         local_merge::require_op(ws, Op::Rewrite)?;
         return if args.abort {
@@ -331,6 +332,32 @@ fn enter(backend: &dyn Backend, ws: &Workspace, branch: &str) -> Result<()> {
     branch::switch_command(backend, Some(ws), switch)
 }
 
+/// The branch that `typed` names and its tip, found without switching to it, and whether only the server has it yet.
+fn locate(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    typed: &str,
+) -> Result<(String, ObjectId, bool)> {
+    let here = branch::name(Some(ws));
+    if typed != here && store.exact_tip(typed)?.is_none() {
+        let name = match typed {
+            "-" => branch::previous(ws).context("no previous branch to switch to")?,
+            _ => local_switch::before(store, typed.to_string()),
+        };
+        let api = backend.pyn_server("rebase")?;
+        return match local_switch::find_target(backend, api, ws, store, &name)? {
+            Some((name, Target::Local(tip))) => Ok((name, tip, false)),
+            Some((name, Target::Remote(tip))) => Ok((name, tip, true)),
+            _ => bail!("no such branch: '{typed}'; nothing was changed"),
+        };
+    }
+    match store.tip(typed)? {
+        Some(tip) => Ok((typed.to_string(), tip, false)),
+        None => bail!("branch '{typed}' has no local commits"),
+    }
+}
+
 /// Plans the rebase and runs it.
 fn start(
     backend: &dyn Backend,
@@ -338,19 +365,13 @@ fn start(
     store: &LocalStore,
     args: &RebaseArgs,
 ) -> Result<()> {
-    let mut branch = match &args.branch {
-        Some(target) => target.clone(),
-        None => branch::name(Some(ws)),
+    let here = branch::name(Some(ws));
+    let typed = args.branch.as_ref().unwrap_or(&here);
+    let (branch, tip, only_on_server) = locate(backend, ws, store, typed)?;
+    let published = match only_on_server {
+        true => Some(tip),
+        false => store.published_or_base(&branch)?,
     };
-    if store.exact_tip(&branch)?.is_none() {
-        // `-`, another spelling, or a branch only the server has.
-        enter(backend, ws, &branch)?;
-        branch = branch::name(Some(ws));
-    }
-    let Some(tip) = store.tip(&branch)? else {
-        bail!("branch '{branch}' has no local commits");
-    };
-    let published = store.published_or_base(&branch)?;
     if published.is_none() && !store.standalone() {
         bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");
     }

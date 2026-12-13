@@ -116,7 +116,7 @@ pub fn run(args: &LsRemoteArgs, git: Option<&GitHome>) -> Result<()> {
         return Err(e.into());
     }
     if args.exit_code && shown == 0 {
-        std::process::exit(2);
+        crate::workspace_lock::exit(2);
     }
     Ok(())
 }

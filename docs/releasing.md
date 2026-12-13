@@ -127,6 +127,13 @@ Outcomes of the tag workflow, with `gate` and `live` as one column (a gate that 
 | ok | failed or cancelled | any | skipped | skipped |
 | ok | passed or skipped | failed | skipped | skipped |
 
+## Announcement
+
+Once the GitHub Release is out, the last job posts it to the Discord releases channel: the product and version, a short
+summary and the link. The summary is the text that opens the `## TLDR`, so start it with one or two sentences for people who
+use PYN and put the list below them. A TLDR that starts with the list is announced by its first three points. A post that
+fails is a warning and never fails the release.
+
 ## Smoke test
 
 [`scripts/smoke-release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/smoke-release.sh) checks what was actually published: it takes `deploy/docker-compose.yml`

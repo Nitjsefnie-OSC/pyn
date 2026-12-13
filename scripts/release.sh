@@ -128,7 +128,7 @@ release() {
     echo "  git push -u origin $branch"
     echo "  gh pr create --base main --head $branch --title '$subject'"
   fi
-  echo "release: fill in the ## TLDR section of the pull request description before merging; it opens the release notes"
+  echo "release: fill in the ## TLDR section of the pull request description before merging; it opens the release notes, and its first sentences are the Discord announcement"
   trap - ERR
 }
 

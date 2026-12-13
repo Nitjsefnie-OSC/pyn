@@ -172,7 +172,9 @@ changes, each reviewer's standing review, the open requests, the unresolved thre
 The timeline gains `reviewed` (with `review_state`, `review`, the body and the `commit`), `review_dismissed` (the message,
 the review and its reviewer as `subject`), `review_requested` and `review_request_removed` (the reviewer as `subject`). Thread
 comments are not timeline events; they are read through the threads. The repository audit log records
-`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Pull request activity sends no webhook events yet.
+`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Opening, closing, reopening, merging and reviewing
+a pull request each raise a webhook event; comments, review requests, review dismissals, draft changes and edits raise none.
+See [pull request events](events/changes.md) for the names and payloads.
 
 ## API
 
@@ -242,5 +244,4 @@ pull request is open. `candidates` lists who can be asked to review, then the te
 
 Left for later: the full rulesets of #153 (named rulesets, targets, bypass lists, evaluate-only mode, organization rulesets;
 the review rule above is their first piece), check results and requiring them (statuses, #155), pending (draft) reviews,
-multi-line comments, suggested changes, merge by squash or rebase, resolving conflicts in the browser, and webhook events for
-pull request activity.
+multi-line comments, suggested changes, merge by squash or rebase, and resolving conflicts in the browser.

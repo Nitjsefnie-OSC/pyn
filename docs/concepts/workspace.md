@@ -229,7 +229,8 @@ you are inside the workspace and take paths relative to your current directory.
 - **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.
   `--revision <commit>` brings the workspace to a past (or newer) commit instead, and `pyn status --revision <commit>` compares
   with it; `pyn diff` shows the changes themselves. See [commits](commits.md).
-- **File modes and symbolic links.** The executable bit (`100755`) and symbolic links (`120000`) are tracked as in git.
+- **File modes and symbolic links.** The executable bit (`100755`) and symbolic links (`120000`) are tracked as in git (see
+  [Symbolic links](#symbolic-links)).
   `pyn commit` records a file's mode with its content; a symbolic link is committed as its target path and is never
   followed. `pyn clone` and `pyn update` recreate both (on systems with an executable bit and symlinks), and a mode change
   alone shows as `modified` in `pyn status` and as `old mode`/`new mode` in `pyn diff`. The mode is stored with each
@@ -237,6 +238,44 @@ you are inside the workspace and take paths relative to your current directory.
 - **`pyn add`, `pyn commit`** stage changes and record them as one commit; see [Staging](#staging). **`pyn commit <path>...`**
   records the named paths as they are on disk, as [Committing named paths](#committing-named-paths) says. Neither publishes:
   `pyn push` does.
+
+## Symbolic links
+
+A symbolic link is tracked as in git: what pyn stores is the path the link points to, never the file behind it. A link with
+mode `120000` holds its target as its content, and nothing on the other end is read when it is added, committed or compared.
+Changing the file a link points to therefore does not show up as a change to the link; changing the link's target does.
+
+A link may point anywhere, as in git: a file beside it, a folder above the workspace, or an absolute path. What it points to
+is not checked when the link is stored; only a target that no disk can hold (empty, with a NUL byte, or of 4096 bytes and
+more) is refused. A link with an absolute target, or one that leads out of the workspace, is still just a path: `pyn clone`,
+`pyn update`, a pull, a switch or a stash makes the link, and on a computer where that target exists it resolves; one without
+it has a link that points nowhere until the target is there again. This is why links in a repository are best kept relative
+to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused.
+
+pyn never writes, renames or deletes anything through a link. A path whose folder on the way is a link is refused before
+anything changes, with an error such as:
+
+```text
+refusing to write through /home/ana/game/linked/Source: it is a symbolic link
+```
+
+Here `linked` is a link to a folder and a command was about to write `linked/Source/...`. Nothing outside the workspace was
+touched. To go ahead, move the link away, or point the command at the real folder instead of the link. A file that is itself
+a link is not a folder on the way: when a new version of that path arrives it is replaced (the link is removed and the file
+written), so the file the link pointed to keeps its old content.
+
+A virtual environment, `.venv`, is the everyday example. It is full of links (`bin/python`, for one, points at the interpreter
+it was made from, often an absolute path), and they are saved and restored like any other link: `pyn stash -u` keeps them and
+`pyn stash pop` puts them back. A `.venv` is regenerable and machine-specific, so it usually belongs in [`.pyn/ignore`](#the-ignore-file)
+rather than in the repository; then pyn does not list it as untracked or stash it.
+
+On Windows, where symlinks need a privilege, a link is written as a plain file that holds its target, as git with
+`core.symlinks = false` does. Everything above still holds for how the link is stored and compared; only the form on disk is a
+file.
+
+Two files under `.pyn/` are never followed when they are links: [`.pyn/pyn.toml`](#the-policy-file) and [`.pyn/ignore`](#the-ignore-file).
+A `.pyn/ignore` that is not a regular file holds no rules (a command that meets one warns), and the policy has to be the real
+file. The personal `.pyn/local_only/ignore` may be a link.
 
 ## Staging
 
@@ -403,7 +442,7 @@ of 4096 bytes and more) is refused. A `.pyn/pyn.toml` that is a link is not read
 
 What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and
 `pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses
-and leaves that file alone.
+and leaves that file alone. [Symbolic links](#symbolic-links) has the details.
 
 ## Settings
 

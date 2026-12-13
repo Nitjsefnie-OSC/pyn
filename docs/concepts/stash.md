@@ -32,7 +32,8 @@ pyn stash pop                      # put the newest back and drop it
 | `-m <message>` | A message for the list. |
 | `-q` | No output but errors; also on `pop`, `apply` and `drop`. |
 
-Executable bits, links, binary files and deletions are saved like any other change. A stash is a commit in the local store, on
+Executable bits, links, binary files and deletions are saved like any other change (a link is saved as its target, see
+[symbolic links](workspace.md#symbolic-links)). A stash is a commit in the local store, on
 `refs/stash`, with the staging area and the untracked files as further parents, the way git writes it. It is written and
 listed before any file changes, so a command that is interrupted loses nothing: what is gone from your files is in the stash.
 A file that another program changes while the command runs is left alone, and the command stops and says so. Stashes never

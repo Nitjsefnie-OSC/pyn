@@ -926,6 +926,68 @@ fn signed_commit(dir: &Path, file: &str, header: &str, block: &str) {
     commit_raw(dir, &body);
 }
 
+fn nothing_sent(env: &Env, err: &str) {
+    assert_eq!(
+        get_status(env, &format!("/v1/repos/{NEW}/branches")),
+        404,
+        "{err}"
+    );
+}
+
+fn get_status(env: &Env, route: &str) -> u16 {
+    reqwest::blocking::Client::new()
+        .get(format!("{}{route}", env.url))
+        .header("x-pyn-user", "alice")
+        .send()
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn a_branch_name_git_cannot_list_is_named_and_refused_before_anything_is_sent() {
+    use std::os::unix::ffi::OsStrExt;
+    let env = start_empty();
+    for (what, name) in [
+        ("not UTF-8", &b"bad-\xff"[..]),
+        ("a control character", &b"bad\x01name"[..]),
+    ] {
+        let dir = plain(&env, &format!("name-{}", what.len()));
+        let heads = dir.join(".git/refs/heads");
+        let main = std::fs::read(heads.join("main")).unwrap();
+        std::fs::write(heads.join(std::ffi::OsStr::from_bytes(name)), main).unwrap();
+        let out = convert(&env, &dir, &MAIN);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(128), "{what}: {err}");
+        assert!(
+            err.contains("bad-") || err.contains("bad\u{1}name") || err.contains("bad\x01name"),
+            "{what}: {err}"
+        );
+        assert!(err.contains("Nothing was changed"), "{what}: {err}");
+        nothing_sent(&env, &err);
+    }
+}
+
+#[test]
+fn a_commit_time_out_of_range_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+    let dir = plain(&env, "far");
+    write(&dir, "b.txt", b"b\n");
+    git(&dir, &["add", "b.txt"]);
+    let tree = git(&dir, &["write-tree"]).trim().to_string();
+    let parent = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let body = format!(
+        "tree {tree}\nparent {parent}\nauthor Ann <ann@example.com> 99999999999999999 +0000\ncommitter Ann <ann@example.com> 1700000000 +0000\n\nfar\n"
+    );
+    commit_raw(&dir, &body);
+    let out = convert(&env, &dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128), "{err}");
+    assert!(err.contains("time is out of range"), "{err}");
+    assert!(err.contains("nothing was changed"), "{err}");
+    nothing_sent(&env, &err);
+}
+
 /// The confirmation `convert` prints before it stops for want of a terminal.
 fn confirmation(env: &Env, dir: &Path) -> String {
     let args = [&["--repo", NEW, "convert", "--home", "pyn"][..], &MAIN].concat();

@@ -93,7 +93,8 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   its web pages, and a signed commit whose id changed. The command counts them before it asks to continue. Keep the
   original `.git` then: it is the only copy that can still verify them.
 - **Branch names:** every branch keeps its name, except one you rename into the default branch. A detached `HEAD` is
-  refused.
+  refused, and so is a branch whose name cannot be carried (not UTF-8, or with a control character), which is named in the
+  refusal; rename or delete it.
 - **Policy:** after the history, the [starter policy](../pyn-toml.md#the-starter-policy) is committed to the default branch as
   `.pyn/pyn.toml`, with the `--exclusive <glob>` paths added to its exclusive list, and written into the folder. The matching
   existing files become exclusive and read-only until locked; the default branch gets one more commit, which records the
@@ -147,7 +148,9 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   gone goes along with the merge, or through a temporary branch, deleted at the end, when the merge has no room for it.
   Where the default branch's history adds `.pyn/pyn.toml`, the commits that do not hold the adding one are normally pushed first.
 - **The server's version:** the rules the pushes are judged by are those of 0.4.6 and later, so an older server is refused before
-  anything is sent. A server whose version is not a release number, such as a development build, counts as current.
+  anything is sent. A server whose version is not a release number, such as a development build, counts as current. Only a
+  missing capabilities route (404) means a server that is too old; any other failure of that request is reported as it is.
+- **Times:** a commit whose author or commit time is out of range is refused before anything is sent.
 - **The policy file in history:** it is an exclusive file unless the policy lists it as shared, so the same holds for it: the
   default branch may add `.pyn/pyn.toml` and change it again within one push, and another branch may add one of its own, which is
   not in force. Deleting it in the default branch's history, a version the server does not take as a policy, and a change on a
@@ -158,7 +161,11 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
   repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
   the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository
-  stays on the server partly filled; delete it or convert into another name. When such a stop leaves a repository in which
+  stays on the server partly filled: the command deletes the temporary `pyn-convert-N` branches it made itself, where it can, and says
+  which branches are left and how to start again (delete the repository when this run created it, or convert into another name; the command deletes
+  only an empty repository it created, and says that nothing was sent when that is so). At the end it also checks that the default branch is at the converted tip, or on top of it
+  where the server made its own commits for the mode changes (one per policy commit that locks files, and one per 10,000 paths);
+  when that check itself cannot be made it says so rather than that the tip is wrong. When such a stop leaves a repository in which
   no path needs a lock yet, the command says so; delete the repository and convert again, or clone it, commit a
   `.pyn/pyn.toml` and push. If nothing reached a repository this run created
   (a refusal while uploading or pushing the first branch), it is deleted again.

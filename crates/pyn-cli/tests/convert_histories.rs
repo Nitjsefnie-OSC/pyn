@@ -795,7 +795,7 @@ fn a_file_deleted_before_its_path_is_locked_and_added_again_is_moved() {
 fn more_merges_than_a_push_holds_are_moved() {
     let env = common::start_empty();
     let dir = plain(&env, "merges");
-    for n in 0..55 {
+    for n in 0..400 {
         side_branch(&dir, "side", &format!("s{n}.txt"), b"f");
         merge_and_drop(&dir, "side");
     }
@@ -803,37 +803,185 @@ fn more_merges_than_a_push_holds_are_moved() {
 }
 
 #[test]
-fn a_file_one_side_tries_and_drops_while_the_other_adds_it_is_moved() {
-    let env = empty_locking_repository();
-    let dir = empty(&env, "tried");
-    commit(&dir, "f.txt", b"f", "first");
+fn several_hundred_merges_of_main_into_a_side_branch_are_moved() {
+    let env = common::start_empty();
+    let dir = plain(&env, "ladder");
     git(&dir, &["checkout", "-q", "-b", "side"]);
-    commit(&dir, "y.png", b"1", "try art");
-    delete(&dir, "y.png");
-    commit(&dir, "g.txt", b"g", "work");
+    for n in 0..300 {
+        on(&dir, "main");
+        commit(&dir, &format!("m{n}.txt"), b"m", "main work");
+        on(&dir, "side");
+        commit(&dir, &format!("s{n}.txt"), b"s", "side work");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+    }
     on(&dir, "main");
-    commit(&dir, "y.png", b"2", "art on main");
-    merge_and_drop(&dir, "side");
+    git(
+        &dir,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
     moved(&env, &dir);
 }
 
 #[test]
-fn a_spelling_changed_on_a_branch_that_merges_the_policy_is_refused_before_anything_is_sent() {
+fn several_hundred_merges_crossing_between_two_branches_are_moved() {
     let env = common::start_empty();
-    let dir = plain(&env, "respelled");
-    commit(&dir, "Art/x", b"1", "art");
+    let dir = plain(&env, "cross");
     git(&dir, &["checkout", "-q", "-b", "side"]);
-    respell(&dir, "Art/x", "art/x", b"2");
+    for n in 0..150 {
+        on(&dir, "main");
+        commit(&dir, &format!("m{n}.txt"), b"m", "main work");
+        on(&dir, "side");
+        commit(&dir, &format!("s{n}.txt"), b"s", "side work");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "side takes main", "main"],
+        );
+        on(&dir, "main");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "main takes side", "side"],
+        );
+    }
+    moved(&env, &dir);
+}
+
+/// The paths of the git commit `rev`, as spelled.
+fn git_paths(dir: &Path, rev: &str) -> BTreeSet<String> {
+    git(dir, &["ls-tree", "-r", "--name-only", rev])
+        .lines()
+        .map(str::to_string)
+        .filter(|p| p != POLICY)
+        .collect()
+}
+
+/// Whether `head` or one of the few server commits of its own below it holds exactly `paths`.
+fn ends_with_paths(held: &Held, head: &str, paths: &BTreeSet<String>) -> bool {
+    let mut at = head.to_string();
+    for _ in 0..4 {
+        let (commit, files) = &held.commits[&at];
+        let here: BTreeSet<String> = files
+            .iter()
+            .map(|(p, ..)| p.clone())
+            .filter(|p| p != POLICY)
+            .collect();
+        if here == *paths {
+            return true;
+        }
+        match commit.parents.first() {
+            Some(parent) => at = parent.to_hex(),
+            None => return false,
+        }
+    }
+    false
+}
+
+#[test]
+fn a_case_rename_on_a_branch_that_merges_main_is_refused_when_locked_and_moved_with_its_spelling_when_not()
+ {
+    // (name, fork one commit before the lock, file renamed in its case, refused)
+    let cases = [
+        ("after", false, "art/x", "art/X", true),
+        ("before", true, "art/x", "art/X", true),
+        ("shared", false, "a.txt", "A.txt", false),
+    ];
+    for (name, before_lock, from, to, refused) in cases {
+        let env = common::start_empty();
+        let dir = locked_art(&env, name, |_| {});
+        let base = if before_lock { "HEAD~1" } else { "HEAD" };
+        git(&dir, &["checkout", "-q", "-b", "side", base]);
+        git(&dir, &["mv", from, to]);
+        git(&dir, &["commit", "-q", "-m", "case rename"]);
+        on(&dir, "main");
+        commit(&dir, "other.txt", b"o", "main work");
+        on(&dir, "side");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+        on(&dir, "main");
+        let out = convert(&env, &dir, &MAIN);
+        let err = String::from_utf8_lossy(&out.stderr);
+        if refused {
+            assert_eq!(out.status.code(), Some(128), "{name}: {err}");
+            for needle in ["branch 'side'", from, "nothing was changed"] {
+                assert!(err.contains(needle), "{name}: {needle}: {err}");
+            }
+            let route = format!("/v1/repos/{NEW}/branches");
+            assert_eq!(get(&env, &route).status().as_u16(), 404, "{err}");
+            continue;
+        }
+        assert!(out.status.success(), "{name}: {err}");
+        let held = held(&env, NEW);
+        for branch in ["main", "side"] {
+            let paths = git_paths(&dir, branch);
+            assert!(
+                ends_with_paths(&held, &held.heads[branch], &paths),
+                "{name}: {branch} is not as in git: {paths:?}"
+            );
+        }
+        assert!(git_paths(&dir, "side").contains(to), "{name}");
+    }
+}
+
+#[test]
+fn nine_policy_commits_that_each_lock_existing_files_are_moved_past_the_servers_own_commits() {
+    let env = common::start_empty();
+    let dir = plain(&env, "nine");
+    for n in 1..=9 {
+        commit(&dir, &format!("d{n}/x"), b"1", "folder");
+    }
+    for n in 1..=9 {
+        let folders: Vec<String> = (1..=n).map(|d| format!("\"d{d}/\"")).collect();
+        let policy = format!(
+            "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [{}]\n",
+            folders.join(", ")
+        );
+        commit(&dir, POLICY, policy.as_bytes(), "lock one more");
+    }
+    commit(&dir, "last.txt", b"l", "after");
+    moved(&env, &dir);
+    let held = held(&env, NEW);
+    let mut at = held.heads["main"].clone();
+    let mut own = 0;
+    while !String::from_utf8_lossy(&held.commits[&at].0.message).starts_with("after") {
+        own += 1;
+        at = held.commits[&at].0.parents[0].to_hex();
+    }
+    assert_eq!(own, 9, "one commit of the server's own per policy commit");
+}
+
+#[test]
+fn a_move_that_stops_part_way_deletes_its_temporary_branches_and_says_what_is_left() {
+    let env = common::start_empty();
+    let dir = plain(&env, "left");
+    commit(&dir, "art/x", b"1", "art");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    for n in 0..3 {
+        commit(&dir, &format!("s{n}.txt"), b"s", "side work");
+    }
     on(&dir, "main");
-    commit(&dir, POLICY, BOTH_LOCKED, "lock");
-    on(&dir, "side");
-    git(&dir, &["merge", "-q", "--no-ff", "-m", "merge", "main"]);
-    on(&dir, "main");
-    let line = format!(
-        "branch 'side': commit {} merges a change to Art/x",
-        short(&dir, "side")
+    commit(&dir, "m.txt", b"m", "main work");
+    merge_and_drop(&dir, "side");
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
+    commit(&dir, "art/x", b"2", "change a locked file");
+    let args = ["--repo", NEW, "convert", "--home", "pyn", "--yes"];
+    let args = [&args[..], &MAIN].concat();
+    let vars = [("PYN_TEST_CONVERT", "commits=2 force")];
+    let out = env.run_with_vars(&dir, "alice", &args, "UTC", &vars);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("Deleted the temporary branches pyn-convert-1"),
+        "{err}"
     );
-    refused(&env, &dir, &[&line, "pyn branch -D"]);
+    let names: Vec<String> = server_heads(&env, NEW).into_keys().collect();
+    assert_eq!(names, ["main"], "{err}");
+    for needle in ["To start again", "repo delete"] {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
 }
 
 #[test]

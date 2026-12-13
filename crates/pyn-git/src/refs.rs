@@ -228,6 +228,15 @@ impl RefStore {
         Ok(found.into_iter().collect())
     }
 
+    /// The loose refs under `prefix` that [`RefStore::list`] leaves out because their names are not UTF-8 or not valid
+    /// ref names here, shown with unreadable bytes replaced. Names starting with a dot are skipped, as git skips them.
+    pub fn unlisted(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        walk_unlisted(&self.common_dir.join("refs"), "refs", prefix, &mut found)?;
+        found.sort();
+        Ok(found)
+    }
+
     /// Creates or moves a direct ref through a `.lock` file, as git does.
     pub fn update(&self, name: &str, id: &ObjectId) -> Result<()> {
         self.update_checked(name, Expect::Any, id)
@@ -520,6 +529,30 @@ pub(crate) fn walk(dir: &Path, name: &str, out: &mut Vec<String>) -> Result<()> 
     Ok(())
 }
 
+fn walk_unlisted(dir: &Path, name: &str, prefix: &str, out: &mut Vec<String>) -> Result<()> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in rd {
+        let entry = entry.map_err(io_at(dir))?;
+        let raw = entry.file_name();
+        let shown = raw.to_string_lossy();
+        if shown.starts_with('.') {
+            continue;
+        }
+        let child = format!("{name}/{shown}");
+        if entry.file_type().map_err(io_at(dir))?.is_dir() {
+            walk_unlisted(&entry.path(), &child, prefix, out)?;
+        } else if !shown.ends_with(".lock")
+            && child.starts_with(prefix)
+            && (raw.to_str().is_none() || check_name(&child).is_err())
+        {
+            out.push(child);
+        }
+    }
+    Ok(())
+}
+
 fn parse_packed(algorithm: Algorithm, bytes: &[u8]) -> Result<Vec<PackedRef>> {
     let text = std::str::from_utf8(bytes).map_err(|_| corrupt("packed-refs", "not UTF-8"))?;
     let hex_len = algorithm.digest_len() * 2;
@@ -645,6 +678,32 @@ mod tests {
             states,
             [Prepared, Aborted, Prepared, Committed, Prepared, Aborted]
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn loose_refs_that_are_not_listed_are_found() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let refs = RefStore::new(path.clone(), path, Algorithm::Sha1);
+        let id = ObjectId::from_hex(Algorithm::Sha1, &"a".repeat(40)).unwrap();
+        refs.update("refs/heads/fine", &id).unwrap();
+        let heads = dir.path().join("refs").join("heads");
+        for name in [&b"bad-\xff"[..], &b"bad\x01"[..]] {
+            fs::write(
+                heads.join(std::ffi::OsStr::from_bytes(name)),
+                format!("{id}\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(refs.list("refs/heads/").unwrap().len(), 1);
+        let found = refs.unlisted("refs/heads/").unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(refs.unlisted("refs/tags/").unwrap().is_empty());
+        fs::write(heads.join(".DS_Store"), "x").unwrap();
+        assert_eq!(refs.unlisted("refs/heads/").unwrap().len(), 2);
     }
 
     #[test]

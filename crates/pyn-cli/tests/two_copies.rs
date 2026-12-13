@@ -100,3 +100,77 @@ async fn a_push_through_one_copy_is_cloned_through_the_other() {
         assert_eq!(std::fs::read_to_string(other.join(file)).unwrap(), text);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn three_hundred_commits_are_converted_to_a_server_on_postgres() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    let joiner = if url.contains('?') { '&' } else { '?' };
+    let scoped = format!(
+        "{url}{joiner}options=-csearch_path%3D{}",
+        store.scratch_schema().unwrap()
+    );
+    let env = [
+        ("PYN_DATABASE_URL", scoped.as_str()),
+        ("PYN_SECRET_KEY", &"ab".repeat(32)),
+    ];
+    let server = Server::with_game_env(&env);
+    let dir = server.dir("history");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let mut stream = String::new();
+    for n in 0..300 {
+        let parent = if n == 0 {
+            String::new()
+        } else {
+            format!("from :{n}\n")
+        };
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{}\ncommitter C <c@x> {} +0000\ndata 2\nc\n{parent}M 100644 inline f{}.txt\ndata 4\n{n:03}\n\n",
+            n + 1,
+            1_000_000 + n,
+            n % 200,
+        ));
+    }
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), stream.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    git(&["checkout", "-q", "-f", "main"]);
+    let out = server.run_with(
+        &dir,
+        "alice",
+        &[
+            "--repo",
+            "alice/big",
+            "convert",
+            "--home",
+            "pyn",
+            "--yes",
+            "--default-branch",
+            "main",
+        ],
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

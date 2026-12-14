@@ -58,7 +58,7 @@ pub fn begin(ws: &Workspace) {
     guard.current = Some(at);
 }
 
-/// Notes `file`, which this process has just made, so a kill right after still leaves a trace of it.
+/// Notes `file`, which this process is about to make, so a kill at any point leaves a trace of it.
 pub fn note(file: &Path) {
     let mut guard = journal();
     let Some(j) = guard.current.and_then(|at| guard.all.get_mut(at)) else {
@@ -260,6 +260,20 @@ mod tests {
         assert_eq!(
             String::from_utf8(journal_text()).unwrap(),
             format!(".pyn-new-{}-1\n", std::process::id())
+        );
+        end();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_noted_before_it_is_made() {
+        let _one = serial();
+        let root = scratch("before");
+        set_journal(&root);
+        crate::workspace::new_beside_for_test(&root.join("missing/f"), || 7).unwrap_err();
+        assert_eq!(
+            String::from_utf8(journal_text()).unwrap(),
+            format!("missing/.pyn-new-{}-7\n", std::process::id())
         );
         end();
         std::fs::remove_dir_all(&root).unwrap();

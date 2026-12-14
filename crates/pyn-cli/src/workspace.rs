@@ -1120,20 +1120,22 @@ pub(crate) fn new_beside_for_test(
     new_beside_numbered(file, next)
 }
 
-/// Noted only once made, so a file that was there before is never taken for a leftover.
+/// Noted before it is made, so a kill leaves no file without a trace, and only under a free name, so a file that was
+/// there before is never taken for a leftover.
 fn new_beside_numbered(
     file: &Path,
     mut next: impl FnMut() -> u64,
 ) -> std::io::Result<(PathBuf, std::fs::File)> {
     loop {
         let tmp = file.with_file_name(format!(".pyn-new-{}-{}", std::process::id(), next()));
+        if std::fs::symlink_metadata(&tmp).is_ok() {
+            continue;
+        }
+        crate::new_files::note(&tmp);
         let mut options = std::fs::OpenOptions::new();
         match options.write(true).create_new(true).open(&tmp) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Ok(out) => {
-                crate::new_files::note(&tmp);
-                return Ok((tmp, out));
-            }
+            Ok(out) => return Ok((tmp, out)),
             Err(e) => return Err(e),
         }
     }

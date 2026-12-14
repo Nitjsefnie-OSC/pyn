@@ -236,7 +236,7 @@ fn show_review(r: &api::PullReviewStatus) {
             .collect();
         println!(
             "{}",
-            table::render(&["REVIEWER", "REVIEW", "ON"], &rows).trim_end()
+            table::shown(&["REVIEWER", "REVIEW", "ON"], &rows).trim_end()
         );
     }
     if !r.requested_reviewers.is_empty() {
@@ -454,7 +454,7 @@ fn lock_table(locks: &[&api::Lock]) -> String {
         .iter()
         .map(|l| vec![l.who(), l.until(), l.path.clone()])
         .collect();
-    table::render(&["HOLDER", "EXPIRES", "PATH"], &rows)
+    table::shown(&["HOLDER", "EXPIRES", "PATH"], &rows)
 }
 
 pub(crate) fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
@@ -581,7 +581,7 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
             .collect();
         println!(
             "\n{}",
-            table::render(&["COMMIT", "AUTHOR", "MESSAGE"], &rows)
+            table::shown(&["COMMIT", "AUTHOR", "MESSAGE"], &rows)
         );
     }
     let events: Vec<api::PullEvent> = api

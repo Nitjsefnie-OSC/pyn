@@ -205,9 +205,24 @@ fn list_branches(store: &LocalStore, here: &str, verbose: bool, scope: Scope) ->
         .map(|(_, n, _, _)| n.chars().count())
         .max()
         .unwrap_or(0);
+    let palette = crate::branch_color::Palette::resolve();
     for (mark, shown, tip, ahead) in rows {
+        let paint = |pad: usize| -> String {
+            use crate::branch_color::Kind;
+            let kind = if mark == '*' {
+                Kind::Current
+            } else if shown.starts_with("origin/") || shown.starts_with("remotes/origin/") {
+                Kind::Remote
+            } else {
+                Kind::Local
+            };
+            match &palette {
+                Some(p) => p.name(kind, &shown, pad),
+                None => format!("{shown:<pad$}"),
+            }
+        };
         if !verbose {
-            println!("{mark} {shown}");
+            println!("{mark} {}", paint(0));
             continue;
         }
         let note = match ahead {
@@ -215,7 +230,8 @@ fn list_branches(store: &LocalStore, here: &str, verbose: bool, scope: Scope) ->
             _ => String::new(),
         };
         println!(
-            "{mark} {shown:<width$}  {}  {}{note}",
+            "{mark} {}  {}  {}{note}",
+            paint(width),
             short(&tip.to_hex()),
             subject(store, &tip)?
         );

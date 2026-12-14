@@ -17,6 +17,8 @@ These go before the command (`pyn --server https://pyn.example.com lock a.umap`)
 - `--user <USER>`: Dev identity sent as X-Pyn-User; only works against a server running with PYN_DEV_AUTH. Environment: `PYN_USER`.
 - `--repo <REPO>`: The repository as owner/name; falls back to the workspace's setting, then your user setting. Environment: `PYN_REPO`.
 - `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
+- `--color[=<WHEN>]`: Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md. Values: `always`, `never`, `auto`, `true`, `false`.
+- `--no-color`: Do not color the output.
 
 ## Exit codes
 

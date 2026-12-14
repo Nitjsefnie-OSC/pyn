@@ -44,6 +44,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Branches: branch heads, commits on a branch, exclusive paths across branches](concepts/branches.md)
 - [Merging: merge base, merge commits, conflicts and resolution](concepts/merging.md)
 - [Diffs: line hunks between two revisions, context expansion, lock state per path](concepts/diff.md)
+- [Colours: when the CLI paints its output, how to switch colour off or on, and how to change a colour](concepts/colours.md)
 - [Pull requests: proposing a merge, comments, merging with lock awareness](concepts/pull-requests.md)
 - [Tamper-evident history: the frozen hash encoding, chained audit log, `pyn verify`](concepts/integrity.md)
 - [Git compatibility: where the CLI follows git and where it deliberately differs](concepts/git-compatibility.md)

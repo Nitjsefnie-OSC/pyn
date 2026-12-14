@@ -92,7 +92,7 @@ fn email(api: &Api, cmd: EmailCommand) -> Result<()> {
                 .collect();
             println!(
                 "{}",
-                table::render(&["PRIMARY", "STATUS", "ADDED", "ADDRESS"], &rows)
+                table::shown(&["PRIMARY", "STATUS", "ADDED", "ADDRESS"], &rows)
             );
         }
         EmailCommand::Add { address } => {
@@ -139,7 +139,7 @@ fn preferences(api: &Api, comment_order: Option<String>) -> Result<()> {
         "comment_order".to_string(),
         comment_order.as_str().unwrap_or_default().to_string(),
     ]];
-    println!("{}", table::render(&["PREFERENCE", "VALUE"], &rows));
+    println!("{}", table::shown(&["PREFERENCE", "VALUE"], &rows));
     Ok(())
 }
 

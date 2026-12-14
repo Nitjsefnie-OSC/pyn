@@ -605,7 +605,7 @@ fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String
         ]
     }));
     if !rows.is_empty() {
-        println!("{}", crate::table::render(&["RESULT", "PATH"], &rows));
+        println!("{}", crate::table::shown(&["RESULT", "PATH"], &rows));
     }
     for story in report.conflicts.iter().filter_map(conversion_story) {
         println!("{story}");

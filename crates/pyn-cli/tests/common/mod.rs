@@ -468,6 +468,8 @@ impl Env {
             .env_remove("PYN_DIR")
             .env_remove("PYN_REPO")
             .env_remove("GIT_EDITOR")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE")
             .env_remove("PYN_EDITOR")
             .env_remove("VISUAL")
             .env_remove("EDITOR");

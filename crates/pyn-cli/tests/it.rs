@@ -39,6 +39,7 @@ mod branches;
 mod cleartext_warning;
 mod cli_json;
 mod closed_pipe;
+mod colours;
 mod commit_email;
 mod commit_format_server;
 mod commit_never_publishes;

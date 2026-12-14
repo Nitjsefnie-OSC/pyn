@@ -112,6 +112,10 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 > **Not for production.** Never run with `PYN_DEV_AUTH=true` on a network you do not control.
 
+## Colour in the CLI
+
+The CLI paints its output where the terminal can show it. `NO_COLOR` turns colour off and `CLICOLOR_FORCE` turns it on; `--color` and the `color.*` settings of git's configuration come before the terminal check and change each colour. See [colours](concepts/colours.md).
+
 ## TLS versions
 
 Every TLS connection PYN opens needs TLS 1.3. Each of these allows TLS 1.2 for one kind of third party; each takes `true`

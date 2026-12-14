@@ -219,9 +219,15 @@ pub fn print(
     cwd_prefix: &[u8],
     quote_high: bool,
 ) -> Result<()> {
+    let palette = (format == Format::Short)
+        .then(crate::status_color::Palette::resolve)
+        .flatten();
     let mut out = String::new();
     if let Some(line) = branch {
-        out.push_str(&format!("## {line}\n"));
+        match &palette {
+            Some(p) => out.push_str(&format!("## {}\n", p.branch_line(line))),
+            None => out.push_str(&format!("## {line}\n")),
+        }
     }
     let (untracked, changed): (Vec<&Row>, Vec<&Row>) =
         rows.iter().partition(|r| r.x == '?' && r.y == '?');
@@ -238,7 +244,10 @@ pub fn print(
             Some(from) => format!("{} -> {}", shown(from), shown(&r.path)),
             None => shown(&r.path),
         };
-        out.push_str(&format!("{}{} {name}\n", r.x, r.y));
+        match &palette {
+            Some(p) => out.push_str(&format!("{} {name}\n", p.letters(r.x, r.y))),
+            None => out.push_str(&format!("{}{} {name}\n", r.x, r.y)),
+        }
     }
     crate::closed_pipe::stdout().write_all(out.as_bytes())?;
     Ok(())

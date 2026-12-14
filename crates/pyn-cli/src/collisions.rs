@@ -26,7 +26,7 @@ fn table_of(groups: &[api::CollisionGroup]) -> String {
             }
         }
     }
-    table::render(&["GROUP", "NAME", "KIND", "PATH"], &rows)
+    table::shown(&["GROUP", "NAME", "KIND", "PATH"], &rows)
 }
 
 /// Prints nothing without a group.

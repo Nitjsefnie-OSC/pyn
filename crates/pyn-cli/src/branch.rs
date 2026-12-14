@@ -599,9 +599,23 @@ fn list_branches(
         .map(|(_, n, _)| n.chars().count())
         .max()
         .unwrap_or(0);
+    let palette = crate::branch_color::Palette::resolve();
     for (mark, shown, b) in rows {
+        let remote = shown.starts_with("origin/") || shown.starts_with("remotes/origin/");
+        let paint = |pad: usize| -> String {
+            use crate::branch_color::Kind;
+            let kind = match (mark, remote && mark != '*') {
+                ('*', _) => Kind::Current,
+                (_, true) => Kind::Remote,
+                _ => Kind::Local,
+            };
+            match &palette {
+                Some(p) => p.name(kind, &shown, pad),
+                None => format!("{shown:<pad$}"),
+            }
+        };
         if !verbose {
-            println!("{mark} {shown}");
+            println!("{mark} {}", paint(0));
             continue;
         }
         let local = match ws {
@@ -619,7 +633,7 @@ fn list_branches(
             }
             (None, None) => ("-".to_string(), "(no commits yet)".to_string()),
         };
-        println!("{mark} {shown:<width$}  {id}  {subject}");
+        println!("{mark} {}  {id}  {subject}", paint(width));
     }
     Ok(())
 }

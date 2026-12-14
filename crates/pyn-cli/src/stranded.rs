@@ -44,7 +44,7 @@ pub fn print(heading: &str, versions: &[api::StrandedVersion]) {
         .collect();
     println!(
         "{}",
-        table::render(
+        table::shown(
             &["BRANCH", "OWNER", "REVISION", "BY", "WHEN", "PATH"],
             &rows
         )

@@ -5,6 +5,16 @@ use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 use pyn_proto as api;
 
+/// `eprintln!`, with the word that opens a message painted when standard error has colour.
+macro_rules! eprintln {
+    () => {
+        std::eprintln!()
+    };
+    ($($arg:tt)*) => {
+        $crate::colour::say(format_args!($($arg)*))
+    };
+}
+
 mod access_session;
 mod account;
 mod activity;
@@ -15,11 +25,13 @@ mod approvals;
 mod autostash;
 mod backend;
 mod branch;
+mod branch_color;
 #[cfg(test)]
 mod cli_docs;
 mod client;
 mod closed_pipe;
 mod collisions;
+mod colour;
 mod commit_format;
 mod credentials;
 mod date_mode;
@@ -94,6 +106,7 @@ mod staging;
 mod stale_edit;
 mod standalone;
 mod state_repair;
+mod status_color;
 mod stranded;
 mod sync;
 mod table;
@@ -127,7 +140,7 @@ use userconfig::DEFAULT_SERVER;
 
 /// pyn: version control that merges what can be merged and locks what shouldn't be.
 #[derive(Parser)]
-#[command(name = "pyn", version)]
+#[command(name = "pyn", version, styles = help_styles(), color = clap::ColorChoice::Never)]
 struct Cli {
     /// The server to talk to; falls back to the workspace's setting, then your user setting, then localhost.
     #[arg(long, env = "PYN_SERVER")]
@@ -150,6 +163,12 @@ struct Cli {
     /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
+    /// Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md.
+    #[arg(long, global = true, value_name = "WHEN", num_args = 0..=1, require_equals = true, default_missing_value = "always", value_parser = ["always", "never", "auto", "true", "false"], overrides_with = "no_color")]
+    color: Option<String>,
+    /// Do not color the output.
+    #[arg(long = "no-color", global = true, overrides_with = "color")]
+    no_color: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -1610,6 +1629,40 @@ fn with_merge_options(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsStri
     args
 }
 
+/// The 16 colors of the terminal for `--help` and usage errors; the text is painted only where `colour` says so.
+const fn help_styles() -> clap::builder::styling::Styles {
+    use clap::builder::styling::{AnsiColor, Effects, Styles};
+    Styles::styled()
+        .header(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+        .usage(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+        .literal(AnsiColor::Green.on_default().effects(Effects::BOLD))
+        .placeholder(AnsiColor::Cyan.on_default())
+        .error(AnsiColor::Red.on_default().effects(Effects::BOLD))
+        .valid(AnsiColor::Green.on_default())
+        .invalid(AnsiColor::Yellow.on_default())
+}
+
+/// Prints what clap has to say (help, version, a usage error), painted when its stream is.
+fn print_clap(e: &clap::Error) {
+    use std::io::Write;
+    let stream = if e.use_stderr() {
+        colour::Stream::Err
+    } else {
+        colour::Stream::Out
+    };
+    let styled = e.render();
+    let text = if colour::on(stream, &["color.ui"]) {
+        styled.ansi().to_string()
+    } else {
+        styled.to_string()
+    };
+    let _ = if e.use_stderr() {
+        std::io::stderr().write_all(text.as_bytes())
+    } else {
+        std::io::stdout().write_all(text.as_bytes())
+    };
+}
+
 fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     use clap::FromArgMatches;
     let matches = Cli::command().try_get_matches_from(args)?;
@@ -1631,7 +1684,10 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
 
 fn main() {
     closed_pipe::install();
-    platform::enable_colour();
+    colour::set_console(platform::enable_colour());
+    colour::set_flag(colour::flag_from_args(
+        &std::env::args_os().collect::<Vec<_>>(),
+    ));
     pyn_gittransport::promisor::install();
     git_home::lfs_net::install();
     if let Some(name) = subcommand_refused_on_git() {
@@ -1662,7 +1718,7 @@ fn main() {
                 eprintln!("fatal: unrecognized argument: {arg}");
                 crate::workspace_lock::exit(128);
             }
-            let _ = e.print();
+            print_clap(&e);
             crate::workspace_lock::exit(code);
         }
     };
@@ -3216,10 +3272,20 @@ fn run(cli: Cli) -> Result<()> {
             }
             lock_view::learn_viewer(api, &locks);
             let rows: Vec<Vec<String>> = locks
-                .into_iter()
-                .map(|l| vec![l.who(), l.until(), l.path])
+                .iter()
+                .map(|l| vec![l.who(), l.until(), l.path.clone()])
                 .collect();
-            table::show(&["OWNER", "EXPIRES", "PATH"], &rows, "no locks");
+            let me = || backend.whoami().unwrap_or_default();
+            let held: Vec<Option<&api::Lock>> = locks.iter().map(Some).collect();
+            lock_view::show(
+                &["OWNER", "EXPIRES", "PATH"],
+                &rows,
+                &held,
+                &me,
+                0,
+                Some(1),
+                "no locks",
+            );
         }
         Command::Locking(Locking::Files) => files_command(&backend)?,
         Command::Locking(Locking::Ls { path, at }) => {
@@ -3248,7 +3314,12 @@ fn run(cli: Cli) -> Result<()> {
                     .iter()
                     .map(|l| vec![l.who(), l.path.clone()])
                     .collect();
-                println!("{}", table::render(&["LOCKED BY", "PATH"], &rows));
+                let me = || backend.whoami().unwrap_or_default();
+                let held: Vec<Option<&api::Lock>> = s.locks.iter().map(Some).collect();
+                println!(
+                    "{}",
+                    lock_view::table(&["LOCKED BY", "PATH"], &rows, &held, &me, 0, None)
+                );
             }
             if !s.activity.is_empty() {
                 println!();
@@ -4622,17 +4693,27 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
         lock_view::learn_viewer(api, files.iter().filter_map(|f| f.lock.as_ref()));
     }
     let rows: Vec<Vec<String>> = files
-        .into_iter()
+        .iter()
         .map(|f| {
             vec![
                 sync::mode_name(f.mode).to_string(),
                 f.revision.map_or("-".to_string(), |r| format!("r{r}")),
-                f.lock.map_or("-".to_string(), |l| l.who()),
-                f.path,
+                f.lock.as_ref().map_or("-".to_string(), |l| l.who()),
+                f.path.clone(),
             ]
         })
         .collect();
-    table::show(&["MODE", "REV", "LOCKED BY", "PATH"], &rows, "no files");
+    let me = || backend.whoami().unwrap_or_default();
+    let held: Vec<Option<&api::Lock>> = files.iter().map(|f| f.lock.as_ref()).collect();
+    lock_view::show(
+        &["MODE", "REV", "LOCKED BY", "PATH"],
+        &rows,
+        &held,
+        &me,
+        2,
+        None,
+        "no files",
+    );
     Ok(())
 }
 
@@ -4676,9 +4757,15 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             ]
         })
         .collect();
-    table::show(
+    let me = || backend.whoami().unwrap_or_default();
+    let held: Vec<Option<&api::Lock>> = listing.entries.iter().map(|e| e.lock.as_ref()).collect();
+    lock_view::show(
         &["MODE", "LOCKED BY", "NAME", "LAST CHANGE"],
         &rows,
+        &held,
+        &me,
+        1,
+        None,
         "empty",
     );
     Ok(())

@@ -17,7 +17,6 @@ use crate::lock_view::LockView;
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
-use crate::table;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
 use crate::{packed, transfer, workspace};
 use pyn_gitwork::Pathspec;
@@ -731,7 +730,7 @@ pub fn status(
                 notes.join(", ")
             },
             lock.unwrap_or_else(|| "-".into()),
-            path.clone(),
+            crate::sanitize::text(path).into_owned(),
         ]);
     }
     if view.format != Format::Table {
@@ -788,7 +787,10 @@ pub fn status(
         } else {
             println!(
                 "{}",
-                table::render(&["MODE", "STAGED", "STATE", "PATH"], &without_server(rows))
+                crate::status_color::pyn_table(
+                    &["MODE", "STAGED", "STATE", "PATH"],
+                    &without_server(rows)
+                )
             );
             let unmerged = match unmerged.len() {
                 0 => String::new(),
@@ -810,7 +812,7 @@ pub fn status(
     }
     println!(
         "{}",
-        table::render(&["MODE", "REV", "STAGED", "STATE", "LOCK", "PATH"], &rows)
+        crate::status_color::pyn_table(&["MODE", "REV", "STAGED", "STATE", "LOCK", "PATH"], &rows)
     );
     let ahead = if commit.is_some() {
         format!("{ahead} ahead, ")

@@ -12,6 +12,7 @@ use super::commands::{divergence, track_words, upstream_of};
 use super::refwrite::BRANCHES;
 use super::switch::subject;
 use crate::branch::BranchArgs;
+use crate::branch_color::{Kind, Palette};
 
 struct Row {
     marker: char,
@@ -22,6 +23,8 @@ struct Row {
     /// The `[upstream: ahead 1]` part, and the work tree that has the branch, which `-v` and `-vv` show.
     tracking: String,
     tree: Option<std::path::PathBuf>,
+    /// A remote-tracking branch.
+    remote: bool,
 }
 
 const REMOTES: &str = "refs/remotes/";
@@ -55,7 +58,13 @@ fn edit_config_section(git: &GitHome, name: &str, how: Section<'_>) -> Result<()
 }
 
 /// `[origin/main: ahead 1] ` for `-vv`, `[ahead 1] ` for `-v`, empty without an upstream.
-fn tracking_text(git: &GitHome, name: &str, id: &ObjectId, named: bool) -> Result<String> {
+fn tracking_text(
+    git: &GitHome,
+    name: &str,
+    id: &ObjectId,
+    named: bool,
+    palette: Option<&Palette>,
+) -> Result<String> {
     let Some(up) = upstream_of(git, name)? else {
         return Ok(String::new());
     };
@@ -66,9 +75,13 @@ fn tracking_text(git: &GitHome, name: &str, id: &ObjectId, named: bool) -> Resul
             track_words(ahead, behind)
         }
     };
+    let shown = match palette {
+        Some(p) => p.upstream(&up.shown),
+        None => up.shown.clone(),
+    };
     Ok(match (named, words) {
-        (true, Some(w)) => format!("[{}: {w}] ", up.shown),
-        (true, None) => format!("[{}] ", up.shown),
+        (true, Some(w)) => format!("[{shown}: {w}] "),
+        (true, None) => format!("[{shown}] "),
         (false, Some(w)) => format!("[{w}] "),
         (false, None) => String::new(),
     })
@@ -83,6 +96,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
         .collect::<std::result::Result<_, _>>()?;
     let wanted = |name: &str| patterns.is_empty() || patterns.iter().any(|p| p.is_match(name));
     let remotes_only = args.remotes && !args.all;
+    let palette = Palette::resolve();
     let mut rows: Vec<Row> = Vec::new();
     if !remotes_only
         && patterns.is_empty()
@@ -95,6 +109,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
             arrow: None,
             tracking: String::new(),
             tree: None,
+            remote: false,
         });
     }
     if !remotes_only {
@@ -113,7 +128,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
                 _ => ' ',
             };
             let tracking = if args.verbose > 0 {
-                tracking_text(git, &name, &id, args.verbose > 1)?
+                tracking_text(git, &name, &id, args.verbose > 1, palette.as_ref())?
             } else {
                 String::new()
             };
@@ -124,6 +139,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
                 arrow: None,
                 tracking,
                 tree: elsewhere.filter(|_| args.verbose > 1),
+                remote: false,
             });
         }
     }
@@ -149,6 +165,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
                 arrow,
                 tracking: String::new(),
                 tree: None,
+                remote: true,
             });
         }
     }
@@ -158,26 +175,42 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
         .max()
         .unwrap_or(0);
     for row in rows {
+        let kind = match row.marker {
+            '*' => Kind::Current,
+            '+' => Kind::Worktree,
+            _ if row.remote => Kind::Remote,
+            _ => Kind::Local,
+        };
+        let pad = if row.arrow.is_some() || (args.verbose > 0 && row.id.is_some()) {
+            if args.verbose > 0 { width } else { 0 }
+        } else {
+            0
+        };
+        let shown = match &palette {
+            Some(p) => p.name(kind, &row.name, pad),
+            None => format!("{:<pad$}", row.name),
+        };
         if let Some(target) = &row.arrow {
-            let pad = if args.verbose > 0 { width } else { 0 };
-            println!("{} {:<pad$} -> {target}", row.marker, row.name);
+            println!("{} {shown} -> {target}", row.marker);
         } else if args.verbose > 0
             && let Some(id) = &row.id
         {
-            let tree = row
-                .tree
-                .as_ref()
-                .map_or(String::new(), |t| format!("({}) ", t.display()));
+            let tree = row.tree.as_ref().map_or(String::new(), |t| {
+                let path = t.display().to_string();
+                match &palette {
+                    Some(p) => format!("({}) ", p.worktree(&path)),
+                    None => format!("({path}) "),
+                }
+            });
             println!(
-                "{} {:<width$} {} {tree}{}{}",
+                "{} {shown} {} {tree}{}{}",
                 row.marker,
-                row.name,
                 git.repo.abbreviate(id)?,
                 row.tracking,
                 subject(git, id)?
             );
         } else {
-            println!("{} {}", row.marker, row.name);
+            println!("{} {shown}", row.marker);
         }
     }
     Ok(())

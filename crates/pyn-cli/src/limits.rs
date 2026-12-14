@@ -215,7 +215,7 @@ fn print_limits(limits: &api::OwnerLimits) {
         source(o.storage_bytes, e.storage_bytes).into(),
         "storage".to_string(),
     ]);
-    println!("{}", table::render(&["LIMIT", "SET BY", "RESOURCE"], &rows));
+    println!("{}", table::shown(&["LIMIT", "SET BY", "RESOURCE"], &rows));
 }
 
 /// An owner's usage next to its limits and each repository's share; the signed-in user by default.
@@ -257,7 +257,7 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
             "  of which LFS".into(),
         ]);
     }
-    println!("{}", table::render(&["USED", "LIMIT", "RESOURCE"], &rows));
+    println!("{}", table::shown(&["USED", "LIMIT", "RESOURCE"], &rows));
     if !report.repositories.is_empty() {
         println!();
         println!("{}", repo_table(&report.repositories));
@@ -279,7 +279,7 @@ fn repo_table(repos: &[api::RepoUsage]) -> String {
             ]
         })
         .collect();
-    table::render(
+    table::shown(
         &["STORED", "LFS", "CAP", "FILES", "REVISIONS", "REPOSITORY"],
         &rows,
     )
@@ -310,10 +310,7 @@ pub fn repo_usage(api: &Api, owner: &str, name: &str, breakdown: bool) -> Result
             })
             .collect();
         println!();
-        println!(
-            "{}",
-            table::render(&["STORED", "FILES", "FOLDER"], &folders)
-        );
+        println!("{}", table::shown(&["STORED", "FILES", "FOLDER"], &folders));
         let paths: Vec<Vec<String>> = detail
             .largest_paths
             .iter()
@@ -326,10 +323,7 @@ pub fn repo_usage(api: &Api, owner: &str, name: &str, breakdown: bool) -> Result
             })
             .collect();
         println!();
-        println!(
-            "{}",
-            table::render(&["STORED", "REVISIONS", "PATH"], &paths)
-        );
+        println!("{}", table::shown(&["STORED", "REVISIONS", "PATH"], &paths));
     }
     Ok(())
 }

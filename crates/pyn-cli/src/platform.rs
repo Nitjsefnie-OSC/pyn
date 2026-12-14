@@ -2,10 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-/// Lets a Windows console show the ANSI colour sequences the CLI writes; a no-op elsewhere.
-pub fn enable_colour() {
+/// Lets a Windows console show the ANSI colour sequences the CLI writes; false when it will not, true elsewhere.
+pub fn enable_colour() -> bool {
     #[cfg(windows)]
-    let _ = anstyle_query::windows::enable_ansi_colors();
+    return anstyle_query::windows::enable_ansi_colors() != Some(false);
+    #[cfg(not(windows))]
+    true
 }
 
 /// `HOME`, else `USERPROFILE` on Windows, as git looks for it.

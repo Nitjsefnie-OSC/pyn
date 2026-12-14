@@ -293,7 +293,7 @@ fn print_preview(
             .map(|p| vec!["conflict".to_string(), name(p)]),
     );
     if !rows.is_empty() {
-        println!("{}", crate::table::render(&["RESULT", "PATH"], &rows));
+        println!("{}", crate::table::shown(&["RESULT", "PATH"], &rows));
     }
 }
 

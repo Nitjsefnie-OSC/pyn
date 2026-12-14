@@ -157,9 +157,9 @@ fn config_edit(
     path: &std::path::Path,
     f: impl FnOnce(&mut ConfigFile) -> Result<()>,
 ) -> Result<()> {
-    let mut file = ConfigFile::read(path)?;
+    let mut file = ConfigFile::lock(path)?;
     f(&mut file)?;
-    file.write(path)?;
+    file.save()?;
     Ok(())
 }
 

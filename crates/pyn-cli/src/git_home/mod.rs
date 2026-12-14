@@ -128,7 +128,7 @@ mod upstream;
 mod verify_sig;
 mod virtual_base;
 mod worktree;
-mod worktrees;
+pub(crate) mod worktrees;
 
 use std::path::{Path, PathBuf};
 

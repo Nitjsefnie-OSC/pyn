@@ -342,6 +342,16 @@ impl ObjectDb {
         Ok(())
     }
 
+    /// Whether a pack known so far or a loose file has the object, without reading it.
+    pub fn has_entry(&self, id: &ObjectId) -> bool {
+        self.packs().iter().any(|pack| pack.contains(id))
+            || self.loose_path(id).exists()
+            || self
+                .alternates
+                .iter()
+                .any(|alternate| alternate.has_entry(id))
+    }
+
     /// Whether the object is stored here; never downloads.
     pub fn contains(&self, id: &ObjectId) -> Result<bool> {
         if id.algorithm() != self.algorithm {

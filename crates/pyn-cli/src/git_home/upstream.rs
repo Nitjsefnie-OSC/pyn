@@ -115,8 +115,6 @@ pub fn set_upstream(git: &GitHome, upstream: &str, names: &[String], quiet: bool
         }
         bail!("branch '{branch}' does not exist");
     }
-    let path = config_path(git);
-    let mut file = ConfigFile::read(&path)?;
     let Some(full) = dwim(git, upstream)? else {
         let hints = git
             .repo
@@ -132,15 +130,16 @@ pub fn set_upstream(git: &GitHome, upstream: &str, names: &[String], quiet: bool
         }
         (".".to_string(), full.clone(), local.to_string())
     } else if let Some(short) = full.strip_prefix(REMOTES)
-        && let Some((remote, source)) = remote_source(&file, &full)
+        && let Some((remote, source)) = remote_source(&ConfigFile::read(&config_path(git))?, &full)
     {
         (remote, source, short.to_string())
     } else {
         bail!("cannot set up tracking information; starting point '{upstream}' is not a branch");
     };
+    let mut file = ConfigFile::lock(&config_path(git))?;
     replace(&mut file, &branch, "remote", &remote)?;
     replace(&mut file, &branch, "merge", &merge)?;
-    file.write(&path)?;
+    file.save()?;
     if !quiet {
         println!("branch '{branch}' set up to track '{shown}'.");
     }
@@ -152,13 +151,11 @@ pub fn unset_upstream(git: &GitHome, names: &[String]) -> Result<()> {
         bail!("too many arguments to unset upstream");
     }
     let (branch, _) = target(git, names, "could not unset upstream of HEAD")?;
-    let path = config_path(git);
-    let mut file = ConfigFile::read(&path)?;
+    let mut file = ConfigFile::lock(&config_path(git))?;
     if file.values("branch", Some(&branch), "merge").is_empty() {
         bail!("branch '{branch}' has no upstream information");
     }
     file.unset_all("branch", Some(&branch), "remote");
     file.unset_all("branch", Some(&branch), "merge");
-    file.write(&path)?;
-    Ok(())
+    Ok(file.save()?)
 }

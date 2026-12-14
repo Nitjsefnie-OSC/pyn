@@ -323,3 +323,97 @@ fn repair_restores_links_after_a_manual_move() {
     assert!(text.contains("moved") && !text.contains("prunable"));
     twin.git(&root.join("moved"), &["status"]);
 }
+
+#[test]
+fn repair_with_no_path_in_a_moved_linked_tree_repairs_that_tree() {
+    let twin = Twin::new();
+    let r = twin.root("pyn").join("r");
+    assert_eq!(
+        status(&twin.cmd(Tool::Pyn, &r, &["worktree", "add", "../a"])),
+        0
+    );
+    let root = twin.root("pyn");
+    fs::rename(root.join("a"), root.join("moved")).unwrap();
+    let moved = root.join("moved");
+    assert_eq!(
+        status(&twin.cmd(Tool::Pyn, &moved, &["worktree", "repair"])),
+        0
+    );
+    let out = twin.git(&r, &["worktree", "list", "--porcelain"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("moved") && !text.contains("prunable"),
+        "{text}"
+    );
+}
+
+/// Runs `args` with each tool on its own side and compares the exit statuses and what is left.
+fn same(twin: &Twin, args: &[&str]) -> i32 {
+    let g = twin.run(Tool::Git, "git", args);
+    let p = twin.run(Tool::Pyn, "pyn", args);
+    let said = String::from_utf8_lossy(&p.stderr).into_owned();
+    assert_eq!(status(&g), status(&p), "{args:?}: {said}");
+    assert_eq!(twin.list("git"), twin.list("pyn"), "{args:?}: {said}");
+    status(&g)
+}
+
+#[test]
+fn trees_that_are_gone_or_moved_by_hand_match_git() {
+    let twin = Twin::new();
+    let each = |change: &dyn Fn(&Path)| ["git", "pyn"].map(|side| change(&twin.root(side)));
+    assert_eq!(same(&twin, &["worktree", "add", "../a"]), 0);
+    each(&|root| fs::remove_dir_all(root.join("a")).unwrap());
+    assert_eq!(same(&twin, &["worktree", "add", "../a"]), 128);
+    assert_eq!(same(&twin, &["worktree", "add", "-f", "../a"]), 0);
+    assert_eq!(same(&twin, &["worktree", "lock", "../a"]), 0);
+    each(&|root| fs::remove_dir_all(root.join("a")).unwrap());
+    assert_eq!(same(&twin, &["worktree", "add", "-f", "../a"]), 128);
+    assert_eq!(same(&twin, &["worktree", "add", "-f", "-f", "../a"]), 0);
+
+    // A folder that does not point back is not touched, forced or not.
+    each(&|root| {
+        fs::rename(root.join("a"), root.join("old")).unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        fs::write(root.join("a/mine"), "x").unwrap();
+    });
+    assert_eq!(same(&twin, &["worktree", "remove", "-f", "../a"]), 128);
+    assert_eq!(same(&twin, &["worktree", "move", "../a", "../b"]), 128);
+    assert_eq!(same(&twin, &["worktree", "repair", "../nothing"]), 1);
+    each(&|root| {
+        assert!(root.join("a/mine").exists());
+        fs::remove_dir_all(root.join("a")).unwrap();
+    });
+    assert_eq!(same(&twin, &["worktree", "remove", "../a"]), 0);
+}
+
+#[test]
+fn an_add_that_fails_in_a_git_repository_leaves_nothing() {
+    let twin = Twin::new();
+    for side in ["git", "pyn"] {
+        let root = twin.root(side);
+        fs::create_dir(root.join("empty")).unwrap();
+        fs::write(root.join("r/.git/refs/heads/zz.lock"), "").unwrap();
+        let tool = if side == "git" { Tool::Git } else { Tool::Pyn };
+        for path in ["../empty", "../p/q"] {
+            let out = twin.run(tool, side, &["worktree", "add", "-b", "zz", path]);
+            assert_ne!(status(&out), 0);
+        }
+        assert_eq!(fs::read_dir(root.join("empty")).unwrap().count(), 0);
+        assert!(!root.join("p").exists() && !root.join("r/.git/worktrees").exists());
+    }
+}
+
+#[test]
+fn a_ref_called_head_is_shared_by_the_trees_of_a_git_repository() {
+    let twin = Twin::new();
+    let r = twin.root("pyn").join("r");
+    twin.git(&r, &["worktree", "add", "../a"]);
+    twin.git(&r, &["update-ref", "refs/heads/HEAD", "main~1"]);
+    let a = twin.root("pyn").join("a");
+    let args = ["rev-parse", "refs/heads/HEAD"];
+    let out = twin.cmd(Tool::Pyn, &a, &args);
+    assert_eq!(status(&out), 0);
+    // The file git wrote holds the id.
+    let id = fs::read_to_string(r.join(".git/refs/heads/HEAD")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), id);
+}

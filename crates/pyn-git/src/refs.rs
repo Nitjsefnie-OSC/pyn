@@ -12,6 +12,9 @@ use crate::error::{Error, Result, corrupt, invalid, io_at};
 const MAX_SYMREF_DEPTH: usize = 5;
 const PER_WORKTREE: [&str; 4] = ["HEAD", "refs/bisect/", "refs/worktree/", "refs/rewritten/"];
 
+/// Git forbids a branch of this name, so a store of pyn's own keeps a detached `HEAD` in it.
+const DETACHED_HEAD: &str = "refs/heads/HEAD";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ref {
     Direct(ObjectId),
@@ -60,6 +63,7 @@ pub struct RefStore {
     pub(crate) algorithm: Algorithm,
     observer: Option<Arc<dyn RefObserver>>,
     in_transaction: AtomicBool,
+    own_detached_head: bool,
 }
 
 impl RefStore {
@@ -70,7 +74,14 @@ impl RefStore {
             algorithm,
             observer: None,
             in_transaction: AtomicBool::new(false),
+            own_detached_head: false,
         }
+    }
+
+    /// Keeps `refs/heads/HEAD` in the folder of a linked work tree instead of the shared one. A repository that git
+    /// uses too never asks for it: there the name is a ref like any other.
+    pub fn keep_own_detached_head(&mut self) {
+        self.own_detached_head = self.git_dir != self.common_dir;
     }
 
     pub fn set_observer(&mut self, observer: Arc<dyn RefObserver>) {
@@ -136,10 +147,15 @@ impl RefStore {
         }
     }
 
+    fn is_own_detached_head(&self, name: &str) -> bool {
+        self.own_detached_head && name == DETACHED_HEAD
+    }
+
     pub(crate) fn dir_for(&self, name: &str) -> &Path {
-        if PER_WORKTREE
-            .iter()
-            .any(|p| name == *p || name.starts_with(p))
+        if self.is_own_detached_head(name)
+            || PER_WORKTREE
+                .iter()
+                .any(|p| name == *p || name.starts_with(p))
         {
             &self.git_dir
         } else {
@@ -163,6 +179,9 @@ impl RefStore {
             // A directory where a file is expected means `name` is only a namespace.
             Err(e) if path.is_dir() || e.kind() == std::io::ErrorKind::NotADirectory => {}
             Err(e) => return Err(io_at(&path)(e)),
+        }
+        if self.is_own_detached_head(name) {
+            return Ok(None);
         }
         Ok(self
             .packed()?
@@ -488,6 +507,11 @@ pub(crate) fn lock_path(path: &Path) -> PathBuf {
 
 /// Creates the lock file `path`, waiting as long as git does (100 ms) for whoever holds it.
 pub(crate) fn create_lock(path: &Path) -> Result<fs::File> {
+    create_lock_within(path, 20)
+}
+
+/// [`create_lock`] that tries `most` times, 5 ms apart.
+pub(crate) fn create_lock_within(path: &Path, most: usize) -> Result<fs::File> {
     let mut tries = 0;
     loop {
         let error = match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -498,7 +522,7 @@ pub(crate) fn create_lock(path: &Path) -> Result<fs::File> {
         // Windows refuses like this while a lock file that was just removed is still going.
         let going = cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied;
         tries += 1;
-        if tries < 20 && (taken || going) {
+        if tries < most && (taken || going) {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
         }
@@ -609,6 +633,19 @@ pub fn check_name(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_called_head_is_per_work_tree_only_in_a_linked_one_that_asks() {
+        let (common, admin) = (PathBuf::from("/c"), PathBuf::from("/c/worktrees/w"));
+        let mut plain = RefStore::new(common.clone(), common.clone(), Algorithm::Sha256);
+        plain.keep_own_detached_head();
+        let mut linked = RefStore::new(admin.clone(), common.clone(), Algorithm::Sha256);
+        assert_eq!(linked.dir_for("refs/heads/HEAD"), common);
+        linked.keep_own_detached_head();
+        assert_eq!(plain.dir_for("refs/heads/HEAD"), common);
+        assert_eq!(linked.dir_for("refs/heads/HEAD"), admin);
+        assert_eq!(linked.dir_for("refs/heads/main"), common);
+    }
 
     #[test]
     fn names() {

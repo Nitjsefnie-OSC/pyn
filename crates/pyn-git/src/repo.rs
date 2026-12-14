@@ -76,6 +76,11 @@ impl Repository {
         })
     }
 
+    /// Opens the repository whose per-worktree folder is `git_dir` (its `commondir` names the shared one).
+    pub fn open_git_dir(git_dir: PathBuf, work_tree: Option<PathBuf>) -> Result<Self> {
+        Self::from_git_dir(git_dir, work_tree)
+    }
+
     /// Opens the git directory `git_dir` with `work_tree` as its work tree, whether or not it is configured bare.
     pub fn open_with_work_tree(git_dir: &Path, work_tree: &Path) -> Result<Self> {
         let mut repo = Self::from_git_dir(git_dir.to_path_buf(), None)?;

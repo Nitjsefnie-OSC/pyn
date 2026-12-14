@@ -71,7 +71,7 @@ else's work. Rows in the compatibility table marked *planned* are the roadmap.
 
 Give each coding agent its own token, with locks of its own: `pyn token create agent-1 --agent --read-write --repos alice/game`.
 Two agents of one person then stop each other on exclusive paths, and the server enforces it. It works with any agent that can
-run commands, adds nothing to commits, and each agent needs a clone of its own. See [work with coding agents](https://docs.pynlab.cloud/server/latest/guides/work-with-coding-agents).
+run commands, adds nothing to commits, and each agent needs a work tree of its own (`pyn worktree add`), or a clone when it runs on another machine. See [work with coding agents](https://docs.pynlab.cloud/server/latest/guides/work-with-coding-agents).
 
 ## Quickstart
 

@@ -35,14 +35,21 @@ enum Section<'a> {
 /// Drops the `[branch "name"]` section from the repository configuration, or renames or copies it.
 fn edit_config_section(git: &GitHome, name: &str, how: Section<'_>) -> Result<()> {
     let path = git.repo.git().common_dir().join("config");
-    let mut file = ConfigFile::read(&path)?;
+    if !ConfigFile::read(&path)?
+        .subsections("branch")
+        .iter()
+        .any(|s| s == name)
+    {
+        return Ok(());
+    }
+    let mut file = ConfigFile::lock(&path)?;
     let changed = match how {
         Section::Rename(to) => file.rename_section("branch", name, to)? > 0,
         Section::Copy(to) => file.copy_section("branch", name, to)? > 0,
         Section::Drop => file.remove_section("branch", Some(name)),
     };
     if changed {
-        file.write(&path)?;
+        file.save()?;
     }
     Ok(())
 }

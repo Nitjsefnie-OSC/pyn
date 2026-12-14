@@ -293,7 +293,7 @@ wait for their turn only to record a result; a conversion keeps `fetch` and `pus
 
 - The system holds the lock for the running process (on `.pyn/local_only/state/workspace.lock`) and lets go of it when the process
   ends, however it ends. The file may stay; it means nothing by itself and never has to be removed. The lock files of branches that a killed command left in the store are removed by the next
-  command that changes the workspace, once they are two seconds old and no fetch or push is running. On a disk that has no
+  command that changes the workspace, once they are two seconds old and no fetch or push is running, nor a command in another [work tree](#linked-work-trees). On a disk that has no
   locks, such as some network shares, the file `state/workspace.lock.held` stands in for one, and the message names it, since
   a killed command leaves it behind.
 - `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
@@ -712,6 +712,9 @@ some branches exist only here, some only on the server, and the remote-tracking 
   anything in the store; a file whose content the store lacks is read from the server by id. Revisions and modes of published content are the server's; content that is only local has revision `0` and the mode the policy file (`.pyn/pyn.toml`) gives it at that commit, so a new path under an exclusive rule is exclusive (read-only without its lock).
 - A switch carries the work tree and the staged changes over, and stops, naming the paths, only where a local change
   would be overwritten; `--force` discards them. A branch with unpublished commits can be left and comes back as it was.
+- `HEAD` ends up on the commit whose files a switch wrote. Content the store lacks is read from the server first, so without it
+  nothing changes. A file that cannot be written, as in a folder without write access, does not stop the others: as in git the
+  switch is made and the file shows as a change, but the command exits `1` (git's exits `0`) and names it.
 - `pyn push` pushes the current branch to the server branch it follows and refuses a branch with no upstream, as git's
   `push.default=simple` does; `pyn push [-u] origin <local>[:<remote>]` names the branches. `pyn push --delete <branch>` and
   `pyn push origin :<branch>` delete a branch on the server (whatever its state) and its remote-tracking ref.
@@ -760,6 +763,42 @@ pyn branch rescued main@{2}        # a branch where main was two moves ago
 As in git a rebase is one move of its branch (`main@{1}` is the branch before the rebase) and many of `HEAD`. Two things
 differ, because PYN moves the branch only once a cherry-pick or revert of several commits is done: the branch's lines all carry
 the time it ended, and after `--abort` only the log of `HEAD` has the commits that were given up.
+
+### Linked work trees
+
+`pyn worktree add <path>` gives the repository another work tree without a second clone (decision #2377): a second folder with its
+own files, branch and staging, on the same store, so a commit made in one is there for the others at once. It is meant for
+several people or programs working on one machine, each in a folder of their own. The commands and flags are those of
+[git's `worktree`](git/work-trees.md#on-a-pyn-repository); it needs the local store.
+
+| Shared by every work tree (in the main workspace's `.pyn/local_only/`) | Own to each work tree |
+| --- | --- |
+| the store: commits, branches, tags, stashes and its configuration | the branch it is on, its `HEAD` and the log of it |
+| `config.toml` (the server, the repository and the other [settings](#settings)), `repo.toml` | `state/`: the record of its files, a merge or rebase under way, the autostash |
+| the personal `ignore` | the staging index and the content staged |
+| the registry `store/worktrees/<name>/` | the [workspace lock](#one-command-at-a-time) and its pointer file `worktree` |
+
+`.pyn/pyn.toml` and `.pyn/ignore` are files of the checkout like any other, so each tree has the ones of its commit.
+
+- A branch is on one work tree at a time, unless `worktree add -f` says otherwise, as in git. Any number of trees can be
+  detached, each at its own commit. When another tree takes, moves, renames or deletes a branch while a switch to it is writing the files,
+  the switch ends on a detached `HEAD` at the commit of those files, keeps the changes it carried, says what happened to the branch
+  and how to get on one, and exits `1`. Renaming a branch another tree has moves that tree along, and is refused while it rebases
+  the branch or runs a command.
+- `worktree remove` refuses to lose work (changes, a merge under way, changes put aside by `--autostash`, another repository or work
+  tree inside) and says what to do first; `-f` removes the tree all the same, but never while a command runs in it. A refused
+  or failed `worktree` command leaves everything as it was.
+- The workspace lock is per tree, so commands run in two trees at once; the refs they share are written with git's per-ref lock
+  files, the shared settings are read and written under a lock of their own, and the clean-up after a killed command leaves a lock alone while any other tree is running a command.
+- A work tree neither knows nor stores a credential. Locks belong to whoever runs the command, through `PYN_TOKEN` or the sign-in,
+  so two trees run with two tokens hold separate [locks](../guides/locks.md), and exclusive files are read-only in each tree without its
+  own account's lock.
+- A tree inside another one's folder is not part of it: it is not listed, staged or cleaned as untracked content. It counts as
+  one only while the registry names that folder; after moving it by hand, run `pyn worktree repair` in it.
+- If the main workspace is moved or deleted, a linked tree says so and names `pyn worktree repair`, run from the main workspace
+  at its new place with the linked folders as arguments; a linked folder that was moved is repaired by running the command in it.
+  A damaged record of files is rebuilt in a linked tree as it is anywhere.
+- `pyn convert --home git` refuses while linked work trees exist.
 
 ### Fetch, pull and push
 

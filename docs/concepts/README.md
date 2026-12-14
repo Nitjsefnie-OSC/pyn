@@ -131,7 +131,7 @@ and the [Git LFS locks](lfs.md#locks-mapping-to-pyn-locks).
 - **An older client** shows the account as the holder. With an agent token it may take another lock of the account for its own; the
   push is then refused and nothing is lost.
 
-Two agents in one folder still overwrite each other's files on disk: give each its own clone.
+Two agents in one folder still overwrite each other's files on disk: give each its own work tree (`pyn worktree add`), or a clone when it runs on another machine.
 
 ## Force unlock and the audit log
 

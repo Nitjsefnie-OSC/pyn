@@ -47,9 +47,9 @@ impl std::error::Error for NotConnected {}
 /// Makes the new workspace a repository of its own: an empty store on an unborn branch.
 pub fn start(ws: &Workspace, branch: &str) -> Result<()> {
     let path = LocalStore::create(ws, branch)?.config_file();
-    let mut config = ConfigFile::read(&path)?;
+    let mut config = ConfigFile::lock(&path)?;
     config.set(SECTION, None, KEY, "true")?;
-    config.write(&path)?;
+    config.save()?;
     branch::record(ws, branch)?;
     Settings {
         local_store: Some("true".into()),

@@ -11,7 +11,7 @@ use pyn_gitwork::DETACHED_REF;
 use pyn_object::ObjectId;
 
 use crate::git_home::{self, stash_list::STASH};
-use crate::local_branches::{HEADS, RENAMING};
+use crate::local_branches::{DETACHED, HEADS, RENAMING};
 use crate::local_store::{ALGORITHM, LocalStore};
 use crate::merging;
 use crate::snapshot::short;
@@ -127,10 +127,17 @@ fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Recorder {
-    pub(crate) fn new(dir: PathBuf, ws: &Workspace, origin: String) -> Arc<Self> {
+    pub(crate) fn new(
+        (git_dir, common): (PathBuf, PathBuf),
+        ws: &Workspace,
+        origin: String,
+    ) -> Arc<Self> {
+        let config = common.join("config");
+        let mut refs = RefStore::new(git_dir, common, ALGORITHM);
+        refs.keep_own_detached_head();
         Arc::new(Self {
-            config: dir.join("config"),
-            refs: RefStore::new(dir.clone(), dir, ALGORITHM),
+            config,
+            refs,
             merge_state: merging::state_path(ws),
             branch_file: crate::branch::state_path(ws),
             origin,
@@ -371,6 +378,54 @@ impl LocalStore {
         })
     }
 
+    /// Puts a linked work tree on the branch its `HEAD` names when the one it records is gone: a rename reaches only the
+    /// `HEAD` of a tree that was moved by hand, or when it is ended for a command that was killed.
+    pub(crate) fn adopt_renamed(&self, ws: &Workspace) -> Result<()> {
+        if ws.link().is_none() || self.behind()?.is_none() {
+            return Ok(());
+        }
+        let Some(gone) = crate::branch::current(Some(ws)).filter(|b| b != DETACHED) else {
+            return Ok(());
+        };
+        let Ref::Symbolic(target) = self.repo().refs().head()? else {
+            return Ok(());
+        };
+        let Some(name) = target.strip_prefix(HEADS).filter(|n| *n != DETACHED) else {
+            return Ok(());
+        };
+        if self.tip(&gone)?.is_some() || self.repo().refs().resolve(&target)?.is_none() {
+            return Ok(());
+        }
+        merging::rename_branch(ws, &gone, name)?;
+        crate::branch::record(ws, name)
+    }
+
+    /// Puts every other work tree that is on the branch `old` on `new`, for a rename that was cut off.
+    pub(crate) fn rename_heads_elsewhere(&self, old: &str, new: &str) -> Result<()> {
+        let git = self.repo().git();
+        let (own, common) = (git.git_dir(), git.common_dir());
+        let mut dirs = vec![common.to_path_buf()];
+        dirs.extend(
+            git_home::worktrees::admin_dirs(common)
+                .into_iter()
+                .map(|(_, d)| d),
+        );
+        for dir in dirs.iter().filter(|dir| dir.as_path() != own) {
+            let refs = RefStore::new(dir.clone(), common.to_path_buf(), ALGORITHM);
+            if !matches!(refs.head(), Ok(Ref::Symbolic(t)) if t == format!("{HEADS}{old}")) {
+                continue;
+            }
+            refs.set_symbolic("HEAD", &format!("{HEADS}{new}"))?;
+            // The main workspace goes by its own record alone.
+            if dir == common
+                && let Some(record) = common.parent().map(|local| local.join("state/branch"))
+            {
+                crate::platform::write_whole(&record, format!("{new}\n").as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Puts `HEAD` on the branch the workspace is on, as commands go by that: a switch that was cut off leaves them
     /// apart, and then the log of `HEAD` would miss what is done next.
     pub(crate) fn follow_workspace(&self) -> Result<()> {
@@ -465,6 +520,16 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Starts the log of a new work tree's `HEAD` as git's `worktree add` does: the commit it starts at, then, when
+    /// the files are checked out on a branch, the reset that does it.
+    pub(crate) fn start_head_log(&self, at: &ObjectId, checked_out: bool) -> Result<()> {
+        let mut lines = vec![(*at, String::new())];
+        if checked_out {
+            lines.push((*at, "reset: moving to HEAD".to_string()));
+        }
+        self.logged("HEAD", || self.recorder.append("HEAD", None, &lines))
+    }
+
     /// Records a rebase that was forgotten with `branch` at `at`, where it was at `orig` before.
     pub(crate) fn log_quit(&self, branch: &str, orig: ObjectId, at: ObjectId) -> Result<()> {
         let full = format!("{HEADS}{branch}");
@@ -499,15 +564,28 @@ impl LocalStore {
 
     /// Moves `HEAD` with a branch that is renamed; git records the old one going and the new one coming.
     pub(crate) fn rename_head(&self, old: &str, new: &str, at: &ObjectId) -> Result<()> {
+        let zero = ObjectId::zero(ALGORITHM);
+        self.renamed_head(
+            (old, new),
+            vec![(zero, renaming(old, new)), (*at, renaming(old, new))],
+            *at,
+        )
+    }
+
+    /// [`LocalStore::rename_head`] for a work tree that is not the one renaming, whose log gets the one line git gives it.
+    pub(crate) fn rename_head_of_tree(&self, old: &str, new: &str, at: &ObjectId) -> Result<()> {
+        let zero = ObjectId::zero(ALGORITHM);
+        self.renamed_head((old, new), vec![(*at, renaming(old, new))], zero)
+    }
+
+    fn renamed_head(&self, (old, new): (&str, &str), lines: Moves, from: ObjectId) -> Result<()> {
         let to = format!("{HEADS}{new}");
         if old == new || self.repo().refs().head()? != Ref::Symbolic(format!("{HEADS}{old}")) {
             return Ok(());
         }
-        let why = renaming(old, new);
-        let lines = vec![(ObjectId::zero(ALGORITHM), why.clone()), (*at, why)];
         let reason = Reason {
             head: lines,
-            head_from: Some(*at),
+            head_from: Some(from),
             ..Reason::default()
         };
         self.recorded(reason, |refs| refs.set_symbolic("HEAD", &to))

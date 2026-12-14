@@ -186,7 +186,7 @@ fn inherit(git: &GitHome, real: &str, rebase: Rebase) -> Option<Plan> {
 /// Writes the plan into `branch.<new>.*` and says so.
 pub(super) fn apply(git: &GitHome, new: &str, plan: &Plan, quiet: bool) -> Result<()> {
     let path = git.local_config_path();
-    let mut file = ConfigFile::read(&path)?;
+    let mut file = ConfigFile::lock(&path)?;
     let remote = plan.origin.as_deref().unwrap_or(".");
     super::upstream::replace(&mut file, new, "remote", remote)?;
     file.unset_all("branch", Some(new), "merge");
@@ -196,7 +196,7 @@ pub(super) fn apply(git: &GitHome, new: &str, plan: &Plan, quiet: bool) -> Resul
     if plan.rebase {
         super::upstream::replace(&mut file, new, "rebase", "true")?;
     }
-    file.write(&path)?;
+    file.save()?;
     if quiet {
         return Ok(());
     }

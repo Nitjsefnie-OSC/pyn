@@ -170,6 +170,14 @@ impl Repo {
         Self::from_git(Repository::open(root)?, home, xdg)
     }
 
+    pub fn open_git_dir(git_dir: &Path, home: Option<&Path>, xdg: Option<&Path>) -> Result<Self> {
+        Self::from_git(
+            Repository::open_git_dir(git_dir.to_path_buf(), None)?,
+            home,
+            xdg,
+        )
+    }
+
     /// Opens the git directory `git_dir` over `work_tree` with `config` as the settings in effect.
     pub fn open_over(
         git_dir: &Path,
@@ -242,6 +250,11 @@ impl Repo {
 
     pub fn observe_refs(&mut self, observer: Arc<dyn pyn_git::RefObserver>) {
         self.refs.set_observer(observer);
+    }
+
+    /// Keeps the detached `HEAD` of a linked work tree in its own folder ([`RefStore::keep_own_detached_head`]).
+    pub fn keep_own_detached_head(&mut self) {
+        self.refs.keep_own_detached_head();
     }
 
     pub fn config(&self) -> &Config {

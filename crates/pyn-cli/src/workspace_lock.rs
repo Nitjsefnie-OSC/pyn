@@ -153,8 +153,13 @@ fn held() -> MutexGuard<'static, Locks> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The refs are shared by every work tree of the repository, so their lock is too.
+fn refs_lock_dir(ws: &Workspace) -> PathBuf {
+    ws.shared_local().join("state")
+}
+
 fn refs_lock(ws: &Workspace) -> PathBuf {
-    ws.state_dir().join("refs.lock")
+    refs_lock_dir(ws).join("refs.lock")
 }
 
 /// Takes the workspace's lock until the process ends, or refuses and names the command that has it.
@@ -183,6 +188,21 @@ fn take_within(ws: &Workspace, wait: Duration) -> Result<()> {
     Ok(())
 }
 
+/// The lock of another work tree's workspace, for a command that changes that tree.
+pub struct OtherHeld(#[allow(dead_code)] Held);
+
+/// Takes the lock of `other`, or refuses and names the command that has it.
+pub fn take_other(other: &Workspace) -> Result<OtherHeld> {
+    let held = acquire(other, WAIT, system)
+        .with_context(|| format!("the work tree at '{}' is busy", other.root.display()))?;
+    Ok(OtherHeld(held))
+}
+
+/// Takes away the note of who holds the lock of `ws`, after a move that this process made with the lock held.
+pub fn forget_holder(ws: &Workspace) {
+    let _ = std::fs::remove_file(ws.state_dir().join("workspace.lock.holder"));
+}
+
 /// Says for the rest of the process that it writes refs of the store without the workspace's lock.
 pub fn share_refs(ws: &Workspace) -> Result<()> {
     let lock = lock_refs(ws, Kind::Shared).context("nothing was changed")?;
@@ -199,7 +219,7 @@ pub fn take_whole(ws: &Workspace) -> Result<()> {
 }
 
 fn lock_refs(ws: &Workspace, kind: Kind) -> Result<FileLock> {
-    let dir = ws.state_dir();
+    let dir = refs_lock_dir(ws);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let who = || "another pyn command".to_string();
     lock(&refs_lock(ws), (kind, WAIT), system, who)
@@ -249,6 +269,12 @@ fn acquire(ws: &Workspace, wait: Duration, try_lock: TryLock) -> Result<Held> {
     let who = || holder_name(&holder);
     let path = dir.join("workspace.lock");
     let lock = lock(&path, (Kind::Alone, wait), try_lock, who)?;
+    if !path.exists() {
+        bail!(
+            "the work tree at {} was moved or removed meanwhile",
+            ws.root.display()
+        );
+    }
     // The file is there only if its command was killed: it was written when that command began.
     let killed = std::fs::metadata(&holder).and_then(|m| m.modified()).ok();
     let _ = std::fs::remove_file(&holder);
@@ -277,16 +303,29 @@ fn holder_name(holder: &Path) -> String {
 }
 
 /// Removes the lock files of refs that a command killed with the workspace's lock, held since `began`, left in the
-/// store. With the workspace's lock and that of the refs, no other command is writing one.
+/// store. With the workspace's lock and that of the refs, and none of another work tree's, no other command is
+/// writing one.
 fn clear_ref_locks(ws: &Workspace, began: SystemTime, try_lock: TryLock) {
     let Ok(Attempt::Got(_alone)) = attempt(&refs_lock(ws), Kind::Alone, try_lock) else {
         return;
     };
+    let mut idle = Vec::new();
+    for file in crate::work_trees::other_lock_files(ws) {
+        if !file.exists() {
+            continue;
+        }
+        match attempt(&file, Kind::Alone, try_lock) {
+            Ok(Attempt::Got(lock)) => idle.push(lock),
+            _ => return,
+        }
+    }
     let store = ws.store_path();
+    let own = ws.head_dir();
     for name in ["HEAD.lock", "packed-refs.lock", "config.lock"] {
         clear_if_left(&store.join(name), began);
     }
-    let mut folders = vec![store.join("refs"), store.join("logs")];
+    clear_if_left(&own.join("HEAD.lock"), began);
+    let mut folders = vec![store.join("refs"), store.join("logs"), own.join("logs")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -398,5 +437,40 @@ mod tests {
         at(&holder, 30);
         drop(now(&ws, system).unwrap());
         assert!(older.exists() && !left.exists() && fresh.exists());
+    }
+
+    #[test]
+    fn a_ref_lock_is_not_cleared_while_another_work_tree_runs_a_command() {
+        let (dir, ws) = ws();
+        let linked_root = dir.path().join("linked");
+        let linked = Workspace::create(&linked_root).unwrap();
+        let admin = ws.store_path().join("worktrees/linked");
+        std::fs::create_dir_all(&admin).unwrap();
+        let pointer = linked.dir.join("local_only/worktree");
+        std::fs::write(admin.join("gitdir"), format!("{}\n", pointer.display())).unwrap();
+        std::fs::write(&pointer, format!("gitdir: {}\n", admin.display())).unwrap();
+        let heads = ws.store_path().join("refs/heads");
+        std::fs::create_dir_all(&heads).unwrap();
+        let lock = heads.join("busy.lock");
+        let at = |secs: u64| {
+            let when = SystemTime::now() - Duration::from_secs(secs);
+            File::create(&lock).unwrap().set_modified(when).unwrap();
+        };
+        let holder = ws.state_dir().join("workspace.lock.holder");
+        let killed = |at: SystemTime| {
+            File::create(&holder).unwrap().set_modified(at).unwrap();
+        };
+        let long_ago = SystemTime::now() - Duration::from_secs(60);
+
+        at(10);
+        let running = now(&linked, system).unwrap();
+        killed(long_ago);
+        drop(now(&ws, system).unwrap());
+        assert!(lock.exists(), "the other tree may be writing it");
+        drop(running);
+
+        killed(long_ago);
+        drop(now(&ws, system).unwrap());
+        assert!(!lock.exists());
     }
 }

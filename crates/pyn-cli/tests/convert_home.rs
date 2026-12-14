@@ -597,3 +597,55 @@ fn conversion_decides_which_files_the_converted_index_trusts() {
     assert_eq!(want, " M crlf.txt\n");
     assert_eq!(got, want);
 }
+
+#[test]
+fn work_trees_keep_working_after_the_conversion_and_git_reads_them() {
+    let (env, ws) = fixture();
+    convert(&env, &ws);
+    let linked = env.dir("linked");
+    env.ok(
+        &ws,
+        "alice",
+        &["worktree", "add", "-b", "side", linked.to_str().unwrap()],
+    );
+    assert!(linked.join("Source/a.cpp").is_file());
+    let listed = git(&ws, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains("branch refs/heads/side"), "{listed}");
+    assert_eq!(git(&linked, &["status", "--porcelain"]), "");
+    git(&ws, &["fsck", "--strict"]);
+    let ours = env.ok(&ws, "alice", &["worktree", "list"]);
+    assert!(ours.contains("[side]") && ours.contains("[main]"), "{ours}");
+    env.ok(
+        &ws,
+        "alice",
+        &["worktree", "remove", linked.to_str().unwrap()],
+    );
+    assert_eq!(
+        git(&ws, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn linked_work_trees_stop_the_conversion_until_they_are_removed() {
+    let (env, ws) = fixture();
+    let linked = env.dir("linked");
+    env.ok(
+        &ws,
+        "alice",
+        &["worktree", "add", "-b", "side", linked.to_str().unwrap()],
+    );
+    let err = env.fails(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    assert!(err.contains("linked work trees"), "{err}");
+    assert!(ws.join(".pyn/local_only/store").is_dir());
+    let err = env.fails(&linked, "alice", &["convert", "--home", "git", "--yes"]);
+    assert!(err.contains("linked work trees"), "{err}");
+    env.ok(
+        &ws,
+        "alice",
+        &["worktree", "remove", linked.to_str().unwrap()],
+    );
+    convert(&env, &ws);
+}

@@ -8,7 +8,7 @@ audience: user
 
 `pyn stash` puts uncommitted changes aside and gives you back the files of the last commit, so you can switch, pull or rebase
 and take the changes up again later. It works as in git, in a repository with [no server](workspace.md#working-with-no-server)
-and in a workspace of one, and needs the [local store](workspace.md#the-local-store). A stash never leaves it. In a git
+and in a workspace of one, and needs the [local store](workspace.md#the-local-store). A stash never leaves it, and the [linked work trees](workspace.md#linked-work-trees) of a repository share one list. In a git
 repository see [Stashing](git/stash-and-hunks.md#stashing).
 
 ```bash

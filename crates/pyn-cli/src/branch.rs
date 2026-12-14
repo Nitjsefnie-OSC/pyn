@@ -36,7 +36,7 @@ pub fn current(ws: Option<&Workspace>) -> Option<String> {
 
 /// The branch the store's `HEAD` is on, for a workspace whose own record was cut short.
 fn store_branch(ws: &Workspace) -> Option<String> {
-    let head = std::fs::read_to_string(ws.store_path().join("HEAD")).ok()?;
+    let head = std::fs::read_to_string(ws.head_dir().join("HEAD")).ok()?;
     let name = head.trim().strip_prefix("ref: refs/heads/")?;
     Some(name.to_string()).filter(|b| !b.is_empty())
 }

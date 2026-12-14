@@ -220,13 +220,18 @@ impl LocalStore {
             recorder,
         };
         let _ = store.adopt_upstreams();
+        let _ = store.adopt_renamed(ws);
         let _ = store.follow_if_idle();
         Some(store)
     }
 
     fn open_repo(ws: &Workspace) -> Result<(Repo, Arc<Recorder>)> {
         let path = Self::path(ws);
-        let mut repo = Repo::open(&path, None, None)?;
+        let mut repo = match ws.link() {
+            Some(admin) => Repo::open_git_dir(&admin, None, None)?,
+            None => Repo::open(&path, None, None)?,
+        };
+        repo.keep_own_detached_head();
         let settings = ws.settings();
         let origin = format!(
             "clone: from {}/{}",
@@ -234,7 +239,7 @@ impl LocalStore {
             settings.repo.unwrap_or_default()
         );
         let origin = pyn_gittransport::redact_text(&origin);
-        let recorder = Recorder::new(path, ws, origin);
+        let recorder = Recorder::new((ws.head_dir(), path), ws, origin);
         repo.observe_refs(recorder.clone());
         Ok((repo, recorder))
     }
@@ -252,9 +257,9 @@ impl LocalStore {
         pyn_git::init(&path, true, ALGORITHM, branch)
             .with_context(|| format!("creating {}", path.display()))?;
         let file = path.join("config");
-        let mut config = ConfigFile::read(&file)?;
+        let mut config = ConfigFile::lock(&file)?;
         config.set("core", None, "logallrefupdates", "true")?;
-        config.write(&file)?;
+        config.save()?;
         let (repo, recorder) = Self::open_repo(ws)?;
         let store = Self {
             repo,
@@ -353,15 +358,18 @@ impl LocalStore {
         if current.is_none() {
             self.move_ref(
                 &local_ref,
-                Expect::Any,
+                Expect::Absent,
                 tip,
                 Reason::new(tip, &self.recorder.origin),
             )?;
             self.set_upstream(local, Some(server))?;
-        } else if current == previous && self.upstream(local)?.as_deref() == Some(server) {
+        } else if let Some(at) = current
+            && current == previous
+            && self.upstream(local)?.as_deref() == Some(server)
+        {
             self.move_ref(
                 &local_ref,
-                Expect::Any,
+                Expect::Id(at),
                 tip,
                 Reason::new(tip, "pull: Fast-forward"),
             )?;
@@ -983,7 +991,12 @@ mod tests {
         let made = parse_id(&fake.commits[1].id).unwrap();
         let commits_meanwhile = |_: &str| Ok(refs.update("refs/heads/main", &made)?);
         store
-            .rename_branch(("main", "other"), None, false, commits_meanwhile)
+            .rename_branch(
+                ("main", "other"),
+                None,
+                false,
+                (|| Ok(()), commits_meanwhile),
+            )
             .unwrap_err();
         assert_eq!(refs.resolve("refs/heads/main").unwrap(), Some(made));
         assert!(refs.resolve("refs/heads/other").unwrap().is_none());

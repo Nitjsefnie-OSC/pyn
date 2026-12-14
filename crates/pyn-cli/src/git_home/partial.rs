@@ -63,8 +63,8 @@ pub(super) fn register_in(
 
 pub(super) fn register(git: &GitHome, remote: &str, filter: &ObjectFilter) -> Result<()> {
     let path = git.repo.git().common_dir().join("config");
-    let mut file = ConfigFile::read(&path)?;
+    let mut file = ConfigFile::lock(&path)?;
     register_in(&mut file, git.config(), remote, filter)?;
-    file.write(&path)?;
+    file.save()?;
     Ok(())
 }

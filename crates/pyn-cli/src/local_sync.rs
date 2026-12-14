@@ -503,7 +503,7 @@ impl LocalStore {
                 if branch == current && refs.resolve(&local_ref(&branch))?.is_none() {
                     refs.set_symbolic("HEAD", &local_ref(&branch))?;
                     let cloned = Reason::new(head, &self.recorder.origin);
-                    self.move_ref(&local_ref(&branch), Expect::Any, head, cloned)?;
+                    self.move_ref(&local_ref(&branch), Expect::Absent, head, cloned)?;
                     self.set_upstream(&branch, Some(&branch))?;
                 }
             }

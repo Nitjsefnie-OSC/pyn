@@ -34,7 +34,7 @@ impl Forward {
 type Notes = BTreeMap<String, Forward>;
 
 fn file(store: &LocalStore) -> PathBuf {
-    store.repo().git().git_dir().join("pyn-forwarded.toml")
+    store.repo().git().common_dir().join("pyn-forwarded.toml")
 }
 
 fn load(store: &LocalStore) -> Notes {
@@ -46,7 +46,12 @@ fn load(store: &LocalStore) -> Notes {
 
 /// Changes with every write of the ref, also one that puts the same commit back.
 fn stamp(store: &LocalStore, branch: &str) -> Option<String> {
-    let path = store.repo().git().git_dir().join("refs/heads").join(branch);
+    let path = store
+        .repo()
+        .git()
+        .common_dir()
+        .join("refs/heads")
+        .join(branch);
     let meta = std::fs::metadata(path).ok()?;
     let written = meta
         .modified()

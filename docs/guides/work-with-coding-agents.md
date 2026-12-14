@@ -39,16 +39,18 @@ You need a signed-in `pyn` ([install](../install-cli.md)) and a repository you c
 
    The secret goes to standard output, so it lands in the file and not on your screen. Keep that file out of the repository.
 
-2. Give the agent its own folder and clone into it with its token:
+2. Give the agent its own work tree, a second folder on the repository you already have, and start it there with its token:
 
    ```bash
+   cd game                                        # your clone
+   pyn worktree add ../game-agent-1 -b agent-1    # a folder and a branch of its own, no second download
    export PYN_SERVER=http://127.0.0.1:17991
    export PYN_TOKEN=$(cat agent-1.token)
-   pyn clone alice/game game-agent-1
-   cd game-agent-1
+   cd ../game-agent-1
    ```
 
-   Start the agent with `PYN_SERVER` and `PYN_TOKEN` in its environment and that folder as its working directory.
+   Start the agent with `PYN_SERVER` and `PYN_TOKEN` in its environment and that folder as its working directory. The work tree
+   does not store the token: locks belong to whoever runs the command, so the same folder opened with your sign-in acts as you.
 
 3. Check what it is:
 
@@ -68,16 +70,29 @@ You need a signed-in `pyn` ([install](../install-cli.md)) and a repository you c
 An agent token lasts 30 days unless you pass `--expires-days`, `--expires` or `--never`, as for any
 [token](../concepts/access/tokens.md#tokens).
 
-## One folder per agent
+## One work tree per agent
 
-Each agent gets a clone of its own. Two agents in one folder write the same files on disk before anything reaches the server, and
-the server never sees that, so it cannot protect it. With a folder each, every change goes through the server, where the locks are.
+Each agent gets a work tree of its own. Two agents in one folder write the same files on disk before anything reaches the server,
+and the server never sees that, so it cannot protect it. With a folder each, every change goes through the server, where the
+locks are.
+
+```bash
+pyn worktree add ../game-agent-2 -b agent-2     # with agent-2's token in PYN_TOKEN when it runs there
+pyn worktree list
+```
+
+The work trees share the repository's history, so a commit one agent makes is visible to the others at once and a new tree costs
+only its files. Each has its own branch (a branch is on one work tree at a time), staging and merge state, and a lock taken in one
+frees that folder's file only. The folders are ordinary workspaces: you can open any of them with your own sign-in and look at what
+is in there. Remove one when the agent is done with `pyn worktree remove ../game-agent-2`; it refuses while the folder holds
+changes that no commit has. See [linked work trees](../concepts/workspace.md#linked-work-trees).
+
+A full clone of its own stays the way to go when the agent runs on another machine, or when the workspace has no
+[local store](../concepts/workspace.md#the-local-store):
 
 ```bash
 pyn clone alice/game game-agent-2     # with agent-2's token in PYN_TOKEN
 ```
-
-The folders are ordinary workspaces. You can open any of them with your own sign-in and look at what is in there.
 
 ## Choose which paths are exclusive
 
@@ -159,7 +174,7 @@ by default), and when the agent's token is revoked or expires.
 Put this in the instructions file your agent reads (whatever it is called):
 
 ```text
-This project is on PYN. Work only in this folder; it is your own clone.
+This project is on PYN. Work only in this folder; it is your own work tree.
 
 - Before you edit a file, run `pyn status` or `pyn files` to see whether it is exclusive. Exclusive paths are read-only
   until you lock them.
@@ -263,7 +278,7 @@ Anything the agent committed and did not push is still in that folder.
 - It does not stop two agents from breaking each other's code through different files. Agent 1 changes a function and agent 2 calls it
   the old way: no lock is involved. Tests, review and small pushes still matter; branches and pull requests work for agents as
   for people.
-- It does not protect a shared folder. Give each agent its own clone.
+- It does not protect a shared folder. Give each agent its own work tree or clone.
 - It does not stop an agent with `locks:admin`, `policy:write` or full access from getting around locks. Grant those on purpose.
 - It does not make an agent's work visible to others, and it does not tell your team an agent was involved. Commits, history and
   pull requests are yours.

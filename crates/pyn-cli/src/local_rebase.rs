@@ -368,6 +368,9 @@ fn start(
     let here = branch::name(Some(ws));
     let typed = args.branch.as_ref().unwrap_or(&here);
     let (branch, tip, only_on_server) = locate(backend, ws, store, typed)?;
+    if branch != here {
+        crate::work_trees::refuse_switch(ws, &branch)?;
+    }
     let published = match only_on_server {
         true => Some(tip),
         false => store.published_or_base(&branch)?,

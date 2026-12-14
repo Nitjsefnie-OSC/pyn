@@ -1,7 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::Parser;
 use crate::error::{Error, Result, invalid, io_at};
+use crate::refs::{create_lock_within, lock_path};
+
+/// How often the lock of a config file is tried, 5 ms apart: one second.
+const LOCK_TRIES: usize = 200;
 
 #[derive(Debug, Clone)]
 enum Kind {
@@ -38,6 +42,57 @@ impl Item {
 pub struct ConfigFile {
     bom: bool,
     items: Vec<Item>,
+}
+
+/// A config file being changed, which nobody else can change before it is saved or dropped.
+#[derive(Debug)]
+pub struct LockedConfig {
+    config: ConfigFile,
+    path: PathBuf,
+    /// The lock file, until it has become the config file.
+    lock: Option<PathBuf>,
+    out: std::fs::File,
+}
+
+impl LockedConfig {
+    /// Puts the changed text in place, keeping the file's permissions, and lets go of the lock.
+    pub fn save(mut self) -> Result<()> {
+        let Some(lock) = &self.lock else {
+            return Ok(());
+        };
+        std::io::Write::write_all(&mut self.out, self.config.render().as_bytes())
+            .and_then(|()| self.out.sync_all())
+            .and_then(|()| match std::fs::metadata(&self.path) {
+                Ok(meta) => std::fs::set_permissions(lock, meta.permissions()),
+                Err(_) => Ok(()),
+            })
+            .and_then(|()| std::fs::rename(lock, &self.path))
+            .map_err(io_at(&self.path))?;
+        self.lock = None;
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for LockedConfig {
+    type Target = ConfigFile;
+
+    fn deref(&self) -> &ConfigFile {
+        &self.config
+    }
+}
+
+impl std::ops::DerefMut for LockedConfig {
+    fn deref_mut(&mut self) -> &mut ConfigFile {
+        &mut self.config
+    }
+}
+
+impl Drop for LockedConfig {
+    fn drop(&mut self) {
+        if let Some(lock) = &self.lock {
+            let _ = std::fs::remove_file(lock);
+        }
+    }
 }
 
 fn line_of(text: &str, pos: usize) -> usize {
@@ -174,26 +229,32 @@ impl ConfigFile {
         out
     }
 
-    /// Writes through `<path>.lock` and a rename, keeping the file's permissions.
+    /// Takes `<path>.lock` and then reads `path`, so that no edit made meanwhile is lost.
+    pub fn lock(path: &Path) -> Result<LockedConfig> {
+        let lock = lock_path(path);
+        let out = create_lock_within(&lock, LOCK_TRIES)?;
+        let mut locked = LockedConfig {
+            config: Self::default(),
+            path: path.to_path_buf(),
+            lock: Some(lock),
+            out,
+        };
+        locked.config = Self::read(path)?;
+        Ok(locked)
+    }
+
+    /// Writes through `<path>.lock` and a rename, keeping the file's permissions. To change a file that is there, use
+    /// [`ConfigFile::lock`], which reads it under the lock.
     pub fn write(&self, path: &Path) -> Result<()> {
-        let lock = std::path::PathBuf::from(format!("{}.lock", path.display()));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
-        let result = std::io::Write::write_all(&mut file, self.render().as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| match std::fs::metadata(path) {
-                Ok(meta) => std::fs::set_permissions(&lock, meta.permissions()),
-                Err(_) => Ok(()),
-            })
-            .and_then(|()| std::fs::rename(&lock, path));
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&lock);
-            return Err(io_at(path)(e));
+        let lock = lock_path(path);
+        let out = create_lock_within(&lock, LOCK_TRIES)?;
+        LockedConfig {
+            config: self.clone(),
+            path: path.to_path_buf(),
+            lock: Some(lock),
+            out,
         }
-        Ok(())
+        .save()
     }
 
     fn kind(&self, i: usize) -> Option<&Kind> {
@@ -723,6 +784,27 @@ mod tests {
                 .render()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn edits_at_once_are_all_kept_and_a_dropped_one_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        std::thread::scope(|scope| {
+            for t in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    for n in 0..5 {
+                        let mut f = ConfigFile::lock(path).unwrap();
+                        f.set("s", Some(&format!("{t}-{n}")), "k", "v").unwrap();
+                        f.save().unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(ConfigFile::read(&path).unwrap().subsections("s").len(), 20);
+        drop(ConfigFile::lock(&path).unwrap());
+        assert!(!dir.path().join("config.lock").exists());
     }
 
     #[test]

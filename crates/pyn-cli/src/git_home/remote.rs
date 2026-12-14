@@ -150,9 +150,9 @@ fn config_path(git: &GitHome) -> PathBuf {
 
 fn edit<T>(git: &GitHome, change: impl FnOnce(&mut ConfigFile) -> pyn_git::Result<T>) -> Result<T> {
     let path = config_path(git);
-    let mut file = ConfigFile::read(&path)?;
+    let mut file = ConfigFile::lock(&path)?;
     let out = change(&mut file)?;
-    file.write(&path)?;
+    file.save()?;
     Ok(out)
 }
 

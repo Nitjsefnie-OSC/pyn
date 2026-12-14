@@ -1,12 +1,12 @@
 ---
 title: "pyn worktree"
-description: "Manage linked work trees of a repository (a git repository only)."
+description: "Manage linked work trees of a repository (a git repository, or a pyn repository with the local store)."
 audience: user
 ---
 
 # pyn worktree
 
-Manage linked work trees of a repository (a git repository only).
+Manage linked work trees of a repository (a git repository, or a pyn repository with the local store).
 
 See also: [Work trees and submodules](../concepts/git/work-trees.md).
 

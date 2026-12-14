@@ -247,7 +247,15 @@ impl Specs {
             {
                 continue;
             }
-            let on_disk = std::fs::symlink_metadata(ws.abs(&String::from_utf8_lossy(text))).is_ok();
+            let named = String::from_utf8_lossy(text);
+            if let Some(tree) = ws.other_tree_at(&named) {
+                bail!(
+                    "pathspec '{}' is in {}, another work tree",
+                    String::from_utf8_lossy(spec.original(n)),
+                    tree.display()
+                );
+            }
+            let on_disk = std::fs::symlink_metadata(ws.abs(&named)).is_ok();
             if spec.item_is_pattern(n) || !on_disk {
                 bail!(
                     "pathspec '{}' did not match any files",

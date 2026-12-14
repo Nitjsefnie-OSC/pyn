@@ -57,16 +57,71 @@ absolute (no `worktree.useRelativePaths`).
 
 | Command | Behaviour |
 | --- | --- |
-| `add [-f] [--detach] [--no-checkout] [--lock [--reason <text>]] [-b <branch>\|-B <branch>] [--orphan] [-q] <path> [<commit-ish>]` | Without `-b`/`-B`/`--detach`: a branch named `commit-ish` is checked out (refused when another work tree has it, unless `-f`), any other commit-ish is detached, and with no commit-ish the branch named like the folder is used or created at `HEAD`. `--orphan` makes an unborn branch with an empty work tree. Prints `Preparing worktree (...)` and `HEAD is now at ...` on stderr. A failure removes what it made. |
+| `add [-f] [--detach] [--no-checkout] [--lock [--reason <text>]] [-b <branch>\|-B <branch>] [--orphan] [-q] <path> [<commit-ish>]` | Without `-b`/`-B`/`--detach`: a branch named `commit-ish` is checked out (refused when another work tree has it, unless `-f`), any other commit-ish is detached, and with no commit-ish the branch named like the folder is used or created at `HEAD`. `--orphan` makes an unborn branch with an empty work tree. A path that is registered but whose folder is gone needs `-f`, and `-f -f` when it is locked. Prints `Preparing worktree (...)` and `HEAD is now at ...` on stderr. The admin folder is `locked` (`initializing`) until the end, so `prune` leaves it alone. A failure removes what it made, and nothing else. |
 | `list [-v] [--porcelain [-z]] [--expire <time>]` | The main work tree first, then the linked ones by admin folder name; `[branch]`, `(detached HEAD)`, `(bare)`, `locked` and `prunable`. Porcelain output is git's (`worktree`, `HEAD`, `branch`/`detached`/`bare`, `locked [reason]`, `prunable <reason>`). |
 | `lock [--reason <text>] <worktree>`, `unlock <worktree>` | Create and remove `locked`. A work tree is named by its path or by a unique trailing part of it. |
-| `move [-f -f] <worktree> <new-path>` | Renames the folder and rewrites `gitdir`; an existing folder as destination receives it. A locked work tree needs `-f -f`. |
-| `remove [-f [-f]] <worktree>` | Refuses the main work tree, a locked one (`-f -f` overrides), one with changes or untracked files, or with a checked-out submodule (`-f` overrides the last two). |
+| `move [-f -f] <worktree> <new-path>` | Renames the folder and rewrites `gitdir`; an existing folder as destination receives it. A locked work tree needs `-f -f`. Refused, forced or not, when the folder has no `.git` file or one that does not point back to the admin folder. |
+| `remove [-f [-f]] <worktree>` | Refuses the main work tree, a locked one (`-f -f` overrides), one with changes or untracked files, or with a checked-out submodule (`-f` overrides the last two). A folder that has no `.git` file or one that does not point back is never removed, forced or not; one that is gone is dropped from the registry. |
 | `prune [-n] [-v] [--expire <time>]` | Removes admin folders whose work tree is gone and that are not locked. |
-| `repair [<path>...]` | Rewrites `gitdir` and the `.git` file so each points at the other, for the given work trees and for those whose `.git` file still exists. |
+| `repair [<path>...]` | Rewrites `gitdir` and the `.git` file so each points at the other, for the given work trees and for the others whose folder still exists. Exits with `1` when one could not be repaired. |
+
+`repair` differs from git where git would take a folder from its owner: it leaves alone a folder that is the work tree of another
+repository or another admin folder, a copy of a work tree that is still in its place, and a `.git` file behind a symbolic link.
 
 Not built: `add --track`/`--guess-remote` and `worktree.guessRemote`, `--[no-]relative-paths`, carrying sparse and per-worktree config over to a new work tree
 (`config.worktree`), the `HEAD` reflog of a new work tree, and `ORIG_HEAD`. `remove` and `move` do not run hooks.
+
+### On a pyn repository
+
+`pyn worktree` also works in a pyn repository that keeps the [local store](../workspace.md#the-local-store), with a server or
+without one, with the same commands and flags. The layout is the same idea: the registry is `.pyn/local_only/store/worktrees/<name>/`
+in the main workspace (`HEAD`, `commondir`, `gitdir` and, while locked, `locked`), and a linked folder has a file
+`.pyn/local_only/worktree` holding `gitdir: <registry folder>`. Everything below is how a linked work tree behaves; see
+[Linked work trees](../workspace.md#linked-work-trees) for what is shared and what is not.
+
+Differences from a git home, besides the folders:
+
+- **Needs the local store.** A workspace that opted out is refused with a message that names `pyn migrate`.
+- **Any number of detached trees.** Each linked tree keeps its own detached `HEAD` in its registry folder (`refs/heads/HEAD`), so
+  trees can be detached at different commits, and a rebase in one, which detaches, leaves the others alone. The main workspace's
+  stays in the store's `refs/heads/HEAD`, where it always was. (In a git repository a ref of that name is shared, as any other.) The commit to start a branch from is named with
+  `-b <new-branch> <commit-ish>`.
+- **`--orphan`** needs a repository with no server, as only there a branch can exist before its first commit.
+- **A branch used by another tree is not moved by the others.** `switch`, `checkout`, `rebase <upstream> <branch>`, `branch -d`, `-D`
+  and `-M` over it refuse, as git's do. `branch -m` renames it and takes the other tree along: its `HEAD`, its record of the branch and
+  a merge in progress there follow, and its `HEAD` log gets the one `Branch: renamed` line git writes. As in git it refuses while
+  that tree is rebasing the branch, and it also refuses while that tree is running a command (it waits a second for its
+  [workspace lock](../workspace.md#one-command-at-a-time), and then goes by the branch the tree is on). A tree that is gone or was
+  moved by hand still has its branch, as in git. `worktree add <path> <branch>` refuses a branch another tree has unless
+  `-f`; `fetch`, `pull` and `update` only move the branch of the tree that runs them, so a branch another tree has stays where it is
+  until that tree pulls.
+- **A branch that goes during a switch.** When another tree takes, moves, renames or deletes the branch while `switch`, `checkout` or the
+  switch that starts a `rebase <upstream> <branch>` writes the files, `HEAD` is left detached at the commit of those files, so `status` and the
+  next commit hold only the person's own changes. The command names the tree or says the branch is gone, gives the command that
+  gets on a branch, and exits `1`; a rebase stops there. (git looks only at the start and then puts `HEAD` on the name.)
+- **The `HEAD` log of a new tree** starts as git's: the commit it starts at, then `reset: moving to HEAD` when a branch's files
+  are checked out. `reflog` and `HEAD@{n}` in a linked tree read that tree's log only.
+- **`remove`** refuses (without `-f`) a tree with edited, deleted or staged files, files that no commit has, a merge or rebase
+  under way, changes that `--autostash` put aside, or a git repository or another linked work tree inside it (git removes an inner
+  work tree that is ignored; PYN asks for `-f`). The message says what to do: commit or stash, end the merge, move the inner one
+  away, or `--force`. It also refuses the main workspace and, without `-f -f`, a locked tree.
+- **`remove` and `move` wait** a second for a command that runs in the tree, or in one inside it, and then refuse, also with `-f`.
+- **`move`** takes the registry entries of work trees inside the folder along (git leaves them pointing at the old place), and like
+  `add` refuses a place inside a `.pyn` folder of the repository.
+- **A refusal changes nothing.** A failed `add` takes back the files, folders, registry entry and branch it made, also in a folder
+  that was there and empty, and puts back an entry it was replacing with `-f`. What another command made meanwhile stays.
+- **Only the registry makes a folder a work tree.** A folder inside a work tree counts as another one only if the registry entry its
+  pointer file names points back to it, so a commit that holds such a file hides nothing. A copy of a linked work tree is refused
+  while the original is in its place, as both would share one `HEAD`.
+- **Files** are written only through the workspace's own write helpers, never through a symbolic link, and neither is the pointer
+  file by `repair`; a path that is a link is refused. Content the store lacks is fetched from the server
+  (and with no server, the command stops with the usual "never downloaded" message before anything is written).
+- **Not built here:** `add --track`, `--guess-remote`, `--[no-]relative-paths`, and carrying
+  `config.worktree` over. `remove` and `move` run no hooks.
+- **Locks go by account**, so two trees run by two different tokens hold separate locks, and a lock taken in a linked tree frees
+  that tree's file only.
+- **`pyn convert --home git`** refuses while linked work trees exist (remove them first). In the git repository it makes,
+  `pyn worktree` is the git-home command above, and git reads its work trees.
 
 ## Submodules
 

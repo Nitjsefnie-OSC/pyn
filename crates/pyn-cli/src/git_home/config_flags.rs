@@ -339,12 +339,22 @@ fn write(action: &Action, words: &[String], target: &Path) -> Result<()> {
         None => usage("wrong number of arguments"),
     };
     let key = parse_key(word);
-    let mut file = ConfigFile::read(target)?;
+    let cannot_lock = |e: pyn_git::Error| -> ! {
+        exit_error(
+            &format!("could not lock config file {}: {e}", target.display()),
+            255,
+        )
+    };
+    let given = matches!(action, Action::Add | Action::Set).then(value);
+    ConfigFile::read(target)?;
+    let mut file = ConfigFile::lock(target).unwrap_or_else(|e| cannot_lock(e));
     let (section, sub, name) = (key.section.as_str(), key.sub.as_deref(), key.name.as_str());
     match action {
-        Action::Add => file.add(section, sub, name, value())?,
-        Action::Set => match file.set(section, sub, name, value()) {
+        Action::Add => file.add(section, sub, name, given.unwrap_or_default())?,
+        Action::Set => match file.set(section, sub, name, given.unwrap_or_default()) {
             Err(pyn_git::Error::MultipleValues(k)) => {
+                // Leaving the process runs no destructor, and the lock file would stay.
+                drop(file);
                 eprintln!("warning: {k} has multiple values");
                 exit_error(
                     &format!(
@@ -359,9 +369,11 @@ fn write(action: &Action, words: &[String], target: &Path) -> Result<()> {
         Action::Unset | Action::UnsetAll => {
             let have = file.values(section, sub, name).len();
             if have == 0 {
+                drop(file);
                 std::process::exit(5);
             }
             if have > 1 && matches!(action, Action::Unset) {
+                drop(file);
                 eprintln!("warning: {word} has multiple values");
                 std::process::exit(5);
             }
@@ -369,11 +381,6 @@ fn write(action: &Action, words: &[String], target: &Path) -> Result<()> {
         }
         _ => bail!("read actions do not write"),
     }
-    if let Err(e) = file.write(target) {
-        exit_error(
-            &format!("could not lock config file {}: {e}", target.display()),
-            255,
-        );
-    }
+    file.save().unwrap_or_else(|e| cannot_lock(e));
     Ok(())
 }

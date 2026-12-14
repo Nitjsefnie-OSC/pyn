@@ -396,6 +396,17 @@ pub(crate) fn save(ws: &Workspace, state: &MergeState) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
+/// Makes the merge in progress one of the branch `to` when it is one of `from`, which has that name now.
+pub(crate) fn rename_branch(ws: &Workspace, from: &str, to: &str) -> Result<()> {
+    match load(ws)? {
+        Some(mut state) if state.branch == from => {
+            state.branch = to.to_string();
+            save(ws, &state)
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn clear(ws: &Workspace) -> Result<()> {
     match std::fs::remove_file(state_path(ws)) {
         Ok(()) => Ok(()),

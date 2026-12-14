@@ -760,9 +760,9 @@ impl Round<'_> {
                 continue;
             }
             let path = self.git.repo.git().common_dir().join("config");
-            let mut file = ConfigFile::read(&path)?;
+            let mut file = ConfigFile::lock(&path)?;
             set_tracking(&mut file, branch, remote, Some(&e.name))?;
-            file.write(&path)?;
+            file.save()?;
             if self.opts.verbosity >= 0 {
                 println!("branch '{branch}' set up to track '{remote}/{short}'.");
             }

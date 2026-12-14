@@ -275,9 +275,9 @@ pub(super) fn carry_over(git: &GitHome, old: &Index, new: &mut Index) -> Result<
 
 fn write_config(git: &GitHome, sparse: bool, cone: bool) -> Result<()> {
     let common = git.repo.git().common_dir().join("config");
-    let mut shared = ConfigFile::read(&common)?;
+    let mut shared = ConfigFile::lock(&common)?;
     shared.set("extensions", None, "worktreeConfig", "true")?;
-    shared.write(&common)?;
+    shared.save()?;
     let path = worktree_config(git);
     let mut own = if path.exists() {
         ConfigFile::read(&path)?

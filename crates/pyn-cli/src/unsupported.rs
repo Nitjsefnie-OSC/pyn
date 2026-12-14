@@ -27,13 +27,10 @@ pub fn message(name: &str) -> String {
     if name == "grep" {
         "pyn: 'grep' searches a git repository, and this is not one; see docs/concepts/git-compatibility.md."
             .into()
-    } else if name == "stash" || name == "reflog" {
+    } else if name == "stash" || name == "reflog" || name == "worktree" {
         format!(
             "pyn: '{name}' works inside a repository, and this is not one; see 'pyn init --help'."
         )
-    } else if name == "worktree" {
-        "pyn: 'worktree' manages a git repository's work trees, and this is not one; see docs/concepts/git-compatibility.md."
-            .into()
     } else if name == "submodule" {
         "pyn: 'submodule' manages a git repository's nested repositories, and this is not one; see docs/concepts/git-compatibility.md."
             .into()

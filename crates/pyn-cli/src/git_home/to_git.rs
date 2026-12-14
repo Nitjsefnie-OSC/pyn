@@ -403,6 +403,12 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     if crate::autostash::exists(ws) {
         fatal(crate::autostash::WAITING);
     }
+    if ws.link().is_some() || crate::work_trees::has_linked(ws) {
+        fatal(
+            "this repository has linked work trees, which the conversion does not carry over; remove them with \
+             `pyn worktree remove` first, and run the conversion in the main workspace",
+        );
+    }
     if let Some(store) = LocalStore::open(ws)
         && !super::stash_list::is_empty(store.repo())?
     {

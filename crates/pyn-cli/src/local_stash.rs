@@ -1159,13 +1159,25 @@ pub(crate) fn from_files(store: &LocalStore, tip: ObjectId, edited: &Files) -> R
     Ok(stash_list::write_commits(store.repo(), &saved, identity(store)?)?.0)
 }
 
-/// Puts a stash commit on the list as the newest entry.
+/// Puts a stash commit on the list as the newest entry; another work tree that stashes meanwhile is waited out.
 pub(crate) fn store_entry(store: &LocalStore, id: &ObjectId, message: &str) -> Result<()> {
-    let old = store.repo().refs().resolve(STASH)?;
-    let expect = old.map_or(Expect::Absent, Expect::Id);
-    store
-        .move_ref(STASH, expect, id, Reason::new(id, message))
-        .context("recording the stash; nothing was changed")
+    let mut tries = 0;
+    loop {
+        let old = store.repo().refs().resolve(STASH)?;
+        let expect = old.map_or(Expect::Absent, Expect::Id);
+        let done = store.move_ref(STASH, expect, id, Reason::new(id, message));
+        let changed = matches!(
+            done.as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<pyn_git::Error>()),
+            Some(pyn_git::Error::RefChanged(_))
+        );
+        tries += 1;
+        if !changed || tries >= 50 {
+            return done.context("recording the stash; nothing was changed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// Who saves a stash: the configured identity, or as git a made-up one, since a stash is never published.

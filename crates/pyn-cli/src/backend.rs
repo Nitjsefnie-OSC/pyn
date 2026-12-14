@@ -130,6 +130,11 @@ pub trait Backend {
         anyhow::bail!("this home does not serve objects by id")
     }
 
+    /// Blobs by their full ids, in order; a home that can fetches them side by side.
+    fn objects(&self, ids: &[String]) -> Result<Vec<Vec<u8>>> {
+        ids.iter().map(|id| self.object(id)).collect()
+    }
+
     /// Appends client-built commits to a branch (`POST .../push`), all or nothing.
     fn push_commits(&self, _request: &api::PushRequest) -> Result<api::PushResponse> {
         anyhow::bail!("this home does not accept pushed commits")

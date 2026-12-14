@@ -116,7 +116,7 @@ fn git_only_commands_say_so_and_unknown_ones_are_not_commands() {
         let (code, err) = run(&[name, "x"]);
         assert_eq!(code, Some(1));
         assert!(
-            err.contains(&format!("'{name}' reads a git repository")),
+            err.contains(&format!("'{name}' reads the history of a repository")),
             "{err}"
         );
     }

@@ -10,6 +10,8 @@ use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::{Commit, FileMode, ObjectId};
 
 use super::GitHome;
+use super::blame::Over;
+use super::blame_fetch::read_blob;
 use super::blame_fuzzy::{Fingerprint, fingerprints, guess_line_blames};
 use super::blame_rename::find_source;
 use crate::xdiff::hunks_ws;
@@ -87,6 +89,9 @@ impl Ord for Queued {
     }
 }
 
+/// Versions fetched in one batch along with a missing one.
+const FETCH_AHEAD: usize = 8;
+
 pub(super) struct Board<'a> {
     git: &'a GitHome,
     hidden: &'a HashSet<ObjectId>,
@@ -99,6 +104,7 @@ pub(super) struct Board<'a> {
     seq: u64,
     blobs: HashMap<(ObjectId, Vec<u8>), Rc<Vec<u8>>>,
     textconv: bool,
+    over: Option<&'a dyn Over>,
     commits: HashMap<ObjectId, Rc<Commit>>,
     /// Per line of the final file, the origin and its line number that the line is blamed on.
     pub lines: Vec<Option<(usize, usize)>>,
@@ -167,6 +173,7 @@ impl<'a> Board<'a> {
             seq: 0,
             blobs: HashMap::new(),
             textconv: false,
+            over: None,
             commits: HashMap::new(),
             lines: vec![None; line_count],
             ignored: vec![false; line_count],
@@ -185,6 +192,37 @@ impl<'a> Board<'a> {
 
     pub fn with_textconv(&mut self, on: bool) {
         self.textconv = on;
+    }
+
+    /// Lets blame fetch a blob the store lacks when it reads one.
+    pub fn fetching(&mut self, over: Option<&'a dyn Over>) {
+        self.over = over;
+    }
+
+    /// The next versions of the origin's path along the first parents, as far as blame may read, that are not stored.
+    fn blobs_ahead(&mut self, o: usize) -> Result<Vec<ObjectId>> {
+        let origin = item(&self.origins, o)?;
+        let (mut at, path) = (origin.commit, origin.path.clone());
+        let mut ids = Vec::new();
+        while ids.len() < FETCH_AHEAD {
+            let Some(parent) = self.parents_of(&at)?.first().copied() else {
+                break;
+            };
+            if self.hidden.contains(&parent) {
+                break;
+            }
+            let tree = self.commit(&parent)?.tree;
+            match self.git.repo.entry_at(&tree, &path)? {
+                Some(e) if !e.mode.is_tree() => {
+                    if !self.git.repo.objects().contains(&e.id)? && !ids.contains(&e.id) {
+                        ids.push(e.id);
+                    }
+                }
+                _ => break,
+            }
+            at = parent;
+        }
+        Ok(ids)
     }
 
     pub fn with_final_text(&mut self, text: Rc<Vec<u8>>) {
@@ -314,7 +352,7 @@ impl<'a> Board<'a> {
         if let Some(d) = self.blobs.get(&key) {
             return Ok(d.clone());
         }
-        let mut data = self.git.repo.blob(&blob)?;
+        let mut data = read_blob(self.git, self.over, &blob, || self.blobs_ahead(o))?;
         if self.textconv && matches!(mode, FileMode::Regular | FileMode::Executable) {
             data = self.git.converted(&key.1, data)?;
         }
@@ -434,7 +472,14 @@ impl<'a> Board<'a> {
         }
         let data = self.data(o)?;
         let dst = Entry { mode, id: blob };
-        let Some(at) = find_source(self.git, &sources, &path, dst, &data)? else {
+        let Some(at) = find_source(
+            &|id| read_blob(self.git, self.over, id, || Ok(Vec::new())),
+            &sources,
+            &path,
+            dst,
+            &data,
+        )?
+        else {
             return Ok(None);
         };
         let Some((src_path, src)) = sources.get(at) else {

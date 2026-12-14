@@ -97,7 +97,7 @@ fn compare(a: &Slot, b: &Slot) -> Ordering {
 
 /// The index in `sources` (deleted files, in path order) that `dst` was renamed from, as `diffcore_rename` decides.
 pub(super) fn find_source(
-    git: &GitHome,
+    read: &dyn Fn(&ObjectId) -> Result<Vec<u8>>,
     sources: &[(Vec<u8>, Entry)],
     dst_path: &[u8],
     dst: Entry,
@@ -137,7 +137,7 @@ pub(super) fn find_source(
     if let [(only, e)] = same[..]
         && is_regular(e.mode)
     {
-        let data = git.repo.blob(&e.id)?;
+        let data = read(&e.id)?;
         if estimate(&data, dst_data, MIN_BASENAME_SCORE) >= MIN_BASENAME_SCORE {
             return Ok(Some(only));
         }
@@ -150,7 +150,7 @@ pub(super) fn find_source(
     }; 4];
     for (j, (path, e)) in sources.iter().enumerate() {
         let score = if is_regular(e.mode) {
-            estimate(&git.repo.blob(&e.id)?, dst_data, MIN_SCORE)
+            estimate(&read(&e.id)?, dst_data, MIN_SCORE)
         } else {
             0
         };

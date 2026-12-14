@@ -20,7 +20,8 @@ pub fn blame_lines(out: &[u8]) -> String {
         let rest = line.trim_start_matches(['^', '*', '?']);
         let mark = format!("{color}{}", &line[..line.len() - rest.len()]);
         let blank = rest.trim_start_matches(' ');
-        if rest.starts_with(' ') && (blank.starts_with('(') || blank.starts_with("\t(")) {
+        let padded = rest.len() - blank.len() >= 6;
+        if rest.starts_with(' ') && (padded || blank.starts_with('(') || blank.starts_with("\t(")) {
             result.push(format!("{color} {blank}"));
             continue;
         }

@@ -194,7 +194,7 @@ fn squeeze(out: &[u8]) -> Vec<u8> {
 }
 
 /// Blanks the time fields of porcelain output and the date of `Not Committed Yet` lines.
-fn mask_times(out: &[u8]) -> Vec<u8> {
+pub(crate) fn mask_times(out: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(out);
     let mut result = String::new();
     for line in text.split_inclusive('\n') {

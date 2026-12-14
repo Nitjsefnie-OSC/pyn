@@ -473,11 +473,31 @@ impl LocalStore {
             return Ok(found.data);
         }
         let bytes = remote.fetch_object(&id.to_hex())?;
-        if hash_object(ALGORITHM, Kind::Blob, &bytes)? != id {
+        self.keep(&id, &bytes)?;
+        Ok(bytes)
+    }
+
+    /// Stores the blobs `ids` name that are missing, fetched side by side from `backend`.
+    pub fn fetch_blobs(&self, backend: &dyn Backend, ids: &[ObjectId]) -> Result<()> {
+        let mut absent = Vec::new();
+        for id in ids {
+            if !self.repo.objects().contains(id)? {
+                absent.push(*id);
+            }
+        }
+        let hexes: Vec<String> = absent.iter().map(ObjectId::to_hex).collect();
+        for (id, bytes) in absent.iter().zip(backend.objects(&hexes)?) {
+            self.keep(id, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn keep(&self, id: &ObjectId, bytes: &[u8]) -> Result<()> {
+        if hash_object(ALGORITHM, Kind::Blob, bytes)? != *id {
             bail!("the content downloaded for {id} does not match it");
         }
-        self.repo.objects().write(Kind::Blob, &bytes)?;
-        Ok(bytes)
+        self.repo.objects().write(Kind::Blob, bytes)?;
+        Ok(())
     }
 }
 

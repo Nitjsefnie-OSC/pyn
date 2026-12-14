@@ -76,6 +76,13 @@ impl Repository {
         })
     }
 
+    /// Opens the git directory `git_dir` with `work_tree` as its work tree, whether or not it is configured bare.
+    pub fn open_with_work_tree(git_dir: &Path, work_tree: &Path) -> Result<Self> {
+        let mut repo = Self::from_git_dir(git_dir.to_path_buf(), None)?;
+        repo.work_tree = Some(work_tree.to_path_buf());
+        Ok(repo)
+    }
+
     fn from_git_dir(git_dir: PathBuf, work_tree: Option<PathBuf>) -> Result<Self> {
         let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
             Ok(text) => git_dir.join(text.trim()),

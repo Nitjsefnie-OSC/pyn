@@ -215,6 +215,10 @@ impl LocalOp {
     }
 
     /// Whether the branch counts as unmoved until this ends.
+    pub fn merges(&self) -> bool {
+        self.op == Op::Merge
+    }
+
     pub fn rebases(&self) -> bool {
         self.op.moves_once()
     }

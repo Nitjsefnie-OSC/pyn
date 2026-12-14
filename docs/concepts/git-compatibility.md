@@ -24,7 +24,8 @@ Divergence rules:
    prints `pyn: '<cmd>' is not a pyn command. See 'pyn --help'.` and exits `1`, as git does for an unknown command. A command
    that needs a git repository refuses in a pyn server workspace: `clean` (and `rebase` without a local
    store) prints `pyn: '<cmd>' is a git command pyn does not support yet; see docs/concepts/git-compatibility.md.` (`1`),
-   `grep`, `blame`, `annotate`, `lfs`, `worktree` and `submodule` say that this is not a git repository (`1`), and the
+   `grep`, `lfs`, `worktree` and `submodule` say that this is not a git repository (`1`), `blame` and `annotate` work in a
+   workspace with a local store and say that this is not a repository anywhere else (`1`), and the
    inspection, maintenance and patch commands and `bisect` fail with `fatal: not a git repository (or any of the parent
    directories): .git` (`128`).
 4. **`checkout` is reserved for git's meaning** (switch branches, restore paths). Taking a lock is `pyn lock`; a `checkout`

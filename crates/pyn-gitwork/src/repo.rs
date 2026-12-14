@@ -170,12 +170,33 @@ impl Repo {
         Self::from_git(Repository::open(root)?, home, xdg)
     }
 
+    /// Opens the git directory `git_dir` over `work_tree` with `config` as the settings in effect.
+    pub fn open_over(
+        git_dir: &Path,
+        work_tree: &Path,
+        config: Config,
+        home: Option<&Path>,
+        xdg: Option<&Path>,
+    ) -> Result<Self> {
+        let git = Repository::open_with_work_tree(git_dir, work_tree)?;
+        Self::with_config(git, config, home, xdg)
+    }
+
     fn from_git(git: Repository, home: Option<&Path>, xdg: Option<&Path>) -> Result<Self> {
         let mut config = match home {
             Some(h) => Config::global(h, xdg)?,
             None => Config::default(),
         };
         config.extend(git.config().clone());
+        Self::with_config(git, config, home, xdg)
+    }
+
+    fn with_config(
+        git: Repository,
+        config: Config,
+        home: Option<&Path>,
+        xdg: Option<&Path>,
+    ) -> Result<Self> {
         let mut lfs_config = git
             .work_tree()
             .map(crate::lfs::lfsconfig_layer)

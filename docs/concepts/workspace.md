@@ -120,7 +120,8 @@ pyn commit -m "First version"
   stop with exit `128` and change nothing; no identity is made up. `pyn commit --author "Name <email>"` needs only the
   committer.
 - **What works**: `add`, `rm`, `mv`, `status`, `diff`, `commit` (with `--amend`), `log`, `show`, `branch`, `switch`,
-  `checkout`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `restore`, [`stash`](stash.md), `tag`, `config` and the
+  `checkout`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `restore`, [`stash`](stash.md),
+  [`blame`](git/inspection.md#blame-in-a-pyn-workspace), `annotate`, `tag`, `config` and the
   [ignore file](#the-ignore-file), each with the options it has in a server workspace. Nothing is published, so nothing is
   off limits to a rewrite: `rebase`, `reset` and `commit --amend` take any commit, and `rebase` names what to rebase onto.
   `log`, `diff`, `show` and `checkout <branch> -- <path>` also take branch names.

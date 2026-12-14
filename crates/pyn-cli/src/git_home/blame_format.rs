@@ -60,6 +60,8 @@ pub(super) struct Layout<'a> {
     pub color: Coloring,
     /// Per origin, git's reference count, for `--score-debug`.
     pub refs: &'a [usize],
+    /// The revision of the blamed path at each commit, shown after the id of the default layout when not empty.
+    pub revisions: &'a HashMap<ObjectId, u64>,
 }
 
 fn tz_string(offset_minutes: i32) -> String {
@@ -244,6 +246,19 @@ impl Layout<'_> {
             }
         }
         let (orig_digits, digits) = (decimal_width(longest_src), decimal_width(longest_dst));
+        let revision_of = |e: &Entry| -> Result<Option<String>> {
+            let o = self.origin(e)?;
+            Ok((o.path == self.path)
+                .then(|| self.revisions.get(&o.commit))
+                .flatten()
+                .map(|n| format!("r{n}")))
+        };
+        let mut rev_width = 0;
+        if !self.flags.annotate {
+            for e in entries {
+                rev_width = rev_width.max(revision_of(e)?.map_or(0, |r| r.len()));
+            }
+        }
         for e in entries {
             let o = self.origin(e)?;
             let info = self.info(e)?;
@@ -277,6 +292,12 @@ impl Layout<'_> {
                 }
                 let shown = shown.as_bytes();
                 out.extend_from_slice(shown.get(..length).unwrap_or(shown));
+                if rev_width > 0 {
+                    let text = revision_of(e)?.unwrap_or_default();
+                    out.push(b' ');
+                    out.extend_from_slice(text.as_bytes());
+                    pad(out, rev_width - text.len());
+                }
                 let lno = e.lno + i;
                 let name = self.name_of(&info.author);
                 if self.flags.score_debug && !self.flags.annotate {

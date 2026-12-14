@@ -366,6 +366,18 @@ pub(crate) fn load(ws: &Workspace) -> Result<Option<MergeState>> {
     }
 }
 
+/// The commit being merged in, while a merge (not a rebase or cherry-pick) is unfinished and the store holds it.
+pub(crate) fn merge_parent(
+    ws: &Workspace,
+    algorithm: pyn_object::Algorithm,
+) -> Option<pyn_object::ObjectId> {
+    let state = load(ws).ok().flatten()?;
+    if state.local.as_ref().is_some_and(|l| !l.merges()) {
+        return None;
+    }
+    pyn_object::ObjectId::from_hex(algorithm, &state.source_commit).ok()
+}
+
 /// Whether the record at `path` is of a rebase, during which the branch counts as unmoved.
 pub(crate) fn rebasing_at(path: &Path) -> bool {
     std::fs::read_to_string(path)

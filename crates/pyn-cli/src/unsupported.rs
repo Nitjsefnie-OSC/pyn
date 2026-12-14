@@ -42,7 +42,7 @@ pub fn message(name: &str) -> String {
             .into()
     } else if name == "blame" || name == "annotate" {
         format!(
-            "pyn: '{name}' reads a git repository's history, and this is not one; see docs/concepts/git-compatibility.md."
+            "pyn: '{name}' reads the history of a repository, and this is not one; see 'pyn init --help'."
         )
     } else if GIT_ONLY.contains(&name) {
         format!(

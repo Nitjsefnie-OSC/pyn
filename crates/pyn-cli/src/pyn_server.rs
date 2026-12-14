@@ -244,6 +244,27 @@ impl Backend for PynServer {
             .bytes()
     }
 
+    fn objects(&self, ids: &[String]) -> Result<Vec<Vec<u8>>> {
+        if self.alone().is_some() {
+            return ids.iter().map(|id| self.object(id)).collect();
+        }
+        let got = std::sync::Mutex::new(std::collections::HashMap::new());
+        crate::packed::in_parallel(ids, |id| {
+            let bytes = self.object(id)?;
+            got.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), bytes);
+            Ok(())
+        })?;
+        let mut got = got.into_inner().unwrap_or_else(|e| e.into_inner());
+        ids.iter()
+            .map(|id| {
+                got.remove(id)
+                    .ok_or_else(|| anyhow::anyhow!("{id} was not fetched"))
+            })
+            .collect()
+    }
+
     fn push_commits(&self, request: &api::PushRequest) -> Result<api::PushResponse> {
         let api = &self.api;
         api.send(

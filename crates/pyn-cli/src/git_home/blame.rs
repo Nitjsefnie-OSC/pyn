@@ -1,4 +1,5 @@
-//! `pyn blame` and `pyn annotate` on a git repository: `git blame`'s lines, line ranges, rename following and formats.
+//! `pyn blame` and `pyn annotate` on a git repository or a workspace's local store: `git blame`'s lines, line ranges,
+//! rename following and formats.
 
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -26,7 +27,7 @@ const BLAME_USAGE: &str = "usage: pyn blame [<options>] [<rev-opts>] [<rev>] [--
 const ANNOTATE_USAGE: &str = "usage: pyn annotate [<options>] [<rev-opts>] [<rev>] [--] <file>";
 
 const HELP: &str = "\
-Options (a git repository only; output and exit status are git blame's):
+Options (output and exit status are git blame's):
   -L <range>            only these lines: <start>,<end>, +<n> and -<n> offsets, /<regex>/ anchors, :<funcname>; repeatable
   -w                    ignore whitespace when finding the lines a commit changed
   --first-parent        follow only the first parent of a merge
@@ -49,9 +50,11 @@ Options (a git repository only; output and exit status are git blame's):
   --show-stats          print git's work counters after the output (not with --incremental)
   --score-debug         show each entry's score and its origin's reference count after the id
 Revisions: <rev>, <a>..<b>, <a>...<b>, ^<rev>. Not built (usage error 129): -L :<funcname> with a built-in diff driver that is not ported and
-other revision options.";
+other revision options.
+In a workspace with a local store, older contents are fetched from the server when missing, and an exclusive file shows the revision
+(`r3`) after the commit id in the default layout (not with -p, --line-porcelain, --incremental or annotate).";
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 #[command(disable_help_flag = true, after_help = HELP)]
 pub struct BlameArgs {
     #[arg(long, action = clap::ArgAction::Help, hide = true)]
@@ -279,6 +282,35 @@ fn die(message: String) -> anyhow::Error {
 }
 
 pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) -> Result<()> {
+    run(git, cwd, args, annotate, None)
+}
+
+/// What a pyn workspace adds when blame runs over its local store.
+pub(crate) trait Over {
+    /// The revision of the blamed path at each commit, when the path is exclusive and the numbers are known.
+    fn revisions(&self, path: &[u8]) -> HashMap<ObjectId, u64>;
+    /// Stores these blob contents, which the local store lacks.
+    fn fetch(&self, ids: &[ObjectId]) -> Result<()>;
+}
+
+/// Blame over a workspace's local store; a content the store lacks is fetched when blame reads it.
+pub(crate) fn blame_over(
+    git: &GitHome,
+    cwd: &Path,
+    args: BlameArgs,
+    annotate: bool,
+    over: &dyn Over,
+) -> Result<()> {
+    run(git, cwd, args, annotate, Some(over))
+}
+
+fn run(
+    git: &GitHome,
+    cwd: &Path,
+    args: BlameArgs,
+    annotate: bool,
+    over: Option<&dyn Over>,
+) -> Result<()> {
     let color = ColorConfig::read(git)?;
     let mut p = parse_args(raw_args(annotate, args.args), annotate);
     let usage_line = if annotate {
@@ -435,23 +467,31 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
     if positive.is_none() && git.is_bare() && p.contents.is_none() {
         positive = git.repo.head_commit()?.map(|id| ("HEAD".to_string(), id));
     }
-    let (content, mode, blob, final_commit, mut fake) = if let Some((name, id)) =
-        positive.clone().filter(|_| p.contents.is_none())
-    {
-        let tree = git.repo.commit(&id)?.tree;
-        let found = git
-            .repo
-            .entry_at(&tree, &path)?
-            .filter(|e| !e.mode.is_tree() && e.mode != FileMode::Gitlink);
-        let Some(e) = found else {
-            bail!("no such path {} in {name}", String::from_utf8_lossy(&path));
+    let (content, mode, blob, final_commit, mut fake) =
+        if let Some((name, id)) = positive.clone().filter(|_| p.contents.is_none()) {
+            let tree = git.repo.commit(&id)?.tree;
+            let found = git
+                .repo
+                .entry_at(&tree, &path)?
+                .filter(|e| !e.mode.is_tree() && e.mode != FileMode::Gitlink);
+            let Some(e) = found else {
+                bail!("no such path {} in {name}", String::from_utf8_lossy(&path));
+            };
+            (
+                Rc::new(super::blame_fetch::read_blob(git, over, &e.id, || {
+                    Ok(Vec::new())
+                })?),
+                e.mode,
+                e.id,
+                id,
+                None,
+            )
+        } else {
+            let (content, mode, fake) =
+                work_tree_commit(git, &p, positive.map(|(_, id)| id), &path, over.is_some())?;
+            let blob = blob_id(git, &content)?;
+            (content, mode, blob, zero, Some(fake))
         };
-        (Rc::new(git.repo.blob(&e.id)?), e.mode, e.id, id, None)
-    } else {
-        let (content, mode, fake) = work_tree_commit(git, &p, positive.map(|(_, id)| id), &path)?;
-        let blob = blob_id(git, &content)?;
-        (content, mode, blob, zero, Some(fake))
-    };
 
     let content = if p.no_textconv || !matches!(mode, FileMode::Regular | FileMode::Executable) {
         content
@@ -520,6 +560,7 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
         .collect();
     let mut board = Board::new(git, &hidden, settings, fake.map(|f| (zero, f)), lines.len());
     board.with_textconv(!p.no_textconv);
+    board.fetching(over);
     board.ignoring(ignore);
     board.with_final_text(content.clone());
     board.with_grafts(grafts.clone());
@@ -622,6 +663,12 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
         Some(0) => Some(hex_len),
         _ => None,
     };
+    let revisions = match over {
+        Some(over) if !flags.porcelain && !flags.annotate && !p.incremental => {
+            over.revisions(&path)
+        }
+        _ => HashMap::new(),
+    };
     let layout = Layout {
         git,
         flags,
@@ -634,6 +681,7 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
         lines: &lines,
         color: color.resolve(p.color_lines, p.color_by_age),
         refs: &reference_counts(&board, &entries),
+        revisions: &revisions,
     };
     if p.incremental {
         let settled = board.settled.iter().flat_map(|(origin, rest)| {
@@ -1012,12 +1060,37 @@ fn subject(message: &[u8], id: &ObjectId) -> Vec<u8> {
     }
 }
 
+/// `tree` with a workspace's staged changes applied; staged contents are stored so blame can read them.
+fn staged_over(git: &GitHome, tree: &mut BTreeMap<Vec<u8>, TreeEntry>) -> Result<()> {
+    for (name, e) in crate::staging::Index::load(&git.ws)?.entries {
+        let key = name.into_bytes();
+        if e.deleted {
+            tree.remove(&key);
+            continue;
+        }
+        let id = crate::local_store::parse_id(&e.hash)?;
+        if !git.repo.objects().contains(&id)? {
+            let staged = std::fs::read(crate::staging::content_path(&git.ws, &e.hash))?;
+            git.repo.objects().write(pyn_object::Kind::Blob, &staged)?;
+        }
+        tree.insert(
+            key,
+            TreeEntry {
+                mode: crate::local_store::file_mode(e.file_mode),
+                id,
+            },
+        );
+    }
+    Ok(())
+}
+
 /// The work tree file (or `--contents`) as a commit above the blamed commit, and its content and mode.
 fn work_tree_commit(
     git: &GitHome,
     p: &Parsed,
     over: Option<ObjectId>,
     path: &[u8],
+    pyn_home: bool,
 ) -> Result<(Rc<Vec<u8>>, FileMode, Fake)> {
     let head = match over {
         Some(id) => id,
@@ -1027,14 +1100,31 @@ fn work_tree_commit(
         },
     };
     let mut parents = vec![head];
-    let merge_head = git.repo.git().git_dir().join("MERGE_HEAD");
-    if let Ok(text) = std::fs::read_to_string(&merge_head) {
-        for line in text.lines() {
-            parents.push(ObjectId::from_hex(git.algorithm(), line.trim())?);
+    let (mut tree, staged): (BTreeMap<Vec<u8>, TreeEntry>, bool) = if pyn_home {
+        parents.extend(
+            crate::merging::merge_parent(&git.ws, git.algorithm())
+                .filter(|id| git.repo.commit(id).is_ok()),
+        );
+        let head_tree = git.repo.commit(&head)?.tree;
+        let mut tree = git
+            .repo
+            .flatten(Some(&head_tree), &pyn_gitwork::Pathspec::default())?;
+        staged_over(git, &mut tree)?;
+        let staged = tree.contains_key(path);
+        (tree, staged)
+    } else {
+        let merge_head = git.repo.git().git_dir().join("MERGE_HEAD");
+        if let Ok(text) = std::fs::read_to_string(&merge_head) {
+            for line in text.lines() {
+                parents.push(ObjectId::from_hex(git.algorithm(), line.trim())?);
+            }
         }
-    }
-    let index = git.repo.read_index()?;
-    let mut tree: BTreeMap<Vec<u8>, TreeEntry> = git.repo.index_leaves(&index);
+        let index = git.repo.read_index()?;
+        (
+            git.repo.index_leaves(&index),
+            index.entries.iter().any(|e| e.path == path),
+        )
+    };
     let in_parent = parents.iter().any(|c| {
         git.repo
             .commit(c)
@@ -1043,7 +1133,7 @@ fn work_tree_commit(
             .flatten()
             .is_some_and(|e| !e.mode.is_tree() && e.mode != FileMode::Gitlink)
     });
-    if !in_parent && !index.entries.iter().any(|e| e.path == path) {
+    if !in_parent && !staged {
         bail!("no such path '{}' in HEAD", String::from_utf8_lossy(path));
     }
     let root = git.repo.root()?.to_path_buf();
@@ -1078,7 +1168,7 @@ fn work_tree_commit(
             (data, mode)
         }
     };
-    let content = if mode == FileMode::Symlink {
+    let content = if mode == FileMode::Symlink || pyn_home {
         content
     } else {
         let index_id = tree.get(path).map(|e| e.id);

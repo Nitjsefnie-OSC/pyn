@@ -1,12 +1,12 @@
 ---
 title: "pyn annotate"
-description: "Like `blame`, in `git annotate`'s layout (a git repository only)."
+description: "Like `blame`, in `git annotate`'s layout."
 audience: user
 ---
 
 # pyn annotate
 
-Like `blame`, in `git annotate`'s layout (a git repository only).
+Like `blame`, in `git annotate`'s layout.
 
 See also: [Search and inspection](../concepts/git/inspection.md).
 
@@ -21,7 +21,7 @@ pyn annotate [OPTIONS] [ARGS]...
 - `[<ARGS>...]`: Options, revisions and the file, as for `git blame`.
 
 ```text
-Options (a git repository only; output and exit status are git blame's):
+Options (output and exit status are git blame's):
   -L <range>            only these lines: <start>,<end>, +<n> and -<n> offsets, /<regex>/ anchors, :<funcname>; repeatable
   -w                    ignore whitespace when finding the lines a commit changed
   --first-parent        follow only the first parent of a merge
@@ -45,4 +45,6 @@ Options (a git repository only; output and exit status are git blame's):
   --score-debug         show each entry's score and its origin's reference count after the id
 Revisions: <rev>, <a>..<b>, <a>...<b>, ^<rev>. Not built (usage error 129): -L :<funcname> with a built-in diff driver that is not ported and
 other revision options.
+In a workspace with a local store, older contents are fetched from the server when missing, and an exclusive file shows the revision
+(`r3`) after the commit id in the default layout (not with -p, --line-porcelain, --incremental or annotate).
 ```

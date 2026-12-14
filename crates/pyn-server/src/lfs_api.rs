@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use pyn_core::{Claimant, Lock, Permission, Principal, PynError, RepoPath, is_lfs_oid};
+use pyn_core::{Claimant, Folders, Lock, Permission, Principal, PynError, RepoPath, is_lfs_oid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -296,14 +296,18 @@ pub(crate) async fn create_lock(
     require_json(&headers)?;
     let req: CreateRequest = serde_json::from_slice(&body)
         .map_err(|e| LfsError::Malformed(format!("invalid request: {e}")))?;
-    let (repo, who, _) = caller
+    let (repo, who, identity) = caller
         .authorize(&with_bearer(&headers), &owner, repo_name(&name))
         .await?;
     let path = RepoPath::new(req.path)?;
     if let Some(existing) = repo.service.lock_of(&path).await? {
         return Ok(conflict(Some(existing), &who.claimant()));
     }
-    match repo.service.lock_path(&path, &who).await {
+    let folders = match LfsCaller::may_read_contents(&identity, &repo, &who) {
+        true => Folders::Refuse,
+        false => Folders::Ignore,
+    };
+    match repo.service.lock_path_with(&path, &who, folders).await {
         Ok(lock) => Ok(Lfs(
             StatusCode::CREATED,
             LockBody {

@@ -225,6 +225,40 @@ async fn another_spelling_of_a_held_path_is_a_409_carrying_that_lock() {
     assert_eq!(body["lock"]["path"], "Content/a.umap");
 }
 
+async fn commit_file(w: &World, token: &str, path: &str) {
+    let put = Request::put("/v1/repos/owner/game/objects")
+        .cred(&Cred::bearer(token))
+        .body(Body::from("text"))
+        .unwrap();
+    let res = w.app.clone().oneshot(put).await.unwrap();
+    let obj: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body =
+        json!({"path": path, "content": obj["content"], "base_revision": null, "message": "m"});
+    let post = Request::post("/v1/repos/owner/game/checkin")
+        .cred(&Cred::bearer(token))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = w.app.clone().oneshot(post).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_folder_is_refused_with_a_message_and_a_trailing_slash_does_not_get_round_it() {
+    let w = world().await;
+    commit_file(&w, &w.wendy, "docs/readme.txt").await;
+    let (status, body) = lock(&w, &w.wendy, "docs").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["message"].as_str().unwrap().contains("per file"));
+    let (status, _) = lock(&w, &w.wendy, "docs/").await;
+    assert!(status.is_client_error(), "{status}");
+    let (status, _) = lock(&w, &w.wendy, "docs/readme.txt").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = lock(&w, &w.wendy, "docs/new.txt").await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
 #[tokio::test]
 async fn a_pyn_checkout_is_visible_to_lfs_and_the_reverse() {
     let w = world().await;

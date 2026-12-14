@@ -1105,6 +1105,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ReservedName(_)
         | PynError::NotOrgRepo(_)
         | PynError::NotExclusive(_)
+        | PynError::PathIsFolder(_)
         | PynError::LengthMismatch { .. }
         | PynError::ObjectMissing(_) => StatusCode::BAD_REQUEST,
         PynError::Storage(_) | PynError::HistoryCorrupt(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -1463,7 +1464,7 @@ async fn lock_summary(
 #[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
     (status = 200, body = api::Lock, description = "The lock; `unmerged_changes` names other branches with a revision of the path the locking branch lacks"),
     (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base; with lock_held, `lock` names the holder"),
-    (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
+    (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), path_is_folder (the path is a folder on the branch), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
     (status = 403, body = api::ErrorBody, description = "forbidden: a base_commit also needs contents read"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
 ))]
@@ -1495,15 +1496,20 @@ async fn checkout(
                 .await?
         }
         None => {
+            let folders = match caller.may_read_contents() {
+                true => pyn_core::Folders::Refuse,
+                false => pyn_core::Folders::Ignore,
+            };
             caller
                 .repo
                 .service
-                .checkout_as(
+                .checkout_with(
                     branch,
                     &path,
                     &caller.principal,
                     req.base_revision.map(RevisionId),
                     taking,
+                    folders,
                 )
                 .await?
         }

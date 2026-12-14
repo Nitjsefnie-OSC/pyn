@@ -733,3 +733,15 @@ fn a_file_an_outgoing_server_commit_brings_in_is_not_new_after_it() {
     env.ok(&ws, "alice", &["lock", MAP]);
     env.ok(&ws, "alice", &["push", "origin", "main:side"]);
 }
+
+#[test]
+fn locking_a_folder_is_refused_with_path_is_folder_and_a_trailing_slash_does_not_get_round_it() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Content/pack.umap/part.bin", "part", None);
+    for folder in ["Content/pack.umap", "Content/pack.umap/"] {
+        let (code, err) = refused(&env, &ws, "alice", &["lock", folder]);
+        assert_ne!(code, 0, "{folder}");
+        assert!(err.contains("per file"), "{folder}: {err}");
+    }
+    env.ok(&ws, "alice", &["lock", MAP]);
+}

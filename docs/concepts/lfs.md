@@ -111,7 +111,7 @@ Request `{"force": false, "ref": {...}}`. `200` `{"lock": {...}}` with the remov
 ## Lock errors
 
 `{"message": "...", "request_id"?, "documentation_url"?}` with the status above; `request_id` and `documentation_url` are
-not sent. A body that is not valid JSON is `422`. An unknown repository, or a private one the caller has no part in, is `404`.
+not sent. Locking a folder (a path with files under it, in any letter case) is `400` with a message saying locks are per file, unless the caller already holds the lock on that path or a file exists at exactly that spelling. A token without contents read is not told: it gets what it would for a missing path. A body that is not valid JSON is `422`. An unknown repository, or a private one the caller has no part in, is `404`.
 
 ## Large files: the Batch API
 

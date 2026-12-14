@@ -1294,6 +1294,98 @@ pub async fn lock_path_locks_exclusive_at_head_and_leaves_shared_paths_advisory(
     assert_eq!(h.svc.lock_of(&sh).await.unwrap(), None);
 }
 
+pub async fn a_folder_cannot_be_locked_but_a_missing_path_and_an_old_folder_lock_can(store: Store) {
+    let h = harness(store);
+    let (ex, sh) = (path("Content/art/a.umap"), path("Source/dir/s.cpp"));
+    h.svc.checkout(&ex, &user("alice"), None).await.unwrap();
+    put_on(&h, "main", "alice", &ex, "v1", None).await;
+    put_on(&h, "main", "alice", &sh, "s1", None).await;
+
+    for dir in ["Content/art", "Source/dir"] {
+        let dir = path(dir);
+        let err = h.svc.lock_path(&dir, &user("bob")).await.unwrap_err();
+        assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+        let err = h.svc.checkout(&dir, &user("bob"), None).await.unwrap_err();
+        match dir.as_str().starts_with("Content") {
+            true => assert!(matches!(err, PynError::PathIsFolder(_)), "{err}"),
+            false => assert!(matches!(err, PynError::NotExclusive(_)), "{err}"),
+        }
+    }
+    let err = h
+        .svc
+        .checkout_on("main", &path("Content"), &user("bob"), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::NotExclusive(_)), "{err}");
+
+    let late = path("Source/late");
+    h.svc.lock_path(&late, &user("bob")).await.unwrap();
+    put_on(&h, "main", "alice", &path("Source/late/x.cpp"), "x", None).await;
+    assert!(h.svc.lock_of(&late).await.unwrap().is_some());
+    assert!(h.svc.locks().await.unwrap().iter().any(|l| l.path == late));
+    h.svc.lock_path(&late, &user("bob")).await.unwrap();
+    h.svc
+        .renew(std::slice::from_ref(&late), &user("bob"))
+        .await
+        .unwrap();
+    h.svc.release(&late, &user("bob")).await.unwrap();
+    assert_eq!(h.svc.lock_of(&late).await.unwrap(), None);
+
+    let held = path("Content/late");
+    h.svc.lock_path(&held, &user("bob")).await.unwrap();
+    let inner = path("Content/late/x.umap");
+    h.svc.checkout(&inner, &user("alice"), None).await.unwrap();
+    put_on(&h, "main", "alice", &inner, "x", None).await;
+    h.svc.lock_path(&held, &user("bob")).await.unwrap();
+    h.svc.checkout(&held, &user("bob"), None).await.unwrap();
+    h.svc
+        .renew(std::slice::from_ref(&held), &user("bob"))
+        .await
+        .unwrap();
+    h.svc.release(&held, &user("bob")).await.unwrap();
+    let err = h.svc.lock_path(&held, &user("bob")).await.unwrap_err();
+    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+
+    for spelling in ["content/art", "Content/ART", "CONTENT/Art"] {
+        let err = h
+            .svc
+            .lock_path(&path(spelling), &user("bob"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PynError::PathIsFolder(_)),
+            "{spelling}: {err}"
+        );
+    }
+    let err = h
+        .svc
+        .checkout(&path("Content/ART"), &user("bob"), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+    h.svc
+        .lock_path(&path("Content/art2"), &user("bob"))
+        .await
+        .unwrap();
+
+    let file = path("Source/DIR");
+    put_on(&h, "main", "alice", &file, "f", None).await;
+    h.svc.lock_path(&file, &user("bob")).await.unwrap();
+    let err = h
+        .svc
+        .lock_path(&path("Source/Dir"), &user("bob"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+
+    h.svc.lock_path(&sh, &user("bob")).await.unwrap();
+    // Sibling spelled with the folder's name as a prefix is a file, not a folder.
+    h.svc
+        .lock_path(&path("Source/dir2"), &user("bob"))
+        .await
+        .unwrap();
+}
+
 pub async fn force_unlock_removes_a_live_lock_and_says_why(store: Store) {
     let h = harness(store);
     let m = path("Content/m.umap");
@@ -4124,6 +4216,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; restore_needs_the_lock_and_the_right_confirmation);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; restore_is_for_exclusive_paths_and_real_older_revisions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lock_path_locks_exclusive_at_head_and_leaves_shared_paths_advisory);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_folder_cannot_be_locked_but_a_missing_path_and_an_old_folder_lock_can);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; force_unlock_removes_a_live_lock_and_says_why);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkout_past_the_lock_limit_is_refused_until_a_slot_frees);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_lock_limit_counts_one_repository_at_a_time);

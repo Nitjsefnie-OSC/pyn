@@ -291,7 +291,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`files`](files.md) | `pyn files` | List files with their mode, head revision and lock. |
 | [`ls`](ls.md) | `pyn ls [--ref <REF>] [PATH]` | List a folder of the repository (the root by default) with each entry's mode, last change and lock. |
 | [`summary`](summary.md) | `pyn summary` | Show the repository summary: counts, locks and recent activity. |
-| [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [--take-over] [PATH]...` | Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold. |
+| [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [--take-over] [PATH]...` | Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold. |
 | [`unlock`](unlock.md) | `pyn unlock [--force] [--reason <REASON>] [--all] [--owner <OWNER>] [--holder <HOLDER>] [OPTIONS] [PATHS]...` | Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn server a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming. |
 | [`edit`](edit.md) | `pyn edit [--yes] <PATHS>...` | Make a read-only exclusive file writable without taking its lock. |
 | [`add`](add.md) | `pyn add [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-u \| -A] [-n] [-v] [-f] [-p] [OPTIONS] [PATHS]...` | Stage changes for the next commit: paths, folders or `.`. An exclusive path needs your lock only to publish. |

@@ -552,7 +552,7 @@ enum Locking {
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
-    /// Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold.
+    /// Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold.
     ///
     /// In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn
     /// server. `--repo` or `PYN_REPO` locks in that repository on a pyn server instead.

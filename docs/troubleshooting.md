@@ -23,6 +23,7 @@ is `400 invalid_request` too. The usual ones, with what to do.
 | `not_lock_holder` | You tried to unlock or commit a path locked by someone else, or not locked by you. | `pyn locks` to see the holder. |
 | `lock_limit_reached` | You already hold the per-user maximum of locks in this repository (5 by default). | Unlock one first, publish your changes in several pushes, or have the limit raised in the policy ([lock limit](concepts/pyn-toml.md#lock-limit)). |
 | `lease_limit_reached` | `pyn lock --renew` named a lock that is already held as long as the policy allows (`meta.max_lease_hours`). | Commit and push, or unlock; then lock the path again ([lease cap](concepts/pyn-toml.md#lease-cap)). |
+| `path_is_folder` | You tried to lock a folder (a path with files under it on the branch, in any letter case, and no file spelled exactly so). Locks are per file; the holder of a lock on the path can still renew it. | Lock the files inside it, each on its own (`pyn lock art/a.png art/b.png`). A trailing slash does not change this. |
 | `not_exclusive` | You tried to lock a path that is shared. | Nothing to do: edit it freely. To make it exclusive, change `.pyn/pyn.toml`. |
 | `stale_base` | The change is based on an older version than the branch has. | `pyn pull`, resolve any conflict, push again. |
 | `not_fast_forward` | The push does not build on the branch tip. | `pyn pull` (or `pyn pull --rebase`), then push. |

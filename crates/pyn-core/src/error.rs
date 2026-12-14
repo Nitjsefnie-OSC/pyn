@@ -167,6 +167,8 @@ pub enum PynError {
     LockRequired(RepoPath),
     #[error("{0} is not an exclusive path; there is nothing to lock")]
     NotExclusive(RepoPath),
+    #[error("{0} is a folder, and locks are per file: lock the files inside it instead")]
+    PathIsFolder(RepoPath),
     #[error("stale base for {path}: you have {}, head is {}", revision_text(.expected), revision_text(.actual))]
     StaleBase {
         path: RepoPath,
@@ -632,6 +634,7 @@ impl PynError {
             Self::NotLockHolder(_) => "not_lock_holder",
             Self::LockRequired(_) => "lock_required",
             Self::NotExclusive(_) => "not_exclusive",
+            Self::PathIsFolder(_) => "path_is_folder",
             Self::StaleBase { .. } => "stale_base",
             Self::ObjectMissing(_) => "object_missing",
             Self::ObjectNotFound(_) => "object_not_found",

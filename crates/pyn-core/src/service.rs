@@ -95,7 +95,7 @@ use crate::types::{
 };
 use pyn_gitattr::attributes::Attributes;
 use pyn_gitattr::lockable::{self, Disagreement};
-use pyn_object::{Algorithm, FileMode, ObjectId};
+use pyn_object::{Algorithm, FileMode, ObjectId, fold_key, parse_tree};
 
 /// What one revision writes: the content, its file mode and the revision it restores, if any.
 struct Write {
@@ -232,6 +232,14 @@ pub enum Taking {
     Free,
     /// Also a live lock of one of the person's own agents; anyone else's still refuses.
     Over,
+}
+
+/// Whether a lock request is refused when its path is a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folders {
+    Refuse,
+    /// For a caller who may not read contents: the answer must not tell a folder from a missing path.
+    Ignore,
 }
 
 /// The per-user lock limit in force and whether the policy file set it, with the policy's cap on one lock's hold.
@@ -1174,8 +1182,23 @@ impl RepoService {
         base: Option<RevisionId>,
         taking: Taking,
     ) -> Result<Lock> {
+        self.checkout_with(branch, path, user, base, taking, Folders::Refuse)
+            .await
+    }
+
+    /// `checkout_as` with the choice of refusing a folder.
+    pub async fn checkout_with<'a>(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        user: impl Into<Actor<'a>>,
+        base: Option<RevisionId>,
+        taking: Taking,
+        folders: Folders,
+    ) -> Result<Lock> {
+        let user = user.into();
         self.ensure_writable().await?;
-        self.ensure_lockable(branch, path).await?;
+        self.ensure_lockable(branch, path, user, folders).await?;
         let head = self.pointer_on(branch, path).await?.map(|r| r.id);
         let base = self.effective_base(branch, path, base).await?;
         if head != base {
@@ -1186,7 +1209,7 @@ impl RepoService {
             });
         }
         let base = LockBase { branch, head };
-        self.take_lock(path, user.into(), Some(base), taking).await
+        self.take_lock(path, user, Some(base), taking).await
     }
 
     /// Like `checkout_on`, with the base taken from history: the path's revision at commit `spec` (any branch, a unique
@@ -1211,8 +1234,10 @@ impl RepoService {
         spec: &str,
         taking: Taking,
     ) -> Result<Lock> {
+        let user = user.into();
         self.ensure_writable().await?;
-        self.ensure_lockable(branch, path).await?;
+        self.ensure_lockable(branch, path, user, Folders::Refuse)
+            .await?;
         self.branch(branch).await?;
         let spec = spec.trim().to_ascii_lowercase();
         if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1237,17 +1262,88 @@ impl RepoService {
             branch,
             head: actual,
         };
-        self.take_lock(path, user.into(), Some(base), taking).await
+        self.take_lock(path, user, Some(base), taking).await
     }
 
-    /// The path must be exclusive under the branch's effective policy or the default branch's.
-    async fn ensure_lockable(&self, branch: &str, path: &RepoPath) -> Result<()> {
+    /// `PathIsFolder` when `path` is a folder at the head of `branch` (any letter case) and not also a file spelled
+    /// exactly so. Not asked of `Folders::Ignore` callers or of the holder of a live lock on `path` (a renewal).
+    async fn ensure_file(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        who: Actor<'_>,
+        folders: Folders,
+    ) -> Result<()> {
+        if folders == Folders::Ignore {
+            return Ok(());
+        }
+        if let Some(held) = self.lock_of(path).await?
+            && who.claimant().holds(&held)
+        {
+            return Ok(());
+        }
+        match self.is_folder_at(branch, path).await? {
+            true => Err(PynError::PathIsFolder(path.clone())),
+            false => Ok(()),
+        }
+    }
+
+    /// Walks the head commit's stored trees one segment at a time, matching names with `fold_key`.
+    async fn is_folder_at(&self, branch: &str, path: &RepoPath) -> Result<bool> {
+        let Some(tip) = self.head_of(branch).await? else {
+            return Ok(false);
+        };
+        let commits = self.meta.commits_by_id(&self.repo, &[tip]).await?;
+        let Some(commit) = commits.first() else {
+            return Ok(false);
+        };
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        let mut level = vec![commit.tree];
+        for (i, segment) in segments.iter().enumerate() {
+            let last = i + 1 == segments.len();
+            let key = fold_key(segment);
+            let (mut next, mut folder, mut file) = (Vec::new(), false, false);
+            for id in &level {
+                let body = self.tree_body(id).await?;
+                let entries = parse_tree(self.algorithm(), &body)
+                    .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?;
+                for e in entries {
+                    if fold_key(&String::from_utf8_lossy(&e.name)) != key {
+                        continue;
+                    }
+                    match (e.mode.is_tree(), last) {
+                        (true, true) => folder = true,
+                        (true, false) => next.push(e.id),
+                        (false, true) => file |= e.name == segment.as_bytes(),
+                        (false, false) => {}
+                    }
+                }
+            }
+            if last {
+                return Ok(folder && !file);
+            }
+            if next.is_empty() {
+                return Ok(false);
+            }
+            level = next;
+        }
+        Ok(false)
+    }
+
+    /// The path must be exclusive under the branch's effective policy or the default branch's, and not a folder.
+    async fn ensure_lockable(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        who: Actor<'_>,
+        folders: Folders,
+    ) -> Result<()> {
         if self.rules_on(branch).await?.mode_for(path) != Mode::Exclusive
             && self.mode_for(path) != Mode::Exclusive
         {
             return Err(PynError::NotExclusive(path.clone()));
         }
-        Ok(())
+        self.ensure_file(branch, path, who, folders).await
     }
 
     /// Takes or renews the lease and audits it; no mode check. A `base` is compared in the store's grant.
@@ -1292,13 +1388,26 @@ impl RepoService {
     /// Locks `path` for the LFS Locks API. An exclusive path is locked as `checkout` does at its current head; any
     /// other path gets an advisory lock that commits do not check.
     pub async fn lock_path<'a>(&self, path: &RepoPath, user: impl Into<Actor<'a>>) -> Result<Lock> {
+        self.lock_path_with(path, user, Folders::Refuse).await
+    }
+
+    /// `lock_path` with the choice of refusing a folder.
+    pub async fn lock_path_with<'a>(
+        &self,
+        path: &RepoPath,
+        user: impl Into<Actor<'a>>,
+        folders: Folders,
+    ) -> Result<Lock> {
         let user = user.into();
+        let default = self.default_branch_name().await?;
         if self.mode_for(path) == Mode::Exclusive {
-            let default = self.default_branch_name().await?;
             let head = self.pointer_on(&default, path).await?.map(|r| r.id);
-            return self.checkout_on(&default, path, user, head).await;
+            return self
+                .checkout_with(&default, path, user, head, Taking::Free, folders)
+                .await;
         }
         self.ensure_writable().await?;
+        self.ensure_file(&default, path, user, folders).await?;
         self.take_lock(path, user, None, Taking::Free).await
     }
 

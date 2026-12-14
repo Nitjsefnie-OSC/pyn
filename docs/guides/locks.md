@@ -34,6 +34,7 @@ Goal: edit an exclusive file safely, keep the lock for as long as the work takes
    locked each on its own. If the copy was only behind, you also see `updated <path> to revision <n>`.
 
    - Refused with `lock_held`: someone else holds it; the message names them and when the lease ends.
+   - Refused with `path_is_folder`: the path is a folder (letter case ignored), and locks are per file; name the files inside it. A token that may not read contents is never told this, and the holder of a live lock on the path can still renew it.
    - Refused with `lock_limit_reached`: you already hold the most locks the policy allows; unlock one first.
    - You had already changed the file on an older revision: the lock is still taken, and the command asks which side to
      keep (or pass `--keep-mine` or `--take-theirs`); see [working in a workspace](../concepts/workspace.md#working-in-a-workspace).

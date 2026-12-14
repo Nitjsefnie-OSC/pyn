@@ -1185,3 +1185,75 @@ async fn a_token_listing_names_no_repository_its_user_can_no_longer_see() {
     assert_eq!(r.status, StatusCode::OK);
     assert!(repos_of(w.app.clone(), w.bob.clone()).await.is_empty());
 }
+
+async fn commit_file(app: &Router, token: &str, path: &str) {
+    let put = Request::put("/v1/repos/alice/game/objects")
+        .cred(&Cred::who(token))
+        .body(Body::from("text"))
+        .unwrap();
+    let res = app.clone().oneshot(put).await.unwrap();
+    let obj: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let req =
+        json!({"path": path, "content": obj["content"], "base_revision": null, "message": "m"});
+    let r = send(
+        app,
+        token,
+        "POST",
+        "/v1/repos/alice/game/checkin",
+        Some(req),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_token_that_may_not_read_contents_cannot_tell_a_folder_from_a_missing_path() {
+    let w = world().await;
+    commit_file(&w.app, &w.alice, "Maps/big.umap/part.bin").await;
+    commit_file(&w.app, &w.alice, "Source/dir/s.cpp").await;
+    let r = create(
+        &w.app,
+        &w.alice,
+        body("alice", "selected", &["alice/game"], &[("locks", "write")]),
+    )
+    .await;
+    let locks_only = r.json::<api::CreatedToken>().token;
+    let checkout = "/v1/repos/alice/game/checkout";
+    let lfs = "/v1/repos/alice/game/info/lfs/locks";
+    let ask = |who: String, uri: &'static str, path: &'static str| {
+        let app = w.app.clone();
+        async move { send(&app, &who, "POST", uri, Some(json!({"path": path}))).await }
+    };
+
+    let r = ask(w.alice.clone(), checkout, "Source/dir").await;
+    assert!(r.is(StatusCode::BAD_REQUEST, "not_exclusive"));
+    let r = ask(w.alice.clone(), checkout, "Maps/big.umap").await;
+    assert!(r.is(StatusCode::BAD_REQUEST, "path_is_folder"));
+    let r = ask(w.alice.clone(), lfs, "Source/dir").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    for (folder, missing) in [
+        ("Source/dir", "Source/none"),
+        ("Maps/big.umap", "Maps/none.umap"),
+    ] {
+        let (a, b) = (
+            ask(locks_only.clone(), checkout, folder).await,
+            ask(locks_only.clone(), checkout, missing).await,
+        );
+        assert_eq!(a.status, b.status, "{folder}");
+        if a.status != StatusCode::OK {
+            assert_eq!(
+                a.json::<api::ErrorBody>().code,
+                b.json::<api::ErrorBody>().code
+            );
+        }
+    }
+    let r = ask(locks_only.clone(), checkout, "Source/dir").await;
+    assert!(r.is(StatusCode::BAD_REQUEST, "not_exclusive"));
+    let r = ask(locks_only.clone(), checkout, "Maps/big.umap").await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = ask(locks_only.clone(), lfs, "Source/dir").await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = ask(locks_only.clone(), lfs, "Source/none").await;
+    assert_eq!(r.status, StatusCode::CREATED);
+}

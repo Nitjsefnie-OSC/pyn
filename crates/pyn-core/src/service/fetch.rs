@@ -288,7 +288,7 @@ impl RepoService {
         Ok(out)
     }
 
-    async fn tree_body(&self, id: &ObjectId) -> Result<Vec<u8>> {
+    pub(super) async fn tree_body(&self, id: &ObjectId) -> Result<Vec<u8>> {
         self.meta
             .get_tree(&self.repo, id)
             .await?

@@ -11549,7 +11549,7 @@
             }
           },
           "400": {
-            "description": "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit",
+            "description": "not_exclusive (under the branch's effective policy), path_is_folder (the path is a folder on the branch), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit",
             "content": {
               "application/json": {
                 "schema": {

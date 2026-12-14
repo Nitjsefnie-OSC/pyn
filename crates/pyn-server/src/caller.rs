@@ -625,6 +625,15 @@ impl RepoCaller {
     pub(crate) fn require(&self, need: GrantNeed) -> ApiResult<()> {
         meets(Some(&self.identity), &self.repo, &self.principal, need)
     }
+
+    pub(crate) fn may_read_contents(&self) -> bool {
+        may_read_contents(&self.identity, &self.repo, &self.principal)
+    }
+}
+
+fn may_read_contents(identity: &Identity, repo: &OpenRepo, principal: &Principal) -> bool {
+    let need = GrantNeed::new(pyn_core::TokenResource::Contents, GrantLevel::Read);
+    meets(Some(identity), repo, principal, need).is_ok()
 }
 
 /// A write by an agent token needs a write grant on the resource, also where the route asks others only to read it, such
@@ -741,6 +750,15 @@ impl LfsCaller {
         agent_may_call(&identity, &principal, self.req(headers).call, self.need)?;
         meets(Some(&identity), &repo, &principal, self.need)?;
         Ok((repo, principal, identity))
+    }
+
+    /// Whether the caller's credential and role may read contents.
+    pub(crate) fn may_read_contents(
+        identity: &Identity,
+        repo: &OpenRepo,
+        principal: &Principal,
+    ) -> bool {
+        may_read_contents(identity, repo, principal)
     }
 
     /// Like `authorize`, but a request with no credential opens a public repository as an anonymous reader. Only a route

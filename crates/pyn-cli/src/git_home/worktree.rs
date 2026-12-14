@@ -273,6 +273,9 @@ fn plan(
     let paths: BTreeSet<&Vec<u8>> = old.keys().chain(new.keys()).chain(leaves.keys()).collect();
     for path in paths {
         let (h, m, i) = (old.get(path), new.get(path), leaves.get(path));
+        if i.is_some_and(|e| is_held(path, e)) {
+            continue;
+        }
         if mode == Mode::Force {
             match m {
                 Some(m) => {
@@ -524,6 +527,11 @@ fn write_converted(
 
 /// Writes one tree entry into the work tree and returns its index entry with the file's stat data.
 pub(super) fn write_entry(git: &GitHome, path: &[u8], entry: &Entry) -> Result<IndexEntry> {
+    if is_held(path, entry) {
+        let mut hidden = IndexEntry::new(path, raw_mode(entry.mode), entry.id);
+        hidden.skip_worktree = true;
+        return Ok(hidden);
+    }
     let bytes = match entry.mode {
         FileMode::Gitlink => Vec::new(),
         _ => git.repo.blob(&entry.id)?,
@@ -547,6 +555,9 @@ pub(super) fn remove_entry_file_keeping(
     path: &[u8],
     keep: Option<&Path>,
 ) -> Result<()> {
+    if pyn_gitwork::is_local_state(path) {
+        return Ok(());
+    }
     check_writes(git, [path])?;
     touches_attributes(git, path);
     let root = git.repo.root()?;
@@ -570,6 +581,41 @@ pub(super) fn remove_entry_file_keeping(
     Ok(())
 }
 
+/// Whether the work tree never gets this entry: local state or a link named `.pyn`.
+pub(super) fn is_held(path: &[u8], entry: &Entry) -> bool {
+    pyn_gitwork::skip_entry(path, entry.mode)
+}
+
+fn without_held(files: &BTreeMap<Vec<u8>, Entry>) -> BTreeMap<Vec<u8>, Entry> {
+    let mut work = files.clone();
+    work.retain(|p, e| !is_held(p, e));
+    work
+}
+
+/// Keeps the index in step with a move for the entries the work tree never gets: each is recorded as left out of the
+/// work tree, so that a commit keeps it and status does not call it deleted; one the move drops leaves the index.
+fn keep_held(
+    entries: &mut Entries,
+    old: &BTreeMap<Vec<u8>, Entry>,
+    new: &BTreeMap<Vec<u8>, Entry>,
+) {
+    for (path, _) in old.iter().filter(|(p, e)| is_held(p, e)) {
+        if !new.get(path).is_some_and(|n| is_held(path, n)) {
+            remove_entry(entries, path);
+        }
+    }
+    for (path, e) in new.iter().filter(|(p, e)| is_held(p, e)) {
+        let same = entries
+            .get(&(path.clone(), 0))
+            .is_some_and(|x| x.id == e.id && x.mode == raw_mode(e.mode));
+        if !same {
+            let mut hidden = IndexEntry::new(path.clone(), raw_mode(e.mode), e.id);
+            hidden.skip_worktree = true;
+            put_entry(entries, hidden);
+        }
+    }
+}
+
 /// Moves the index and work tree from the tree `old` to the tree `new` and writes the index. Returns what
 /// stopped the move, with nothing changed, or the new index.
 pub(super) fn move_tree(
@@ -581,11 +627,11 @@ pub(super) fn move_tree(
 ) -> Result<Moved> {
     let sparse = sparse::load(git)?;
     let spec = Pathspec::default();
-    let old = git.repo.flatten(old, &spec)?;
-    let new = git.repo.flatten(new, &spec)?;
-    check_writes(git, new.keys())?;
-    check_collisions(git, new.keys())?;
-    let acts = match plan(git, opened, &old, &new, mode, sparse.as_ref())? {
+    let (old, new) = (git.repo.flatten(old, &spec)?, git.repo.flatten(new, &spec)?);
+    let (old_work, new_work) = (without_held(&old), without_held(&new));
+    check_writes(git, new_work.keys())?;
+    check_collisions(git, new_work.keys())?;
+    let acts = match plan(git, opened, &old_work, &new_work, mode, sparse.as_ref())? {
         Ok(acts) => acts,
         Err(blocked) => return Ok(Err(blocked)),
     };
@@ -609,6 +655,7 @@ pub(super) fn move_tree(
     if mode == Mode::Force {
         entries.retain(|(p, _), _| new.contains_key(p));
     }
+    keep_held(&mut entries, &old, &new);
     let absent = |entries: &Entries, path: &[u8]| {
         entries
             .get(&(path.to_vec(), 0))

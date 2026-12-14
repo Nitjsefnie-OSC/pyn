@@ -197,12 +197,15 @@ fn every_repository_write_route_is_a_write_path_or_moves_no_branch() {
 }
 
 fn app() -> Router {
+    app_on(Arc::new(MemoryMetadataStore::new()))
+}
+
+fn app_on(meta: Arc<MemoryMetadataStore>) -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());
-    let meta = Arc::new(MemoryMetadataStore::new());
     let access = Arc::new(
         AccessService::new(
             Arc::new(MemoryAccessStore::new()),
@@ -407,7 +410,10 @@ struct World {
 
 impl World {
     async fn new() -> Self {
-        let app = app();
+        Self::on(app()).await
+    }
+
+    async fn on(app: Router) -> Self {
         let (alice, bob, rita) = (
             sign_up(&app, "alice").await,
             sign_up(&app, "bob").await,
@@ -624,6 +630,49 @@ async fn a_push_of_a_path_no_client_can_write_is_refused_on_every_push_route() {
     w.call("POST", "/push", &w.bob, push_body(&shared, None))
         .await
         .ok("any other file of the pyn folder");
+}
+
+/// pyn#2383 over HTTP: a path no client can write, already in history, is removed by `/changesets`.
+#[tokio::test]
+async fn a_changeset_removes_a_path_no_client_can_write() {
+    use pyn_core::MetadataStore;
+    use pyn_core::{ChangesetItem, Mode, NewRevision, Person, RepoPath, UserId};
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let w = World::on(app_on(meta.clone())).await;
+    w.upload("legacy").await;
+    let owner = UserId::new("alice");
+    let repo = meta.find_repo(&owner, "game").await.unwrap().unwrap().id;
+    let old = RepoPath::from_stored("sub/.pyn/local_only/state").unwrap();
+    let now = chrono::Utc::now();
+    let item = ChangesetItem {
+        revision: NewRevision {
+            path: old.clone(),
+            content: blob_id("legacy"),
+            file_mode: FileMode::Regular,
+            author: owner.clone(),
+            person: Person::for_user(&owner, None),
+            message: "legacy".into(),
+            created_at: now,
+            restored_from: None,
+            mode: Mode::Shared,
+            deleted: false,
+            size: 6,
+            changeset: None,
+        },
+        expected_head: None,
+        lock_holder: None,
+    };
+    meta.commit_changeset_on(&repo, "main", vec![item], now, None)
+        .await
+        .unwrap();
+    w.call(
+        "POST",
+        "/changesets",
+        &w.bob,
+        json!({"entries": [], "deletions": [{"path": old.as_str(), "base_revision": 1}], "message": "remove it"}),
+    )
+    .await
+    .ok("removing a path no client can write");
 }
 
 /// pyn#1751 over HTTP: `/merge` refuses to fast-forward a path someone else has locked, and lands once it is free.

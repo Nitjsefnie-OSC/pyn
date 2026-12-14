@@ -11,6 +11,8 @@ use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::approvals::{self, Approvals, Item, NotApproved};
+
 pub const DIR: &str = ".pyn";
 pub const LOCAL_ONLY: &str = "local_only";
 /// The file in a linked work tree's `local_only` that names its folder in the registry, as git's `.git` file does.
@@ -51,6 +53,7 @@ pub const SETTING_KEYS: [&str; 8] = [
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
+        crate::platform::refuse_linked_state(path)?;
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 let mut settings: Self =
@@ -148,6 +151,109 @@ impl Settings {
     }
 }
 
+/// The settings of a folder that act without approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Local {
+    pub user: Option<String>,
+    pub repo: Option<String>,
+    pub local_store: Option<String>,
+    pub email: Option<String>,
+    pub upload_part_size: Option<String>,
+}
+
+impl Local {
+    pub fn local_store_on(&self) -> bool {
+        self.local_store.as_deref() == Some("true")
+    }
+}
+
+/// What a folder's `config.toml` asks for that counts only after the person approved it: each value can be had only
+/// through the check, or listed as not yet approved.
+#[derive(Debug, Clone, Default)]
+pub struct Held {
+    server: Option<String>,
+    editor: Option<String>,
+    allow_plaintext: Option<String>,
+    file: PathBuf,
+}
+
+impl Held {
+    /// The file the values are from.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The folder's server, or the refusal when it is not approved.
+    pub fn server(&self) -> Result<Option<String>, NotApproved> {
+        let Some(value) = &self.server else {
+            return Ok(None);
+        };
+        let item = Item {
+            kind: approvals::Kind::Server,
+            value: value.clone(),
+        };
+        Approvals::load()
+            .require(item)
+            .map(|()| Some(value.clone()))
+    }
+
+    /// The folder's server when it is approved, else none.
+    pub fn approved_server(&self) -> Option<String> {
+        self.server().ok().flatten()
+    }
+
+    /// The folder's editor, or the refusal when it is not approved.
+    pub fn editor(&self) -> Result<Option<String>, NotApproved> {
+        let Some(value) = self.editor.as_ref().filter(|e| !e.is_empty()) else {
+            return Ok(None);
+        };
+        Approvals::load()
+            .require(Item::editor(value))
+            .map(|()| Some(value.clone()))
+    }
+
+    /// What the folder says about plain `http` to `server`: `Some(true)` only when that is approved for it.
+    pub fn plaintext(&self, server: &str) -> Result<Option<bool>, NotApproved> {
+        let Some(value) = &self.allow_plaintext else {
+            return Ok(None);
+        };
+        if value != "true" {
+            return Ok(Some(false));
+        }
+        let item = Item {
+            kind: approvals::Kind::AllowPlaintext,
+            value: server.to_string(),
+        };
+        Approvals::load().require(item).map(|()| Some(true))
+    }
+
+    /// The values not approved, as `trust` approves them. A plain-http allowance is for the folder's server, else for
+    /// `fallback_server`.
+    pub fn pending(&self, fallback_server: Option<&str>) -> Vec<Item> {
+        let approvals = Approvals::load();
+        let mut items = Vec::new();
+        if let Some(server) = &self.server {
+            items.push(Item {
+                kind: approvals::Kind::Server,
+                value: server.clone(),
+            });
+        }
+        if let Some(editor) = self.editor.as_ref().filter(|e| !e.is_empty()) {
+            items.push(Item::editor(editor));
+        }
+        if self.allow_plaintext.as_deref() == Some("true")
+            && let Some(server) = self.server.as_deref().or(fallback_server)
+        {
+            items.push(Item {
+                kind: approvals::Kind::AllowPlaintext,
+                value: server.to_string(),
+            });
+        }
+        items.retain(|item| !approvals.has(item));
+        items
+    }
+}
+
 /// What the workspace knows about a file it has downloaded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileState {
@@ -240,7 +346,7 @@ impl Workspace {
         }
         start.ancestors().find_map(|p| {
             let dir = p.join(DIR);
-            dir.is_dir().then(|| Self {
+            (dir.is_dir() && dir.join(LOCAL_ONLY).is_dir()).then(|| Self {
                 root: p.to_path_buf(),
                 dir,
             })
@@ -362,13 +468,37 @@ impl Workspace {
         self.shared_local().join("ignore")
     }
 
-    /// The workspace's settings; a repository started with no server keeps its store unless they say otherwise.
-    pub fn settings(&self) -> Settings {
-        let mut settings = Settings::load(&self.config_path()).unwrap_or_default();
+    /// The workspace's settings that need no approval; a repository started with no server keeps its store unless they
+    /// say otherwise. What does need it is in [`Self::held`].
+    pub fn settings(&self) -> Local {
+        let mut settings = self.raw_settings();
         if settings.local_store.is_none() && crate::standalone::marked_at(self).unwrap_or(false) {
             settings.local_store = Some("true".into());
         }
-        settings
+        Local {
+            user: settings.user,
+            repo: settings.repo,
+            local_store: settings.local_store,
+            email: settings.email,
+            upload_part_size: settings.upload_part_size,
+        }
+    }
+
+    /// Every setting of the folder as written, approved or not: for listing and for writing the file back, never for
+    /// acting on a value.
+    pub fn raw_settings(&self) -> Settings {
+        Settings::load(&self.config_path()).unwrap_or_default()
+    }
+
+    /// The values the folder holds that count only once the person approved them.
+    pub fn held(&self) -> Held {
+        let settings = self.raw_settings();
+        Held {
+            server: settings.server,
+            editor: settings.editor,
+            allow_plaintext: settings.allow_plaintext,
+            file: self.config_path(),
+        }
     }
 
     /// Whether the record of the files does not parse or was cut short. One that this pyn wrote whole ends in
@@ -903,8 +1033,7 @@ impl Workspace {
                     .collect::<Vec<_>>()
                     .join("/");
                 if pyn_gitwork::is_local_state(repo.as_bytes())
-                    || (kind.is_symlink()
-                        && pyn_object::names_dir(&pyn_object::fold_name(repo.as_bytes()), "pyn"))
+                    || (kind.is_symlink() && pyn_gitwork::ends_in_pyn_folder(repo.as_bytes()))
                 {
                     continue;
                 }
@@ -1151,6 +1280,20 @@ mod tests {
         );
         assert_eq!(resolve(None, None, None, Some("d")).as_deref(), Some("d"));
         assert_eq!(resolve(None, None, None, None), None);
+    }
+
+    #[test]
+    fn a_pyn_folder_is_a_workspace_only_with_local_only_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".pyn/local_only")).unwrap();
+        std::fs::create_dir_all(root.join("sub/.pyn")).unwrap();
+        std::fs::write(root.join("sub/.pyn/ignore"), "x").unwrap();
+        let found = Workspace::discover(&root.join("sub")).unwrap();
+        assert_eq!(found.root, root);
+        std::fs::create_dir_all(root.join("sub/.pyn/local_only")).unwrap();
+        let found = Workspace::discover(&root.join("sub")).unwrap();
+        assert_eq!(found.root, root.join("sub"));
     }
 
     #[cfg(unix)]

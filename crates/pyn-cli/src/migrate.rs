@@ -71,7 +71,7 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
 
 /// Sets `local_store` and builds the store, putting the setting back if that fails.
 fn enable(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
-    let mut settings = ws.settings();
+    let mut settings = ws.raw_settings();
     let before = settings.clone();
     settings.local_store = Some("true".into());
     settings.save(&ws.config_path())?;

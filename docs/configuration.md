@@ -91,12 +91,12 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_SESSION_REMEMBER_DAYS` | Days a web session lasts when the person chose "stay signed in", default 90, 1 to 36500; never shorter than `PYN_SESSION_DAYS` (a smaller value is raised to it). See [access](concepts/access/sign-in.md#web-sessions) |
 | `PYN_ACCOUNT_DELETION_WINDOW_DAYS` | Days a self-service (or scheduled) [account deletion](concepts/access/accounts.md#deleting-an-account) can be undone, default 30, 0 to 36500; `0` purges at the next pass; administrators read the effective value at `GET /v1/admin/settings` |
 | `PYN_DISABLED_ACCOUNT_RETENTION_DAYS` | Days a disabled account is kept before the server deletes it, default 90, 0 to 36500; `0` turns automatic deletion off; administrators read the effective value at `GET /v1/admin/settings` |
-| `PYN_CONFIG_DIR` | Where the CLI keeps `credentials.toml`, default `~/.config/pyn` (`$XDG_CONFIG_HOME/pyn` when set, `%APPDATA%\pyn` on Windows); the directory is made `0700` and the file `0600` (on Windows the folder's default access applies), and a file that cannot be parsed is an error, never replaced |
+| `PYN_CONFIG_DIR` | Where the CLI keeps `credentials.toml` and `approvals.toml` (the values of a folder's settings you [approved](concepts/workspace.md#approving-what-a-folder-asks-for)), default `~/.config/pyn` (`$XDG_CONFIG_HOME/pyn` when set, `%APPDATA%\pyn` on Windows); the directory is made `0700` and the file `0600` (on Windows the folder's default access applies), and a file that cannot be parsed is an error, never replaced |
 | `PYN_CLI_CONFIG` | The CLI's user settings file, default `config.toml` in the `PYN_CONFIG_DIR` folder (not the server's `PYN_CONFIG`); `pyn config init` creates it, and the first command in a terminal offers to |
 | `PYN_REPO` | The repository (`owner/name`) the CLI acts on, unless a workspace or `--repo` says otherwise |
-| `PYN_SERVER` | CLI only: the server address, like `--server`; both win over the `server` setting |
+| `PYN_SERVER` | CLI only: the server address, like `--server`; both win over the `server` setting, and with one set a folder's `server` is not used and needs no [approval](concepts/workspace.md#approving-what-a-folder-asks-for): set it in a container or a CI job that works in a folder it did not set up |
 | `PYN_DIR` | CLI only: a `.pyn` folder kept somewhere else ([workspace](concepts/workspace.md)) |
-| `PYN_EDITOR` | CLI only: the editor for messages, after `GIT_EDITOR` and before the `editor` setting ([the editor](concepts/workspace.md#the-editor)) |
+| `PYN_EDITOR` | CLI only: the editor for messages, after `GIT_EDITOR` and before the `editor` setting ([the editor](concepts/workspace.md#the-editor)); an editor variable also means a folder's `editor` is not used and needs no [approval](concepts/workspace.md#approving-what-a-folder-asks-for) |
 
 `pyn-server --healthcheck` does not start a server: it requests `/healthz` on `PYN_ADDR` (an unspecified address such as `0.0.0.0` is probed on loopback) with a 3 second timeout and exits 0 if it answers, non-zero otherwise. It never touches the database, so a container image can use it as its healthcheck without `curl`.
 
@@ -160,7 +160,9 @@ sends anything, unless you opt out; passwords, tokens and content then cross the
 | A PYN server | `PYN_ALLOW_PLAINTEXT=true`, or `pyn config set allow_plaintext true` (this workspace; `--global` for your user, needed before a clone) |
 | A git remote or Git LFS endpoint, redirects and LFS transfer addresses included | `PYN_ALLOW_PLAINTEXT=true`, or `pyn config --global http.http://host:port/.pynAllowPlaintext true` (git configuration; without `--global`, this repository) |
 
-The variable beats the setting. With `--json` a refused PYN server gives the error code `plaintext_refused`. `pyn clone`
+The variable beats the setting. A folder's own `allow_plaintext` counts only once approved for the server it is for, which
+`pyn config set allow_plaintext true` does and `pyn config trust` does for a folder you did not set up
+([approvals](concepts/workspace.md#approving-what-a-folder-asks-for)). With `--json` a refused PYN server gives the error code `plaintext_refused`. `pyn clone`
 with an `http://` address first asks that host for its public API document, without credentials, to tell a PYN server from
 a git host.
 

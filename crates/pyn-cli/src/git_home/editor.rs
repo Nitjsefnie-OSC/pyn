@@ -25,17 +25,26 @@ fn no_terminal() -> bool {
     std::env::var("TERM").map_or(!cfg!(windows), |t| t == "dumb") || !std::io::stdin().is_terminal()
 }
 
-/// The pyn `editor` setting: the workspace's, else the user's.
-pub(crate) fn pyn_setting(ws: &Workspace) -> Option<String> {
+/// The pyn `editor` setting: the workspace's once approved, else the user's. A workspace editor that is not approved
+/// is refused, unless an editor variable names one, which the folder's would not have overridden anyway.
+pub(crate) fn pyn_setting(ws: &Workspace) -> Result<Option<String>> {
+    let named = ["GIT_EDITOR", "PYN_EDITOR", "VISUAL", "EDITOR"]
+        .iter()
+        .any(|name| non_empty(std::env::var(name).ok()).is_some());
+    let mine = match ws.held().editor() {
+        Ok(editor) => editor,
+        Err(_) if named => None,
+        Err(not) => return Err(not.into()),
+    };
     let user = crate::userconfig::path()
         .ok()
         .map(|p| Settings::load(&p).unwrap_or_default());
-    non_empty(ws.settings().editor.or_else(|| user.and_then(|u| u.editor)))
+    Ok(non_empty(mine.or_else(|| user.and_then(|u| u.editor))))
 }
 
 /// The editor command, see [`command_from`]; `core.editor` comes from the git configuration.
 fn command_for(git: &GitHome, which: Which) -> Result<String> {
-    command_from(which, pyn_setting(&git.ws), &|key| {
+    command_from(which, pyn_setting(&git.ws)?, &|key| {
         git.repo.config().get(key).map(str::to_string)
     })
 }

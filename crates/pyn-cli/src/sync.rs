@@ -235,6 +235,7 @@ fn fill_clone(
         allow_plaintext: None,
     }
     .save(&ws.config_path())?;
+    crate::approvals::approve_given(crate::approvals::Item::server(server));
     if let Ok(api) = backend.pyn_server("clone") {
         crate::branch::record(&ws, &crate::branch::server_default(api)?)?;
     }
@@ -347,7 +348,9 @@ struct Stored<'a> {
 impl<'a> Stored<'a> {
     fn at(store: &'a LocalStore, pinned: &Pinned) -> Result<Self> {
         let tree = store.tree_of(Some(pinned.commit))?;
-        let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        let files = store
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
         Ok(Self { store, files })
     }
 

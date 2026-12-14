@@ -818,7 +818,11 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
         &Settings::configured(git),
         true,
     )?;
-    check_writes(git, merged.paths.keys().chain(restore_untracked.keys()))?;
+    let kept = merged
+        .paths
+        .keys()
+        .filter(|p| !pyn_gitwork::is_local_state(p));
+    check_writes(git, kept.chain(restore_untracked.keys()))?;
     let ours = git.repo.index_leaves(&opened.index);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
     let touched_outside = merged.paths.iter().any(|(p, r)| {

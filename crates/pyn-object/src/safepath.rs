@@ -177,6 +177,9 @@ pub fn check_path_as(path: &[u8], windows: bool) -> Result<(), UnsafePath> {
             return bad(Reason::WindowsName);
         }
     }
+    if is_local_state(path) {
+        return bad(Reason::Reserved);
+    }
     Ok(())
 }
 
@@ -187,13 +190,23 @@ fn pyn_folder(path: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     names_dir(&fold_name(first), "pyn").then(|| (first, halves.next()))
 }
 
-/// Whether `path` is the folder of machine-local state, `.pyn/local_only`, or in it, in any spelling that names it on
-/// some disk. Nothing there is ever part of a repository.
+/// Whether `path` is a folder of machine-local state, `.pyn/local_only`, or in one, at any depth and in any spelling
+/// that names it on some disk. Nothing there is ever part of a repository.
 pub fn is_local_state(path: &[u8]) -> bool {
-    pyn_folder(path).is_some_and(|(_, rest)| {
-        let next = rest.and_then(|r| r.split(|b| *b == b'/').next());
-        next.is_some_and(names_local_only)
-    })
+    let mut parts = path.split(|b| *b == b'/').peekable();
+    while let Some(part) = parts.next() {
+        if names_dir(&fold_name(part), "pyn") && parts.peek().is_some_and(|n| names_local_only(n)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the last component of `path` is a `.pyn` folder in any spelling; as a symbolic link it could stand for a
+/// tracked folder's `local_only`, so no repository may record one.
+pub fn ends_in_pyn_folder(path: &[u8]) -> bool {
+    let last = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
+    names_dir(&fold_name(last), "pyn")
 }
 
 /// Whether `path` is not a file a repository may hold in `.pyn/`: the folder itself or another spelling of it, the local
@@ -283,7 +296,7 @@ mod tests {
             ".pyn/pyn.toml.mine",
             ".pyn/local_only_notes",
             ".pyn/a/local_only/x",
-            ".pyn/.pyn/local_only/x",
+            ".pyn/.pyn/x",
         ] {
             for windows in [false, true] {
                 assert_eq!(reason(p.as_bytes(), windows), None, "{p} {windows}");
@@ -404,6 +417,10 @@ mod tests {
             ".pyn./local_only./x",
             "PY1A2B~1/local_only/x",
             "py1a2b~3/LOCAL_~1",
+            "a/.pyn/local_only/x",
+            "a/b/.PYN./Local_Only./x",
+            "a/PYN~1/LOCAL_~1",
+            "a/PY1A2B~1/local_only",
         ] {
             assert!(is_local_state(p.as_bytes()), "{p}");
         }
@@ -411,17 +428,34 @@ mod tests {
             ".pyn",
             ".pyn/pyn.toml",
             ".pyn/x/local_only",
-            "a/.pyn/local_only/x",
             "local_only/x",
+            "a/local_only/.pyn",
         ] {
             assert!(!is_local_state(p.as_bytes()), "{p}");
         }
     }
 
     #[test]
-    fn a_pyn_name_below_the_root_is_an_ordinary_name() {
-        for p in ["a/.pyn", "a/.pyn/local_only", "a/.PYN/x"] {
+    fn a_pyn_name_below_the_root_is_ordinary_unless_it_holds_local_state() {
+        for p in ["a/.pyn", "a/.PYN/x", "a/.pyn/ignore"] {
             assert_eq!(reason(p.as_bytes(), false), None, "{p}");
+        }
+        for p in [
+            "a/.pyn/local_only",
+            "a/.PYN/Local_Only./x",
+            "a/b/PYN~1/local_~1/c",
+        ] {
+            assert_eq!(reason(p.as_bytes(), false), Some(Reason::Reserved), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_pyn_folder_is_named_in_any_spelling() {
+        for p in [".pyn", "a/.PYN", "a/b/PYN~1", "a/.pyn.", "a/PY1A2B~1"] {
+            assert!(ends_in_pyn_folder(p.as_bytes()), "{p}");
+        }
+        for p in ["a", ".pyn/x", "a/.pynrc"] {
+            assert!(!ends_in_pyn_folder(p.as_bytes()), "{p}");
         }
     }
 

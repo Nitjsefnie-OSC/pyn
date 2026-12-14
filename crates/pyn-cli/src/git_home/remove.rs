@@ -46,9 +46,14 @@ pub fn rm(git: &GitHome, cwd: &Path, args: &RmArgs) -> Result<()> {
             bail!("not removing '{shown}' recursively without -r");
         }
     }
-    let outside = super::sparse::outside_only(spec, &opened.index, &[]);
-    let skipped: BTreeSet<&[u8]> = opened
-        .index
+    let held =
+        |e: &pyn_git::IndexEntry| pyn_gitwork::is_held(&e.path, super::stage::leaf_mode(e.mode));
+    let mut visible = opened.index.clone();
+    for e in visible.entries.iter_mut().filter(|e| held(e)) {
+        e.skip_worktree = false;
+    }
+    let outside = super::sparse::outside_only(spec, &visible, &[]);
+    let skipped: BTreeSet<&[u8]> = visible
         .entries
         .iter()
         .filter(|e| e.skip_worktree)
@@ -93,7 +98,10 @@ pub fn rm(git: &GitHome, cwd: &Path, args: &RmArgs) -> Result<()> {
         remove_entry(&mut entries, path);
     }
     if !args.cached {
-        check_writes(git, &matched)?;
+        check_writes(
+            git,
+            matched.iter().filter(|p| !pyn_gitwork::is_local_state(p)),
+        )?;
         let root = git.repo.root()?;
         if let Some(dir) = matched
             .iter()

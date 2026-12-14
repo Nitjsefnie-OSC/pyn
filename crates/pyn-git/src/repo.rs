@@ -50,10 +50,10 @@ impl Repository {
         let dot_git = path.join(".git");
         if dot_git.exists() {
             let git_dir = resolve_git_dir(&dot_git)?;
-            return Self::from_git_dir(git_dir, Some(path.to_path_buf()));
+            return Self::from_git_dir(git_dir, Some(path.to_path_buf()), None);
         }
         if path.join("HEAD").is_file() && path.join("objects").is_dir() {
-            return Self::from_git_dir(path.to_path_buf(), None);
+            return Self::from_git_dir(path.to_path_buf(), None, None);
         }
         Err(Error::Invalid {
             what: "repository",
@@ -78,17 +78,58 @@ impl Repository {
 
     /// Opens the repository whose per-worktree folder is `git_dir` (its `commondir` names the shared one).
     pub fn open_git_dir(git_dir: PathBuf, work_tree: Option<PathBuf>) -> Result<Self> {
-        Self::from_git_dir(git_dir, work_tree)
+        Self::from_git_dir(git_dir, work_tree, None)
+    }
+
+    /// [`Repository::open`] that keeps only the config entries `keep` accepts, after the object format is read.
+    pub fn open_filtered(path: &Path, keep: &dyn Fn(&crate::ConfigEntry) -> bool) -> Result<Self> {
+        let dot_git = path.join(".git");
+        if dot_git.exists() {
+            return Self::from_git_dir(
+                resolve_git_dir(&dot_git)?,
+                Some(path.to_path_buf()),
+                Some(keep),
+            );
+        }
+        if path.join("HEAD").is_file() && path.join("objects").is_dir() {
+            return Self::from_git_dir(path.to_path_buf(), None, Some(keep));
+        }
+        Err(Error::Invalid {
+            what: "repository",
+            detail: format!("{} is not a git repository", path.display()),
+        })
+    }
+
+    /// [`Repository::open_git_dir`] with the config filtered as [`Repository::open_filtered`] does.
+    pub fn open_git_dir_filtered(
+        git_dir: PathBuf,
+        work_tree: Option<PathBuf>,
+        keep: &dyn Fn(&crate::ConfigEntry) -> bool,
+    ) -> Result<Self> {
+        Self::from_git_dir(git_dir, work_tree, Some(keep))
     }
 
     /// Opens the git directory `git_dir` with `work_tree` as its work tree, whether or not it is configured bare.
     pub fn open_with_work_tree(git_dir: &Path, work_tree: &Path) -> Result<Self> {
-        let mut repo = Self::from_git_dir(git_dir.to_path_buf(), None)?;
+        Self::open_with_work_tree_filtered(git_dir, work_tree, None)
+    }
+
+    /// [`Repository::open_with_work_tree`] with the config filtered as [`Repository::open_filtered`] does.
+    pub fn open_with_work_tree_filtered(
+        git_dir: &Path,
+        work_tree: &Path,
+        keep: Option<&dyn Fn(&crate::ConfigEntry) -> bool>,
+    ) -> Result<Self> {
+        let mut repo = Self::from_git_dir(git_dir.to_path_buf(), None, keep)?;
         repo.work_tree = Some(work_tree.to_path_buf());
         Ok(repo)
     }
 
-    fn from_git_dir(git_dir: PathBuf, work_tree: Option<PathBuf>) -> Result<Self> {
+    fn from_git_dir(
+        git_dir: PathBuf,
+        work_tree: Option<PathBuf>,
+        keep: Option<&dyn Fn(&crate::ConfigEntry) -> bool>,
+    ) -> Result<Self> {
         let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
             Ok(text) => git_dir.join(text.trim()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
@@ -104,6 +145,9 @@ impl Repository {
             }
         }
         let algorithm = config.object_format()?;
+        if let Some(keep) = keep {
+            config = config.filtered(keep);
+        }
         if config
             .get("extensions.refstorage")
             .is_some_and(|s| !s.eq_ignore_ascii_case("files"))

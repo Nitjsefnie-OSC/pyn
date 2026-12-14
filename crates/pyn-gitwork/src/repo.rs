@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use pyn_git::{Config, ObjectDb, Ref, RefStore, Repository};
+use pyn_git::{Config, ConfigEntry, ObjectDb, Ref, RefStore, Repository};
 use pyn_object::{Algorithm, Commit, FileMode, Kind, ObjectId, TreeEntry, parse_tree};
 
 use crate::attributes::Attributes;
@@ -178,15 +178,33 @@ impl Repo {
         )
     }
 
-    /// Opens the git directory `git_dir` over `work_tree` with `config` as the settings in effect.
+    /// [`Repo::open`] keeping only the repository config entries `keep` accepts.
+    pub fn open_filtered(root: &Path, keep: &dyn Fn(&ConfigEntry) -> bool) -> Result<Self> {
+        Self::from_git(Repository::open_filtered(root, keep)?, None, None)
+    }
+
+    /// [`Repo::open_git_dir`] keeping only the repository config entries `keep` accepts.
+    pub fn open_git_dir_filtered(
+        git_dir: &Path,
+        keep: &dyn Fn(&ConfigEntry) -> bool,
+    ) -> Result<Self> {
+        Self::from_git(
+            Repository::open_git_dir_filtered(git_dir.to_path_buf(), None, keep)?,
+            None,
+            None,
+        )
+    }
+
+    /// Opens the git directory `git_dir` over `work_tree` with `config` as the settings in effect, and the
+    /// directory's own config cut down by `keep`.
     pub fn open_over(
         git_dir: &Path,
         work_tree: &Path,
         config: Config,
-        home: Option<&Path>,
-        xdg: Option<&Path>,
+        keep: Option<&dyn Fn(&ConfigEntry) -> bool>,
+        (home, xdg): (Option<&Path>, Option<&Path>),
     ) -> Result<Self> {
-        let git = Repository::open_with_work_tree(git_dir, work_tree)?;
+        let git = Repository::open_with_work_tree_filtered(git_dir, work_tree, keep)?;
         Self::with_config(git, config, home, xdg)
     }
 

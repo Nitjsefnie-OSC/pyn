@@ -82,7 +82,7 @@ pub fn wanted(store: &LocalStore, (on, off): (bool, bool), key: &str) -> Result<
     if on || off {
         return Ok(on);
     }
-    let config = crate::git_home::effective_config(Some(store.config_file()))?;
+    let config = crate::git_home::effective_store(&store.config_file())?;
     Ok(config.get_bool(key)?.unwrap_or(false))
 }
 

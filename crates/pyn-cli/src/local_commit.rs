@@ -6,13 +6,18 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use anyhow::{Context, Result, bail};
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
-use pyn_object::{Commit, Kind, ObjectId, RESTORED_FROM, Signature, hash_object, parse_restored};
+use pyn_object::{
+    Commit, FileMode, Kind, ObjectId, RESTORED_FROM, Signature, hash_object, parse_restored,
+};
 use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::local_refs::Reason;
-use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode};
+use crate::local_store::{
+    ALGORITHM, Files, LocalStore, build_trees, file_mode, refuse_linked_pyn_file,
+    refuse_local_state,
+};
 use crate::restore_notes::{self, Header};
 use crate::workspace::{Settings, Workspace};
 
@@ -130,7 +135,7 @@ pub fn require_identity(store: &LocalStore) -> Result<()> {
 }
 
 fn configured(store: &LocalStore, role: &str) -> Result<Signature> {
-    let config = crate::git_home::effective_config(Some(store.config_file()))?;
+    let config = crate::git_home::effective_store(&store.config_file())?;
     crate::git_home::identity_in(&config, role)?.context(
         "pyn does not know who you are; set your name and email with `pyn config --global user.name \"Your Name\"` and \
          `pyn config --global user.email you@example.com` (without --global for this repository only)",
@@ -182,7 +187,9 @@ impl LocalStore {
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        let files = self
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
         Ok(match files.get(crate::policy::POLICY_PATH.as_bytes()) {
             Some(e) => self
                 .repo()
@@ -199,7 +206,9 @@ impl LocalStore {
         branch: &str,
     ) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        let files = self
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
         Ok(files
             .get(crate::policy::POLICY_PATH.as_bytes())
             .and_then(|e| {
@@ -340,13 +349,15 @@ impl LocalStore {
             match &s.content {
                 Some((mode, _)) => {
                     let id = ids.next().context("a staged file was not written")?;
-                    files.insert(
-                        path,
-                        Entry {
-                            mode: file_mode(*mode),
-                            id,
-                        },
-                    );
+                    let entry = Entry {
+                        mode: file_mode(*mode),
+                        id,
+                    };
+                    if files.get(&path) != Some(&entry) {
+                        refuse_local_state([&path])?;
+                        refuse_linked_pyn_file(&path, entry.mode == FileMode::Symlink)?;
+                    }
+                    files.insert(path, entry);
                 }
                 None => {
                     files.remove(&path);

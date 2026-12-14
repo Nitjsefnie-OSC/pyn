@@ -52,6 +52,11 @@ You need a signed-in `pyn` ([install](../install-cli.md)) and a repository you c
    Start the agent with `PYN_SERVER` and `PYN_TOKEN` in its environment and that folder as its working directory. The work tree
    does not store the token: locks belong to whoever runs the command, so the same folder opened with your sign-in acts as you.
 
+   `PYN_SERVER` also matters when the agent runs in a sandbox or container with another home folder: a folder's own `server`
+   counts only once it was [approved](../concepts/workspace.md#approving-what-a-folder-asks-for) in that home folder, so
+   without `PYN_SERVER` the agent's commands stop with exit `128` and `not_approved`, and never ask. Approving is your choice,
+   made with `pyn config trust` after you looked at what the folder asks for; an agent should not run it for a folder it found.
+
 3. Check what it is:
 
    ```bash

@@ -264,6 +264,7 @@ pub fn briefly<T>(ws: &Workspace, run: impl FnOnce(bool) -> T) -> T {
 
 fn acquire(ws: &Workspace, wait: Duration, try_lock: TryLock) -> Result<Held> {
     let dir = ws.state_dir();
+    crate::platform::refuse_linked_state(&dir.join("workspace.lock"))?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let holder = dir.join("workspace.lock.holder");
     let who = || holder_name(&holder);

@@ -26,7 +26,10 @@ Goal: a CI job reads (or writes) one repository with a token that can do nothing
    30 days; `--expires 2027-06-30` ends it on a date and `--never` keeps it forever.
 
 2. Store it in the CI system's secret store as `PYN_TOKEN`, and set `PYN_SERVER` to the server's address. Both are read from the
-   environment, so the token never appears on a command line or in the process list.
+   environment, so the token never appears on a command line or in the process list. A job that works in a checkout it did not
+   make itself (a cached workspace, a volume, a container started with another home folder) needs `PYN_SERVER` set: a folder's
+   own `server` counts only once it was [approved](../concepts/workspace.md#approving-what-a-folder-asks-for) in that home
+   folder, and a job never answers a question, so it stops with exit `128` instead.
 
 3. Use it in the job:
 

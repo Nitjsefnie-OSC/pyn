@@ -68,7 +68,7 @@ pub fn stash(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: StashArgs)
     {
         merging::refuse_during_merge(ws, "stash")?;
     }
-    let config = crate::git_home::effective_config(Some(store.config_file()))?;
+    let config = crate::git_home::effective_store(&store.config_file())?;
     let logs = crate::local_refs::logs(&store, &config);
     match args {
         StashAction::Push(p) => on.push(cwd, p.args()),
@@ -1121,7 +1121,7 @@ impl Stashes<'_> {
         let repo = self.store.repo();
         let found = stash_list::locate(repo, args.named()?)?;
         let stash = repo.commit(&found.id)?;
-        let config = crate::git_home::effective_config(Some(self.store.config_file()))?;
+        let config = crate::git_home::effective_store(&self.store.config_file())?;
         let base = repo.commit(&stash_list::stash_parent(&stash, 0)?)?.tree;
         let (mut old, mut new) = (diff::Tree::new(), diff::Tree::new());
         if !args.only_untracked() {
@@ -1182,7 +1182,7 @@ pub(crate) fn store_entry(store: &LocalStore, id: &ObjectId, message: &str) -> R
 
 /// Who saves a stash: the configured identity, or as git a made-up one, since a stash is never published.
 fn identity(store: &LocalStore) -> Result<(Signature, Signature)> {
-    let config = crate::git_home::effective_config(Some(store.config_file()))?;
+    let config = crate::git_home::effective_store(&store.config_file())?;
     let who = |role| -> Result<Signature> {
         if let Some(who) = identity_in(&config, role)? {
             return Ok(who);

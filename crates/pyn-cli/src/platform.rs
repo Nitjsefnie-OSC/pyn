@@ -67,10 +67,29 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// Fails when `path`, inside a `local_only` folder, is or lies below a symbolic link: pyn's own state never follows one.
+/// The folder itself and what is above it may be links a person made.
+pub fn refuse_linked_state(path: &Path) -> std::io::Result<()> {
+    let is_state = |p: &Path| p.file_name().is_some_and(|n| n == "local_only");
+    if !path.ancestors().skip(1).any(is_state) {
+        return Ok(());
+    }
+    for at in path.ancestors().take_while(|a| !is_state(a)) {
+        if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) {
+            return Err(std::io::Error::other(format!(
+                "refusing to go through {}: it is a symbolic link",
+                at.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Writes `bytes` beside the file and renames them into place, so an interrupted write leaves the old file; a symbolic
 /// link keeps leading to the file.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    refuse_linked_state(path)?;
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".{}.new", std::process::id()));

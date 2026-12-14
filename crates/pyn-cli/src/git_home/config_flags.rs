@@ -206,6 +206,22 @@ pub(crate) fn effective_readable(local: &Path) -> Config {
     config
 }
 
+/// [`effective`] for a pyn store's configuration: only its safe and approved entries count.
+pub(crate) fn effective_store(file: &Path) -> Result<Config> {
+    let mut config = effective(None)?;
+    if file.is_file() {
+        config.extend(crate::approvals::read_store(file)?);
+    }
+    Ok(config)
+}
+
+/// [`effective_readable`] for a pyn store's configuration.
+pub(crate) fn effective_store_readable(file: &Path) -> Config {
+    let mut config = effective_readable(Path::new(""));
+    config.extend(crate::approvals::read_store(file).unwrap_or_default());
+    config
+}
+
 pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
     let actions = [f.list, f.get, f.get_all, f.add, f.unset, f.unset_all];
     if actions.iter().filter(|a| **a).count() > 1 {
@@ -255,6 +271,7 @@ pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
     match action {
         Action::List | Action::Get | Action::GetAll => read(f, &action, explicit, local),
         _ => {
+            let store = local.clone();
             let target = match explicit {
                 Some(p) => p,
                 None => match local {
@@ -262,7 +279,24 @@ pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
                     None => bail!("not in a git directory"),
                 },
             };
-            write(&action, &f.words, &target)
+            write(&action, &f.words, &target)?;
+            if matches!(action, Action::Set | Action::Add)
+                && store.as_ref() == Some(&target)
+                && super::detect(cwd)?.is_none()
+                && let [key, value] = f.words.as_slice()
+            {
+                let key = parse_key(key);
+                let entry = pyn_git::ConfigEntry {
+                    section: key.section,
+                    subsection: key.sub,
+                    key: key.name,
+                    value: Some(value.clone()),
+                };
+                if !crate::approvals::safe_entry(&entry) {
+                    crate::approvals::approve_given([crate::approvals::Item::config(&entry)]);
+                }
+            }
+            Ok(())
         }
     }
 }

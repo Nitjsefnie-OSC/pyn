@@ -82,7 +82,7 @@ the extension or in Unicode form (`409 path_collision`). A lock covers every cas
 [paths that name one file](pyn-toml.md#paths-that-name-one-file).
 
 **Paths.** A write may not bring a path onto a branch that a client could not write into a work tree on every platform:
-nothing in `.pyn/local_only/`, in any spelling of that name; `.pyn` itself only as a folder spelled exactly so (`.PYN/x` and its
+nothing in `.pyn/local_only/` at any depth, in any spelling of that name; no `.pyn` recorded as a symbolic link, at any depth (a path already in history is left alone by a push and removing one is always accepted, by push or by changeset); `.pyn` itself only as a folder spelled exactly so (`.PYN/x` and its
 Windows short name `pyn~N` at the root are refused); `.pyn/pyn.toml` and `.pyn/ignore` only as files spelled exactly so
 (`.pyn/PYN.toml` is refused); no `.git` or `git~N` component, no Windows
 device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`, with any extension), no `:`, `<`, `>`, `"`,

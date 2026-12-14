@@ -341,6 +341,9 @@ mod tests {
             ".pyn",
             ".pyn/local_only/config.toml",
             ".pyn/Local_Only/x",
+            "sub/.pyn/local_only/config.toml",
+            "a/b/.PYN/Local_Only./x",
+            "sub/PYN~1/LOCAL_~1",
             ".pyn/pyn.toml/x",
             ".PYN/x",
             ".pyn/PYN.toml",
@@ -364,6 +367,8 @@ mod tests {
             "Content/a.uasset",
             "src/main.rs",
             ".pynrc",
+            "sub/.pyn/ignore",
+            "sub/.pyn/hooks/x",
         ] {
             check_writable_path(&p(ok)).unwrap();
         }

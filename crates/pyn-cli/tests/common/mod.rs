@@ -426,6 +426,11 @@ impl Env {
         self._runtime.block_on(f)
     }
 
+    /// The configuration folder every command of this environment uses (sign-ins and approvals).
+    pub fn config_dir(&self) -> &Path {
+        self.config.path()
+    }
+
     pub fn dir(&self, name: &str) -> PathBuf {
         let p = self.work.path().join(name);
         std::fs::create_dir_all(&p).unwrap();

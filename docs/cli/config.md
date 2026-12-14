@@ -43,6 +43,7 @@ pyn config [OPTIONS] [KEY_VALUE]...
 - [`pyn config get`](#pyn-config-get)
 - [`pyn config set`](#pyn-config-set)
 - [`pyn config unset`](#pyn-config-unset)
+- [`pyn config trust`](#pyn-config-trust)
 
 ## pyn config init
 
@@ -126,3 +127,13 @@ pyn config unset [OPTIONS] <KEY>
 
 - `--global`
 - `--local`
+
+## pyn config trust
+
+Approve the server, editor and store settings this folder asks for, after showing each one and where it is from.
+
+### Usage
+
+```text
+pyn config trust [OPTIONS]
+```

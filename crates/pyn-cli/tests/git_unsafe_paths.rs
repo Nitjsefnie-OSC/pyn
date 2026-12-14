@@ -14,12 +14,15 @@ use pyn_object::{Kind, ObjectId};
 use tempfile::{TempDir, tempdir};
 
 /// Name parts of the offending path, and whether the reference tree writer accepts them.
-const CASES: [(&[&[u8]], bool); 9] = [
+const CASES: [(&[&[u8]], bool); 12] = [
     (&[b".git", b"config"], true),
     (&[b"sub", b".GIT", b"hooks"], true),
     (&[b".pyn", b"local_only", b"config.toml"], true),
     (&[b".pyn", b"LOCAL_~1", b"config.toml"], true),
     (&[b".PYN", b"Local_Only", b"config.toml"], true),
+    (&[b"sub", b".pyn", b"local_only", b"config.toml"], true),
+    (&[b"a", b".PYN", b"LOCAL_~1", b"repo.toml"], true),
+    (&[b"sub", b"PYN~1", b"Local_Only.", b"x"], true),
     (&[b"sub", b"a\\b"], true),
     (&[b"sub", b"x\x1b[2Jy"], true),
     (&[b"sub", b".."], false),
@@ -187,6 +190,11 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// Whether the path is local state, which a move never refuses and never writes (pyn#2383).
+fn held(parts: &[&[u8]]) -> bool {
+    pyn_gitwork::is_local_state(&parts.join(&b'/'))
+}
+
 fn refused(out: &Out, parses: bool) {
     assert_ne!(out.code, 0, "{}", out.stderr);
     if parses {
@@ -198,7 +206,7 @@ fn refused(out: &Out, parses: bool) {
 fn clone_refuses_a_tree_with_an_unsafe_path_and_leaves_nothing() {
     let rig = Rig::new();
     let main = rig.head_of("main");
-    for (i, (parts, parses)) in CASES.iter().enumerate() {
+    for (i, (parts, parses)) in CASES.iter().enumerate().filter(|(_, (p, _))| !held(p)) {
         let branch = format!("evil{i}");
         rig.plant(&branch, &main, parts);
         let dest = rig.root.join(format!("clone{i}"));
@@ -232,7 +240,7 @@ fn pull_and_switch_refuse_an_unsafe_path_and_change_nothing() {
         &["clone", "--", &rig.url, work.to_str().unwrap()],
     );
     assert_eq!(cloned.code, 0, "{}", cloned.stderr);
-    for (i, (parts, parses)) in CASES.iter().enumerate() {
+    for (i, (parts, parses)) in CASES.iter().enumerate().filter(|(_, (p, _))| !held(p)) {
         if *parses {
             rig.plant(&format!("evil{i}"), &main, parts);
         }
@@ -242,7 +250,11 @@ fn pull_and_switch_refuse_an_unsafe_path_and_change_nothing() {
     let before = files(&work);
     let head = fs::read_to_string(work.join(".git/HEAD")).unwrap();
     let tip = run(&work, &["rev-parse", "HEAD"]);
-    for (i, (_, parses)) in CASES.iter().enumerate().filter(|(_, (_, p))| *p) {
+    for (i, (_, parses)) in CASES
+        .iter()
+        .enumerate()
+        .filter(|(_, (p, parses))| *parses && !held(p))
+    {
         let branch = format!("evil{i}");
         let remote = format!("origin/{branch}");
         for args in [

@@ -113,7 +113,9 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     let state = ws.load_state()?;
     let index = Index::load(ws)?;
     let tree = store.tree_of(Some(tip))?;
-    let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+    let files = store
+        .repo()
+        .flatten_work(tree.as_ref(), &Pathspec::default())?;
     let on_tip = |path: &str, known: &crate::workspace::FileState| {
         !known.legacy
             && files

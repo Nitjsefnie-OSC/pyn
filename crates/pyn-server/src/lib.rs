@@ -1650,7 +1650,7 @@ async fn changeset(
         .into_iter()
         .map(|d| {
             Ok(Deletion {
-                path: RepoPath::new(d.path)?,
+                path: RepoPath::from_stored(d.path)?,
                 base: d.base_revision.map(RevisionId),
             })
         })

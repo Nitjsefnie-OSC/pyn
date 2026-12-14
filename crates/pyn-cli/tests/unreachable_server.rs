@@ -83,6 +83,7 @@ fn the_server_tried_and_where_it_was_set_are_named() {
 
     let ws = dir.join("ws");
     config(&ws.join(".pyn/local_only/config.toml"), DEAD);
+    assert!(pyn(&ws, &base, &["config", "trust"], "").status.success());
     let out = pyn(&ws, &base, &list, "");
     refused(&out, &[DEAD, "`pyn config set server <url>`"]);
 }
@@ -106,6 +107,11 @@ fn login_inside_a_clone_signs_in_to_its_server() {
         ("PYN_CLI_CONFIG", user.to_str().unwrap()),
         ("PYN_CONFIG_DIR", tmp.path().to_str().unwrap()),
     ];
+    assert!(
+        pyn(&inside, &vars, &["config", "trust"], "")
+            .status
+            .success()
+    );
     let out = pyn(
         &inside,
         &vars,

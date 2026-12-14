@@ -99,6 +99,14 @@ pub trait Backend {
     /// Every path as of `commit` (an id or abbreviation; the newest if `None`), and the full id used.
     fn snapshot(&self, commit: Option<&str>) -> Result<(Option<String>, Vec<api::SnapshotEntry>)>;
 
+    /// [`Self::snapshot`] with the paths a work tree never gets, so that a tree can be rebuilt from it.
+    fn snapshot_complete(
+        &self,
+        commit: Option<&str>,
+    ) -> Result<(Option<String>, Vec<api::SnapshotEntry>)> {
+        self.snapshot(commit)
+    }
+
     /// The diff driver of a path: its `diff` attribute (`-diff` makes it binary, `diff` forces text) and the
     /// `diff.<name>.*` settings the attribute names.
     fn diff_driver(&self, _path: &str) -> Result<crate::diff_driver::DiffDriver> {

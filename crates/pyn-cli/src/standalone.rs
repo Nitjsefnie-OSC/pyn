@@ -71,6 +71,7 @@ pub fn marked_at(ws: &Workspace) -> Result<bool> {
     if !path.exists() && !store.join("HEAD").exists() {
         return Ok(false);
     }
+    crate::platform::refuse_linked_state(&path)?;
     let config = Config::read(&path).with_context(|| format!("reading {}", path.display()))?;
     Ok(marked(&config))
 }

@@ -726,7 +726,12 @@ pub async fn a_conversion_is_not_stopped_by_a_lock(store: Store) {
 
 /// pyn#2326: the two files pyn reads in `.pyn/` are regular files on every write path that names a mode.
 pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store) {
-    for (name, file) in [(".pyn/ignore", "ignore"), (".pyn/pyn.toml", "pyn.toml")] {
+    for (name, file) in [
+        (".pyn/ignore", "ignore"),
+        (".pyn/pyn.toml", "pyn.toml"),
+        ("sub/.pyn", "nested"),
+        ("a/b/.PYN", "nested-case"),
+    ] {
         let h = fresh(&store, &format!("link-{file}"));
         let target = path(name);
         let content = blob(&h, "target").await;
@@ -863,6 +868,8 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
     }
     for bad in [
         ".pyn/local_only/config.toml",
+        "sub/.pyn/local_only/config.toml",
+        "a/.PYN/LOCAL_~1/x",
         ".pyn/Local_Only",
         ".pyn/local_only./config.toml",
         ".PYN/x",
@@ -906,6 +913,56 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
         .await
         .unwrap();
     assert_eq!(pointer(&h, "main", &bad).await, None);
+}
+
+/// pyn#2383: local state already in history is kept by a push that leaves it alone and removed by one that drops it;
+/// changing it is refused.
+pub async fn old_local_state_is_kept_changed_never_and_removed_by_a_push(store: Store) {
+    let old = RepoPath::from_stored("sub/.pyn/local_only/state").unwrap();
+    let setup = |name: &str| {
+        let h = fresh(&store, name);
+        async move {
+            owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+            legacy_put(&h, "main", &old_path(), "legacy").await;
+            h
+        }
+    };
+    fn old_path() -> RepoPath {
+        RepoPath::from_stored("sub/.pyn/local_only/state").unwrap()
+    }
+    let h = setup("old-keep").await;
+    let tip = head(&h, "main").await;
+    let mut files = files_at(&h, &tip).await;
+    assert!(files.contains_key(old.as_str()));
+    set(&mut files, "Source/more.txt", blob(&h, "more").await);
+    let next = build(&files, Some(tip), "leave it", 10);
+    h.svc
+        .push_commits(&writer("mallory"), "main", objects(&[&next]))
+        .await
+        .unwrap();
+
+    let h = setup("old-change").await;
+    let tip = head(&h, "main").await;
+    let mut files = files_at(&h, &tip).await;
+    set(&mut files, old.as_str(), blob(&h, "changed").await);
+    let next = build(&files, Some(tip), "change it", 10);
+    let err = h
+        .svc
+        .push_commits(&writer("mallory"), "main", objects(&[&next]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_path", "{err}");
+
+    let h = setup("old-remove").await;
+    let tip = head(&h, "main").await;
+    let mut files = files_at(&h, &tip).await;
+    files.remove(old.as_str());
+    let next = build(&files, Some(tip), "remove it", 10);
+    h.svc
+        .push_commits(&writer("mallory"), "main", objects(&[&next]))
+        .await
+        .unwrap();
+    assert_eq!(pointer(&h, "main", &old).await, None);
 }
 
 /// pyn#1747: the review state a write was let through under is checked again in its own transaction: a rule that

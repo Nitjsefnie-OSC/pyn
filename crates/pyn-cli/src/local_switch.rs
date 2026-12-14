@@ -455,7 +455,9 @@ pub(crate) fn entries_checked(
         }
     }
     let tree = store.tree_of(Some(*tip))?;
-    let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+    let files = store
+        .repo()
+        .flatten_work(tree.as_ref(), &Pathspec::default())?;
     crate::standalone::require_content(store, &files)?;
     let policy = match files.get(crate::policy::POLICY_PATH.as_bytes()) {
         // Exclusive rules are a server's to enforce.

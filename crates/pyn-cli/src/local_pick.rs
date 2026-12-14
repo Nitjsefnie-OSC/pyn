@@ -329,7 +329,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
         }
         let files = store
             .repo()
-            .flatten(Some(&commit.tree), &Pathspec::default())?;
+            .flatten_work(Some(&commit.tree), &Pathspec::default())?;
         pyn_gitwork::check_paths(files.keys().map(Vec::as_slice))?;
         ws.check_collisions(files.keys())?;
     }

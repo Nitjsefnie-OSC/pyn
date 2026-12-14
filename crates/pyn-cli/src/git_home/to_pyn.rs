@@ -1633,6 +1633,7 @@ fn finish(
             allow_plaintext: None,
         }
         .save(&ws.config_path())?;
+        crate::approvals::approve_given(crate::approvals::Item::server(base));
         branch::record(&ws, workspace_branch)?;
         if let Some(bytes) = files.policy {
             std::fs::create_dir_all(ws.dir.as_path())?;

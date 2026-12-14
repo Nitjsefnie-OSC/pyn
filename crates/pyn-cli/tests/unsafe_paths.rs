@@ -152,13 +152,23 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
     out
 }
 
-const UNSAFE: [&str; 8] = [
-    "sub/.git/config",
-    ".GIT/hooks/x",
+/// Paths in the local state of a `.pyn` folder, at the root and below it.
+const LOCAL_STATE: [&str; 10] = [
     ".pyn/local_only/config.toml",
     ".pyn/Local_Only/config.toml",
     ".pyn/local_only./config.toml",
     ".pyn/LOCAL_~1/config.toml",
+    "sub/.pyn/local_only/config.toml",
+    "a/b/.PYN/Local_Only/config.toml",
+    "sub/.pyn./local_only./config.toml",
+    "sub/PYN~1/LOCAL_~1/config.toml",
+    "sub/PY1A2B~1/local_only/repo.toml",
+    "sub/.pyn/local_only/state/files.toml",
+];
+
+const UNSAFE: [&str; 4] = [
+    "sub/.git/config",
+    ".GIT/hooks/x",
     "docs/git~1/x",
     "notes/a\u{1b}[2Jb.txt",
 ];
@@ -210,8 +220,61 @@ fn update_refuses_the_whole_plan_when_one_path_is_unsafe() {
 #[test]
 fn the_server_refuses_to_store_the_paths_the_client_refuses_to_write() {
     let env = start();
-    for bad in UNSAFE {
+    for bad in UNSAFE.into_iter().chain(LOCAL_STATE) {
         assert!(server_refuses(&env, bad), "{bad}");
+    }
+}
+
+/// Whether the real server refuses to record `path` as a symbolic link.
+fn server_refuses_link(env: &Env, path: &str) -> bool {
+    let resp = reqwest::blocking::Client::new()
+        .post(format!("{}/v1/repos/{REPO}/checkin", env.url))
+        .header("x-pyn-user", "alice")
+        .json(&serde_json::json!({
+            "path": path, "content": "0".repeat(64), "file_mode": "120000", "message": "m"
+        }))
+        .send()
+        .unwrap();
+    resp.text().unwrap().contains("symbolic link")
+}
+
+#[test]
+fn the_server_refuses_a_pyn_folder_recorded_as_a_link_at_any_depth() {
+    let env = start();
+    for bad in ["sub/.pyn", "a/b/.PYN", "sub/PYN~1", "sub/.pyn."] {
+        assert!(server_refuses_link(&env, bad), "{bad}");
+    }
+    assert!(!server_refuses_link(&env, "sub/.pyn-notes"));
+}
+
+#[test]
+fn clone_and_update_skip_local_state_a_listing_holds_and_check_out_the_rest() {
+    for bad in LOCAL_STATE {
+        let env = start();
+        env.seed("alice", "Source/ok.txt", "fine", None);
+        env.seed("alice", PLACEHOLDER, "payload", None);
+        let proxy = listing_proxy(&env.url, bad);
+        let ws = env.dir("clones").join("ws");
+        let out = run_via(
+            &env,
+            &proxy,
+            &env.dir("home"),
+            &["clone", &format!("{proxy}/{REPO}"), ws.to_str().unwrap()],
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{bad}: {err}");
+        assert!(err.contains(&format!("{bad:?}")), "{bad}: {err}");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("Source/ok.txt")).unwrap(),
+            "fine"
+        );
+        let settings = std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap();
+        assert!(!settings.contains("payload"), "{bad}");
+        let nested = bad.rsplit_once('/').map_or(bad, |(dir, _)| dir);
+        assert!(
+            !ws.join(nested).exists() || nested.starts_with(".pyn"),
+            "{bad}"
+        );
     }
 }
 
@@ -537,4 +600,36 @@ fn a_link_inside_the_workspace_is_still_made() {
         std::fs::read_link(ws.join("Source/l")).unwrap(),
         Path::new("ok.txt")
     );
+}
+
+#[test]
+fn clone_and_update_skip_a_pyn_link_a_listing_holds_and_check_out_the_rest() {
+    for bad in ["sub/.pyn", "a/b/.PYN", "sub/PYN~1"] {
+        let env = start();
+        env.seed("alice", "Source/ok.txt", "fine", None);
+        let seeded = clone_to(&env, "seeded");
+        symlink("../evil", seeded.join(PLACEHOLDER)).unwrap();
+        env.ok(&seeded, "alice", &["add", PLACEHOLDER]);
+        env.ok(&seeded, "alice", &["commit", PLACEHOLDER, "-m", "link"]);
+        env.ok(&seeded, "alice", &["push"]);
+        let proxy = listing_proxy(&env.url, bad);
+        let ws = env.dir("clones").join("ws");
+        let out = run_via(
+            &env,
+            &proxy,
+            &env.dir("home"),
+            &["clone", &format!("{proxy}/{REPO}"), ws.to_str().unwrap()],
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{bad}: {err}");
+        assert!(err.contains(&format!("{bad:?}")), "{bad}: {err}");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("Source/ok.txt")).unwrap(),
+            "fine"
+        );
+        assert!(std::fs::symlink_metadata(ws.join(bad)).is_err(), "{bad}");
+        let out = run_via(&env, &proxy, &ws, &["update"]);
+        assert!(out.status.success(), "{bad}: {out:?}");
+        assert!(std::fs::symlink_metadata(ws.join(bad)).is_err(), "{bad}");
+    }
 }

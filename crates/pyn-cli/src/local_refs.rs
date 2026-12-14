@@ -29,8 +29,8 @@ pub fn reflog(ws: &Workspace, args: git_home::ReflogArgs) -> Result<()> {
     }
     let file = store.config_file();
     let config = match args.reads_limits() {
-        true => git_home::effective_config(Some(file))?,
-        false => git_home::effective_readable(&file),
+        true => git_home::effective_store(&file)?,
+        false => git_home::effective_store_readable(&file),
     };
     git_home::reflog_on_store(&logs(&store, &config), args)
 }
@@ -165,7 +165,7 @@ impl Recorder {
         if moves.is_empty() {
             return Ok(());
         }
-        let who = git_home::log_identity(&git_home::effective_readable(&self.config));
+        let who = git_home::log_identity(&git_home::effective_store_readable(&self.config));
         let mut old = from.unwrap_or_else(|| ObjectId::zero(ALGORITHM));
         let mut lines = Vec::new();
         for (new, why) in moves {
@@ -624,7 +624,7 @@ impl LocalStore {
         log.push(ReflogEntry {
             old: *at,
             new: *at,
-            who: git_home::log_identity(&git_home::effective_readable(&self.recorder.config)),
+            who: git_home::log_identity(&git_home::effective_store_readable(&self.recorder.config)),
             message: renaming(old, new),
         });
         refs.write_reflog(&format!("{RENAMING}{old}"), &log)

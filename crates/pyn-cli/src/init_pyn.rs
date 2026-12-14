@@ -289,7 +289,9 @@ fn create_on_server(
         upload_part_size: None,
         allow_plaintext: None,
     }
-    .save(&ws.config_path())
+    .save(&ws.config_path())?;
+    crate::approvals::approve_given(crate::approvals::Item::server(server));
+    Ok(())
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@ fn write_in(dir: &Path, file: &File) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     std::fs::DirBuilder::new()
@@ -85,15 +85,16 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
 }
 
 /// Writes a private temp file beside `path`, syncs it and renames it into place.
-fn write_private(dir: &Path, path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_private(dir: &Path, path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
 
-    let tmp = dir.join(format!(".{FILE_NAME}.{}.tmp", std::process::id()));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -232,6 +233,14 @@ fn save_in(dir: &Path, server: &str, entry: Entry) -> Result<()> {
     write_in(dir, &file)
 }
 
+/// The addresses of the servers the person is signed in to; an unreadable file is an error.
+pub fn signed_in_servers() -> Result<Vec<String>> {
+    let Ok(dir) = dir() else {
+        return Ok(Vec::new());
+    };
+    Ok(read_in(&dir)?.servers.into_keys().collect())
+}
+
 /// The proof an earlier sign-in of `user` on `server` returned.
 pub fn device_proof(server: &str, user: &str) -> Result<Option<String>> {
     let Ok(dir) = dir() else {
@@ -300,7 +309,7 @@ pub fn is_cleartext_remote(server: &str) -> bool {
 /// shown for this address before. Remembering it is best effort.
 pub fn warn_cleartext(server: &str, again: bool) {
     // A refused address gets the refusal instead.
-    let sends = crate::plaintext::allowed().unwrap_or(false);
+    let sends = crate::plaintext::allowed(server).unwrap_or(false);
     if !sends || !is_cleartext_remote(server) || (!again && warned(server)) {
         return;
     }

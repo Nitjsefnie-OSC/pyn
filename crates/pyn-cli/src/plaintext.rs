@@ -28,30 +28,29 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// `PYN_ALLOW_PLAINTEXT`, else the workspace's `allow_plaintext`, else the user's.
-pub fn allowed() -> Result<bool> {
+/// `PYN_ALLOW_PLAINTEXT`, else the workspace's `allow_plaintext` for `server` once approved, else the user's.
+pub fn allowed(server: &str) -> Result<bool> {
     match std::env::var(VARIABLE).as_deref() {
         Ok("true") => return Ok(true),
         Ok("false") => return Ok(false),
         Ok("") | Err(std::env::VarError::NotPresent) => {}
         _ => bail!("{VARIABLE} must be true or false"),
     }
-    let mine = std::env::current_dir()
+    let mine = match std::env::current_dir()
         .ok()
         .and_then(|cwd| Workspace::discover(&cwd))
-        .map(|ws| ws.settings().allow_plaintext);
-    let value = match mine.flatten() {
-        Some(v) => Some(v),
-        None => {
-            Settings::load(&userconfig::path()?)
-                .unwrap_or_default()
-                .allow_plaintext
-        }
+    {
+        Some(ws) => ws.held().plaintext(server)?,
+        None => None,
     };
-    Ok(value.as_deref() == Some("true"))
+    if let Some(value) = mine {
+        return Ok(value);
+    }
+    let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
+    Ok(yours.allow_plaintext.as_deref() == Some("true"))
 }
 
 /// The refusal for `server`, when it is remote plain `http` and nothing allows it.
 pub fn refusal(server: &str) -> Result<Option<Refused>> {
-    Ok((is_cleartext_remote(server) && !allowed()?).then(|| Refused(server.to_string())))
+    Ok((is_cleartext_remote(server) && !allowed(server)?).then(|| Refused(server.to_string())))
 }

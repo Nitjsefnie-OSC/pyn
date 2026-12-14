@@ -266,7 +266,7 @@ pub(super) fn dir_entries(path: &Path) -> Result<Vec<(Vec<u8>, std::fs::FileType
 }
 
 fn is_pyn_dir(path: &[u8]) -> bool {
-    !path.contains(&b'/') && pyn_object::names_dir(&pyn_object::fold_name(path), "pyn")
+    pyn_gitwork::ends_in_pyn_folder(path)
 }
 
 /// What a walk over the work tree found that the index does not track.
@@ -786,13 +786,45 @@ pub fn restore_staged(
     git.save_index(&opened, &index)
 }
 
-/// [`write_dir`] for the whole tree, which never holds the workspace's local state.
+/// [`write_dir`] for the whole tree, which keeps the local state and `.pyn` links `HEAD` or the commit being merged
+/// already holds and refuses any other, which git itself may have staged.
 fn write_root(git: &GitHome, items: &[(&[u8], FileMode, ObjectId)]) -> Result<ObjectId> {
-    crate::local_store::refuse_local_state(items.iter().map(|item| item.0))?;
-    for (path, mode, _) in items {
-        crate::local_store::refuse_linked_pyn_file(path, *mode == FileMode::Symlink)?;
+    let guarded = |p: &[u8], m: FileMode| {
+        pyn_gitwork::is_held(p, m)
+            || (m == FileMode::Symlink && matches!(p, b".pyn/pyn.toml" | b".pyn/ignore"))
+    };
+    if items.iter().any(|(p, m, _)| guarded(p, *m)) {
+        let known = known_leaves(git)?;
+        for (path, mode, id) in items.iter().filter(|(p, m, _)| guarded(p, *m)) {
+            let same = known
+                .iter()
+                .any(|t| t.get(*path).is_some_and(|e| e.id == *id && e.mode == *mode));
+            if !same {
+                crate::local_store::refuse_local_state([path])?;
+                crate::local_store::refuse_linked_pyn_file(path, *mode == FileMode::Symlink)?;
+            }
+        }
     }
     write_dir(git, items, 0)
+}
+
+/// The files of `HEAD` and of the commits an unfinished merge, pick or revert brings in.
+fn known_leaves(git: &GitHome) -> Result<Vec<BTreeMap<Vec<u8>, Entry>>> {
+    let mut commits: Vec<ObjectId> = git.repo.head_commit()?.into_iter().collect();
+    let dir = git.repo.git().git_dir();
+    for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        commits.extend(
+            text.lines()
+                .filter_map(|l| ObjectId::from_hex(git.algorithm(), l.trim()).ok()),
+        );
+    }
+    let mut out = Vec::new();
+    for id in commits {
+        let tree = git.repo.commit(&id)?.tree;
+        out.push(git.repo.flatten(Some(&tree), &Pathspec::default())?);
+    }
+    Ok(out)
 }
 
 fn write_dir(

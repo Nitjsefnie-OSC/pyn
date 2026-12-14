@@ -42,6 +42,7 @@ fn parse(text: &str) -> Result<RepoTool> {
 /// The marker, or `None` when the checkout has none.
 pub fn read(ws: &Workspace) -> Result<Option<RepoTool>> {
     let path = ws.repo_tool_path();
+    crate::platform::refuse_linked_state(&path)?;
     match std::fs::read_to_string(&path) {
         Ok(text) => parse(&text)
             .map(Some)

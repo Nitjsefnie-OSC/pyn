@@ -479,7 +479,8 @@ impl LocalStore {
         Ok(PackedFetch {
             heads: meta.refs.into_iter().map(|r| (r.branch, r.head)).collect(),
             blobs_at: meta.blobs_at,
-            files,
+            files: files
+                .map(|f| crate::local_store::without_local_state(f, |e| (&e.path, e.file_mode))),
         })
     }
 
@@ -655,7 +656,9 @@ impl LocalStore {
     /// The fold keys of the files at `commit`.
     fn file_keys(&self, commit: Option<ObjectId>) -> Result<HashSet<String>> {
         let tree = self.tree_of(commit)?;
-        let files = self.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        let files = self
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
         Ok(fold_keys(files.keys()))
     }
 
@@ -1246,7 +1249,7 @@ fn integrate(
     }
     let incoming = store
         .repo()
-        .flatten(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
+        .flatten_work(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     if store.ancestors(Some(theirs))?.contains(&local) {
@@ -1343,7 +1346,7 @@ fn merged_files(
     let (local_tree, tip_tree, their_tree) = (tree(local)?, tree(tip)?, tree(theirs)?);
     let theirs_files = store
         .repo()
-        .flatten(their_tree.as_ref(), &Pathspec::default())?;
+        .flatten_work(their_tree.as_ref(), &Pathspec::default())?;
     let dirty = dirty_paths(ws)?;
     let mut out = Vec::new();
     for change in
@@ -1354,7 +1357,9 @@ fn merged_files(
         let (Some(old), Some(new)) = (change.old, change.new) else {
             continue;
         };
-        if theirs_files.get(&change.path) == Some(&new) {
+        if pyn_gitwork::skip_entry(&change.path, new.mode)
+            || theirs_files.get(&change.path) == Some(&new)
+        {
             continue;
         }
         let path = String::from_utf8_lossy(&change.path).into_owned();
@@ -1908,7 +1913,7 @@ fn adopt_pushed(
     let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
     let files = store
         .repo()
-        .flatten(store.tree_of(Some(*tip))?.as_ref(), &Pathspec::default())?;
+        .flatten_work(store.tree_of(Some(*tip))?.as_ref(), &Pathspec::default())?;
     let contents = kept
         .iter()
         .map(|p| {

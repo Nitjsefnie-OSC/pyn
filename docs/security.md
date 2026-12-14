@@ -67,6 +67,19 @@ After a suspected compromise an administrator, or the host, can
 The `pyn` command keeps its sign-in in `credentials.toml` in its configuration folder (`~/.config/pyn` by default, `%APPDATA%\pyn` on Windows), in a
 folder only the user can open (`0700`) and a file only the user can read (`0600`).
 
+Nothing in a repository decides where a credential goes. As git lets no commit hold a `.git` folder, no commit holds
+`.pyn/local_only` (the workspace's settings, which name the server) at any depth or a `.pyn` link, and the server refuses
+both. A `.pyn/local_only/` can still arrive some other way (a `git clone`, a submodule, a link, a leftover, an archive), so
+a folder's `server`, `editor` and `allow_plaintext`, and the store's own git configuration beyond names, emails, what a branch
+follows and its format, count only once you approved that value on this machine. A command that would use one stops before it
+connects or runs anything, names it, and exits `128`; it never asks, so a script cannot be talked into answering. `PYN_SERVER`,
+`--server` and the editor variables replace the folder's value and need no approval, and a server you are signed in to is
+approved. Approvals are in `approvals.toml` beside `credentials.toml`, with the same permissions, and a file that cannot be
+read approves nothing. See [approving what a folder asks for](concepts/workspace.md#approving-what-a-folder-asks-for).
+A history that already holds such a path is never written to disk, a link inside `local_only/` is never followed when pyn
+writes its own state, and only adding or changing the path is refused: removing it always works.
+See [the `.pyn/` folder](concepts/workspace.md#shared-and-local-files).
+
 `PYN_DEV_AUTH` lets a request name its user in a header, for tests only; the server refuses to start with it on an address
 other than loopback unless that is acknowledged with a second setting, and says so in its log and on `/healthz`.
 

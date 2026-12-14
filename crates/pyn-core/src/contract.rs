@@ -4144,6 +4144,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_is_not_stopped_by_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_refuses_a_path_no_client_can_write);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_pyn_reads_cannot_be_written_as_a_symbolic_link);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; old_local_state_is_kept_changed_never_and_removed_by_a_push);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_policy_it_writes_with);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_review_state_it_writes_with);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_commit_refuses_writes_to_other_branches_in_flight);

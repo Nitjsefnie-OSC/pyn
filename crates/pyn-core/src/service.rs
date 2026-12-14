@@ -107,6 +107,11 @@ struct Write {
 fn check_file_mode(path: &RepoPath, mode: FileMode) -> Result<()> {
     let read_by_pyn = matches!(path.as_str(), ".pyn/pyn.toml" | ".pyn/ignore");
     match mode {
+        FileMode::Symlink if pyn_object::safepath::ends_in_pyn_folder(path.as_str().as_bytes()) => {
+            Err(PynError::InvalidRequest(format!(
+                "{path} must not be a symbolic link: no repository records a `.pyn` link"
+            )))
+        }
         FileMode::Symlink if read_by_pyn => Err(PynError::InvalidRequest(format!(
             "{path} must be a regular file, not a symbolic link"
         ))),

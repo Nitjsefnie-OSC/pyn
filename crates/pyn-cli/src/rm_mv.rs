@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use pyn_gitwork::Match;
+use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::git_home::Refused;
@@ -60,6 +61,43 @@ fn bytes(set: impl IntoIterator<Item = String>) -> BTreeSet<Vec<u8>> {
 
 fn text(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
+}
+
+/// The paths of the branch's history that a work tree never gets (local state, `.pyn` links) with the revision and mode
+/// the server gives each; `pyn rm` takes them out of the next commit.
+fn held_in_history(
+    backend: &dyn Backend,
+    ws: &Workspace,
+) -> BTreeMap<String, (u64, api::FileMode)> {
+    let mut out = BTreeMap::new();
+    if let Some(store) = crate::local_store::LocalStore::open(ws)
+        && let Ok(Some(tip)) = store.tip(&crate::branch::name(Some(ws)))
+        && let Ok(tree) = store.tree_of(Some(tip))
+        && let Ok(files) = store
+            .repo()
+            .flatten(tree.as_ref(), &pyn_gitwork::Pathspec::default())
+    {
+        for (path, e) in files
+            .iter()
+            .filter(|(p, e)| pyn_gitwork::is_held(p, e.mode))
+        {
+            if let Ok(mode) = crate::local_sync::api_mode(e.mode) {
+                out.insert(String::from_utf8_lossy(path).into_owned(), (0, mode));
+            }
+        }
+    }
+    if let Ok((_, entries)) = backend.snapshot_complete(None) {
+        for e in entries {
+            let mode = match e.file_mode {
+                api::FileMode::Symlink => pyn_object::FileMode::Symlink,
+                _ => pyn_object::FileMode::Regular,
+            };
+            if pyn_gitwork::is_held(e.path.as_bytes(), mode) {
+                out.insert(e.path, (e.revision, e.file_mode));
+            }
+        }
+    }
+    out
 }
 
 fn stage_removal(index: &mut Index, state: &State, path: &str) {
@@ -182,7 +220,13 @@ fn remove_file(ws: &Workspace, path: &str) -> Result<()> {
 pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> Result<()> {
     let mut index = Index::load(ws)?;
     let state = ws.load_state()?;
-    let known = tracked(&state, &index);
+    let mut known = tracked(&state, &index);
+    let held = held_in_history(backend, ws);
+    known.extend(
+        held.keys()
+            .filter(|p| !index.entries.get(*p).is_some_and(|e| e.deleted))
+            .cloned(),
+    );
     let spec = crate::pathspec::parse(
         ws,
         cwd,
@@ -220,13 +264,16 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
     if matched.is_empty() {
         return Ok(());
     }
+    let (gone, matched): (BTreeSet<String>, BTreeSet<String>) = matched
+        .into_iter()
+        .partition(|p| held.contains_key(p) && !state.contains_key(p));
     if !args.force {
         check_removable(ws, &state, &index, &matched, args.cached)?;
     }
     let paths: Vec<&String> = matched.iter().collect();
     require_known_locks(backend, &state, &paths)?;
     if !args.quiet {
-        for path in &matched {
+        for path in gone.iter().chain(&matched) {
             println!("rm '{path}'");
         }
     }
@@ -234,6 +281,20 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
         return Ok(());
     }
     ws.check_paths(&matched)?;
+    for path in &gone {
+        let Some(&(revision, file_mode)) = held.get(path) else {
+            continue;
+        };
+        index.entries.insert(
+            path.clone(),
+            Entry {
+                hash: String::new(),
+                file_mode,
+                base_revision: Some(revision),
+                deleted: true,
+            },
+        );
+    }
     for path in &matched {
         stage_removal(&mut index, &state, path);
         if !args.cached {

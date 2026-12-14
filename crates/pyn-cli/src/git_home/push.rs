@@ -1,6 +1,6 @@
 //! `pyn push` on a git repository: git's push over the transports, without git.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
@@ -8,7 +8,7 @@ use clap::{ArgAction, Args};
 use pyn_git::{ConfigFile, Expect, Remote, map_ref, set_tracking};
 use pyn_gittransport::exchange::push_with;
 use pyn_gitwire::{PushOptions, ReceivePack, RefStatus, RefUpdate};
-use pyn_gitwork::Head;
+use pyn_gitwork::{Head, Pathspec};
 use pyn_object::{Kind, ObjectId};
 
 use super::push_plan::{
@@ -923,10 +923,10 @@ fn push_one(
             );
         }
     }
-    if let Some(bad) = holding_local_state(git, &outgoing, &known_tips) {
+    if let Some((bad, folder)) = holding_local_state(git, &outgoing, &known_tips) {
         eprintln!(
-            "error: commit {bad} holds `.pyn/local_only`, this machine's settings and credentials, which are never pushed; \
-             take it out of that commit (`pyn rm -r --cached .pyn/local_only`, then amend or rebase) and push again"
+            "error: commit {bad} adds or changes {folder:?}, this machine's settings and credentials, which are never pushed; \
+             take it out of that commit (`pyn rm -r --cached {folder}`, then amend or rebase) and push again"
         );
         fail(&[]);
         return Ok(true);
@@ -1056,43 +1056,62 @@ fn push_one(
     Ok(failed)
 }
 
-/// The first commit `tips` send beyond what `known_tips` reach whose tree holds `.pyn/local_only`, however spelled.
+/// The first commit `tips` send beyond what `known_tips` reach that adds or changes a path of `.pyn/local_only` (at any
+/// depth, however spelled) against every parent, and that path's folder. One that leaves such a path alone is fine.
 fn holding_local_state(
     git: &GitHome,
     tips: &[ObjectId],
     known_tips: &[ObjectId],
-) -> Option<ObjectId> {
+) -> Option<(ObjectId, String)> {
     if tips.is_empty() {
         return None;
     }
     let known = commits_from(git, known_tips, &HashSet::new());
     let mut sent: Vec<ObjectId> = commits_from(git, tips, &known).into_iter().collect();
     sent.sort_by_key(ToString::to_string);
-    let mut clean = HashSet::new();
-    sent.into_iter().find(|id| {
-        let Ok(tree) = git.repo.commit(id).and_then(|c| git.repo.tree(&c.tree)) else {
-            return false;
-        };
-        tree.iter()
-            .filter(|e| {
-                e.mode.is_tree() && pyn_object::names_dir(&pyn_object::fold_name(&e.name), "pyn")
-            })
-            .any(|e| {
-                if clean.contains(&e.id) {
-                    return false;
-                }
-                let held = git.repo.tree(&e.id).is_ok_and(|inner| {
-                    inner.iter().any(|c| {
-                        let path = [e.name.as_slice(), b"/", c.name.as_slice()].concat();
-                        pyn_gitwork::is_local_state(&path)
-                    })
-                });
-                if !held {
-                    clean.insert(e.id);
-                }
-                held
-            })
+    sent.into_iter().find_map(|id| {
+        let commit = git.repo.commit(&id).ok()?;
+        let mut parents: Vec<Option<ObjectId>> = Vec::new();
+        for p in &commit.parents {
+            parents.push(Some(git.repo.commit(p).ok()?.tree));
+        }
+        if parents.is_empty() {
+            parents.push(None);
+        }
+        let mut changed: Option<BTreeSet<Vec<u8>>> = None;
+        for parent in parents {
+            let diff = git
+                .repo
+                .diff_trees(parent.as_ref(), Some(&commit.tree), &Pathspec::default())
+                .ok()?;
+            let here: BTreeSet<Vec<u8>> = diff
+                .into_iter()
+                .filter(|c| c.new.is_some() && pyn_gitwork::is_local_state(&c.path))
+                .map(|c| c.path)
+                .collect();
+            changed = Some(match changed {
+                Some(so_far) => so_far.intersection(&here).cloned().collect(),
+                None => here,
+            });
+        }
+        let path = changed?.into_iter().next()?;
+        Some((id, local_folder_of(&path)))
     })
+}
+
+/// `path` up to and including its `.pyn/local_only` folder.
+fn local_folder_of(path: &[u8]) -> String {
+    let mut folder = Vec::new();
+    for part in path.split(|b| *b == b'/') {
+        if !folder.is_empty() {
+            folder.push(b'/');
+        }
+        folder.extend_from_slice(part);
+        if pyn_gitwork::is_local_state(&folder) {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&folder).into_owned()
 }
 
 /// Runs `pre-push` with one line per ref about to be sent; true when it exited nonzero.
@@ -1188,4 +1207,106 @@ pub fn push(git: &GitHome, args: PushArgs) -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyn_object::{Commit, FileMode, Signature, TreeEntry, encode_tree, hash_object};
+    use std::collections::BTreeMap;
+
+    fn home() -> (tempfile::TempDir, GitHome) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let git = root.join(".git");
+        std::fs::create_dir_all(git.join("objects")).unwrap();
+        std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(git.join("config"), "[core]\n").unwrap();
+        let home = super::super::detect(&root).unwrap().unwrap();
+        (tmp, home)
+    }
+
+    fn tree(git: &GitHome, files: &BTreeMap<Vec<u8>, ObjectId>) -> ObjectId {
+        let mut here = Vec::new();
+        let mut below: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, ObjectId>> = BTreeMap::new();
+        for (path, id) in files {
+            match path.iter().position(|b| *b == b'/') {
+                Some(at) => {
+                    below
+                        .entry(path[..at].to_vec())
+                        .or_default()
+                        .insert(path[at + 1..].to_vec(), *id);
+                }
+                None => here.push(TreeEntry {
+                    mode: FileMode::Regular,
+                    name: path.clone(),
+                    id: *id,
+                }),
+            }
+        }
+        for (name, inner) in below {
+            here.push(TreeEntry {
+                mode: FileMode::Tree,
+                name,
+                id: tree(git, &inner),
+            });
+        }
+        let body = encode_tree(git.algorithm(), &here).unwrap();
+        git.repo.objects().write(Kind::Tree, &body).unwrap()
+    }
+
+    fn commit(git: &GitHome, parents: &[ObjectId], files: &[(&str, &str)]) -> ObjectId {
+        let map = files
+            .iter()
+            .map(|(p, t)| {
+                let id = git.repo.objects().write(Kind::Blob, t.as_bytes()).unwrap();
+                (p.as_bytes().to_vec(), id)
+            })
+            .collect();
+        let who = Signature {
+            name: b"t".to_vec(),
+            email: b"t@example.com".to_vec(),
+            time: 1_700_000_000,
+            offset_minutes: 0,
+        };
+        let body = Commit {
+            tree: tree(git, &map),
+            parents: parents.to_vec(),
+            author: who.clone(),
+            committer: who,
+            extra_headers: Vec::new(),
+            message: format!("{files:?}\n").into_bytes(),
+        }
+        .encode(git.algorithm())
+        .unwrap();
+        let id = hash_object(git.algorithm(), Kind::Commit, &body).unwrap();
+        git.repo.objects().write(Kind::Commit, &body).unwrap();
+        id
+    }
+
+    const HELD: &str = "sub/.PYN/local_only/state";
+
+    #[test]
+    fn only_a_commit_that_adds_or_changes_local_state_is_held_back() {
+        let (_tmp, git) = home();
+        let base = commit(&git, &[], &[("a.txt", "1"), (HELD, "old")]);
+        let sent = |tip: ObjectId, known: &[ObjectId]| holding_local_state(&git, &[tip], known);
+
+        let (bad, folder) = sent(base, &[]).unwrap();
+        assert_eq!((bad, folder.as_str()), (base, "sub/.PYN/local_only"));
+
+        let leaves = commit(&git, &[base], &[("a.txt", "2"), (HELD, "old")]);
+        assert!(sent(leaves, &[base]).is_none());
+        let removes = commit(&git, &[base], &[("a.txt", "2")]);
+        assert!(sent(removes, &[base]).is_none());
+        let changes = commit(&git, &[base], &[("a.txt", "1"), (HELD, "new")]);
+        assert_eq!(sent(changes, &[base]).unwrap().0, changes);
+
+        let side = commit(&git, &[], &[("b.txt", "3")]);
+        let takes_ours = commit(&git, &[base, side], &[("a.txt", "1"), (HELD, "old")]);
+        assert!(sent(takes_ours, &[base, side]).is_none());
+        let invents = commit(&git, &[base, side], &[("a.txt", "1"), (HELD, "merged")]);
+        assert_eq!(sent(invents, &[base, side]).unwrap().0, invents);
+    }
 }

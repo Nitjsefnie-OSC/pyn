@@ -1280,8 +1280,14 @@ pub(super) fn apply_merge_as(
 ) -> Result<std::result::Result<Applied, Refusal>> {
     let (talk, write) = (run != Run::Silent, run != Run::Rehearse);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
-    check_writes(git, merged.paths.keys())?;
-    check_collisions(git, merged.paths.keys())?;
+    let wanted = || {
+        merged
+            .paths
+            .keys()
+            .filter(|p| !pyn_gitwork::is_local_state(p))
+    };
+    check_writes(git, wanted())?;
+    check_collisions(git, wanted())?;
     let head_leaves = git.repo.flatten(ours_tree, &Pathspec::default())?;
 
     let mut blocked = Blocked::default();

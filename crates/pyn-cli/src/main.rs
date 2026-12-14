@@ -11,6 +11,7 @@ mod activity;
 mod address;
 mod admin;
 mod agents;
+mod approvals;
 mod autostash;
 mod backend;
 mod branch;
@@ -1406,6 +1407,8 @@ enum ConfigCommand {
         #[arg(long)]
         local: bool,
     },
+    /// Approve the server, editor and store settings this folder asks for, after showing each one and where it is from.
+    Trust,
 }
 
 #[derive(Subcommand)]
@@ -2618,6 +2621,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let user_config = userconfig::path()?;
     let mine = ws.as_ref().map(Workspace::settings).unwrap_or_default();
+    let held = ws.as_ref().map(Workspace::held).unwrap_or_default();
     let mut yours = match Settings::load(&user_config) {
         Err(_) if matches!(cli.command, Command::Identity(Identity::Version { .. })) => {
             Settings::default()
@@ -2639,9 +2643,16 @@ fn run(cli: Cli) -> Result<()> {
             Command::Identity(Identity::Config(_) | Identity::Version { check: false })
         )
         && source.as_ref().is_none_or(|s| s.server.is_none());
+    // The folder's server counts only when nothing else names one, and then only once the person approved it.
+    let named_here = cli.server.is_some() || source.as_ref().is_some_and(|s| s.server.is_some());
+    let (folder_server, unapproved) = match held.server() {
+        _ if named_here => (None, None),
+        Ok(server) => (server, None),
+        Err(not) => (Some(not.item.value.clone()), Some(not)),
+    };
     if needs_server
         && cli.server.is_none()
-        && mine.server.is_none()
+        && folder_server.is_none()
         && yours.server.is_none()
         && !user_config.exists()
     {
@@ -2656,20 +2667,21 @@ fn run(cli: Cli) -> Result<()> {
         Origin::CloneAddress
     } else if let Some(given) = given {
         given
-    } else if mine.server.is_some() {
+    } else if folder_server.is_some() {
         Origin::Workspace
     } else if yours.server.is_some() {
         Origin::UserConfig
     } else {
         Origin::Default
     });
+    let typed_server = cli.server.clone();
     let server = source
         .as_ref()
         .and_then(|s| s.server.clone())
         .or_else(|| {
             resolve(
                 cli.server,
-                mine.server.as_ref(),
+                folder_server.as_ref(),
                 yours.server.as_ref(),
                 Some(DEFAULT_SERVER),
             )
@@ -2720,8 +2732,12 @@ fn run(cli: Cli) -> Result<()> {
     let mut api = if alone {
         standalone::api()
     } else {
+        let transport = http_transport::HttpTransport::new(base.clone())?;
         Api {
-            transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
+            transport: Box::new(match unapproved {
+                Some(not) => transport.blocked_by(not),
+                None => transport,
+            }),
             base,
             token,
             user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
@@ -3339,7 +3355,10 @@ fn run(cli: Cli) -> Result<()> {
                 ),
             }
         }
-        Command::Syncing(Syncing::Migrate) => migrate::run(&backend, in_workspace("migrate")?)?,
+        Command::Syncing(Syncing::Migrate) => {
+            migrate::run(&backend, in_workspace("migrate")?)?;
+            approvals::approve_given(typed_server.as_deref().and_then(approvals::Item::server));
+        }
         Command::Syncing(Syncing::Reset(args)) => {
             local_reset::reset(&backend, in_workspace("reset")?, args)?;
         }
@@ -3553,7 +3572,7 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Identity(Identity::Config(args)) => match args.cmd {
-            Some(cmd) => config_command(cmd, ws.as_ref(), &mine, &yours, &user_config)?,
+            Some(cmd) => config_command(cmd, ws.as_ref(), &yours, &user_config)?,
             None => usage_error(
                 "`pyn config` needs a subcommand (list, get, set, unset, init) or a git flag",
             ),
@@ -6543,20 +6562,35 @@ fn can_ask() -> bool {
 fn config_command(
     cmd: ConfigCommand,
     ws: Option<&Workspace>,
-    mine: &Settings,
     yours: &Settings,
     user_config: &std::path::Path,
 ) -> Result<()> {
+    let mine = ws.map(Workspace::raw_settings).unwrap_or_default();
+    let pending = ws.map_or_else(Vec::new, |w| approvals::pending(w, yours.server.as_deref()));
+    let waiting = |key: &str, value: &str| {
+        pending.iter().any(|(item, _)| match (key, item.kind) {
+            ("server", approvals::Kind::Server) | ("editor", approvals::Kind::Editor) => {
+                item.value == value
+            }
+            ("allow_plaintext", approvals::Kind::AllowPlaintext) => value == "true",
+            _ => false,
+        })
+    };
     let show = |name: &str, s: &Settings, rows: &mut Vec<Vec<String>>| -> Result<()> {
         for key in workspace::SETTING_KEYS {
             if let Some(v) = s.get(key)? {
-                rows.push(vec![key.to_string(), name.to_string(), v.to_string()]);
+                let scope = match name == "workspace" && waiting(key, v) {
+                    true => "workspace (not approved)",
+                    false => name,
+                };
+                rows.push(vec![key.to_string(), scope.to_string(), v.to_string()]);
             }
         }
         Ok(())
     };
     let user_only = match &cmd {
         ConfigCommand::Init => true,
+        ConfigCommand::Trust => false,
         ConfigCommand::List { global, .. }
         | ConfigCommand::Get { global, .. }
         | ConfigCommand::Set { global, .. }
@@ -6589,11 +6623,21 @@ fn config_command(
             let mut rows = Vec::new();
             if global {
                 show("user", yours, &mut rows)?;
-            } else if local {
-                show("workspace", mine, &mut rows)?;
             } else {
-                show("workspace", mine, &mut rows)?;
-                show("user", yours, &mut rows)?;
+                show("workspace", &mine, &mut rows)?;
+                if !local {
+                    show("user", yours, &mut rows)?;
+                }
+                for (item, _) in pending
+                    .iter()
+                    .filter(|(i, _)| i.kind == approvals::Kind::Config)
+                {
+                    let (key, value) = item.shown().split_once('=').map_or_else(
+                        || (item.shown(), String::new()),
+                        |(k, v)| (k.to_string(), v.to_string()),
+                    );
+                    rows.push(vec![key, "store (not approved)".to_string(), value]);
+                }
             }
             table::show(&["KEY", "SCOPE", "VALUE"], &rows, "no settings");
         }
@@ -6603,7 +6647,7 @@ fn config_command(
                 (_, true) => mine.get(&key)?.cloned(),
                 _ => resolve(
                     None,
-                    mine.get(&key)?,
+                    mine.get(&key)?.filter(|v| !waiting(&key, v)),
                     yours.get(&key)?,
                     (key == "server").then_some(DEFAULT_SERVER),
                 ),
@@ -6640,7 +6684,33 @@ fn config_command(
                 }
                 settings.save(&w.config_path())?;
                 warn_stored_server(&key, &settings);
+                approve_set(&key, &settings, yours);
             }
+        }
+        ConfigCommand::Trust => {
+            let w = ws.context("not in a workspace; there is nothing to approve")?;
+            if pending.is_empty() {
+                println!("nothing to approve");
+                return Ok(());
+            }
+            let rows: Vec<Vec<String>> = pending
+                .iter()
+                .map(|(item, from)| {
+                    vec![
+                        item.label().to_string(),
+                        item.shown(),
+                        approvals::escaped(&from.display().to_string()),
+                    ]
+                })
+                .collect();
+            table::show(&["KIND", "VALUE", "FROM"], &rows, "nothing to approve");
+            let items: Vec<approvals::Item> = pending.into_iter().map(|(item, _)| item).collect();
+            approvals::approve(&items)?;
+            println!(
+                "approved {} value(s) on this machine for {}",
+                items.len(),
+                w.root.display()
+            );
         }
         ConfigCommand::Unset { key, global, .. } => {
             let lock = match (global, ws) {
@@ -6667,6 +6737,20 @@ fn config_command(
         }
     }
     Ok(())
+}
+
+/// A value the person typed with `pyn config set` is approved with it.
+fn approve_set(key: &str, settings: &Settings, yours: &Settings) {
+    let server = settings.server.as_deref().or(yours.server.as_deref());
+    let item = match key {
+        "server" => settings.server.as_deref().and_then(approvals::Item::server),
+        "editor" => settings.editor.as_deref().map(approvals::Item::editor),
+        "allow_plaintext" if settings.allow_plaintext.as_deref() == Some("true") => {
+            server.and_then(approvals::Item::plaintext_for)
+        }
+        _ => None,
+    };
+    approvals::approve_given(item);
 }
 
 fn warn_stored_server(key: &str, settings: &Settings) {

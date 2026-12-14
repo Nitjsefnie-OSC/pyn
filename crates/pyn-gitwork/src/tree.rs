@@ -33,6 +33,42 @@ fn check_depth(depth: usize) -> Result<()> {
     Ok(())
 }
 
+/// Whether a work tree never gets the entry at `path`: local state, or a link named `.pyn`.
+pub fn is_held(path: &[u8], mode: FileMode) -> bool {
+    pyn_object::safepath::is_local_state(path)
+        || (mode == FileMode::Symlink && pyn_object::safepath::ends_in_pyn_folder(path))
+}
+
+/// [`is_held`], warning once per path in a process.
+pub fn skip_entry(path: &[u8], mode: FileMode) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    if !is_held(path, mode) {
+        return false;
+    }
+    let what = if pyn_object::safepath::is_local_state(path) {
+        "is in pyn's local folder"
+    } else {
+        "is a link named `.pyn`"
+    };
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<Vec<u8>>>> = OnceLock::new();
+    let first = SEEN
+        .get_or_init(Mutex::default)
+        .lock()
+        .is_ok_and(|mut seen| seen.insert(path.to_vec()));
+    if first {
+        eprintln!(
+            "warning: {:?} {what} and is not written to disk",
+            String::from_utf8_lossy(path)
+        );
+    }
+    true
+}
+
+/// [`skip_entry`] for a path with no known mode, such as a listing's.
+pub fn skip_local_state(path: &[u8]) -> bool {
+    skip_entry(path, FileMode::Regular)
+}
+
 type Level = BTreeMap<Vec<u8>, TreeEntry>;
 
 struct DiffFrame {
@@ -54,6 +90,17 @@ impl Repo {
             self.flatten_into(id, spec, &mut out)?;
         }
         Ok(out)
+    }
+
+    /// [`Self::flatten`] for what a work tree gets: without local state, which is named once and never written.
+    pub fn flatten_work(
+        &self,
+        tree: Option<&ObjectId>,
+        spec: &Pathspec,
+    ) -> Result<BTreeMap<Vec<u8>, Entry>> {
+        let mut files = self.flatten(tree, spec)?;
+        files.retain(|path, e| !skip_entry(path, e.mode));
+        Ok(files)
     }
 
     /// Walks with an explicit stack and one growing path buffer.

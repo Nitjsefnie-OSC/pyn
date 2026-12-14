@@ -72,14 +72,14 @@ pub fn blame(
     annotate: bool,
 ) -> Result<()> {
     let store = LocalStore::open(ws).ok_or_else(|| anyhow!(NO_STORE))?;
-    let config = git_home::effective_config(Some(store.config_file()))?;
+    let config = git_home::effective_store(&store.config_file())?;
     let (home, xdg) = git_home::user_dirs();
     let mut repo = pyn_gitwork::Repo::open_over(
         store.repo().git().git_dir(),
         &ws.root,
         config,
-        home.as_deref(),
-        xdg.as_deref(),
+        Some(&crate::approvals::store_filter()),
+        (home.as_deref(), xdg.as_deref()),
     )?;
     repo.keep_own_detached_head();
     let git = GitHome::over_store(repo, ws.clone());

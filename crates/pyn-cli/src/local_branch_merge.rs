@@ -327,8 +327,13 @@ pub fn run(
         bail!("Not possible to fast-forward, aborting.");
     }
     let incoming = files_of(&store, Some(theirs))?;
-    pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
-    ws.check_collisions(incoming.keys())?;
+    let wanted = || {
+        incoming
+            .iter()
+            .filter(|(p, e)| !pyn_gitwork::skip_entry(p, e.mode))
+    };
+    pyn_gitwork::check_paths(wanted().map(|(p, _)| p.as_slice()))?;
+    ws.check_collisions(wanted().map(|(p, _)| p))?;
     let before = files_of(&store, ours)?;
     let was = ours.map_or(Expect::Absent, Expect::Id);
 

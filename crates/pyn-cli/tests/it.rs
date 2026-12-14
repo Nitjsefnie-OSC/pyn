@@ -32,6 +32,7 @@ mod account_deletion;
 mod activity;
 mod admin;
 mod agents;
+mod approvals;
 #[cfg(unix)]
 mod behavior_comparator;
 mod branches;
@@ -279,6 +280,7 @@ mod locks_watch;
 mod log_subject_body;
 mod merge;
 mod migrate;
+mod nested_local_state;
 mod offline_exclusive;
 mod orgs;
 mod outsider_clone;

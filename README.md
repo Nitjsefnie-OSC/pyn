@@ -28,7 +28,7 @@ Each path in a repository is either:
 
 - **shared**: edited concurrently and merged, as in git.
 - **exclusive**: one editor at a time. `pyn lock <path>` takes a lease (8 hours by default), the file is otherwise
-  read-only, and `pyn commit` uploads the change and releases the lock. Locks expire, so an abandoned one cannot block a
+  read-only, and `pyn push` uploads your commit and releases the lock. Locks expire, so an abandoned one cannot block a
   file forever.
 
 Which is which is a versioned part of the repository, set per path in `.pyn/pyn.toml`:
@@ -37,7 +37,7 @@ Which is which is a versioned part of the repository, set per path in `.pyn/pyn.
 [meta]
 default = "shared"              # what a path becomes when no rule below matches it
 
-[exclusive]                     # one editor at a time: take a lock with `pyn lock`, release it by committing
+[exclusive]                     # one editor at a time: take a lock with `pyn lock`, release it by pushing the change
 paths = ["Content/", "**/*.uasset", "**/*.glb"]    # folders, globs or single files
 
 [shared]                        # edited concurrently, merged like git

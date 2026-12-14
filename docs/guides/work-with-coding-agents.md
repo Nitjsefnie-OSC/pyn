@@ -151,7 +151,7 @@ you (agent-1)  Dec 13 2026 22:34  db/migrations/002_orders.sql
 Other people see only the account: the lock list, the history and the audit log say `alice`, not the agent's name or that an
 agent was used. Telling others is your choice.
 
-A lock is released by the commit that changes the file, or by `pyn unlock <path>`; it also ends by itself when its lease ends (8 hours
+A lock is released when the commit that changes the file is pushed, or by `pyn unlock <path>`; it also ends by itself when its lease ends (8 hours
 by default), and when the agent's token is revoked or expires.
 
 ## Instructions to paste into the agent
@@ -163,7 +163,7 @@ This project is on PYN. Work only in this folder; it is your own clone.
 
 - Before you edit a file, run `pyn status` or `pyn files` to see whether it is exclusive. Exclusive paths are read-only
   until you lock them.
-- For an exclusive path, run `pyn lock <path>` first, then edit. A commit that changes the file releases the lock.
+- For an exclusive path, run `pyn lock <path>` first, then edit. Pushing a commit that changes the file releases the lock.
 - If `pyn lock` or `pyn push` says the path is locked, do not work around it: not by copying the file, not by editing it
   anyway. Pick another task, or stop and tell the person which path is held and by whom.
 - Commit and push small, often. Run `pyn pull` before you push when the push is refused because the branch moved.

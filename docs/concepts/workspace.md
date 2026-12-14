@@ -351,9 +351,13 @@ wait for their turn only to record a result; a conversion keeps `fetch` and `pus
 
 - The system holds the lock for the running process (on `.pyn/local_only/state/workspace.lock`) and lets go of it when the process
   ends, however it ends. The file may stay; it means nothing by itself and never has to be removed. The lock files of branches that a killed command left in the store are removed by the next
-  command that changes the workspace, once they are two seconds old and no fetch or push is running, nor a command in another [work tree](#linked-work-trees). On a disk that has no
+  command that changes the workspace, once they are two seconds old and no fetch or push is running, nor a command in another [work tree](#linked-work-trees). The same command removes the `.pyn-new-<process>-<n>` files a killed one left beside the files it was writing: each command lists its new files in `state/new-files/`, so no walk of the tree is needed, and only the files of a command that no longer runs, in this tree alone, are removed. A line of that list names only an
+  ordinary path to a plain file called like a new file: nothing outside the tree, nothing in `.pyn/` and nothing reached
+  through a symbolic link is touched. A file is listed only once the command has made it, so a file of yours with such a
+  name is never taken for one. On a disk that has no
   locks, such as some network shares, the file `state/workspace.lock.held` stands in for one, and the message names it, since
-  a killed command leaves it behind.
+  a killed command leaves it behind. There the list of a command that was killed counts as left behind only once it is 24
+  hours old, so its new files stay that long.
 - `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
   runs are not kept out.
 

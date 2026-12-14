@@ -696,14 +696,15 @@ fn local_tip(ws: &Workspace, branch: &str) -> Result<Option<(String, String)>> {
 }
 
 fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
-    for n in names {
+    each_declined(names, |n| {
         if api.branch.as_ref() == Some(n) {
-            bail!(
-                "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
-            );
+            return Err(crate::local_sync::Declined(format!(
+                    "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
+                ))
+                .into());
         }
         let Some(found) = find(api, n)? else {
-            bail!("branch '{n}' not found");
+            return Err(crate::local_sync::Declined(format!("branch '{n}' not found")).into());
         };
         let mut req = api.request(Method::DELETE, &branch_route(api, n)?);
         if force {
@@ -714,16 +715,36 @@ fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
             .commit
             .map_or_else(String::new, |c| format!(" (was {})", short(&c)));
         println!("Deleted branch {n}{was}.");
+        Ok(())
+    })
+}
+
+/// Runs `f` for every name, as git does: a declined one is reported and the rest still run, then the last ends the command.
+pub(crate) fn each_declined(
+    names: &[String],
+    mut f: impl FnMut(&String) -> Result<()>,
+) -> Result<()> {
+    let mut last = None;
+    for n in names {
+        match f(n) {
+            Err(e) if e.is::<crate::local_sync::Declined>() => {
+                if let Some(earlier) = last.replace(e) {
+                    eprintln!("error: {earlier}");
+                }
+            }
+            other => other?,
+        }
     }
-    Ok(())
+    last.map_or(Ok(()), Err)
 }
 
 fn not_merged_hint(err: anyhow::Error, branch: &str) -> anyhow::Error {
     match err.downcast_ref::<crate::client::ApiError>() {
-        Some(e) if e.code == "branch_not_merged" => anyhow::anyhow!(
+        Some(e) if e.code == "branch_not_merged" => crate::local_sync::Declined(format!(
             "the branch '{branch}' is not fully merged into the default branch; \
              if you are sure you want to delete it, run `pyn branch -D {branch}`"
-        ),
+        ))
+        .into(),
         _ => err,
     }
 }
@@ -856,6 +877,12 @@ pub fn checkout_command(
         return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
     }
     let store = LocalStore::open(ws);
+    let before = match before.as_slice() {
+        [dash] if dash == "-" && new.is_none() && !detach => {
+            previous(ws).map_or(before, |branch| vec![branch])
+        }
+        _ => before,
+    };
     let before: Vec<String> = match &store {
         Some(store) => (before.into_iter())
             .map(|s| crate::local_switch::before(store, s))
@@ -918,10 +945,14 @@ pub fn checkout_command(
              Create a branch there with `pyn checkout -b <name> {target}`, or bring the files to it with \
              `pyn update --revision {target}`"
         ),
-        [target] => bail!(
+        [target] => Err(crate::local_sync::Declined(format!(
             "pathspec '{target}' did not match any branch or file; to take an exclusive lock use `pyn lock <path>`"
-        ),
-        _ => bail!("`pyn checkout` takes one branch; name files after `--`"),
+        ))
+        .into()),
+        _ => Err(crate::local_sync::Declined(
+            "`pyn checkout` takes one branch; name files after `--`".into(),
+        )
+        .into()),
     }
 }
 
@@ -989,7 +1020,8 @@ pub(crate) fn plan(
         .map(String::as_str)
         .filter(|p| !wanted.contains_key(p))
         .collect();
-    ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)?;
+    ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)
+        .map_err(declined_in_the_way)?;
     ws.check_collisions(wanted.keys().copied())?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
     for path in paths {
@@ -1041,7 +1073,8 @@ pub(crate) fn plan(
         .iter()
         .filter(|(_, s)| matches!(s, Step::Fetch(_)))
         .map(|(p, _)| p.as_str());
-    ws.check_replacing(std::iter::empty(), written, &gone)?;
+    ws.check_replacing(std::iter::empty(), written, &gone)
+        .map_err(declined_in_the_way)?;
     for path in index.entries.keys() {
         let moves = matches!(steps.get(path), Some(Step::Fetch(_) | Step::Remove));
         if moves && !conflicts.iter().any(|(p, _)| p == path) {
@@ -1049,6 +1082,14 @@ pub(crate) fn plan(
         }
     }
     Ok((steps, conflicts))
+}
+
+/// A file or folder in the way ends a switch with 1, as in git.
+fn declined_in_the_way(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<crate::workspace::NotAFolder>() {
+        Ok(e) => crate::local_sync::Declined(e.0).into(),
+        Err(e) => e,
+    }
 }
 
 pub(crate) fn remove_empty_parents(ws: &Workspace, path: &str) {
@@ -1081,7 +1122,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
         message.push_str(
             "commit them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
-        bail!(message);
+        return Err(crate::local_sync::Declined(message).into());
     }
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
@@ -1223,7 +1264,10 @@ pub(crate) fn restore_paths(
                      then restore the file"
                 );
             }
-            bail!("pathspec '{arg}' did not match any file known to pyn");
+            return Err(crate::local_sync::Declined(format!(
+                "pathspec '{arg}' did not match any file known to pyn"
+            ))
+            .into());
         }
     }
     ws.check_paths(&chosen)?;

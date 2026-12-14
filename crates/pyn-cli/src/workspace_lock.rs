@@ -184,6 +184,7 @@ fn take_within(ws: &Workspace, wait: Duration) -> Result<()> {
     let mut held = held();
     if held.workspace.is_none() {
         held.workspace = Some(acquire(ws, wait, system)?);
+        crate::new_files::begin(ws);
     }
     Ok(())
 }
@@ -233,6 +234,7 @@ pub fn release() {
         Err(std::sync::TryLockError::WouldBlock) => return,
     };
     *locks = Locks::default();
+    crate::new_files::end();
 }
 
 /// Ends the process as `std::process::exit` does, which runs no destructor, once the locks are let go of.

@@ -202,7 +202,7 @@ A token needs `org_administration` read to read them and write to change them ([
 an organization is frozen against changes like its other settings. A change is recorded in the organization log as
 `org_setting_changed`, one entry per changed setting. Deleting the organization removes its settings. On the command line
 (owners): `pyn org settings show <org>` and `pyn org settings set <org> [--exclusive-read-only on|off|unset] [--base-role <role>|none] [--agent-tokens on|off]`,
-where a setting left out is cleared (`--agent-tokens` is kept); a repository's work trees pick a new read-only value up at their next `pyn update` or
+where a setting left out keeps its value (`unset` and `none` clear one; the CLI reads the current settings and writes them back, so a change made by somebody else in between can be overwritten); a repository's work trees pick a new read-only value up at their next `pyn update` or
 `pyn status`.
 
 ### Teams

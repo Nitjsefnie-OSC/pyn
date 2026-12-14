@@ -365,7 +365,7 @@ pyn org settings show [OPTIONS] <ORG>
 
 ## pyn org settings set
 
-Change the settings; one left out is cleared.
+Change the settings named; the others keep their value. Reading them first needs `org_administration:read`, unless every setting is named.
 
 ### Usage
 
@@ -379,9 +379,9 @@ pyn org settings set [OPTIONS] <ORG>
 
 ### Options
 
-- `--exclusive-read-only <EXCLUSIVE_READ_ONLY>`: Whether exclusive files are read-only until their lock is held, for repositories whose `.pyn/pyn.toml` does not say. `unset` follows the built-in default (on). Values: `on`, `off`, `unset`.
+- `--exclusive-read-only <EXCLUSIVE_READ_ONLY>`: Whether exclusive files are read-only until their lock is held, for repositories whose `.pyn/pyn.toml` does not say. `unset` clears it to the built-in default (on). Values: `on`, `off`, `unset`.
 - `--base-role <BASE_ROLE>`: The base role new repositories start with: `reader`, `writer`, `maintainer` or `admin`; `none` for none. Existing repositories keep theirs.
-- `--agent-tokens <AGENT_TOKENS>`: Whether agent tokens may reach the organization's repositories. `off` also releases the locks agents hold there; left out keeps the current setting. Values: `on`, `off`, `unset`.
+- `--agent-tokens <AGENT_TOKENS>`: Whether agent tokens may reach the organization's repositories. `off` also releases the locks agents hold there. `unset` is the same as `on`. Values: `on`, `off`, `unset`.
 
 ## pyn org webhook
 

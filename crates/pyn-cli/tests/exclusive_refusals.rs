@@ -333,7 +333,7 @@ fn switch_over_an_edited_unlocked_exclusive_file_is_refused_until_it_is_put_back
     let (env, ws) = topic_with_a_different_map();
     write(&ws, MAP, "map edited");
     let (code, err) = refused(&env, &ws, "alice", &["switch", "topic"]);
-    assert_eq!(code, 128);
+    assert_eq!(code, 1);
     assert!(
         err.contains("local changes would be overwritten by the switch")
             && err.contains("Content/m.umap")
@@ -355,7 +355,7 @@ fn switch_over_an_edit_made_under_the_lock_is_refused_and_keeps_the_lock() {
     env.ok(&ws, "alice", &["lock", "--base", "1", MAP]);
     write(&ws, MAP, "map edited");
     let (code, err) = refused(&env, &ws, "alice", &["switch", "topic"]);
-    assert_eq!(code, 128);
+    assert_eq!(code, 1);
     assert!(err.contains("Content/m.umap"), "{err}");
     assert_eq!(read(&ws, MAP), "map edited");
     let locks = env.ok(&ws, "alice", &["locks", "--mine"]);

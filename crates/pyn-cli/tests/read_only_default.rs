@@ -135,7 +135,18 @@ fn the_organization_setting_applies_where_the_policy_file_is_silent() {
     let fresh = clone(&env, "acme/game", "fresh");
     assert!(writable(&fresh, MAP), "a new clone follows the setting");
 
-    env.ok(&home, "alice", &["org", "settings", "set", "acme"]);
+    env.ok(
+        &home,
+        "alice",
+        &[
+            "org",
+            "settings",
+            "set",
+            "acme",
+            "--exclusive-read-only",
+            "unset",
+        ],
+    );
     let shown = env.ok(&home, "alice", &["org", "settings", "show", "acme"]);
     assert!(shown.contains("unset (on)"), "{shown}");
 }
@@ -158,5 +169,134 @@ fn only_organization_owners_read_or_change_the_settings() {
             "--exclusive-read-only",
             "off",
         ],
+    );
+}
+
+#[test]
+fn a_setting_that_is_not_named_keeps_its_value() {
+    let env = start_with_accounts(&["alice"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "acme"]);
+    let set = |args: &[&str]| {
+        let mut all = vec!["org", "settings", "set", "acme"];
+        all.extend_from_slice(args);
+        env.ok(&home, "alice", &all);
+        let shown = env.ok(&home, "alice", &["org", "settings", "show", "acme"]);
+        let value = |label: &str| {
+            let line = shown.lines().find(|l| l.contains(label)).unwrap();
+            line.split(label).nth(1).unwrap().trim().to_string()
+        };
+        [
+            value("exclusive files read-only until locked"),
+            value("base role of new repositories"),
+            value("agent tokens"),
+        ]
+    };
+    assert_eq!(
+        set(&["--exclusive-read-only", "off", "--base-role", "writer"]),
+        ["off", "writer", "on"]
+    );
+    assert_eq!(set(&["--agent-tokens", "off"]), ["off", "writer", "off"]);
+    assert_eq!(set(&["--base-role", "reader"]), ["off", "reader", "off"]);
+    assert_eq!(
+        set(&["--exclusive-read-only", "on"]),
+        ["on", "reader", "off"]
+    );
+    assert_eq!(set(&[]), ["on", "reader", "off"]);
+    assert_eq!(set(&["--base-role", "none"]), ["on", "none", "off"]);
+    assert_eq!(
+        set(&["--exclusive-read-only", "unset"]),
+        ["unset (on)", "none", "off"]
+    );
+}
+
+/// Answers every request with the same settings and records each request line and body.
+fn answering_server() -> (String, std::sync::mpsc::Receiver<(String, String)>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap_or(0);
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = header.to_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let _ = tx.send((
+                line.trim().to_string(),
+                String::from_utf8_lossy(&body).into(),
+            ));
+            let json = r#"{"exclusive_read_only":false,"base_role":"writer","agent_tokens":true}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                json.len()
+            );
+            let _ = reader.get_mut().write_all(reply.as_bytes());
+        }
+    });
+    (url, rx)
+}
+
+#[test]
+fn naming_every_setting_reads_none_of_them_first() {
+    let (url, requests) = answering_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pyn"))
+            .args(["org", "settings", "set", "acme"])
+            .args(args)
+            .current_dir(tmp.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", tmp.path())
+            .env("PYN_CONFIG_DIR", tmp.path().join("cfg"))
+            .env("PYN_SERVER", &url)
+            .env("PYN_TOKEN", "t")
+            .output()
+            .unwrap()
+    };
+    let all = run(&[
+        "--base-role",
+        "writer",
+        "--exclusive-read-only",
+        "off",
+        "--agent-tokens",
+        "on",
+    ]);
+    assert!(
+        all.status.success(),
+        "{}",
+        String::from_utf8_lossy(&all.stderr)
+    );
+    let seen: Vec<_> = requests.try_iter().collect();
+    let settings: Vec<_> = seen
+        .iter()
+        .filter(|(l, _)| l.contains("/settings"))
+        .collect();
+    assert_eq!(settings.len(), 1, "{seen:?}");
+    assert!(settings[0].0.starts_with("PUT "), "{seen:?}");
+    let sent: serde_json::Value = serde_json::from_str(&settings[0].1).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"exclusive_read_only": false, "base_role": "writer", "agent_tokens": true})
+    );
+
+    run(&["--base-role", "reader"]);
+    let seen: Vec<_> = requests.try_iter().collect();
+    assert!(
+        seen.iter()
+            .any(|(l, _)| l.starts_with("GET ") && l.contains("/settings")),
+        "{seen:?}"
     );
 }

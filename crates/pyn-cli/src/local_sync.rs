@@ -48,6 +48,18 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
+/// A refusal that git ends with status 1 but that keeps pyn's `fatal:` wording.
+#[derive(Debug)]
+pub struct Declined(pub String);
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Declined {}
+
 /// A push the server refused over a lock: reported like `Rejected`, with the exit status of the other lock refusals.
 #[derive(Debug)]
 pub struct LockRejected(pub String);

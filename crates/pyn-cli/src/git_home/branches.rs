@@ -287,6 +287,38 @@ fn delete(git: &GitHome, names: &[String], force: bool, quiet: bool) -> Result<(
     Ok(())
 }
 
+/// `-d -r`: removes remote-tracking branches; git asks for no merge there.
+fn delete_remote(git: &GitHome, names: &[String], quiet: bool) -> Result<()> {
+    if names.is_empty() {
+        bail!("branch name required");
+    }
+    let mut failed = false;
+    for name in names {
+        let full = format!("{REMOTES}{name}");
+        let id = match pyn_git::check_ref_name(&full) {
+            Ok(()) => git.repo.refs().resolve(&full)?,
+            Err(_) => None,
+        };
+        let Some(id) = id else {
+            eprintln!("error: remote-tracking branch '{name}' not found.");
+            failed = true;
+            continue;
+        };
+        git.repo.refs().delete(&full, pyn_git::Expect::Id(id))?;
+        git.repo.refs().write_reflog(&full, &[])?;
+        if !quiet {
+            println!(
+                "Deleted remote-tracking branch {name} (was {}).",
+                git.repo.abbreviate(&id)?
+            );
+        }
+    }
+    if failed {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 /// The two `HEAD` lines git writes when the branch `HEAD` is on is renamed: away to nothing, then back.
 fn log_head_swap(git: &GitHome, id: &ObjectId, message: &str) -> Result<()> {
     git.log_ref("HEAD", Some(id), &git.zero_id(), message, false)?;
@@ -395,6 +427,9 @@ pub fn branch(git: &GitHome, args: BranchArgs) -> Result<()> {
     ];
     if modes.iter().filter(|m| **m).count() > 1 {
         crate::usage_error("choose one of --delete, --move, --copy, --list, --set-upstream-to");
+    }
+    if args.remotes && !args.all && delete && !rename && !copy && !upstream {
+        return delete_remote(git, &args.names, args.quiet);
     }
     if listing && (delete || rename || copy || upstream || args.unset_upstream) {
         if args.all && delete {

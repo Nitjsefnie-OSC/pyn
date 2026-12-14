@@ -14,7 +14,7 @@ use crate::client::Api;
 use crate::git_home::Exits;
 use crate::local_branches::{DETACHED, same_branch};
 use crate::local_store::{LocalStore, parse_id};
-use crate::local_sync::Rejected;
+use crate::local_sync::{Declined, Rejected};
 use crate::snapshot::short;
 use crate::staging::Index;
 use crate::sync::{self, mode_name};
@@ -61,6 +61,13 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
     } = args;
     if copy || force_copy || force {
         crate::usage_error("`pyn branch` -c, -C and -f need a git repository");
+    }
+    if remotes && !all && (delete || force_delete) && !names.is_empty() {
+        for n in &names {
+            if store.remote_tip(n)?.is_none() {
+                return Err(Declined(format!("remote-tracking branch '{n}' not found")).into());
+            }
+        }
     }
     if (all || remotes)
         && (delete
@@ -268,22 +275,27 @@ fn delete_branches(
     force: bool,
 ) -> Result<()> {
     let folds = ws.case_insensitive()?;
-    for n in names {
+    branch::each_declined(names, |n| {
         if same_branch(n, here, folds) {
-            bail!(
-                "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
-            );
+            return Err(Declined(format!(
+                    "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
+                ))
+                .into());
         }
         let Some(tip) = store.exact_tip(n)? else {
-            bail!("branch '{n}' not found");
+            return Err(Declined(format!("branch '{n}' not found")).into());
         };
-        let free = || crate::work_trees::refuse_if_used(ws, n, "cannot delete branch");
+        let free = || {
+            crate::work_trees::refuse_if_used(ws, n, "cannot delete branch")
+                .map_err(|e| anyhow::Error::from(Declined(e.to_string())))
+        };
         free()?;
         if !force && !merged(store, n, &tip, here)? {
-            bail!(
+            return Err(Declined(format!(
                 "the branch '{n}' is not fully merged.\n\
-                 hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
-            );
+                     hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
+            ))
+            .into());
         }
         {
             // No work tree goes on the branch between the look and the removal.
@@ -292,8 +304,8 @@ fn delete_branches(
             store.delete_branch(n, &tip)?;
         }
         println!("Deleted branch {n} (was {}).", short(&tip.to_hex()));
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Whether `tip` is part of the upstream's history or of the branch the workspace is on, as git checks.
@@ -533,7 +545,7 @@ pub(crate) fn go(
         message.push_str(
             "commit or stash them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
-        bail!(message);
+        return Err(Declined(message).into());
     }
     bring_content(backend, store, &steps)?;
     let mut listed = name.to_string();
@@ -869,9 +881,10 @@ pub(crate) fn create_and_go(
     let index = Index::load(ws)?;
     let (_, conflicts) = branch::plan(ws, &state, &index, &snap)?;
     if !conflicts.is_empty() && !force {
-        bail!(
-            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed"
-        );
+        return Err(Declined(
+            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed".into(),
+        )
+        .into());
     }
     let new = &create_at(store, new, &at, start.unwrap_or("HEAD"), tracks)?;
     let tip = store

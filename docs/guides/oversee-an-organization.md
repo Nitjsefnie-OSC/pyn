@@ -71,6 +71,5 @@ pyn org policy deny studio user ana               # a deny beats any allow
 ```
 
 A member who creates a repository becomes its `admin`. To give every member a starting role on new repositories, use
-`pyn org settings set studio --base-role reader`; note that `settings set` clears any setting you leave out, so check
-`pyn org settings show studio` first. See the [creation policy](../concepts/repositories.md#repository-creation-policy) and
+`pyn org settings set studio --base-role reader`; a setting you leave out keeps its value, including one a newer server has added. The command reads the settings first, so a token needs `org_administration:read` as well as `write`, unless the command names all three settings. See the [creation policy](../concepts/repositories.md#repository-creation-policy) and
 [organization settings](../concepts/repositories.md#organization-settings).

@@ -274,12 +274,13 @@ change the server's branches.
 | --- | --- |
 | `pyn branch` | list the branches, `*` marks the workspace's; `-v` adds each branch's commit and subject; `--show-current` prints the name |
 | `pyn branch <name> [<start>]` | create a branch at the workspace's branch (or at `<start>`: a branch, `HEAD~N`, a commit hash) |
-| `pyn branch -d <name>...`, `-D` | delete merged branches (merged into the default branch on the server; with the local store, into the upstream or the current branch), or any with `-D`; the workspace's own branch is refused |
+| `pyn branch -d <name>...`, `-D` | delete merged branches (merged into the default branch on the server; with the local store, into the upstream or the current branch), or any with `-D`; the workspace's own branch is refused. With several names, one that is refused or missing does not stop the rest, and the command ends with 1, as in git. On a git repository `-d -r` removes remote-tracking branches |
 | `pyn branch -m [<old>] <new>`, `-M` | rename (the workspace's branch by default); `-M` replaces an existing `<new>` that is not the workspace's branch (local store only) |
 | `pyn switch <branch>`, `-c <new> [<start>]`, `-f` | bring the workspace to a branch's files |
 | `pyn switch -` | back to the branch the workspace was on before this one |
 | `pyn switch --detach [<commit>]`, `pyn checkout <commit>` | put HEAD on a commit with no branch (local store only, see below) |
-| `pyn checkout <branch>`, `-b <new> [<start>]`, `-f` | the same, as in git |
+| `pyn checkout <branch>`, `-b <new> [<start>]`, `-f`, `-` | the same, as in git; `-` is the branch before this one |
+| (refusals) | a switch or checkout that would overwrite local changes or an untracked file or folder, a path that matches no file, and a branch that is missing or in use end with 1, as in git; a fatal error ends with 128 and a usage error with 129 |
 | `pyn checkout -- <path>...` | put files back to what is staged, else to the last commit (also one that is not pushed yet); `.` is the folder you are in |
 | `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified. A file with edits, or one pyn does not track, asks for confirmation (or `--yes`) first, unless it already has that content |
 

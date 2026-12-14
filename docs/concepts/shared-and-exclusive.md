@@ -1,6 +1,6 @@
 ---
 title: "Shared and exclusive paths"
-description: "The idea behind pyn on one page: merge what can be merged, lock what shouldn't be."
+description: "The idea behind PYN on one page: merge freely, lock deliberately."
 audience: user
 ---
 

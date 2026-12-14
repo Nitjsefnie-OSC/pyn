@@ -5,7 +5,9 @@
   </picture>
 </h1>
 
-Version control that merges what can be merged and locks what shouldn't be.
+**Version control, evolved.** Share what can be merged, lock what can't, in one repository for code and art.
+
+*Merge freely. Lock deliberately.*
 
 **Documentation: [docs.pynlab.cloud](https://docs.pynlab.cloud)**, the pages in [`docs/`](https://docs.pynlab.cloud/server/latest/) with search and a version per release.
 

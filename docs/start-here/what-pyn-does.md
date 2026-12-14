@@ -1,6 +1,6 @@
 ---
 title: "What PYN does"
-description: "Merge what can be merged, lock what shouldn't be: one system for code and art, with the rules set per folder by the team."
+description: "Merge freely, lock deliberately: one system for code and art, with the rules set per folder by the team."
 audience: user
 ---
 

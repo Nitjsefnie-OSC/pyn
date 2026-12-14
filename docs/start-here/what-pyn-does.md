@@ -41,6 +41,15 @@ blocks a file forever, and an administrator can hand a file back at once when ne
 - Programmers keep merging and branching freely on code.
 - Everyone uses one system, one history and one set of rules.
 
+## Coding agents follow the same rules
+
+Some people now let a coding agent, a program that writes and changes files for them, work on a project too. In **PYN** each
+agent can have a name and locks of its own. An agent that wants an exclusive file someone else is working on is refused, just as
+a person would be, and the person it works for can take a file back from it at any time
+([work with coding agents](../guides/work-with-coding-agents.md)).
+
+## If your team already uses git
+
 **PYN** also speaks git's language, so people and tools that already use git can keep working the way they know
 ([coming from git, Perforce or Unity Version Control](../coming-from.md)).
 

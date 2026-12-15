@@ -24,4 +24,4 @@ pyn get [OPTIONS] <PATH>
 
 - `--rev <REV>`
 - `--commit <COMMIT>`: Read the file at a commit, branch or tag instead (`HEAD`, `HEAD~N`, a hash, also of an unpublished commit).
-- `-o, --output <OUTPUT>`: Write to this file instead of stdout.
+- `-o, --output <OUTPUT>`: Write to this file instead of stdout. A link at the file is replaced, a link on the way to it is followed, and an existing file keeps its permissions.

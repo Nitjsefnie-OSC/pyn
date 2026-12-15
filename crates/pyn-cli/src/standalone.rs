@@ -16,6 +16,9 @@ const SECTION: &str = "pyn";
 const KEY: &str = "standalone";
 const PENDING: &str = "pendingremote";
 
+/// The `--json` error code of a command only a server can answer, in a repository with no server or a git repository.
+pub const CODE: &str = "no_server";
+
 /// A command only a server can answer, in a repository that is not connected to one.
 #[derive(Debug)]
 pub struct NotConnected {

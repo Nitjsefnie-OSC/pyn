@@ -164,7 +164,12 @@ fn decide(args: &InitArgs, server: Option<&str>, repo: Option<&str>) -> Result<C
     if args.create_on_server {
         return match (server, repo) {
             (Some(_), Some(_)) => Ok(Create::Yes),
-            _ => crate::usage_error("`--create-on-server` needs a server and `--repo owner/name`"),
+            _ => crate::no_server_exit(
+                "init --create-on-server",
+                "`--create-on-server` needs a server and `--repo owner/name`",
+                crate::json_out::on(),
+                129,
+            ),
         };
     }
     match (server, repo) {

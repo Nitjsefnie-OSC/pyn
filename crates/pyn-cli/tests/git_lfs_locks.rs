@@ -442,3 +442,23 @@ fn a_server_without_verify_does_not_block_pushes() {
     r.commit_all("two");
     r.ok(&["push", "-q", "origin", "main"]);
 }
+
+#[test]
+fn what_a_git_repository_cannot_do_for_want_of_a_server_has_one_json_code() {
+    let r = Repo::seeded();
+    let server = "http://127.0.0.1:9";
+    let cases: [(&[&str], i32); 2] = [
+        (&["--server", server, "lock", "Content/m.umap"], 128),
+        (&["locks", "--all"], 129),
+    ];
+    for (args, code) in cases.iter() {
+        let o = r.pyn(&[&["--json"][..], args].concat());
+        assert_eq!(o.code, *code, "{args:?}: {}", o.err);
+        let doc: serde_json::Value = serde_json::from_str(&o.out).unwrap_or_default();
+        assert_eq!(
+            doc["error"]["code"], "no_server",
+            "{args:?}: {}{}",
+            o.out, o.err
+        );
+    }
+}

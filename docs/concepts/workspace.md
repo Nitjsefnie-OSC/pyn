@@ -149,9 +149,11 @@ pyn commit -m "First version"
 - `pyn restore <path>...` puts files back to the last commit, `--source <commit>` to another one, and `--staged` unstages
   them. Revision numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
-  `unlock`, `locks`, `files`, `ls`, `get`, `pr`, `audit`, `verify`, `tag --server` and the like. With `--repo owner/name`
-  on the command line (`PYN_REPO` does not count) the ones that read or lock by path act on that repository of the server you
-  use instead.
+  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify`, `tag --server` and the like. With
+  `--json` the error has the code `no_server` ([errors](../cli-json.md#errors)). `pyn files` lists the last commit's files
+  with the mode `.pyn/pyn.toml` gives each (no locks, no revisions) and `pyn get <path> --commit <commit>` reads a commit
+  from the store, also in a linked work tree. With `--repo owner/name` on the command line (`PYN_REPO` does not count)
+  the ones that read or lock by path act on that repository of the server you use instead.
 - **Exclusive rules** in `.pyn/pyn.toml` are kept and versioned but block nothing: a lock is a server's to grant. No file
   is made read-only, an exclusive file commits like any other, and a merge treats it as a shared one (text by line, a
   binary file changed on both sides as a conflict). `pyn status` shows the declared mode of each file it lists and adds one

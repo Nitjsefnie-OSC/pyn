@@ -165,6 +165,24 @@ fn a_linked_work_tree_has_the_files_and_its_own_branch() {
 }
 
 #[test]
+fn files_and_get_commit_work_in_a_linked_work_tree() {
+    let s = Site::new();
+    let l = s.link("l");
+    let listing: Value = serde_json::from_str(&s.ok(&l, &["--json", "files"])).unwrap();
+    let paths: Vec<&str> = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        paths.contains(&"a.txt") && paths.contains(&"d/b.txt"),
+        "{paths:?}"
+    );
+    assert_eq!(s.ok(&l, &["get", "a.txt", "--commit", "HEAD"]), "one\n");
+}
+
+#[test]
 fn a_commit_in_one_tree_is_there_for_the_other_at_once() {
     let s = Site::new();
     let l = s.link("l");
@@ -950,4 +968,25 @@ fn content_that_never_came_from_a_server_is_named_and_nothing_is_made() {
         "{err}"
     );
     assert!(!s.root.join("x").exists() && !s.registry().exists());
+}
+
+#[test]
+fn get_commit_in_a_linked_work_tree_names_what_is_missing() {
+    let s = Site::new();
+    let l = s.link("l");
+    let err = s.fails(&l, &["get", "a.txt", "--commit", "deadbeef"]);
+    assert!(err.contains("deadbeef"), "{err}");
+
+    let store = s.main.join(".pyn/local_only/store");
+    let state = fs::read_to_string(s.main.join(".pyn/local_only/state/files.toml")).unwrap();
+    let at = state.find("[files.\"d/b.txt\"]").unwrap();
+    let hash = state[at..]
+        .lines()
+        .find_map(|l| l.strip_prefix("hash = \""))
+        .unwrap()
+        .trim_end_matches('"')
+        .to_string();
+    fs::remove_file(store.join("objects").join(&hash[..2]).join(&hash[2..])).unwrap();
+    let err = s.fails(&l, &["get", "d/b.txt", "--commit", "HEAD"]);
+    assert!(err.contains("never downloaded"), "{err}");
 }

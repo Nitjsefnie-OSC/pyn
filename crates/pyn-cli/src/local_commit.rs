@@ -184,6 +184,41 @@ impl LocalStore {
         }
     }
 
+    /// The files of the local branch's tip with the mode its policy file gives each; no locks, no revisions.
+    pub(crate) fn files_at_tip(&self, branch: &str) -> Result<Vec<api::FileEntry>> {
+        let tree = self.tree_of(self.tip(branch)?)?;
+        let files = self
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let policy = files
+            .get(crate::policy::POLICY_PATH.as_bytes())
+            .and_then(|e| {
+                let blob = self.repo().blob(&e.id).ok()?;
+                crate::policy::Policy::parse(&String::from_utf8_lossy(&blob))
+            })
+            .unwrap_or_else(crate::policy::Policy::shared);
+        let entries = files.into_iter().filter_map(|(path, e)| {
+            let file_mode = match e.mode {
+                FileMode::Regular => api::FileMode::Regular,
+                FileMode::Executable => api::FileMode::Executable,
+                FileMode::Symlink => api::FileMode::Symlink,
+                FileMode::Tree | FileMode::Gitlink => return None,
+            };
+            let path = String::from_utf8_lossy(&path).into_owned();
+            Some(api::FileEntry {
+                mode: policy.mode_for(&path),
+                path,
+                revision: None,
+                file_mode,
+                lock: None,
+            })
+        });
+        Ok(crate::local_store::without_local_state(
+            entries.collect(),
+            |e| (&e.path, e.file_mode),
+        ))
+    }
+
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;

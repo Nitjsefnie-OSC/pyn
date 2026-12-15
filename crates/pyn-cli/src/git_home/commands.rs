@@ -290,7 +290,10 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
                 );
             }
             if base.is_some() {
-                bail!("`pyn commit --base` needs a pyn server");
+                return Err(crate::backend::NeedsPynServer {
+                    feature: "commit --base".into(),
+                }
+                .into());
             }
             super::commit::commit(
                 git,
@@ -369,9 +372,10 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         Command::Syncing(Syncing::Reset(args)) => super::reset::reset(git, cwd, &args),
         Command::Syncing(Syncing::CherryPick(args)) => super::pick::cherry_pick(git, &args),
         Command::Syncing(Syncing::Revert(args)) => super::pick::revert(git, &args.into()),
-        Command::Syncing(Syncing::Migrate) => {
-            bail!("`pyn migrate` converts a pyn server workspace; this is a git repository")
+        Command::Syncing(Syncing::Migrate) => Err(crate::backend::NeedsPynServer {
+            feature: "migrate".into(),
         }
+        .into()),
         Command::Workspaces(Workspaces::Update { .. }) => refuse("update"),
         Command::Editing(Editing::Get { .. }) => refuse("get"),
         Command::Locking(Locking::Locks { watch: true, .. }) => refuse("locks --watch"),
@@ -484,14 +488,14 @@ fn needs_work_tree(command: &Command) -> bool {
 }
 
 fn needs_server(option: &str) -> ! {
-    crate::usage_error(&format!(
-        "`pyn {option}` needs a pyn server; it does not apply to a git repository"
-    ))
+    let message =
+        format!("`pyn {option}` needs a pyn server; it does not apply to a git repository");
+    crate::no_server_exit(option, &message, crate::json_out::on(), 129)
 }
 
 fn refuse(name: &str) -> ! {
-    eprintln!("{}", unsupported::message_on_git(name));
-    std::process::exit(1);
+    let message = unsupported::message_on_git(name);
+    crate::no_server_exit(name, &message, crate::json_out::on(), 1)
 }
 
 /// Writes to standard output, ending quietly when the reader has gone (`pyn log | head`).

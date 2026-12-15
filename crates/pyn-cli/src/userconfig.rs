@@ -67,11 +67,15 @@ pub fn first_run(
     out: &mut impl Write,
 ) -> Result<Settings> {
     if !interactive {
-        bail!(
-            "no server is set and there is no configuration file at {}; pass --server, set PYN_SERVER, \
-             run `pyn config set --global server <url>`, or run `pyn config init` in a terminal",
-            file.display()
-        );
+        return Err(crate::agents::Coded {
+            code: crate::standalone::CODE,
+            message: format!(
+                "no server is set and there is no configuration file at {}; pass --server, set PYN_SERVER, \
+                 run `pyn config set --global server <url>`, or run `pyn config init` in a terminal",
+                file.display()
+            ),
+        }
+        .into());
     }
     writeln!(
         out,

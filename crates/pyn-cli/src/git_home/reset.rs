@@ -286,7 +286,10 @@ pub(super) fn reset_silently(git: &GitHome, cwd: &Path, args: &ResetArgs) -> Res
 
 fn reset_logging(git: &GitHome, cwd: &Path, args: &ResetArgs, log: bool) -> Result<()> {
     if args.yes {
-        bail!("`--yes` confirms `--hard` on a pyn server workspace; a git repository does not ask");
+        return Err(crate::backend::NeedsPynServer {
+            feature: "reset --yes".into(),
+        }
+        .into());
     }
     let kind = args.kind();
     let (rev, paths) = split(git, cwd, args)?;

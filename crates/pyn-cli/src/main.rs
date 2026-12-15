@@ -708,7 +708,7 @@ enum Editing {
         /// Read the file at a commit, branch or tag instead (`HEAD`, `HEAD~N`, a hash, also of an unpublished commit).
         #[arg(long, conflicts_with = "rev")]
         commit: Option<String>,
-        /// Write to this file instead of stdout.
+        /// Write to this file instead of stdout. A link at the file is replaced, a link on the way to it is followed, and an existing file keeps its permissions.
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
     },
@@ -1695,8 +1695,8 @@ fn main() {
     pyn_gittransport::promisor::install();
     git_home::lfs_net::install();
     if let Some(name) = subcommand_refused_on_git() {
-        eprintln!("{}", unsupported::message_on_git(&name));
-        crate::workspace_lock::exit(1);
+        let json = std::env::args_os().any(|a| a == "--json");
+        no_server_exit(&name, &unsupported::message_on_git(&name), json, 1);
     }
     if let Some(name) = first_subcommand()
         && unsupported::REFUSED_OFF_GIT.contains(&name.as_str())
@@ -2224,6 +2224,12 @@ fn converted_meanwhile(cli: &Cli, cwd: &Path) -> Result<()> {
 }
 
 fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>, bool)> {
+    if matches!(cli.command, Command::Identity(Identity::Whoami))
+        && cli.server.is_none()
+        && ws.as_ref().is_some_and(standalone::is)
+    {
+        return Err(standalone::NotConnected::new("whoami").into());
+    }
     if (runs_anywhere(&cli.command) && !acts_on_repository(&cli.command))
         || matches!(
             cli.command,
@@ -2233,7 +2239,12 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
     {
         return Ok((ws, false));
     }
-    if works_alone(&cli.command) {
+    let named_repo = cli.repo_typed.is_some()
+        && matches!(
+            cli.command,
+            Command::Locking(Locking::Files) | Command::Editing(Editing::Get { .. })
+        );
+    if works_alone(&cli.command) && !named_repo {
         return Ok((ws, true));
     }
     let on_workspace = matches!(
@@ -2261,6 +2272,10 @@ fn works_alone(command: &Command) -> bool {
         | Command::Plumbing(Plumbing::Show { .. })
         | Command::Workspaces(Workspaces::Status(_))
         | Command::Locking(Locking::Edit { .. })
+        | Command::Locking(Locking::Files)
+        | Command::Editing(Editing::Get {
+            commit: Some(_), ..
+        })
         | Command::History(History::Log { .. } | History::Restore { .. }) => true,
         Command::Editing(editing) => matches!(
             editing,
@@ -2373,10 +2388,13 @@ fn locks_on_server(cli: &Cli) -> Result<bool> {
         return Ok(false);
     }
     if needs_repo {
-        bail!(
-            "a pyn server is named but no repository, and this is a git repository: pass --repo owner/name \
-             (or set PYN_REPO), or leave out --server and PYN_SERVER to use the Git LFS locks of the remote"
-        );
+        return Err(agents::Coded {
+            code: standalone::CODE,
+            message: "a pyn server is named but no repository, and this is a git repository: pass --repo owner/name \
+                      (or set PYN_REPO), or leave out --server and PYN_SERVER to use the Git LFS locks of the remote"
+                .into(),
+        }
+        .into());
     }
     Ok(true)
 }
@@ -2588,9 +2606,12 @@ fn run(cli: Cli) -> Result<()> {
         && let Command::Editing(Editing::Commit { file, base, .. }) = &cli.command
         && (file.is_some() || base.is_some())
     {
-        usage_error(
+        no_server_exit(
+            "commit --base",
             "`pyn commit --file` and `--base` send content straight to the server, and this workspace keeps local \
              commits: put the content at the path and commit it",
+            json_out::on(),
+            129,
         );
     }
     if git.is_none()
@@ -2646,7 +2667,8 @@ fn run(cli: Cli) -> Result<()> {
     }
     let anywhere = runs_anywhere(&cli.command) || (git.is_some() && locks_on_server(&cli)?);
     if json_out::on() && git.is_some() && !anywhere {
-        usage_error("`--json` needs a pyn server, and this is a git repository");
+        let message = "`--json` needs a pyn server, and this is a git repository";
+        no_server_exit("--json", message, true, 129);
     }
     if let Some(git) = &git
         && !anywhere
@@ -4136,8 +4158,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(file) => {
                     let mut bytes = Vec::new();
                     read_at_commit(&backend, ws.as_ref(), &commit, &path, feature, &mut bytes)?;
-                    std::fs::write(&file, &bytes)
-                        .with_context(|| format!("writing {}", file.display()))?;
+                    workspace::write_keeping_mode(&file, &bytes)?;
                     println!(
                         "wrote {path} at {commit} ({} bytes) to {}",
                         bytes.len(),
@@ -4737,10 +4758,10 @@ fn watch_locks(api: &client::Api, after: Option<String>, interval: u64) -> Resul
 
 fn files_command(backend: &dyn Backend) -> Result<()> {
     if json_out::on() {
-        json_out::print_as("files", &backend.list_files()?);
+        json_out::print_as("files", &backend.listed_files()?);
         return Ok(());
     }
-    let files = backend.list_files()?;
+    let files = backend.listed_files()?;
     if let Ok(api) = backend.pyn_server("files") {
         lock_view::learn_viewer(api, files.iter().filter_map(|f| f.lock.as_ref()));
     }
@@ -5208,6 +5229,19 @@ fn update_as_remote(backend: &dyn Backend, w: &Workspace, ws: Option<&Workspace>
     }
     workspace_lock::take(w)?;
     sync::update(backend, w, &[], None)
+}
+
+/// Ends a refusal for want of a pyn server: a `no_server` error document under `--json`, else `message` on stderr.
+pub(crate) fn no_server_exit(feature: &str, message: &str, json: bool, code: i32) -> ! {
+    if json {
+        let e = anyhow::Error::from(backend::NeedsPynServer {
+            feature: feature.to_string(),
+        });
+        json_out::print_error(&e, message);
+    } else {
+        eprintln!("{message}");
+    }
+    crate::workspace_lock::exit(code);
 }
 
 /// A usage error, reported and exited as the argument parser does.

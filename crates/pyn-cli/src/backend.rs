@@ -70,6 +70,11 @@ pub trait Backend {
 
     fn list_files(&self) -> Result<Vec<api::FileEntry>>;
 
+    /// What `pyn files` lists: [`Backend::list_files`], or the last commit's files in a repository with no server.
+    fn listed_files(&self) -> Result<Vec<api::FileEntry>> {
+        self.list_files()
+    }
+
     /// The repository's effective read-only default for exclusive files, when the home reports one.
     fn exclusive_read_only(&self) -> Result<Option<bool>> {
         Ok(None)

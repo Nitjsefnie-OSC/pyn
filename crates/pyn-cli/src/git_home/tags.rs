@@ -232,7 +232,10 @@ fn create(git: &GitHome, args: &TagArgs, name: &str, target: Option<&str>) -> Re
 pub fn tag(git: &GitHome, args: TagArgs) -> Result<()> {
     args.check_modes();
     if args.server {
-        bail!("--server needs a pyn server workspace; a git repository keeps its tags itself");
+        return Err(crate::backend::NeedsPynServer {
+            feature: "tag --server".into(),
+        }
+        .into());
     }
     if args.delete {
         return delete(

@@ -451,7 +451,6 @@ fn what_needs_a_server_says_so_without_asking() {
         &["lock", "hero.png"],
         &["unlock", "hero.png"],
         &["locks"],
-        &["files"],
         &["audit"],
         &["pr", "list"],
         &["tag", "--server"],
@@ -672,7 +671,6 @@ fn a_repository_in_the_environment_is_not_asked_for() {
         &["unlock", "hero.png"],
         &["locks"],
         &["ls"],
-        &["files"],
         &["audit"],
         &["verify"],
     ] {
@@ -682,6 +680,54 @@ fn a_repository_in_the_environment_is_not_asked_for() {
     assert_eq!(server.seen(), Vec::<String>::new());
     s.run_with(&vars, &["--repo", "alice/game", "files"]);
     assert!(!server.seen().is_empty(), "a typed --repo asks");
+}
+
+#[test]
+fn files_and_get_answer_from_the_last_commit() {
+    let s = Solo::new();
+    s.write(
+        ".pyn/pyn.toml",
+        "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"*.png\"]\n",
+    );
+    s.write("hero.png", "1\n");
+    s.write("src/a.txt", "one\n");
+    s.ok(&["add", ".pyn/pyn.toml", "hero.png", "src/a.txt"]);
+    s.ok(&["commit", "-m", "one"]);
+    s.write("src/a.txt", "two\n");
+    let listing = s.json(&["files"]);
+    let rows: Vec<(&str, &str)> = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f["mode"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (".pyn/pyn.toml", "exclusive"),
+            ("hero.png", "exclusive"),
+            ("src/a.txt", "shared")
+        ]
+    );
+    let first = &listing["files"][1];
+    assert!(first["lock"].is_null() && first["revision"].is_null());
+    assert_eq!(first["file_mode"], "100644");
+    assert!(s.ok(&["files"]).contains("hero.png"));
+    assert_eq!(s.ok(&["get", "src/a.txt", "--commit", "HEAD"]), "one\n");
+    let (code, err) = s.fails(&["get", "nope.txt", "--commit", "HEAD"]);
+    assert_eq!(code, 128, "{err}");
+}
+
+#[test]
+fn what_needs_a_server_has_one_json_code() {
+    let s = Solo::new();
+    s.commit("a.txt", "x\n", "one");
+    for args in [&["whoami"][..], &["locks"], &["lock", "a.txt"]] {
+        let out = s.run(&[&["--json"], args].concat());
+        assert_eq!(out.status.code(), Some(128), "{args:?}");
+        let doc: Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+        assert_eq!(doc["error"]["code"], "no_server", "{args:?}: {doc}");
+    }
 }
 
 #[test]
@@ -1420,4 +1466,26 @@ fn init_with_a_repository_the_server_does_not_create_keeps_it_named() {
         "{}",
         text(&said.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn get_commit_to_a_file_replaces_a_link_there() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n", "one");
+    let target = s.root.join("target.txt");
+    fs::write(&target, "keep").unwrap();
+    let out = s.root.join("out.txt");
+    std::os::unix::fs::symlink(&target, &out).unwrap();
+    s.ok(&[
+        "get",
+        "a.txt",
+        "--commit",
+        "HEAD",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    assert!(!fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&out).unwrap(), "one\n");
 }

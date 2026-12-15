@@ -62,6 +62,13 @@ pub fn error_doc(e: &anyhow::Error, message: &str) -> Value {
         None if e.downcast_ref::<crate::approvals::NotApproved>().is_some() => {
             json!({ "code": crate::approvals::CODE, "message": message })
         }
+        None if e
+            .downcast_ref::<crate::standalone::NotConnected>()
+            .is_some()
+            || e.downcast_ref::<crate::backend::NeedsPynServer>().is_some() =>
+        {
+            json!({ "code": crate::standalone::CODE, "message": message })
+        }
         None if let Some(c) = e.downcast_ref::<crate::agents::Coded>() => {
             json!({ "code": c.code, "message": message })
         }

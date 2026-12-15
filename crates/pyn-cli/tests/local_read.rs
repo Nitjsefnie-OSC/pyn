@@ -160,3 +160,50 @@ fn a_local_tag_names_the_commit_to_read() {
         "two"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn get_commit_output_keeps_the_mode_and_follows_folder_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (env, ws) = seeded();
+    let run = |out: &Path| {
+        env.ok(
+            &ws,
+            "alice",
+            &[
+                "get",
+                "Source/a.cpp",
+                "--commit",
+                "HEAD",
+                "-o",
+                out.to_str().unwrap(),
+            ],
+        )
+    };
+
+    let exe = ws.join("exe.sh");
+    std::fs::write(&exe, "old").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run(&exe);
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "one");
+    assert_eq!(
+        std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+
+    let real = env.dir("real");
+    std::fs::create_dir_all(&real).unwrap();
+    symlink(&real, ws.join("linked")).unwrap();
+    run(&ws.join("linked/out.txt"));
+    assert_eq!(
+        std::fs::read_to_string(real.join("out.txt")).unwrap(),
+        "one"
+    );
+
+    let target = ws.join("target.txt");
+    std::fs::write(&target, "keep").unwrap();
+    symlink(&target, ws.join("link.txt")).unwrap();
+    run(&ws.join("link.txt"));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(ws.join("link.txt")).unwrap(), "one");
+}

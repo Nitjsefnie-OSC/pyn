@@ -727,19 +727,7 @@ impl Workspace {
     /// there is replaced and never followed.
     pub fn write_file(&self, repo_path: &str, bytes: &[u8]) -> Result<PathBuf> {
         let file = self.dest_with_parents(repo_path)?;
-        let (tmp, mut out) =
-            new_beside(&file).with_context(|| format!("writing {}", file.display()))?;
-        let written = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            out.write_all(bytes)?;
-            out.flush()?;
-            drop(out);
-            crate::platform::replace_file(&tmp, &file)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        written.with_context(|| format!("writing {}", file.display()))?;
+        write_replacing_link(&file, bytes)?;
         Ok(file)
     }
 
@@ -1140,6 +1128,36 @@ impl std::fmt::Display for NotAFolder {
 }
 
 impl std::error::Error for NotAFolder {}
+
+/// Writes `bytes` to `file` through a temporary file renamed into place, so a link there is replaced, not followed.
+pub(crate) fn write_replacing_link(file: &Path, bytes: &[u8]) -> Result<()> {
+    let (tmp, mut out) = new_beside(file).with_context(|| format!("writing {}", file.display()))?;
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        out.write_all(bytes)?;
+        out.flush()?;
+        drop(out);
+        crate::platform::replace_file(&tmp, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.with_context(|| format!("writing {}", file.display()))
+}
+
+/// As `write_replacing_link`, and an existing regular file keeps its permission bits.
+pub(crate) fn write_keeping_mode(file: &Path, bytes: &[u8]) -> Result<()> {
+    let perms = std::fs::symlink_metadata(file)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.permissions());
+    write_replacing_link(file, bytes)?;
+    if let Some(perms) = perms {
+        std::fs::set_permissions(file, perms)
+            .with_context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(())
+}
 
 /// A new file in the folder of `file`. The name is short and never one that exists: a name of the greatest length still
 /// fits, and no file of the person is taken for a leftover.

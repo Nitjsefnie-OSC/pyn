@@ -200,7 +200,10 @@ pub fn merge(git: &GitHome, args: MergeArgs) -> Result<()> {
 fn start(git: &GitHome, mut args: MergeArgs) -> Result<()> {
     git.repo.validate_diff_ignore_submodules()?;
     if args.preview {
-        bail!("`pyn merge --preview` needs a pyn server; a git repository has no merge preview");
+        return Err(crate::backend::NeedsPynServer {
+            feature: "merge --preview".into(),
+        }
+        .into());
     }
     if args.abort {
         return abort(git);

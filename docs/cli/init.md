@@ -8,7 +8,7 @@ audience: user
 
 Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository).
 
-With no server set it is complete on its own: commits, branches and merges are local, and only sharing and locks need a server. With one set (`--server`, `PYN_SERVER` or the user setting) it is a workspace for that server.
+Like `git init` it contacts nothing: the repository is complete on its own, with commits, branches and merges local, and only sharing and locks need a server. The server in the settings is where it is published later. It is a workspace of a server only when `--repo` names one or the offer to create it there is accepted.
 
 See also: [Starting a repository](../concepts/workspace.md#starting-a-repository).
 

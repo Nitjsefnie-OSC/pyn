@@ -203,7 +203,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`revert`](revert.md) | `pyn revert [--continue \| --abort \| --skip \| --quit] [-n] [-s] [-m <PARENT>] [--no-edit] [OPTIONS] [COMMITS]...` | Undo the changes of existing commits with new commits on the current branch. |
 | [`reset`](reset.md) | `pyn reset [--soft \| --mixed \| --hard \| --keep \| --merge] [-q] [-p] [--yes] [OPTIONS] [REVS]... [-- <PATHS>...]` | Drop unpublished local commits, keeping their changes staged (--soft) or in the files (default), or discarding them (--hard, asks for confirmation). |
 | [`remote`](remote.md) | `pyn remote [-v] [COMMAND]` | List and edit remotes; a pyn server has one, `origin`, set by `pyn config`. |
-| [`remote add`](remote.md#pyn-remote-add) | `pyn remote add [-f] [--mirror[=<fetch\|push>]] [-t <branch>...] [-m <master>] <NAME> <URL>` | Define a remote with one URL and the default fetch refspec. |
+| [`remote add`](remote.md#pyn-remote-add) | `pyn remote add [-f] [--mirror[=<fetch\|push>]] [-t <branch>...] [-m <master>] [OPTIONS] <NAME> <URL>` | Define a remote with one URL and the default fetch refspec. |
 | [`remote remove`](remote.md#pyn-remote-remove) | `pyn remote remove <NAME>` | Delete a remote, its remote-tracking branches and the tracking set up for it. |
 | [`remote rename`](remote.md#pyn-remote-rename) | `pyn remote rename <OLD> <NEW>` | Rename a remote, its remote-tracking branches and its tracking configuration. |
 | [`remote set-url`](remote.md#pyn-remote-set-url) | `pyn remote set-url [--push] [--add] [--delete] <NAME> <URL> [OLD]` | Change, add or delete a remote's URLs. |

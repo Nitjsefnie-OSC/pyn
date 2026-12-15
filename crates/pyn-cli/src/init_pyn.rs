@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use crate::client::Api;
@@ -200,9 +200,6 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .initial_branch
         .clone()
         .unwrap_or_else(|| branch::DEFAULT_BRANCH.to_string());
-    if args.initial_branch.is_some() && server.is_some() {
-        crate::usage_error("`--initial-branch` cannot be used when a server is set");
-    }
     if git_home::is_tracked(&target)? || target.join(".pyn").exists() {
         let hint = if target.ancestors().any(|p| p.join(".git").exists()) {
             "; `pyn convert` adopts a git repository"
@@ -215,7 +212,13 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         );
         crate::workspace_lock::exit(128);
     }
-    if server.is_none() {
+    let local = !matches!(create, Create::Yes) && remote.repo.is_none();
+    if !local && args.initial_branch.is_some() {
+        crate::usage_error(
+            "`--initial-branch` cannot be used when the repository is connected to the server",
+        );
+    }
+    if local {
         crate::local_branches::check_branch_name(&initial_branch)?;
     }
     std::fs::create_dir_all(&target)
@@ -225,11 +228,23 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
     std::fs::write(ws.dir.join("pyn.toml"), POLICY)
         .with_context(|| format!("writing {}", ws.dir.join("pyn.toml").display()))?;
     repo_tool::set(&ws, RepoTool::Pyn)?;
-    if server.is_none() {
+    if local {
         standalone::start(&ws, &initial_branch)?;
     }
     if !args.quiet {
         println!("Initialized empty pyn repository in {}", ws.dir.display());
+    }
+    if !local
+        && !matches!(create, Create::Yes)
+        && let Some(repo) = remote.repo.as_deref()
+    {
+        let mut settings = Settings::load(&ws.config_path())?;
+        settings.server = server.clone();
+        settings.repo = Some(repo.to_string());
+        settings.save(&ws.config_path())?;
+        if let Some(server) = &server {
+            crate::approvals::approve_given(crate::approvals::Item::server(server));
+        }
     }
     if let (Create::Yes, Some(server), Some(repo)) = (create, server, remote.repo) {
         create_on_server(
@@ -239,7 +254,17 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
             remote.token,
             remote.user.or(yours.user),
         )
-        .context("the folder was initialized, but the repository was not created on the server")?;
+        .map_err(|e| {
+            let kept = standalone::start(&ws, &initial_branch).is_ok();
+            let tail = if kept {
+                "; it is a local repository, publish it later with `pyn remote add origin <url>`"
+            } else {
+                ""
+            };
+            e.context(format!(
+                "the folder was initialized, but the repository was not created on the server{tail}"
+            ))
+        })?;
     }
     Ok(())
 }
@@ -250,6 +275,76 @@ fn create_on_server(
     repo: &str,
     token: Option<String>,
     user: Option<String>,
+) -> Result<()> {
+    create_with(ws, server, repo, token, user, true)?;
+    save_connection(ws, server, repo)
+}
+
+pub(crate) fn save_connection(ws: &Workspace, server: &str, repo: &str) -> Result<()> {
+    let mut settings = Settings::load(&ws.config_path())?;
+    settings.server = Some(server.to_string());
+    settings.repo = Some(repo.to_string());
+    settings.save(&ws.config_path())?;
+    crate::approvals::approve_given(crate::approvals::Item::server(server));
+    Ok(())
+}
+
+/// `pyn remote add origin <url>` in a repository with no server: records the address, and creates the repository there
+/// empty when asked. The repository stays local until the first push succeeds (#2275).
+pub fn connect(
+    ws: &Workspace,
+    url: &str,
+    create: Option<bool>,
+    remote: Remote,
+    yours_user: Option<String>,
+) -> Result<()> {
+    let source = address::parse_source(url)?;
+    let (Some(server), repo) = (source.server, source.repo) else {
+        crate::usage_error("the remote is a server address: <url>/<owner>/<name>");
+    };
+    let create = match create {
+        Some(yes) => yes,
+        None if crate::interactive() => matches!(
+            ask(
+                &format!("Create {repo} on {server}? [y/N] "),
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )?,
+            Create::Yes
+        ),
+        None => false,
+    };
+    if create {
+        create_with(
+            ws,
+            &server,
+            &repo,
+            remote.token,
+            remote.user.or(yours_user),
+            false,
+        )?;
+    }
+    crate::standalone::set_pending(ws, Some(url))
+}
+
+/// The server and `owner/name` of a remote address.
+pub fn server_address(url: &str) -> Result<(String, String)> {
+    match address::parse_source(url)? {
+        address::Source {
+            server: Some(server),
+            repo,
+        } => Ok((server, repo)),
+        _ => bail!("the remote {url} is not a server address: <url>/<owner>/<name>"),
+    }
+}
+
+fn create_with(
+    ws: &Workspace,
+    server: &str,
+    repo: &str,
+    token: Option<String>,
+    user: Option<String>,
+    with_policy: bool,
 ) -> Result<()> {
     let base = server.trim_end_matches('/').to_string();
     let api = Api {
@@ -270,8 +365,8 @@ fn create_on_server(
             visibility: None,
             lease_hours: None,
             max_locks: None,
-            policy: Some(ws.dir.join("pyn.toml")),
-            no_policy: false,
+            policy: with_policy.then(|| ws.dir.join("pyn.toml")),
+            no_policy: !with_policy,
             default_branch: None,
             default: None,
             description: None,
@@ -279,18 +374,6 @@ fn create_on_server(
             topics: Vec::new(),
         },
     )?;
-    Settings {
-        server: Some(server.to_string()),
-        user: None,
-        repo: Some(repo.to_string()),
-        local_store: None,
-        editor: None,
-        email: None,
-        upload_part_size: None,
-        allow_plaintext: None,
-    }
-    .save(&ws.config_path())?;
-    crate::approvals::approve_given(crate::approvals::Item::server(server));
     Ok(())
 }
 

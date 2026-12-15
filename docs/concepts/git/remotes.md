@@ -28,10 +28,27 @@ A pyn server home has exactly one remote, `origin`: the server and repository it
 | --- | --- |
 | `pyn remote -v` | `origin`, a tab and `<server>/<owner>/<name> (fetch)`, then the same with `(push)`. |
 | `pyn remote get-url [--push] [--all] origin` | The same URL `remote -v` shows, one line, exit `0`. Another name is `error: No such remote '<name>'` (`2`). |
-| `pyn remote add`, `remove`, `rename`, `set-url` | Refused with a message that a server home has exactly one home (one server, one repository), exit `1`. |
+| `pyn remote add`, `remove`, `rename`, `set-url` | Refused with a message that a server home has exactly one home (one server, one repository), exit `1`; `add origin` is git's `error: remote origin already exists.` (`3`). |
 | `pyn fetch`, `pyn pull` | Fetch into the local store and `pull` then fast-forwards, makes a merge commit when the histories diverged as git does, or with `--rebase` replays local commits ([commits](../commits.md#fetch-pull-and-push-with-a-local-store)). With any argument or option they are usage errors (`129`), except `pull --rebase`, `--no-rebase` and, to conclude a pull that stopped on conflicts, `--abort`, `--continue` and `--skip` ([conflicts in a pull](../commits.md#conflicts-in-a-pull)). A workspace cloned with `--no-local-store` runs `pyn update` instead and takes no arguments. |
 | `pyn push` | Publishes the local commits, merge commits included, and exits `1` on a refusal. It takes `-u`, `origin <branch>...`, `--delete <branch>` and `origin :<branch>`; other options are usage errors. A workspace cloned with `--no-local-store` takes only the delete forms, and a plain `push` there prints that there is nothing to push, because commits go straight to the server, and exits `0`. |
 | `pyn branch -r`, `-a` | `-r` lists the server's branches as `origin/<branch>`; `-a` lists the local ones, then `remotes/origin/<branch>`. `-v` works with both. Only listing is allowed with them. |
+
+### A repository with no server
+
+A [repository with no server](../workspace.md#working-with-no-server) has no remote: `pyn remote` lists nothing and
+`get-url`, `remove`, `rename` and `set-url` are `error: No such remote` (`2`). `pyn remote add origin <url>/<owner>/<name>`
+only records the server's address, as git records a URL, and contacts nothing; the repository stays local, and `status`,
+`commit` and `log` keep working, until `pyn push -u origin <branch>` succeeds, which makes it a workspace of that repository.
+Only a push that sends a branch connects it: one that fails, is refused, stops early or only deletes (`-d`, `:<branch>`)
+writes nothing, so the repository stays local with the remote still recorded. Until then `pyn remote set-url origin <url>`
+changes the address (with `<oldurl>` that it does not contain, `fatal: No such URL found` (`128`); `--push`, `--add` and
+`--delete` are refused, `129`), `pyn remote rename origin` is refused (`129`: there is one remote, `origin`), and
+`pyn remote remove origin` forgets it. A second `add origin` is `error: remote origin already exists.` (`3`).
+
+- `--create-on-server` creates the repository on the server, empty, before recording it; `--no-create-on-server` never
+  asks; with neither it asks on a terminal and does not create otherwise. Both are usage errors anywhere else.
+- Refused as usage errors (`129`), because the one remote is the server: a name other than `origin`, `-f`, `--mirror`,
+  `-t` and `-m`.
 
 ## Remotes on a git home
 

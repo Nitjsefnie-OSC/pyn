@@ -333,7 +333,9 @@ enum Syncing {
     Reset(local_reset::ResetArgs),
     /// List and edit remotes; a pyn server has one, `origin`, set by `pyn config`.
     ///
-    /// On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there.
+    /// On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there. A
+    /// repository with no server takes `add origin <url>/<owner>/<name>`, which only records the server until the first
+    /// push; until then `set-url origin` changes it and `remove origin` forgets it.
     Remote(git_home::RemoteArgs),
     /// Download objects and refs from a git remote, or the server's new commits into the local store.
     ///
@@ -348,7 +350,8 @@ enum Syncing {
     ///
     /// On a pyn server the only remote is `origin`, a push is never forced, and the only options are `-u` and `-d`
     /// (`:<branch>` deletes too). A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
-    /// already publishes.
+    /// already publishes. In a repository with no server, the first push that sends a branch to the `origin` that
+    /// `pyn remote add` recorded connects it to that server; a push that fails or stops leaves it local.
     Push(git_home::PushArgs),
 }
 
@@ -362,8 +365,9 @@ enum Workspaces {
     Status(short_status::StatusArgs),
     /// Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository).
     ///
-    /// With no server set it is complete on its own: commits, branches and merges are local, and only sharing and locks
-    /// need a server. With one set (`--server`, `PYN_SERVER` or the user setting) it is a workspace for that server.
+    /// Like `git init` it contacts nothing: the repository is complete on its own, with commits, branches and merges
+    /// local, and only sharing and locks need a server. The server in the settings is where it is published later. It
+    /// is a workspace of a server only when `--repo` names one or the offer to create it there is accepted.
     Init(init_pyn::InitArgs),
     /// Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder.
     InitGit(git_home::InitGitArgs),
@@ -1807,6 +1811,7 @@ fn main() {
             eprintln!("{prefix}{message}");
         }
     };
+    standalone::publishing(&cli.command);
     let done = run(cli);
     workspace_lock::release();
     if let Err(e) = done {
@@ -2268,6 +2273,7 @@ fn works_alone(command: &Command) -> bool {
                 | Syncing::Revert(_)
                 | Syncing::Rebase(_)
                 | Syncing::Migrate
+                | Syncing::Remote(_)
         ),
         _ => false,
     }
@@ -2514,11 +2520,22 @@ fn run(cli: Cli) -> Result<()> {
         ));
     }
     // A commit publishes at once only outside a workspace, or in one that opted out of local commits.
-    let here = Workspace::discover(&cwd);
+    let mut here = Workspace::discover(&cwd);
     let own_home = git.is_none()
         && (!matches!(cli.command, Command::Identity(Identity::Config(_)))
             || git_home::detect(&cwd)?.is_none());
     let named = acts_on_repository(&cli.command) && cli.repo_typed.is_some();
+    if let Some(w) = &here
+        && own_home
+        && !named
+        && (!runs_anywhere(&cli.command) || acts_on_repository(&cli.command))
+        && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
+        && !user_settings_only(&cli.command)
+        && !matches!(cli.command, Command::Identity(Identity::Config(_)))
+        && standalone::repair(w, cli.repo.is_some())?
+    {
+        here = Workspace::discover(&cwd);
+    }
     if let Some(w) = &here
         && own_home
         && !named
@@ -2736,6 +2753,8 @@ fn run(cli: Cli) -> Result<()> {
         Origin::Default
     });
     let typed_server = cli.server.clone();
+    let typed_token = cli.token.clone();
+    let typed_user = cli.user.clone();
     let server = source
         .as_ref()
         .and_then(|s| s.server.clone())
@@ -3410,8 +3429,13 @@ fn run(cli: Cli) -> Result<()> {
                 agents::refuse_read_only(api, "push")?;
             }
             match ws.as_ref().filter(|w| w.settings().local_store_on()) {
-                Some(w) => local_sync::push(&backend, w, request)
-                    .map_err(|e| standalone::name_way_back(w, e))?,
+                Some(w) => {
+                    let sent = local_sync::push(&backend, w, request)
+                        .map_err(|e| standalone::name_way_back(w, e))?;
+                    if sent {
+                        standalone::connected(w)?;
+                    }
+                }
                 None if request.delete
                     || (!request.refspecs.is_empty()
                         && request.refspecs.iter().all(|r| r.starts_with(':'))) =>
@@ -3469,7 +3493,35 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Syncing(Syncing::Remote(args)) => {
-            git_home::remote_on_server(&args, &server_url, repo_name.as_deref())?
+            match ws.as_ref().filter(|w| standalone::is(w)) {
+                Some(w) => {
+                    let pending = standalone::pending(w);
+                    match git_home::remote_on_standalone(&args, pending.as_deref()) {
+                        git_home::RemoteStandalone::Add(connect) => {
+                            let remote = init_pyn::Remote {
+                                server: None,
+                                repo: None,
+                                token: typed_token.clone(),
+                                user: typed_user.clone(),
+                            };
+                            init_pyn::connect(
+                                w,
+                                &connect.url,
+                                connect.create,
+                                remote,
+                                yours.user.clone(),
+                            )?;
+                        }
+                        git_home::RemoteStandalone::SetUrl(url) => {
+                            init_pyn::server_address(&url)?;
+                            standalone::set_pending(w, Some(&url))?
+                        }
+                        git_home::RemoteStandalone::Remove => standalone::set_pending(w, None)?,
+                        git_home::RemoteStandalone::Nothing => {}
+                    }
+                }
+                None => git_home::remote_on_server(&args, &server_url, repo_name.as_deref())?,
+            }
         }
         Command::Branching(Branching::Merge(args)) => {
             merging::merge_command(&backend, ws.as_ref(), args)?
@@ -6771,9 +6823,6 @@ fn config_command(
                 let _lock = credentials::lock_beside(&w.config_path())?;
                 let mut settings = Settings::load(&w.config_path())?;
                 settings.set(&key, value)?;
-                if key == "repo" {
-                    standalone::check_publishable(w)?;
-                }
                 settings.save(&w.config_path())?;
                 warn_stored_server(&key, &settings);
                 approve_set(&key, &settings, yours);

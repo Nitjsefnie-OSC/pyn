@@ -1506,7 +1506,8 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
 }
 
 /// `pyn push` with `local_store` on: uploads the blobs, then sends the local commits and trees in one request.
-pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Result<()> {
+/// Whether a branch is on the server afterwards: a push that only deletes sends none.
+pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Result<bool> {
     if req.delete
         && req.refspecs.is_empty()
         && let Some(only) = req.repository.take_if(|r| r != "origin")
@@ -1523,7 +1524,7 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         bail!("'{remote}' does not appear to be a remote; the server is `origin`");
     }
     if req.delete || req.refspecs.iter().any(|r| r.starts_with(':')) {
-        return delete_remote(backend, Some(&store), &req);
+        return delete_remote(backend, Some(&store), &req).map(|()| false);
     }
     let current = branch::name(Some(ws));
     let pairs: Vec<(String, String)> = if req.refspecs.is_empty() {
@@ -1568,7 +1569,7 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
             println!("branch '{local}' set up to track 'origin/{remote}'.");
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// `push --delete <branch>` and `push origin :<branch>`: removes branches from the server.

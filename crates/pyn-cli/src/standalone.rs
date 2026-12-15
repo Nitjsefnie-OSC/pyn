@@ -3,19 +3,18 @@
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{Config, ConfigFile};
-use pyn_object::ObjectId;
 
 use crate::branch;
 use crate::client::Api;
 use crate::local_store::{Files, LocalStore};
 use crate::local_sync::Rejected;
-use crate::snapshot::short;
 use crate::transfer::DEFAULT_PART_SIZE;
 use crate::transport::{Call, Method, Reply, Transport};
 use crate::workspace::{Settings, Workspace};
 
 const SECTION: &str = "pyn";
 const KEY: &str = "standalone";
+const PENDING: &str = "pendingremote";
 
 /// A command only a server can answer, in a repository that is not connected to one.
 #[derive(Debug)]
@@ -58,10 +57,51 @@ pub fn start(ws: &Workspace, branch: &str) -> Result<()> {
     .save(&ws.config_path())
 }
 
+/// Gives the local store to a folder an earlier `pyn init` left with neither a store nor a repository (#2404).
+pub fn repair(ws: &Workspace, repo_given: bool) -> Result<bool> {
+    let settings = ws.settings();
+    if repo_given
+        || ws.config_path().exists()
+        || settings.repo.is_some()
+        || ws.store_path().join("HEAD").exists()
+        || ws.link().is_some()
+    {
+        return Ok(false);
+    }
+    let name = branch::name(Some(ws));
+    start(ws, &name)?;
+    eprintln!(
+        "note: this folder had no history of its own; it is now a local repository on '{name}'"
+    );
+    Ok(true)
+}
+
 /// Whether `config` is the store of a repository started with no server. Nothing else writes the mark, so a workspace
 /// of a server never reads as one.
 pub fn marked(config: &Config) -> bool {
     matches!(config.get_bool(&format!("{SECTION}.{KEY}")), Ok(Some(true)))
+}
+
+/// The server address `pyn remote add origin` recorded; the repository stays local until a push to it succeeds.
+pub fn pending(ws: &Workspace) -> Option<String> {
+    let path = ws.store_path().join("config");
+    let config = Config::read(&path).ok()?;
+    config
+        .get(&format!("{SECTION}.{PENDING}"))
+        .map(String::from)
+}
+
+/// Records, or with `None` forgets, the pending remote.
+pub fn set_pending(ws: &Workspace, url: Option<&str>) -> Result<()> {
+    let mut config = ConfigFile::lock(&ws.store_path().join("config"))?;
+    match url {
+        Some(url) => config.set(SECTION, None, PENDING, url)?,
+        None => {
+            config.unset_all(SECTION, None, PENDING);
+        }
+    }
+    config.save()?;
+    Ok(())
 }
 
 /// [`marked`] read from the store on disk, whatever the settings say.
@@ -161,7 +201,8 @@ pub fn check_removable(ws: &Workspace) -> Result<()> {
 /// Adds the way back to a push the server refused while it has nothing of this repository yet.
 pub fn name_way_back(ws: &Workspace, err: anyhow::Error) -> anyhow::Error {
     let refused = match err.downcast::<Rejected>() {
-        Ok(refused) => refused,
+        Ok(refused) if ws.connecting_to().is_none() => refused,
+        Ok(refused) => return refused.into(),
         Err(other) => return other,
     };
     match check_removable(ws) {
@@ -171,41 +212,6 @@ pub fn name_way_back(ws: &Workspace, err: anyhow::Error) -> anyhow::Error {
         .into(),
         Err(_) => refused.into(),
     }
-}
-
-/// Refuses to name a server repository for a history it cannot take: a first push with a merge in it.
-pub fn check_publishable(ws: &Workspace) -> Result<()> {
-    let Some(store) = LocalStore::open(ws).filter(|_| marked_at(ws).unwrap_or(false)) else {
-        return Ok(());
-    };
-    if !store.on_server()?.is_empty() {
-        return Ok(());
-    }
-    let here = branch::name(Some(ws));
-    if let Some(id) = first_merge(&store, store.tip(&here)?)? {
-        bail!(
-            "commit {} on '{here}' is a merge, and a server does not take a first push that holds one yet, so this \
-             history cannot be published; nothing was changed",
-            short(&id.to_hex())
-        );
-    }
-    for (name, tip) in store.heads()? {
-        if first_merge(&store, Some(tip))?.is_some() {
-            eprintln!(
-                "warning: branch '{name}' holds a merge, so it cannot be the first one pushed; push '{here}' first"
-            );
-        }
-    }
-    Ok(())
-}
-
-fn first_merge(store: &LocalStore, tip: Option<ObjectId>) -> Result<Option<ObjectId>> {
-    for id in store.ancestors(tip)? {
-        if store.repo().commit(&id)?.parents.len() > 1 {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
 }
 
 /// Whether the workspace has no server: started without one, and no repository named since.
@@ -247,4 +253,34 @@ impl Transport for NoServer {
             Box::new(body.as_bytes()),
         ))
     }
+}
+
+/// For a push in a repository with a pending remote: points this run at it, writing nothing, so the repository stays
+/// local unless the push sends its branch ([`connected`]).
+pub fn publishing(command: &crate::Command) {
+    if !matches!(command, crate::Command::Syncing(crate::Syncing::Push(_))) {
+        return;
+    }
+    let Some(ws) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Workspace::discover(&cwd))
+        .filter(is)
+    else {
+        return;
+    };
+    if let Some((server, repo)) =
+        pending(&ws).and_then(|url| crate::init_pyn::server_address(&url).ok())
+    {
+        ws.connect_for_run(server, repo);
+    }
+}
+
+/// After a push that sent a branch to the pending remote: the remote becomes the workspace's server and repository.
+pub fn connected(ws: &Workspace) -> Result<()> {
+    let Some((server, repo)) = ws.connecting_to() else {
+        return Ok(());
+    };
+    crate::init_pyn::save_connection(ws, server, repo)
+        .context("the push succeeded, but the repository could not be connected to its server")?;
+    set_pending(ws, None)
 }

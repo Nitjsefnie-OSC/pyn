@@ -136,6 +136,13 @@ impl Solo {
         self.json(&["status"])["head"].as_str().unwrap().to_string()
     }
 
+    /// Whether the settings still name no repository.
+    fn is_local(&self) -> bool {
+        !fs::read_to_string(self.config_file())
+            .unwrap_or_default()
+            .contains("repo")
+    }
+
     fn config_file(&self) -> PathBuf {
         self.w.join(".pyn/local_only/config.toml")
     }
@@ -507,32 +514,35 @@ fn a_configured_server_that_is_down_does_not_disturb_a_repository_without_one() 
 }
 
 #[test]
-fn a_folder_started_for_a_server_stays_one_when_the_server_is_down() {
+fn a_folder_started_for_a_named_repository_stays_one_when_the_server_is_down() {
     let s = Solo::empty();
     let vars = [("PYN_SERVER", DEAD), ("PYN_REPO", "alice/game")];
     assert!(s.run_with(&vars, &["init"]).status.success());
     let local = s.w.join(".pyn/local_only");
-    let untouched = || !local.join("store").exists() && !local.join("config.toml").exists();
+    let untouched = || !local.join("store").exists();
     assert!(untouched());
+    let saved = fs::read_to_string(local.join("config.toml")).unwrap();
+    assert!(
+        saved.contains("alice/game") && saved.contains(DEAD),
+        "{saved}"
+    );
     s.write("a.txt", "a\n");
     s.ok(&["config", "--global", "user.name", "Sol"]);
     s.ok(&["config", "--global", "user.email", "sol@example.com"]);
-    for vars in [&vars[..], &[]] {
-        for args in [
-            &["status"][..],
-            &["commit", "-am", "x"],
-            &["branch", "b"],
-            &["log"],
-        ] {
-            let out = s.run_with(vars, args);
-            assert_eq!(
-                out.status.code(),
-                Some(128),
-                "{args:?}: {}",
-                text(&out.stdout)
-            );
-            assert!(untouched(), "{args:?}");
-        }
+    for args in [
+        &["status"][..],
+        &["commit", "-am", "x"],
+        &["branch", "b"],
+        &["log"],
+    ] {
+        let out = s.run_with(&vars, args);
+        assert_eq!(
+            out.status.code(),
+            Some(128),
+            "{args:?}: {}",
+            text(&out.stdout)
+        );
+        assert!(untouched(), "{args:?}");
     }
 }
 
@@ -558,7 +568,7 @@ fn a_clone_whose_server_is_gone_is_still_a_clone() {
 }
 
 #[test]
-fn a_server_named_later_takes_a_history_without_merges_with_the_same_ids() {
+fn a_server_named_later_takes_a_history_with_the_same_ids() {
     let env = common::start_default_server();
     let s = Solo::new();
     s.ok(&["add", "."]);
@@ -761,24 +771,6 @@ fn a_repository_can_be_disconnected_again() {
     s.ok(&["config", "set", "--global", "user", "sol"]);
     s.ok(&["config", "unset", "--global", "user"]);
     assert_eq!(s.fails(&["config", "get", "--global", "user"]).0, 128);
-}
-
-#[test]
-fn a_history_a_server_does_not_take_yet_is_not_connected() {
-    let s = Solo::new();
-    s.commit("a.txt", "1\n", "one");
-    s.ok(&["switch", "-c", "side"]);
-    s.commit("b.txt", "b\n", "side");
-    s.ok(&["switch", "main"]);
-    s.commit("a.txt", "2\n", "main");
-    s.ok(&["switch", "-c", "joined"]);
-    s.ok(&["merge", "side"]);
-    let settings = fs::read_to_string(s.config_file()).unwrap();
-    assert_eq!(s.fails(&["config", "set", "repo", "alice/notes"]).0, 128);
-    assert_eq!(fs::read_to_string(s.config_file()).unwrap(), settings);
-    s.ok(&["switch", "main"]);
-    let said = s.all(&["config", "set", "repo", "alice/notes"]);
-    assert!(said.contains("joined"), "{said}");
 }
 
 #[test]
@@ -1125,4 +1117,209 @@ fn a_stash_with_no_server_takes_every_change_and_gives_it_back() {
     assert!(s.read("a.txt").contains("<<<<<<< Updated upstream"));
     assert_eq!(s.ok(&["stash", "list"]).lines().count(), 1);
     s.ok(&["stash", "drop"]);
+}
+
+#[test]
+fn a_solo_repository_is_published_with_remote_add_and_one_push_with_the_same_ids() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("hero.png", "1\n", "one");
+    s.commit("hero.png", "2\n", "two");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit(
+        ".pyn/pyn.toml",
+        "[meta]\ndefault = \"exclusive\"\n",
+        "policy",
+    );
+    s.commit("hero.png", "3\n", "three");
+    s.commit("hero.png", "4\n", "four");
+    s.ok(&["switch", "main"]);
+    s.commit("notes.txt", "n\n", "notes");
+    s.ok(&["merge", "side"]);
+    s.commit("hero.png", "5\n", "five");
+    let ids = s.log("H", &[]);
+    assert_eq!(s.ok(&["remote"]), "");
+
+    let url = env.source("alice/notes");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--create-on-server", "origin", &url],
+    );
+    assert_eq!(
+        env.ok(&s.w, "alice", &["remote", "get-url", "origin"])
+            .trim(),
+        url
+    );
+    assert_eq!(
+        env.run(&s.w, "alice", &["remote", "add", "origin", &url])
+            .status
+            .code(),
+        Some(3)
+    );
+    assert!(s.is_local(), "the remote is only recorded");
+    env.ok(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    assert!(!s.is_local(), "the first push connects it");
+
+    let dir = env.dir("c");
+    env.ok(&dir, "alice", &["clone", &url, "n"]);
+    let log = env.ok(&dir.join("n"), "alice", &["log", "--format=%H"]);
+    let (mut got, mut want) = (log.lines().map(String::from).collect::<Vec<_>>(), ids);
+    assert_eq!(got[0], want[0], "same tip");
+    let parents = |dir: &Path| {
+        let out = env.ok(dir, "alice", &["log", "--format=%H %P"]);
+        let mut lines: Vec<String> = out.lines().map(String::from).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(parents(&dir.join("n")), parents(&s.w), "same parents");
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_remote_that_cannot_be_reached_leaves_the_repository_local() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let url = format!("{DEAD}/alice/notes");
+    s.ok(&["remote", "add", "origin", &url]);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+    assert_eq!(s.ok(&["remote"]).trim(), "origin");
+    s.fails(&["push", "-u", "origin", "main"]);
+    assert!(s.is_local());
+    s.commit("a.txt", "2\n", "two");
+    assert_eq!(s.log("s", &[]).len(), 2);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+}
+
+#[test]
+fn a_first_push_the_server_refuses_leaves_the_repository_local() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let url = env.source("alice/missing");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--no-create-on-server", "origin", &url],
+    );
+    env.fails(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    assert!(s.is_local());
+    s.commit("a.txt", "2\n", "two");
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+}
+
+#[test]
+fn a_push_that_exits_early_or_fails_writes_nothing() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["remote", "add", "origin", &format!("{DEAD}/alice/notes")]);
+    let settings = fs::read_to_string(s.config_file()).unwrap();
+    let code = s.run(&["push", "--push-option", "x", "-u", "origin", "main"]);
+    assert_eq!(code.status.code(), Some(129), "{}", text(&code.stderr));
+    s.fails(&["push", "-u", "origin", "main"]);
+    assert_eq!(fs::read_to_string(s.config_file()).unwrap(), settings);
+    let approvals = fs::read_to_string(s.root.join("cfg/approvals.toml")).unwrap_or_default();
+    assert!(!approvals.contains("127.0.0.1:1"), "{approvals}");
+    assert!(s.is_local());
+}
+
+#[test]
+fn a_push_that_only_deletes_leaves_the_repository_local() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "b\n", "side");
+    s.ok(&["switch", "main"]);
+    env.ok(
+        &s.w,
+        "alice",
+        &["repo", "create", "alice/notes", "--no-policy"],
+    );
+    s.ok(&["config", "set", "server", &env.url]);
+    s.ok(&["config", "set", "repo", "alice/notes"]);
+    env.ok(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    env.ok(&s.w, "alice", &["push", "origin", "side"]);
+    let settings = fs::read_to_string(s.config_file()).unwrap();
+    fs::write(s.config_file(), settings.replace("alice/notes", "")).unwrap();
+
+    env.ok(
+        &s.w,
+        "alice",
+        &[
+            "remote",
+            "add",
+            "--no-create-on-server",
+            "origin",
+            &env.source("alice/notes"),
+        ],
+    );
+    env.ok(&s.w, "alice", &["push", "origin", ":side"]);
+    assert!(s.ok(&["remote"]).contains("origin"));
+    let after = fs::read_to_string(s.config_file()).unwrap();
+    assert!(after.contains("repo = \"\""), "{after}");
+}
+
+#[test]
+fn the_pending_remote_takes_a_new_address_and_keeps_its_name() {
+    let s = Solo::new();
+    let url = format!("{DEAD}/alice/notes");
+    s.ok(&["remote", "add", "origin", &url]);
+    let moved = format!("{DEAD}/alice/other");
+    s.ok(&["remote", "set-url", "origin", &moved]);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), moved);
+    assert_eq!(
+        s.fails(&["remote", "set-url", "origin", &url, "nomatch"]).0,
+        128
+    );
+    s.ok(&["remote", "set-url", "origin", &url, "alice/other"]);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+    assert_eq!(
+        s.fails(&["remote", "set-url", "--push", "origin", &url]).0,
+        129
+    );
+    assert_eq!(s.fails(&["remote", "set-url", "upstream", &url]).0, 2);
+    assert_eq!(s.fails(&["remote", "rename", "origin", "up"]).0, 129);
+    assert_eq!(s.fails(&["remote", "rename", "up", "down"]).0, 2);
+    assert_eq!(s.ok(&["remote"]).trim(), "origin");
+    assert!(s.is_local());
+}
+
+#[test]
+fn removing_the_remote_undoes_a_pending_one() {
+    let s = Solo::new();
+    s.ok(&["remote", "add", "origin", &format!("{DEAD}/alice/notes")]);
+    s.ok(&["remote", "remove", "origin"]);
+    assert_eq!(s.ok(&["remote"]), "");
+    assert_eq!(s.fails(&["remote", "get-url", "origin"]).0, 2);
+    assert!(s.is_local());
+}
+
+#[test]
+fn init_with_a_repository_the_server_does_not_create_keeps_it_named() {
+    let env = common::start_default_server();
+    let dir = env.dir("named");
+    let url = env.url.clone();
+    env.ok(
+        &dir,
+        "alice",
+        &[
+            "--server",
+            &url,
+            "--repo",
+            "alice/later",
+            "init",
+            "--no-create-on-server",
+        ],
+    );
+    let settings = fs::read_to_string(dir.join(".pyn/local_only/config.toml")).unwrap();
+    assert!(settings.contains("alice/later"), "{settings}");
+    let said = env.run(&dir, "alice", &["status"]);
+    assert!(
+        !text(&said.stderr).contains("local repository"),
+        "{}",
+        text(&said.stderr)
+    );
 }

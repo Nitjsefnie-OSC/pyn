@@ -40,6 +40,12 @@ impl Rig {
         text(&out.stdout)
     }
 
+    fn identify(&self) {
+        let w = self.work();
+        self.ok(&w, &["config", "--global", "user.name", "Sol"]);
+        self.ok(&w, &["config", "--global", "user.email", "sol@example.com"]);
+    }
+
     fn work(&self) -> PathBuf {
         let w = self.root.join("work");
         fs::create_dir_all(&w).unwrap();
@@ -275,7 +281,8 @@ fn without_a_terminal_the_default_is_not_to_create() {
         !env.ok(&w, "alice", &["repo", "list"])
             .contains("alice/fresh")
     );
-    assert!(!w.join(".pyn/local_only/config.toml").exists());
+    let saved = std::fs::read_to_string(w.join(".pyn/local_only/config.toml")).unwrap();
+    assert!(saved.contains("alice/fresh"), "{saved}");
 
     let other = env.dir("other");
     env.ok(
@@ -305,7 +312,8 @@ fn a_failed_creation_still_leaves_the_initialized_folder_and_says_so() {
         "{err}"
     );
     assert!(again.join(".pyn/pyn.toml").is_file());
-    assert!(!again.join(".pyn/local_only/config.toml").exists());
+    assert!(again.join(".pyn/local_only/store/HEAD").is_file());
+    assert!(err.contains("local repository"), "{err}");
 }
 
 #[test]
@@ -341,7 +349,7 @@ fn init_rejects_a_bad_branch_name_and_creates_nothing() {
 }
 
 #[test]
-fn init_rejects_initial_branch_when_server_is_set() {
+fn init_with_a_server_set_is_a_local_repository_as_git_init_is() {
     let rig = Rig::new();
     let target = rig.root.join("notes");
     let out = rig.pyn(
@@ -355,11 +363,34 @@ fn init_rejects_initial_branch_when_server_is_set() {
             "notes",
         ],
     );
-    assert_eq!(out.status.code(), Some(129), "{}", text(&out.stderr));
-    let err = text(&out.stderr);
-    assert!(err.contains("--initial-branch"), "{err}");
-    assert!(err.contains("server"), "{err}");
-    assert!(!target.exists(), "{}", target.display());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    rig.identify();
+    fs::write(target.join("a.txt"), "1\n").unwrap();
+    rig.ok(&target, &["add", "a.txt"]);
+    rig.ok(&target, &["commit", "-m", "one"]);
+    assert_eq!(rig.ok(&target, &["log", "--format=%s"]).trim(), "one");
+    assert_eq!(
+        rig.ok(&target, &["branch", "--show-current"]).trim(),
+        "trunk"
+    );
+}
+
+#[test]
+fn a_folder_an_earlier_init_left_with_no_history_is_repaired_by_the_next_command() {
+    let rig = Rig::new();
+    let w = rig.work();
+    rig.ok(&w, &["init"]);
+    fs::remove_dir_all(w.join(".pyn/local_only/store")).unwrap();
+    fs::remove_file(w.join(".pyn/local_only/config.toml")).unwrap();
+    rig.identify();
+    rig.ok(
+        &w,
+        &["config", "set", "--global", "server", "http://localhost:1"],
+    );
+    fs::write(w.join("a.txt"), "1\n").unwrap();
+    rig.ok(&w, &["add", "a.txt"]);
+    rig.ok(&w, &["commit", "-m", "one"]);
+    assert_eq!(rig.ok(&w, &["log", "--format=%s"]).trim(), "one");
 }
 
 #[test]

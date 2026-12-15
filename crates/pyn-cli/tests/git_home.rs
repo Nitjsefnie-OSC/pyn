@@ -786,7 +786,8 @@ fn convert_records_the_git_marker_and_a_pyn_marker_turns_the_home_to_pyn() {
     repo.ok(&["status"]);
 
     fs::write(&file, "repo_tool = \"pyn\"\n").unwrap();
-    let (_, err) = repo.fails(&["log"]);
+    let out = repo.run_in(&repo.main, &["log"]);
+    let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("not available on a git repository"), "{err}");
     assert!(
         repo.run_in(&repo.main, &["convert"]).status.code() == Some(128),

@@ -80,7 +80,7 @@ fn a_workspace_that_holds_nothing_takes_the_repositorys_default_branch() {
     let env = start_empty();
     create(&env, &[]);
     let ws = env.dir("fresh");
-    env.ok(&ws, "alice", &["init"]);
+    env.ok(&ws, "alice", &["--repo", NAME, "init"]);
     env.ok(&ws, "alice", &["config", "set", "repo", NAME]);
     env.ok(&ws, "alice", &["update"]);
     assert_eq!(current(&env, &ws), "trunk");

@@ -8,7 +8,7 @@ audience: user
 
 List and edit remotes; a pyn server has one, `origin`, set by `pyn config`.
 
-On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there.
+On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there. A repository with no server takes `add origin <url>/<owner>/<name>`, which only records the server until the first push; until then `set-url origin` changes it and `remove origin` forgets it.
 
 See also: [Remotes](../concepts/git/remotes.md).
 
@@ -56,6 +56,8 @@ pyn remote add [OPTIONS] <NAME> <URL>
 - `--mirror[=<fetch|push>]`: Mirror the remote: `fetch` stores every ref, `push` makes `pyn push` send every ref.
 - `-t, --track <branch>`: Fetch only this branch; repeatable.
 - `-m, --master <master>`: Make `refs/remotes/<name>/HEAD` point at this branch.
+- `--create-on-server`: In a repository with no server: create the repository on the server without asking.
+- `--no-create-on-server`: In a repository with no server: never ask to create the repository on the server.
 
 ## pyn remote remove
 

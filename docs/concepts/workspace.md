@@ -110,9 +110,13 @@ it, whereas the local settings layer in the order above.
 
 `pyn init [<dir>]` creates `.pyn/pyn.toml` (the [starter policy](pyn-toml.md#the-starter-policy)) and `.pyn/local_only/repo.toml` (`repo_tool = "pyn"`) in a folder that is not tracked yet, and refuses one inside a git repository or a pyn workspace.
 
-With no server set (`--server`, `PYN_SERVER` or the user setting) the result is a complete repository of its own: see the
-next section. With one set, it only makes these files, and the folder becomes a workspace of a repository on that server;
-see [git compatibility](git-compatibility.md) for the options that create the repository there.
+Like `git init`, it contacts nothing: the result is a complete repository of its own, whether or not a server is set
+(`--server`, `PYN_SERVER` or the user setting), and the server is only where it is published later. See the next section.
+It becomes a workspace of a repository on a server only when `--repo` names one or the offer to create it there is accepted
+(see [git compatibility](git-compatibility.md) for the options that create the repository). With `--repo` and the offer
+declined, or with no terminal to answer it, the repository and its server are saved in the workspace settings, so it
+stays a workspace of that repository. A folder an older `pyn init`
+left with neither, because a server was set, gets its local store at the next command that needs its history.
 
 ## Working with no server
 
@@ -163,22 +167,31 @@ pyn commit -m "First version"
 
 ### Connecting a server later
 
-Provisional. Create an empty repository on the server and name both in this one:
+Publish it as git does: add the server as the remote `origin`, then push.
 
 ```bash
-pyn --server https://pyn.example.com repo create ana/notes --no-policy
-pyn config set server https://pyn.example.com
-pyn config set repo ana/notes
-pyn push
+pyn remote add origin https://pyn.example.com/ana/notes
+pyn push -u origin main
 ```
 
-From then on it is a workspace of that repository, with that server's rules and the account's identity on new commits. The
-commits keep their ids. A server takes the first push to a repository with no commits whole, merges included (an
-[import](commits.md#the-first-push-is-an-import)), but `pyn config set repo` still refuses while the branch you are on
-holds a merge, and warns when another branch does. Tags stay local.
+`pyn remote add` only records the server's address, as git records a URL: nothing is contacted, and the repository stays
+local, with `pyn status`, `pyn commit` and `pyn log` working, until `pyn push -u origin main` succeeds. It offers to create
+the repository on the server (empty, with no policy of its own, so the push brings it; `--create-on-server` and
+`--no-create-on-server` answer for it, and with no terminal it does not create). `pyn remote` lists `origin` meanwhile, a
+second `remote add origin` is git's `remote origin already exists` (exit 3), `pyn remote set-url origin <url>` changes it,
+and `pyn remote remove origin` forgets it. Names
+other than `origin`, `-f`, `--mirror`, `-t` and `-m` are refused: [details](git/remotes.md#a-repository-with-no-server). The
+same can be done with `pyn config set server <url>` and `pyn config set repo <owner/name>`, which connect it at once.
 
-While the server does not answer, or refuses the history, `pyn status` and `pyn commit` fail. Until the first push has
-gone through, the way back to working with no server is to remove the setting; nothing else changes:
+From then on it is a workspace of that repository, with that server's rules and the account's identity on new commits. The
+commits keep their ids. A server takes the first push to a repository with no commits whole, merges, policy changes on
+side branches and exclusive files edited many times included (an [import](commits.md#the-first-push-is-an-import)), in one
+push. Tags stay local.
+
+Nothing is written before a push has sent a branch, so a push that fails, is refused, is stopped or only deletes leaves the
+repository local. If it was connected with `pyn config set repo`, `pyn status` and `pyn commit` fail while the server does
+not answer, and until the first push has gone through the way back to working with no server is to remove the setting;
+nothing else changes:
 
 ```bash
 pyn config unset repo
@@ -188,7 +201,7 @@ After a push or a fetch the store holds commits of the server, and of some of th
 content, so `pyn config unset repo` is refused then, as it is in a clone. `pyn config unset <key>` removes any other setting,
 like `git config --unset`, with `--global` from the user's settings; one that is not set is exit `5`.
 
-Only `pyn init` makes such a repository. A workspace of a server is never turned into one, whatever its settings say and
+Only `pyn init` makes such a repository (and repairs a folder an older one left without a store). A workspace of a server is never turned into one, whatever its settings say and
 whether or not the server answers; and setting a server for your user later leaves this repository as it is.
 
 ## In a git repository
@@ -616,7 +629,7 @@ says there is nothing to push, and `pyn merge` and `pyn restore` are made by the
 `pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
 until then.
 
-A workspace with no setting and no store (one made by `pyn init` with a server set or `pyn convert --home pyn`, or before local commits)
+A workspace with no setting and no store (one made by `pyn convert --home pyn`, or before local commits)
 starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,
 `reset` or `rebase`, and says so. That needs the server and a workspace that is up to date with it; otherwise the command
 fails and asks for `pyn update`. `fetch` and `pull` also start it when they can, and otherwise only update the files. A workspace cloned with `--no-local-store` by pyn 0.4.5 or older recorded no setting, so

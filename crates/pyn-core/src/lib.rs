@@ -232,7 +232,7 @@ pub use service::{
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
     LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, Referenced, RemovedPolicies,
-    UploadReservation, hold_reached, lease_end, renewed_expiry,
+    RemovedPolicy, UploadReservation, hold_reached, lease_end, renewed_expiry,
 };
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};

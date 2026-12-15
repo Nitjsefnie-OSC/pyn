@@ -90,9 +90,16 @@ pub struct Referenced {
     pub id: ObjectId,
 }
 
+/// A repository owed the change of policy, and the revision that removed its policy file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedPolicy {
+    pub repo: RepoId,
+    pub revision: RevisionId,
+}
+
 /// The repositories an upgrade still owes a change of policy, held against other copies of the server while this lives.
 pub struct RemovedPolicies {
-    pub repos: Vec<RepoId>,
+    pub repos: Vec<RemovedPolicy>,
     pub held: Box<dyn std::any::Any + Send>,
 }
 

@@ -68,7 +68,8 @@ async fn a_removed_policy_is_settled_once_at_upgrade() {
     let note = async || {
         let migration = concat!(
             "DROP TABLE removed_policies;",
-            include_str!("../migrations/0110_removed_policies.sql")
+            include_str!("../migrations/0110_removed_policies.sql"),
+            include_str!("../migrations/0111_removed_policy_revision.sql")
         );
         sqlx::raw_sql(migration)
             .execute(store.pool())

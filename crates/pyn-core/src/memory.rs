@@ -61,7 +61,7 @@ use crate::repo_policy::{
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH, PathFilter};
 use crate::store::{
-    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, RemovedPolicies,
+    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, RemovedPolicies, RemovedPolicy,
     UploadReservation,
 };
 use crate::sync::Locked;
@@ -106,7 +106,7 @@ struct State {
     revisions: HashMap<Key, Vec<Revision>>,
     repos: HashMap<RepoId, RepoRecord>,
     /// What `removed_policies` lists.
-    removed_policies: BTreeSet<RepoId>,
+    removed_policies: BTreeMap<RepoId, RevisionId>,
     /// Length of each distinct content in each repository.
     sizes: HashMap<(RepoId, ObjectId), u64>,
     /// Every commit of each repository in the order written; the records carry no revisions.
@@ -1345,9 +1345,8 @@ impl MemoryMetadataStore {
         let removed = |(repo, all): (&RepoId, &Vec<Branch>)| {
             let head = all.iter().find(|b| b.default)?.head?;
             let at = *st.pointers_at(repo, &head).get(&policy)?;
-            st.revision(repo, &policy, at)?
-                .deleted
-                .then(|| repo.clone())
+            let rev = st.revision(repo, &policy, at)?;
+            rev.deleted.then(|| (repo.clone(), rev.id))
         };
         st.removed_policies = st.branches.iter().filter_map(removed).collect();
     }
@@ -2357,7 +2356,10 @@ impl MetadataStore for MemoryMetadataStore {
                 .locked()
                 .removed_policies
                 .iter()
-                .cloned()
+                .map(|(repo, revision)| RemovedPolicy {
+                    repo: repo.clone(),
+                    revision: *revision,
+                })
                 .collect(),
             held: Box::new(()),
         })

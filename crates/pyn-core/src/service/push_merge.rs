@@ -46,6 +46,8 @@ pub(super) struct Chain {
     tips: Vec<ObjectId>,
     ours: HashMap<RepoPath, Pointer>,
     snapshots: HashMap<ObjectId, Arc<Snapshot>>,
+    /// The commits whose snapshots stay loaded: the ones every merge compares against.
+    keep: Vec<ObjectId>,
     /// Whether a commit is in the history of `tips`; reset when `tips` grows.
     known: HashMap<ObjectId, bool>,
 }
@@ -71,9 +73,11 @@ impl Chain {
     pub(super) fn new(start: Option<ObjectId>, head: Option<ObjectId>) -> Self {
         let mut tips: Vec<ObjectId> = start.into_iter().collect();
         tips.extend(head.filter(|h| Some(*h) != start));
+        let keep = tips.clone();
         Self {
             start,
             tips,
+            keep,
             ours: HashMap::new(),
             snapshots: HashMap::new(),
             known: HashMap::new(),
@@ -130,7 +134,7 @@ impl RepoService {
         Ok(())
     }
 
-    /// A commit's snapshot, loaded once per push.
+    /// A commit's snapshot; the start and head of the branch are loaded once per push, a merged commit's per merge.
     pub(super) async fn snapshot_of(
         &self,
         pending: &Pending,
@@ -143,7 +147,9 @@ impl RepoService {
         // `snapshot_in` verifies the stored revisions; the pending ones have no stored hash to check.
         let revisions = self.snapshot_in(pending, commit).await?;
         let snap = Arc::new(revisions.into_iter().map(|r| (r.path.clone(), r)).collect());
-        chain.snapshots.insert(*commit, Arc::clone(&snap));
+        if chain.keep.contains(commit) {
+            chain.snapshots.insert(*commit, Arc::clone(&snap));
+        }
         Ok(snap)
     }
 

@@ -692,7 +692,8 @@ async fn the_merge_route_refuses_moving_a_path_someone_else_locked() {
     )
     .await;
     r.ok("first push");
-    let r1 = r.json::<api::PushResponse>().revisions[0].id;
+    // A first push lists no revision: the file's first one is r1.
+    let r1 = 1;
     w.call(
         "POST",
         "/branches",

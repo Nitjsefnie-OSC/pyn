@@ -804,7 +804,8 @@ pub struct PushResponse {
     /// The push created the branch; omitted when it already existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub created: bool,
-    /// The revisions the commits made, in commit order, each commit's by path.
+    /// The revisions the commits made, in commit order, each commit's by path. Empty for the first push to a repository
+    /// with no commits: the client reads the branch afterwards.
     pub revisions: Vec<Revision>,
     /// Shared versions on other branches that a policy file in the push stranded; omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -816,7 +817,7 @@ pub struct PushResponse {
     /// then empty. Omitted otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PushedPath>,
-    /// With `revisions=paths`: what the push made. Omitted otherwise.
+    /// With `revisions=paths`: what the push made, every revision counted. Omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<PushCounts>,
 }
@@ -2563,6 +2564,10 @@ pub struct ServerCapabilities {
     /// `POST /v1/tokens` makes agent tokens; an older server ignores `agent` and makes an ordinary token.
     #[serde(default)]
     pub agent_tokens: bool,
+    /// The first push to a repository with no commits is accepted whole, as an import: merges, unrelated roots and
+    /// policy changes on side branches included, with no lock asked for. An older server refuses such a push.
+    #[serde(default)]
+    pub push_import: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3653,6 +3658,7 @@ mod tests {
             push_restores: true,
             push_side_commits: true,
             agent_tokens: true,
+            push_import: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");
@@ -3666,6 +3672,7 @@ mod tests {
         assert_eq!(c.version, "");
         assert_eq!(c.revision, None);
         assert!(!c.packed_transfer);
+        assert!(!c.push_import);
     }
 }
 

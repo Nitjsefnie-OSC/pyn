@@ -510,7 +510,12 @@ pub async fn a_fetch_over_a_wide_folder_sends_only_the_changed_subtrees(store: S
 
     let page = fetch(&h, FetchQuery::default()).await;
     assert_eq!(ids(&page), [first.id, second.id]);
-    assert_eq!(page.commits[0].trees.len(), 3001);
+    let first_trees = &page.commits[0].trees;
+    assert_eq!(
+        first_trees.len(),
+        2,
+        "3000 folders of one tree send it once"
+    );
     let added: Vec<_> = page.commits[1].trees.iter().map(|(id, _)| *id).collect();
     let expected: Vec<_> = second
         .trees

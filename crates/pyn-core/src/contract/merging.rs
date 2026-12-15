@@ -215,7 +215,7 @@ pub async fn a_merge_of_diverged_branches_makes_a_commit_with_two_parents(store:
     let merged = h.svc.get_commit(&done.commit.unwrap()).await.unwrap();
     assert_eq!(merged.parents, vec![on_main.commit, on_feature.commit]);
     assert_eq!(merged.message, "bring in feature");
-    assert_eq!(merged.author.name, "carol");
+    assert_eq!(&*merged.author.name, "carol");
     assert!(merged.revisions.is_empty());
     assert_eq!(head(&h, "main").await, merged.id);
     assert_eq!(

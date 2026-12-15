@@ -77,7 +77,7 @@ pub async fn a_push_deletes_shared_paths_and_whole_folders(store: Store) {
     for r in &pushed.revisions {
         r.verify().unwrap();
         assert_eq!(r.hash_version, 3);
-        assert_eq!(r.message, "remove b and sub");
+        assert_eq!(&*r.message, "remove b and sub");
         assert_eq!(r.author, user("alice"));
         assert_eq!(r.mode, Some(Mode::Shared));
     }
@@ -587,37 +587,37 @@ fn bulk(files: &mut Files, n: usize, id: ObjectId) {
 
 pub async fn a_commit_changing_more_files_than_the_cap_is_refused_and_leaves_nothing(store: Store) {
     let h = harness(store);
+    let (mut files, base) = seeded(&h).await;
     let id = blob(&h, "x").await;
-    let mut files = Files::new();
     bulk(&mut files, MAX_COMMIT_CHANGES + 1, id);
-    let big = build(&files, None, "too many", 1);
+    let big = build(&files, Some(base.id), "too many", 2);
     let err = push(&h, &who("alice"), "main", &[&big]).await.unwrap_err();
     assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
     assert_eq!(err.code(), "push_too_large");
-    assert_eq!(head(&h, "main").await, None);
-    assert!(live_paths(&h, "main").await.is_empty());
+    assert_eq!(head(&h, "main").await, Some(base.id));
+    assert_eq!(live_paths(&h, "main").await.len(), 3);
     assert!(h.svc.get_commit(&big.id).await.is_err());
 }
 
 pub async fn a_push_across_the_cap_is_refused_whole(store: Store) {
     let h = harness(store);
+    let (mut files, base) = seeded(&h).await;
     let a = blob(&h, "a").await;
     let versions = [a, blob(&h, "b").await];
     let rounds = MAX_PUSH_CHANGES / MAX_COMMIT_CHANGES;
-    let mut files = Files::new();
-    let mut parent = None;
+    let mut parent = Some(base.id);
     let mut built = Vec::new();
     for n in 0..=rounds {
         bulk(&mut files, MAX_COMMIT_CHANGES, versions[n % 2]);
-        let b = build(&files, parent, &format!("c{n}"), n as i64 + 1);
+        let b = build(&files, parent, &format!("c{n}"), n as i64 + 2);
         parent = Some(b.id);
         built.push(b);
     }
     let refs: Vec<_> = built.iter().collect();
     let err = push(&h, &who("alice"), "main", &refs).await.unwrap_err();
     assert_eq!(err.code(), "push_too_large");
-    assert_eq!(head(&h, "main").await, None);
-    assert!(live_paths(&h, "main").await.is_empty());
+    assert_eq!(head(&h, "main").await, Some(base.id));
+    assert_eq!(live_paths(&h, "main").await.len(), 3);
     for b in &built {
         assert!(h.svc.get_commit(&b.id).await.is_err());
     }

@@ -48,15 +48,12 @@ pub struct TreeEntry {
 }
 
 /// Git's order: bytewise on the name, with a directory compared as if its name ended in `/`.
-fn cmp_entries(a: &TreeEntry, b: &TreeEntry) -> Ordering {
-    let key = |e: &TreeEntry| {
-        let mut k = e.name.clone();
-        if e.mode.is_tree() {
-            k.push(b'/');
-        }
-        k
-    };
-    key(a).cmp(&key(b))
+pub fn cmp_entries(a: &TreeEntry, b: &TreeEntry) -> Ordering {
+    fn key(e: &TreeEntry) -> impl Iterator<Item = u8> {
+        let end = e.mode.is_tree().then_some(b'/');
+        e.name.iter().copied().chain(end)
+    }
+    key(a).cmp(key(b))
 }
 
 fn valid_name(name: &[u8]) -> bool {

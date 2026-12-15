@@ -305,7 +305,7 @@ fn commit_dto(c: &Commit, ids: &Idents) -> api::PullCommit {
     api::PullCommit {
         id: c.id.to_hex(),
         message: c.message.clone(),
-        author: who(ids, &UserId::new(&c.author.name)),
+        author: who(ids, &UserId::new(&*c.author.name)),
         committed_at: c.created_at,
     }
 }
@@ -323,7 +323,7 @@ pub(crate) async fn pull_commits(
     let commits = repo.service.pull_commits(number).await?;
     let users: Vec<UserId> = commits
         .iter()
-        .map(|c| UserId::new(&c.author.name))
+        .map(|c| UserId::new(&*c.author.name))
         .collect();
     let ids = idents(&s, users).await?;
     Ok(Json(commits.iter().map(|c| commit_dto(c, &ids)).collect()))

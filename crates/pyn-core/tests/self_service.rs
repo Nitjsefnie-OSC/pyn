@@ -586,6 +586,7 @@ async fn commits_carry_the_private_address_unless_a_verified_one_is_chosen() {
             .unwrap()
             .person()
             .email
+            .to_string()
     };
     let private = format!("{id}+alice@users.noreply.pyn.example");
     let setting = w.access.commit_email(&alice).await.unwrap();

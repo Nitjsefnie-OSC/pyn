@@ -134,7 +134,7 @@ impl MetadataStore for CountingStore {
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
         guard: &crate::WriteGuard,
-    ) -> crate::Result<Vec<crate::Revision>> {
+    ) -> crate::Result<crate::PushWritten> {
         self.count();
         self.inner
             .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
@@ -493,6 +493,25 @@ impl MetadataStore for CountingStore {
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> crate::Result<bool> {
         self.count();
         self.inner.has_content(repo, content).await
+    }
+
+    async fn removed_policies(&self) -> crate::Result<crate::RemovedPolicies> {
+        self.count();
+        self.inner.removed_policies().await
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
+        self.count();
+        self.inner.removed_policy_settled(repo).await
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        self.count();
+        self.inner.uploaded_sizes(repo, ids).await
     }
 
     async fn content_sizes(

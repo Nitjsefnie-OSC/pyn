@@ -539,6 +539,46 @@ impl Repositories {
         Ok(svc)
     }
 
+    /// Applies to each repository whose removed policy file the last server still enforced what removing it means now:
+    /// the modes, locks and audit entries of any change of policy. Once for each; returns how many changed. Run it
+    /// before serving. A repository that fails is logged and tried again at the next start.
+    pub async fn settle_removed_policies(&self) -> Result<usize> {
+        let removed = self.meta.removed_policies().await?;
+        let mut settled = 0;
+        for repo in &removed.repos {
+            let Some(record) = self.meta.get_repo(repo).await? else {
+                self.meta.removed_policy_settled(repo).await?;
+                continue;
+            };
+            let address = record.address();
+            let changed = match self.service_for(&record).await {
+                Ok(svc) => svc.settle_removed_policy().await,
+                Err(e) => Err(e),
+            };
+            match changed {
+                Ok(changed) => {
+                    self.meta.removed_policy_settled(repo).await?;
+                    if changed {
+                        settled += 1;
+                        tracing::warn!(
+                            repository = address,
+                            "{POLICY_PATH} was removed from the default branch but still enforced; it no longer is, and \
+                             the repository's initial policy applies: see its audit log, and commit a policy file to set \
+                             another"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(
+                    repository = address,
+                    error = %e,
+                    "the removal of {POLICY_PATH} could not be applied; it will be tried again at the next start"
+                ),
+            }
+        }
+        drop(removed.held);
+        Ok(settled)
+    }
+
     /// A live repository at `owner/name`, else the one a rename of `owner` moved away from there (decision #986).
     async fn find_or_redirect(&self, owner: &str, name: &str) -> Result<Option<RepoRecord>> {
         let owner = UserId::new(owner);

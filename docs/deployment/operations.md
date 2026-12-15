@@ -204,6 +204,15 @@ needed and no hash or key changes. The server writes the record at start, so its
 create that object, as for any upload. v0.4.0 keeps working on the same database and store, alongside newer copies or
 after going back.
 
+### Removed policy files
+
+Up to v0.4.3 a merge could remove `.pyn/pyn.toml` from a default branch, and the server went on enforcing the removed file.
+Releases after v0.4.7 do not: such a repository has no policy file, so its initial policy applies. No step is needed. The
+first start applies the change to each repository in that state once, as any change of policy: locks on paths that become
+shared are released, existing files that become exclusive get a conversion revision, and the repository's audit log has
+the same entries, with the actor `@policy-upgrade`. The server log has a warning that names each repository; commit a
+policy file there to set other rules. While copies of the older release still run, they keep enforcing the removed file.
+
 ### Upgrading to TLS 1.3 by default
 
 Releases after v0.4.0 require TLS 1.3 on the connections they open, and TLS to a database on another machine. Check these

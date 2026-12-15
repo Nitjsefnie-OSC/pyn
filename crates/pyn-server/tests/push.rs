@@ -35,6 +35,10 @@ fn app() -> Router {
 }
 
 fn app_with(limits: RequestLimits) -> Router {
+    app_built(limits, None)
+}
+
+fn app_built(limits: RequestLimits, uploads: Option<(u32, u32)>) -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
@@ -56,14 +60,18 @@ fn app_with(limits: RequestLimits) -> Router {
         .with_registry(meta.clone())
         .with_audit(audit.clone()),
     );
-    let repos = Arc::new(Repositories::new(
+    let mut repos = Repositories::new(
         meta,
         objects.clone(),
         audit,
         access.clone(),
         clock,
         Rules::from_toml(RULES).unwrap(),
-    ));
+    );
+    if let Some((per_user, per_server)) = uploads {
+        repos = repos.with_upload_limits(per_user, per_server);
+    }
+    let repos = Arc::new(repos);
     router_with(
         AppState {
             repos,
@@ -331,8 +339,19 @@ async fn a_push_lands_commits_under_their_ids_and_audits_the_pusher() {
     let done: api::PushResponse = r.json();
     assert_eq!(done.branch, "main");
     assert_eq!(done.head, second.id.to_hex());
-    assert_eq!(done.revisions.len(), 2);
-    assert!(done.revisions.iter().all(|r| r.author == "bob"));
+    // A first push lists no revision; the commit has them.
+    assert!(done.revisions.is_empty());
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("/v1/repos/alice/game/commits/{}", first.id.to_hex()),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    let made = r.json::<api::Commit>().revisions;
+    assert!(made.len() == 1 && made.iter().all(|r| r.author == "bob"));
 
     let r = send(
         &w.app,
@@ -1517,8 +1536,19 @@ async fn a_packed_push_stores_its_blobs_and_lands_its_commits_as_one_push() {
     );
     let done: api::PushResponse = r.json();
     assert_eq!(done.head, second.id.to_hex());
-    assert_eq!(done.revisions.len(), 2);
-    assert!(done.revisions.iter().all(|r| r.author == "bob"));
+    // A first push lists no revision; the commit has them.
+    assert!(done.revisions.is_empty());
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("/v1/repos/alice/game/commits/{}", first.id.to_hex()),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    let made = r.json::<api::Commit>().revisions;
+    assert!(made.len() == 1 && made.iter().all(|r| r.author == "bob"));
     let r = send(
         &w.app,
         "GET",
@@ -2137,5 +2167,464 @@ async fn a_stalled_push_upload_holds_no_slot_that_reads_or_other_pushes_use() {
     assert_eq!(commit_count(&w).await, 1);
     for task in stalled {
         task.abort();
+    }
+}
+
+const FILES: &str = "/v1/repos/alice/game";
+
+/// A root, a side line editing the exclusive map twice, a local line editing it too, and the merge that settles it.
+async fn import_history(w: &World) -> Vec<Built> {
+    let (a, x0) = (upload(w, "1\n2\n").await, upload(w, "x0").await);
+    let base = BTreeMap::from([("Source/a.txt", a), ("Content/x.umap", x0)]);
+    let root = build(&base, None, "root", 1);
+    let mut side = base.clone();
+    side.insert("Content/x.umap", upload(w, "x1").await);
+    let one = build(&side, Some(root.id), "side one", 2);
+    side.insert("Content/x.umap", upload(w, "x2").await);
+    let two = build(&side, Some(one.id), "side two", 3);
+    let mut ours = base.clone();
+    ours.insert("Source/b.txt", upload(w, "b").await);
+    ours.insert("Content/x.umap", upload(w, "x3").await);
+    let local = build(&ours, Some(root.id), "local", 4);
+    ours.insert("Content/x.umap", upload(w, "x4").await);
+    let merge = build_with(&ours, vec![local.id, two.id], "merge", 5);
+    vec![root, one, two, local, merge]
+}
+
+fn all(parts: &[Built]) -> Vec<&Built> {
+    parts.iter().collect()
+}
+
+async fn nothing_landed(w: &World) {
+    assert_eq!(commit_count(w).await, 0);
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("{FILES}/branches"),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        r.status.is_success(),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+}
+
+#[tokio::test]
+async fn the_capabilities_advertise_the_first_push_import() {
+    let w = world().await;
+    let req = Request::get("/v1/capabilities")
+        .body(Body::empty())
+        .unwrap();
+    let r = w.app.clone().oneshot(req).await.unwrap();
+    let bytes = r.into_body().collect().await.unwrap().to_bytes();
+    let caps: api::ServerCapabilities = serde_json::from_slice(&bytes).unwrap();
+    assert!(caps.push_import);
+}
+
+#[tokio::test]
+async fn a_first_push_with_merges_and_exclusive_edits_lands_whole_without_locks() {
+    let w = world().await;
+    let parts = import_history(&w).await;
+    let r = push(&w, &w.bob, push_body(&all(&parts))).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let done: api::PushResponse = r.json();
+    assert_eq!(done.head, parts[4].id.to_hex());
+    assert_eq!(commit_count(&w).await, 5);
+    for part in &parts {
+        let r = send(
+            &w.app,
+            "GET",
+            &format!("{FILES}/commits/{}", part.id.to_hex()),
+            &w.alice,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "ids are kept");
+    }
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("{FILES}/history?path=Content/x.umap"),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    let ids: Vec<u64> = r
+        .json::<api::HistoryPage>()
+        .revisions
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, [1, 2, 3, 4, 5], "one revision per edit, in order");
+
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("{FILES}/audit"),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    let entries = r.json::<api::AuditPage>().entries;
+    let count = |action: &str| entries.iter().filter(|e| e.action == action).count();
+    assert_eq!(
+        count("checkin"),
+        7,
+        "a revision for each edit, side ones too"
+    );
+    assert_eq!(count("branch_merged"), 1);
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e.action == "checkin")
+            .all(|e| e.actor == "bob")
+    );
+
+    // The next push is an ordinary one: the exclusive map needs a lock again.
+    let mut files: BTreeMap<&str, ObjectId> = BTreeMap::new();
+    files.insert("Content/x.umap", upload(&w, "x5").await);
+    let next = build(&files, Some(parts[4].id), "next", 6);
+    let r = push(&w, &w.bob, push_body(&[&next])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "lock_required")
+    );
+}
+
+#[tokio::test]
+async fn a_first_push_keeps_every_other_check_and_a_refusal_leaves_the_repository_empty() {
+    let w = world().await;
+    let parts = import_history(&w).await;
+    let body = || push_body(&all(&parts));
+
+    let r = push(&w, &w.rita, body()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    let r = send(
+        &w.app,
+        "POST",
+        "/v1/tokens",
+        &w.alice,
+        None,
+        Some(json!({
+            "name": "reader", "agent": true,
+            "repository_access": {"mode": "selected", "repos": ["alice/game"]},
+            "permissions": [{"resource": "contents", "level": "read"}],
+        })),
+    )
+    .await;
+    let agent = r.json::<serde_json::Value>()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = push(&w, &agent, body()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+
+    let blob = upload(&w, "x").await;
+    let bad_path = build(
+        &BTreeMap::from([(".pyn/local_only/config.toml", blob)]),
+        None,
+        "path",
+        1,
+    );
+    let r = push(&w, &w.bob, push_body(&[&bad_path])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_path")
+    );
+    let never = blob_id(b"never uploaded");
+    let missing = build(
+        &BTreeMap::from([("Source/m.txt", never)]),
+        None,
+        "missing",
+        1,
+    );
+    let r = push(&w, &w.bob, push_body(&[&missing])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "object_missing")
+    );
+    let mut lie = body();
+    lie["commits"][0]["id"] = json!(parts[1].id.to_hex());
+    let r = push(&w, &w.bob, lie).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "push_invalid")
+    );
+
+    let bad = upload(&w, "this is not [valid toml").await;
+    let mut side = BTreeMap::from([("Source/a.txt", blob)]);
+    let root = build(&side, None, "root", 1);
+    side.insert(".pyn/pyn.toml", bad);
+    let junk = build(&side, Some(root.id), "side policy", 2);
+    let merge = build_with(&side, vec![root.id, junk.id], "merge policy", 3);
+    let r = push(&w, &w.alice, push_body(&[&root, &junk, &merge])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_rules")
+    );
+    let good = upload(&w, A_EXCLUSIVE).await;
+    side.insert(".pyn/pyn.toml", good);
+    let policy = build(&side, Some(root.id), "side policy", 2);
+    let merge = build_with(&side, vec![root.id, policy.id], "merge policy", 3);
+    let r = push(&w, &w.bob, push_body(&[&root, &policy, &merge])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "a writer cannot bring a policy"
+    );
+    nothing_landed(&w).await;
+
+    let entries: Vec<_> = (0..=100_000)
+        .map(|i| pyn_object::TreeEntry {
+            mode: FileMode::Regular,
+            name: format!("f{i}").into_bytes(),
+            id: blob,
+        })
+        .collect();
+    let tree = pyn_object::encode_tree(Algorithm::Sha256, &entries).unwrap();
+    let tree_id = hash_object(Algorithm::Sha256, Kind::Tree, &tree).unwrap();
+    let raw = pyn_object::Commit {
+        tree: tree_id,
+        parents: vec![],
+        author: signed("carol", T0),
+        committer: signed("carol", T0),
+        extra_headers: vec![],
+        message: b"wide\n".to_vec(),
+    }
+    .encode(Algorithm::Sha256)
+    .unwrap();
+    let id = hash_object(Algorithm::Sha256, Kind::Commit, &raw).unwrap();
+    let wide = Built {
+        id,
+        raw,
+        trees: vec![(tree_id, tree)],
+    };
+    let r = push(&w, &w.bob, push_body(&[&wide])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "push_invalid")
+    );
+    nothing_landed(&w).await;
+
+    // The repository is still empty, so the same history is accepted as an import afterwards.
+    let r = push(&w, &w.bob, body()).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+}
+
+#[tokio::test]
+async fn someone_elses_lock_stops_a_first_push_and_stays() {
+    let w = world().await;
+    let parts = import_history(&w).await;
+    assert_eq!(
+        checkout(&w, &w.alice, "Content/x.umap", json!(null)).await,
+        StatusCode::OK
+    );
+    let r = push(&w, &w.bob, push_body(&all(&parts))).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "lock_held")
+    );
+    nothing_landed(&w).await;
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("{FILES}/locks"),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&r.body).contains("Content/x.umap"));
+
+    let r = push(&w, &w.alice, push_body(&all(&parts))).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("{FILES}/locks"),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        !String::from_utf8_lossy(&r.body).contains("Content/x.umap"),
+        "the importer's own lock is used up"
+    );
+}
+
+#[tokio::test]
+async fn a_first_push_past_the_repository_storage_cap_is_refused_whole() {
+    let w = world().await;
+    let parts = import_history(&w).await;
+    let r = send(
+        &w.app,
+        "PUT",
+        &format!("{FILES}/storage-cap"),
+        &w.alice,
+        None,
+        Some(json!({"storage_bytes": 8})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = push(&w, &w.bob, push_body(&all(&parts))).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "repo_storage_limit_reached")
+    );
+    nothing_landed(&w).await;
+}
+
+#[tokio::test]
+async fn a_first_push_is_held_to_the_upload_limit() {
+    let w = world_on(app_built(Default::default(), Some((1, 64)))).await;
+    let parts = import_history(&w).await;
+    let req = Request::post(format!("{FILES}/push"))
+        .cred(&Cred::bearer(&w.bob))
+        .header("content-type", "application/json")
+        .body(Body::from_stream(futures_util::stream::pending::<
+            Result<axum::body::Bytes, std::io::Error>,
+        >()))
+        .unwrap();
+    let app = w.app.clone();
+    let stalled = tokio::spawn(async move { app.oneshot(req).await });
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let r = push(&w, &w.bob, push_body(&all(&parts))).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "uploads_busy")
+    );
+    stalled.abort();
+    nothing_landed(&w).await;
+}
+
+#[tokio::test]
+async fn two_first_pushes_at_once_leave_one_import() {
+    let w = world().await;
+    let mut tasks = Vec::new();
+    for i in 0..4 {
+        let blob = upload(&w, &format!("v{i}")).await;
+        let more = upload(&w, &format!("w{i}")).await;
+        let root = build(
+            &BTreeMap::from([("Content/x.umap", blob)]),
+            None,
+            &format!("root {i}"),
+            i,
+        );
+        let child = build(
+            &BTreeMap::from([("Content/x.umap", more)]),
+            Some(root.id),
+            &format!("child {i}"),
+            10 + i,
+        );
+        let (app, token, body) = (w.app.clone(), w.bob.clone(), push_body(&[&root, &child]));
+        tasks.push(tokio::spawn(async move {
+            send(
+                &app,
+                "POST",
+                "/v1/repos/alice/game/push",
+                &token,
+                None,
+                Some(body),
+            )
+            .await
+        }));
+    }
+    let mut won = 0;
+    for task in tasks {
+        let r = task.await.unwrap();
+        match r.status {
+            StatusCode::OK => won += 1,
+            _ => assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::CONFLICT, "not_fast_forward")
+            ),
+        }
+    }
+    assert_eq!(won, 1);
+    assert_eq!(commit_count(&w).await, 2);
+}
+
+#[tokio::test]
+async fn a_first_push_comes_through_the_packed_route_with_its_content_sent_ahead() {
+    let w = world().await;
+    let parts = import_history(&w).await;
+    // Content stored ahead is referenced by nothing until the push lands.
+    let ahead = pack(|p| {
+        p.object(pyn_pack::FrameKind::Blob, b"sent ahead").unwrap();
+    });
+    let r = send_bytes(&w, &w.bob, &format!("{FILES}/objects/packed"), ahead).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    nothing_landed(&w).await;
+    let body = packed(&[], &all(&parts));
+    let r = push_packed(&w, &w.bob, body).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert_eq!(r.json::<api::PushResponse>().head, parts[4].id.to_hex());
+    assert_eq!(commit_count(&w).await, 5);
+}
+
+#[tokio::test]
+async fn the_answer_to_a_first_push_lists_no_revision_and_each_paths_newest_with_paths() {
+    for route in ["push", "push/packed", "push/packed?revisions=paths"] {
+        let w = world().await;
+        let parts = import_history(&w).await;
+        let r = match route {
+            "push" => push(&w, &w.bob, push_body(&all(&parts))).await,
+            _ => {
+                let body = packed(&[], &all(&parts));
+                send_bytes(&w, &w.bob, &format!("{FILES}/{route}"), body).await
+            }
+        };
+        assert_eq!(r.status, StatusCode::OK, "{route}");
+        let done: api::PushResponse = r.json();
+        assert_eq!(done.head, parts[4].id.to_hex());
+        let newest = [
+            ("Content/x.umap", 5),
+            ("Source/a.txt", 1),
+            ("Source/b.txt", 1),
+        ];
+        if route.ends_with("paths") {
+            assert!(done.revisions.is_empty());
+            let paths = done.paths.iter().map(|p| (p.path.as_str(), p.revision));
+            assert_eq!(paths.collect::<Vec<_>>(), newest);
+            let counts = done.counts.unwrap();
+            assert_eq!((counts.commits, counts.revisions), (5, 5), "{counts:?}");
+        } else {
+            // No revision is listed; the client reads the branch.
+            assert!(done.revisions.is_empty() && done.paths.is_empty() && done.counts.is_none());
+        }
     }
 }

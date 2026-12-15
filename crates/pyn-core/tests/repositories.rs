@@ -1095,6 +1095,23 @@ async fn a_forks_audit_entry_names_only_a_public_source() {
 }
 
 #[tokio::test]
+async fn a_removed_policy_is_settled_once_at_upgrade() {
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let (access, audit) = (
+        Arc::new(MemoryAccessStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+    );
+    let note = async || meta.note_removed_policies();
+    pyn_core::contract::a_removed_policy_is_settled_once_at_upgrade(
+        meta.clone(),
+        access,
+        audit,
+        note,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn pull_activity_shares_the_audit_order() {
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new().with_audit_ids(&audit));

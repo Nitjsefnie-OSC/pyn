@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -11,11 +13,11 @@ macro_rules! string_id {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(transparent)]
-        pub struct $name(pub String);
+        pub struct $name(pub Arc<str>);
 
         impl $name {
             pub fn new(s: impl Into<String>) -> Self {
-                Self(s.into())
+                Self(s.into().into())
             }
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -50,10 +52,10 @@ pub const MAX_PATH_BYTES: usize = 4096;
 /// Longest accepted path component, in bytes.
 pub const MAX_PATH_COMPONENT_BYTES: usize = 255;
 
-/// Repo-relative `/`-separated path; rejects absolute, `.`/`..` and backslash forms.
+/// Repo-relative `/`-separated path; rejects absolute, `.`/`..` and backslash forms. Copies share the text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct RepoPath(String);
+pub struct RepoPath(Arc<str>);
 
 fn structurally_valid(s: &str) -> bool {
     !(s.is_empty()
@@ -85,7 +87,7 @@ impl RepoPath {
         if bad {
             Err(PynError::InvalidPath(s))
         } else {
-            Ok(Self(s))
+            Ok(Self(s.into()))
         }
     }
 
@@ -93,7 +95,7 @@ impl RepoPath {
     pub fn from_stored(s: impl Into<String>) -> Result<Self> {
         let s = s.into();
         if structurally_valid(&s) {
-            Ok(Self(s))
+            Ok(Self(s.into()))
         } else {
             Err(PynError::InvalidPath(s))
         }
@@ -112,7 +114,13 @@ impl TryFrom<String> for RepoPath {
 
 impl From<RepoPath> for String {
     fn from(p: RepoPath) -> String {
-        p.0
+        p.0.as_ref().into()
+    }
+}
+
+impl std::borrow::Borrow<str> for RepoPath {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 
@@ -136,6 +144,20 @@ pub const MAX_PUSH_MERGES: usize = 50;
 pub const MAX_COMMIT_CHANGES: usize = MAX_CHANGESET_ITEMS;
 /// Most file changes across all the commits of one push.
 pub const MAX_PUSH_CHANGES: usize = 50_000;
+/// Most folders the commits of one push change, counted in each commit. No repository comes near it: 50000 files alone in
+/// folders 19 deep do not reach it.
+pub const MAX_PUSH_FOLDERS: usize = 1_000_000;
+/// Most commits in the first push to a repository with no commits, which is accepted whole as an import.
+pub const MAX_IMPORT_COMMITS: usize = 20_000;
+/// Most merge commits in an import.
+pub const MAX_IMPORT_MERGES: usize = 500;
+/// Most file changes in one commit of an import, and across all of its commits.
+pub const MAX_IMPORT_CHANGES: usize = 250_000;
+/// Most folders the commits of an import change, counted in each commit.
+pub const MAX_IMPORT_FOLDERS: usize = 5_000_000;
+/// Most bytes of the paths of the files an import changes, a path counted for each change. Messages and authors are held once
+/// for their commit and bound by the size of the push.
+pub const MAX_IMPORT_PATH_BYTES: usize = 32 * 1024 * 1024;
 /// Most entries in one tree a push brings or a check-in builds.
 pub const MAX_TREE_ENTRIES: usize = 100_000;
 
@@ -178,8 +200,8 @@ impl std::fmt::Display for RevisionId {
 /// A commit's author or committer as git records it, apart from the time: the commit's own time applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
-    pub name: String,
-    pub email: String,
+    pub name: Arc<str>,
+    pub email: Arc<str>,
     /// Minutes east of UTC.
     pub offset_minutes: i32,
 }
@@ -197,11 +219,11 @@ impl Person {
         let name = clean(name);
         Self {
             name: if name.is_empty() {
-                "unknown".to_string()
+                "unknown".into()
             } else {
-                name
+                name.into()
             },
-            email: clean(email),
+            email: clean(email).into(),
             offset_minutes,
         }
     }
@@ -229,7 +251,8 @@ pub struct Revision {
     /// The encoding `hash` uses (`pyn_hash::REVISION_V1`, `REVISION_V2` or `REVISION_V3`); it must agree with
     /// `person` and `deleted`.
     pub hash_version: u32,
-    pub message: String,
+    /// Shared with the other revisions of its commit.
+    pub message: Arc<str>,
     pub created_at: DateTime<Utc>,
     /// Set when this revision restores the content of an earlier one.
     pub restored_from: Option<RevisionId>,
@@ -283,7 +306,8 @@ pub struct NewRevision {
     pub file_mode: FileMode,
     pub author: UserId,
     pub person: Person,
-    pub message: String,
+    /// Shared with the other revisions of its commit.
+    pub message: Arc<str>,
     pub created_at: DateTime<Utc>,
     pub restored_from: Option<RevisionId>,
     pub mode: Mode,

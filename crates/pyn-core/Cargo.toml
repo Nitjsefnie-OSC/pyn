@@ -29,7 +29,7 @@ pyn-hash = { version = "0.4.7", path = "../pyn-hash" }
 pyn-merge = { version = "0.4.7", path = "../pyn-merge" }
 pyn-object = { version = "0.4.7", path = "../pyn-object" }
 pyn-webauthn = { version = "0.4.7", path = "../pyn-webauthn" }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 sha1 = "0.11.0"
 sha2 = "0.11.0"
 ssh-key = { version = "0.7.0", features = ["ed25519", "p256", "p384", "p521", "rsa"] }

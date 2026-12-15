@@ -15,7 +15,8 @@ use axum::middleware::Next;
 use axum::response::Response;
 use http_body::Body as _;
 use pyn_core::{
-    AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, Result, UserId,
+    AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, RepoPath, Result,
+    UserId,
 };
 use tracing::Instrument;
 use tracing_subscriber::fmt::MakeWriter;
@@ -207,38 +208,35 @@ impl AuditStore for LoggedAudit {
     }
 
     async fn record_all(&self, scope: &AuditScope, events: Vec<NewAuditEvent>) -> Result<()> {
+        self.0.record_all(scope, events.clone()).await?;
+        self.appended(scope, &events);
+        Ok(())
+    }
+
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        Some(self.0.as_ref())
+    }
+
+    fn appended(&self, scope: &AuditScope, events: &[NewAuditEvent]) {
         let quiet = matches!(scope, AuditScope::Account(_));
-        let lines: Vec<_> = events
-            .iter()
-            .filter(|event| {
-                !(quiet
-                    && matches!(
-                        event.action,
-                        AuditAction::TokenCreated | AuditAction::TokenRevoked
-                    ))
-            })
-            .map(|event| {
-                (
-                    event.actor.to_string(),
-                    event.acting_admin.as_ref().map(ToString::to_string),
-                    event.action.to_string(),
-                    event.path.as_ref().map(ToString::to_string),
-                )
-            })
-            .collect();
-        self.0.record_all(scope, events).await?;
-        for (actor, acting_admin, action, path) in lines {
+        for event in events {
+            let of_token = matches!(
+                event.action,
+                AuditAction::TokenCreated | AuditAction::TokenRevoked
+            );
+            if quiet && of_token {
+                continue;
+            }
             tracing::info!(
                 target: "audit",
                 scope = %scope.key(),
-                actor = %actor,
-                acting_admin = acting_admin.as_deref(),
-                action = %action,
-                path = path.as_deref(),
+                actor = %event.actor,
+                acting_admin = event.acting_admin.as_ref().map(UserId::as_str),
+                action = %event.action,
+                path = event.path.as_ref().map(RepoPath::as_str),
                 "audit"
             );
         }
-        Ok(())
     }
 
     async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>> {

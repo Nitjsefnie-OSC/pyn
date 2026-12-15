@@ -19,21 +19,25 @@ use pyn_core::{
     Commit, CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts,
     HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock, LockBase,
     LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
-    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushedCommit,
-    PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
-    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
+    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout, RepoBreakdown, RepoId,
+    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
+    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
+    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
+    Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
+use sqlx::{AssertSqlSafe, Connection, PgPool, Postgres, Row};
 
 // Scratch schema names are built from hex digits only, so interpolating them is safe.
 static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const UNIQUE_VIOLATION: &str = "23505";
+
+// Arbitrary constant: concurrent starts take turns instead of applying the same change of policy twice.
+const REMOVED_POLICIES_LOCK: i64 = 0x0070_796e_7270_6f6c;
 
 mod access;
 mod agents;
@@ -43,6 +47,7 @@ mod counts;
 mod folds;
 mod hashing;
 mod history_migration;
+mod import;
 mod migrate;
 mod newer_values;
 mod num;
@@ -207,10 +212,11 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
     let person = row
         .get::<Option<String>, _>("author_name")
         .map(|name| Person {
-            name,
+            name: name.into(),
             email: row
                 .get::<Option<String>, _>("author_email")
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
             offset_minutes: row
                 .get::<Option<i32>, _>("author_offset")
                 .unwrap_or_default(),
@@ -1092,6 +1098,90 @@ async fn lock_storage(
     Ok(group)
 }
 
+/// Whether a push needs the storage check, and the bytes of new content it adds: a content no revision of the
+/// repository holds yet, counted once.
+async fn new_bytes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    commits: &[PushedCommit],
+    capped: bool,
+) -> Result<(bool, u64)> {
+    if !capped {
+        return Ok((false, 0));
+    }
+    let mut sizes: HashMap<ObjectId, u64> = HashMap::new();
+    let mut empty = false;
+    for item in commits.iter().filter(|c| !c.known).flat_map(|c| &c.items) {
+        empty |= item.size == 0;
+        if item.size > 0 {
+            sizes.insert(item.content, item.size);
+        }
+    }
+    let hex: Vec<String> = sizes.keys().map(ObjectId::to_hex).collect();
+    let known: HashSet<String> = sqlx::query_scalar(
+        "SELECT DISTINCT content FROM revisions WHERE repo = $1 AND content = ANY($2) AND size > 0",
+    )
+    .bind(repo.as_str())
+    .bind(&hex)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .collect();
+    let added = sizes
+        .iter()
+        .filter(|(id, _)| !known.contains(&id.to_hex()))
+        .map(|(_, size)| *size)
+        .sum();
+    Ok((empty || added > 0, added))
+}
+
+/// Takes the storage lock for the end of the transaction and refuses a push whose written total is over a cap.
+async fn check_storage(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    cap: &StorageCap,
+    (needed, added): (bool, u64),
+) -> Result<()> {
+    if !needed {
+        return Ok(());
+    }
+    let group = lock_storage(tx, cap).await?;
+    if let Some(max) = cap.max_bytes {
+        let total = owner_stored(tx, &cap.owner)
+            .await?
+            .saturating_add(owner_lfs(tx, &cap.owner).await?);
+        if total > max {
+            return Err(PynError::StorageLimitReached {
+                owner: cap.owner.to_string(),
+                limit: max,
+                used: total.saturating_sub(added),
+            });
+        }
+    }
+    if let Some(group) = &group {
+        let total = owners_stored(tx, &group.owners)
+            .await?
+            .saturating_add(owners_lfs(tx, &group.owners).await?);
+        if total > group.max_bytes {
+            return Err(group.refusal(total.saturating_sub(added)));
+        }
+    }
+    if let Some(max) = cap.repo_max_bytes {
+        let total = repo_stored(tx, repo)
+            .await?
+            .saturating_add(repo_lfs(&mut **tx, repo).await?);
+        if total > max {
+            return Err(PynError::RepoStorageLimitReached {
+                repository: cap.repository.clone(),
+                limit: max,
+                used: total.saturating_sub(added),
+            });
+        }
+    }
+    Ok(())
+}
+
 async fn repo_lfs<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     repo: &RepoId,
@@ -1623,6 +1713,35 @@ impl PgMetadataStore {
         self.queue_events(tx, &drafts).await
     }
 
+    /// Releases the live locks `guard` frees; the caller queues their events.
+    async fn free_locks(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        repo: &RepoId,
+        guard: &WriteGuard,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Lock>> {
+        let rows = sqlx::query(
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
+             WHERE repo = $1 AND expires_at > COALESCE($2, clock_timestamp()) ORDER BY path COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        let mut freed = Vec::new();
+        for row in &rows {
+            let lock = lock_from(row)?;
+            if !guard.frees(&lock.path) {
+                continue;
+            }
+            delete_lock(tx, repo, lock.path.as_str()).await?;
+            freed.push(lock);
+        }
+        Ok(freed)
+    }
+
     /// Queues the creation, deletion or rename of a branch in `tx`.
     async fn queue_branch(
         &self,
@@ -1694,8 +1813,21 @@ impl PgMetadataStore {
                 Some(p) => policy_at(tx, p).await?,
                 None => None,
             };
+            let removed = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, revision: i64| {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT deleted FROM revisions WHERE repo = $1 AND path = $2 AND id = $3",
+                )
+                .bind(repo.as_str())
+                .bind(POLICY_PATH)
+                .bind(revision)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)
+            };
+            // An import may bring a history that removed the file again, which changes no policy.
             if let Some(revision) = now
                 && before != Some(revision)
+                && !removed(tx, revision).await?
             {
                 let moved = PolicyMove {
                     revision: stored(revision, "policy revision")?,
@@ -1742,19 +1874,20 @@ impl PgMetadataStore {
             let actual = review_stamp(tx, repo, expected.pull.map(|p| p.number)).await?;
             guard.check_review(actual)?;
         }
-        let keys: Vec<&str> = guard.fold_keys().collect();
+        let mut keys: Vec<&str> = guard.fold_keys().collect();
         if keys.is_empty() {
             return Ok(());
         }
-        let paths: Vec<String> = guard
-            .lock_checked()
-            .iter()
-            .map(|p| p.as_str().to_string())
-            .collect();
+        let mut paths: Vec<&str> = guard.lock_checked().iter().map(RepoPath::as_str).collect();
+        // An import writes far more paths than a repository has locks, so it reads them all.
+        let every = guard.import();
+        if every {
+            (keys, paths) = (Vec::new(), Vec::new());
+        }
         // `path` also matches a lock an older server wrote without a key.
         let rows = sqlx::query(
             "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-             WHERE repo = $1 AND (fold_key = ANY($2) OR path = ANY($3))
+             WHERE repo = $1 AND ($7 OR fold_key = ANY($2) OR path = ANY($3))
                AND (owner <> $4 OR ($6 IS DISTINCT FROM '*' AND agent IS DISTINCT FROM $6)) AND expires_at > COALESCE($5, clock_timestamp())
              ORDER BY path COLLATE \"C\"",
         )
@@ -1764,6 +1897,7 @@ impl PgMetadataStore {
         .bind(guard.writer().account().as_str())
         .bind(self.bound_now(now))
         .bind(agent_key(guard.writer()))
+        .bind(every)
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
@@ -2517,12 +2651,24 @@ impl MetadataStore for PgMetadataStore {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
         guard: &WriteGuard,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<PushWritten> {
         if commits.is_empty() {
-            return Ok(Vec::new());
+            return Ok(PushWritten::default());
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut seq = next_commit(&mut tx, repo).await?;
+        let import = guard.import();
+        if import
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
+            )
+            .bind(repo.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?
+        {
+            return Err(PynError::NotFastForward(branch.to_string()));
+        }
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, pusher.account(), now).await?;
         }
@@ -2558,76 +2704,80 @@ impl MetadataStore for PgMetadataStore {
             .map(|h| object_id(&h, "branch head"))
             .transpose()?;
         let mut tip = head;
-        let mut pushed = HashSet::new();
-        let mut line = 0;
-        for c in &commits {
-            let first = c.record.parents.first().copied();
-            if c.side {
-                let mut reachable = !c.record.parents.is_empty();
-                for p in &c.record.parents {
-                    reachable &= pushed.contains(p) || commit_known(&mut tx, repo, p).await?;
+        if import {
+            tip = import::link(&commits, branch, created)?;
+        } else {
+            let mut pushed = HashSet::new();
+            let mut line = 0;
+            for c in &commits {
+                let first = c.record.parents.first().copied();
+                if c.side {
+                    let mut reachable = !c.record.parents.is_empty();
+                    for p in &c.record.parents {
+                        reachable &= pushed.contains(p) || commit_known(&mut tx, repo, p).await?;
+                    }
+                    if !reachable || commit_known(&mut tx, repo, &c.record.id).await? {
+                        return Err(PynError::PushInvalid(format!(
+                            "side commit {} does not build on the repository",
+                            c.record.id
+                        )));
+                    }
+                    pushed.insert(c.record.id);
+                    continue;
                 }
-                if !reachable || commit_known(&mut tx, repo, &c.record.id).await? {
-                    return Err(PynError::PushInvalid(format!(
-                        "side commit {} does not build on the repository",
-                        c.record.id
-                    )));
-                }
-                pushed.insert(c.record.id);
-                continue;
-            }
-            let linked = match (line, head) {
-                (0, Some(h)) => match first {
-                    Some(p) => p == h || is_ancestor_in(&mut tx, repo, &p, &h).await?,
-                    None => false,
-                },
-                (0, None) if created => match first {
-                    Some(p) => commit_known(&mut tx, repo, &p).await?,
-                    None => !sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
-                    )
-                    .bind(repo.as_str())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db)?,
-                },
-                (0, None) => first.is_none(),
-                _ => first == tip,
-            };
-            if !linked {
-                return Err(if created {
-                    PynError::PushInvalid(
+                let linked = match (line, head) {
+                    (0, Some(h)) => match first {
+                        Some(p) => p == h || is_ancestor_in(&mut tx, repo, &p, &h).await?,
+                        None => false,
+                    },
+                    (0, None) if created => match first {
+                        Some(p) => commit_known(&mut tx, repo, &p).await?,
+                        None => !sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
+                        )
+                        .bind(repo.as_str())
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(db)?,
+                    },
+                    (0, None) => first.is_none(),
+                    _ => first == tip,
+                };
+                if !linked {
+                    return Err(if created {
+                        PynError::PushInvalid(
                         "the first commit of a new branch must be a child of a commit the repository has, \
                          or the repository must be empty"
                             .into(),
                     )
-                } else {
-                    PynError::NotFastForward(branch.to_string())
-                });
-            }
-            for other in c.record.parents.iter().skip(1) {
-                if !pushed.contains(other) && !commit_known(&mut tx, repo, other).await? {
+                    } else {
+                        PynError::NotFastForward(branch.to_string())
+                    });
+                }
+                for other in c.record.parents.iter().skip(1) {
+                    if !pushed.contains(other) && !commit_known(&mut tx, repo, other).await? {
+                        return Err(PynError::PushInvalid(format!(
+                            "commit {} merges {other}, which is not in the repository",
+                            c.record.id
+                        )));
+                    }
+                }
+                if c.known {
+                    if let Some(h) = head
+                        && is_ancestor_in(&mut tx, repo, &c.record.id, &h).await?
+                    {
+                        return Err(PynError::NotFastForward(branch.to_string()));
+                    }
+                } else if commit_known(&mut tx, repo, &c.record.id).await? {
                     return Err(PynError::PushInvalid(format!(
-                        "commit {} merges {other}, which is not in the repository",
+                        "commit {} is already in the repository",
                         c.record.id
                     )));
                 }
+                tip = Some(c.record.id);
+                pushed.insert(c.record.id);
+                line += 1;
             }
-            if c.known {
-                if let Some(h) = head
-                    && is_ancestor_in(&mut tx, repo, &c.record.id, &h).await?
-                {
-                    return Err(PynError::NotFastForward(branch.to_string()));
-                }
-            } else if commit_known(&mut tx, repo, &c.record.id).await? {
-                return Err(PynError::PushInvalid(format!(
-                    "commit {} is already in the repository",
-                    c.record.id
-                )));
-            }
-            tip = Some(c.record.id);
-            pushed.insert(c.record.id);
-            line += 1;
         }
 
         // Judged before the writes move the head; its verdict yields to not_fast_forward below, as in the memory store.
@@ -2645,28 +2795,33 @@ impl MetadataStore for PgMetadataStore {
                 .iter()
                 .filter(|i| i.mode == Mode::Exclusive && !c.unlocked.contains(&i.path))
             {
-                last_use.insert(item.path.as_str().to_string(), i);
+                last_use.insert(item.path.clone(), i);
             }
+        }
+        let wanted: Vec<&str> = match import {
+            true => Vec::new(),
+            false => last_use.keys().map(RepoPath::as_str).collect(),
+        };
+        let found = sqlx::query(
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name
+             FROM locks WHERE repo = $1 AND ($4 OR path = ANY($2)) AND expires_at > COALESCE($3, clock_timestamp())
+             ORDER BY path COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(repo.as_str())
+        .bind(&wanted)
+        .bind(self.bound_now(now))
+        .bind(import)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut live_locks: HashMap<String, Lock> = HashMap::new();
+        for row in &found {
+            let lock = lock_from(row)?;
+            live_locks.insert(lock.path.as_str().to_string(), lock);
         }
         let mut rows = Vec::with_capacity(last_use.len());
         for path in last_use.keys() {
-            let row = sqlx::query(
-                "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
-                        expires_at > COALESCE($3, clock_timestamp()) AS live
-                 FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
-            )
-            .bind(repo.as_str())
-            .bind(path)
-            .bind(self.bound_now(now))
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?;
-            let lock = row
-                .filter(|r| r.get::<bool, _>("live"))
-                .as_ref()
-                .map(lock_from)
-                .transpose()?;
-            rows.push((RepoPath::from_stored(path.clone())?, lock));
+            rows.push((path.clone(), live_locks.remove(path.as_str())));
         }
         let unlocked: Vec<&RepoPath> = rows
             .iter()
@@ -2674,7 +2829,7 @@ impl MetadataStore for PgMetadataStore {
             .map(|(path, _)| path)
             .collect();
         let mut changed = HashSet::new();
-        if !unlocked.is_empty() {
+        if !unlocked.is_empty() && !import {
             let mut live = HashMap::new();
             for base in push_bases(&commits, head) {
                 let keys =
@@ -2700,15 +2855,20 @@ impl MetadataStore for PgMetadataStore {
                     }
                     held.insert(path.as_str().to_string());
                 }
-                None if changed.contains(path) && !covered.contains(&fold_key(path.as_str())) => {
+                None if !import
+                    && changed.contains(path)
+                    && !covered.contains(&fold_key(path.as_str())) =>
+                {
                     return Err(PynError::LockRequired(path.clone()));
                 }
                 None => {}
             }
         }
 
+        // An import reads no pointers, as there are none.
         let paths: Vec<String> = commits
             .iter()
+            .filter(|_| !import)
             .flat_map(|c| c.items.iter().map(|i| i.path.as_str().to_string()))
             .collect();
         let on_line = commits.iter().filter(|c| !c.side);
@@ -2739,84 +2899,94 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         }
-        for (i, c) in commits.into_iter().enumerate() {
-            if c.known {
-                continue;
-            }
-            if stored {
-                seq = next_commit(&mut tx, repo).await?;
-            }
-            stored = true;
-            let adopted: Vec<Revision> = c
-                .adopted
-                .into_iter()
-                .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
-                .collect();
-            let changes = c
-                .items
-                .iter()
-                .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
-                .chain(
-                    adopted
-                        .iter()
-                        .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
-                )
-                .collect();
-            let parents = &c.record.parents;
-            folds::check_spellings(&mut tx, repo, parents.first(), parents.get(1), changes).await?;
-            let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
-                (true, Some(p)) => Some(
-                    pointers(&mut *tx, repo, p, Some(&paths))
-                        .await?
-                        .into_iter()
-                        .collect(),
-                ),
-                _ => None,
-            };
-            let at = beside.as_mut().unwrap_or(&mut at_branch);
-            let mut revs = Vec::with_capacity(c.items.len());
-            for revision in c.items {
-                let item = ChangesetItem {
-                    expected_head: at
-                        .get(revision.path.as_str())
-                        .and_then(|r| u64::try_from(*r).ok())
-                        .map(RevisionId),
-                    revision,
-                    lock_holder: None,
-                };
-                let commit = (seq, c.record.id);
-                revs.push(
-                    append_revision(
-                        &mut tx,
-                        repo,
-                        item,
-                        self.bound_now(now),
-                        cap.as_ref(),
-                        commit,
-                        (&*at, &HashSet::new()),
-                        &mut Vec::new(),
-                    )
-                    .await?,
-                );
-            }
-            for r in &revs {
-                at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
-                made.insert((c.record.id, r.path.clone()), r.clone());
-                if held.contains(r.path.as_str()) && last_use.get(r.path.as_str()) == Some(&i) {
-                    released.extend(delete_lock(&mut tx, repo, r.path.as_str()).await?);
+        let added = new_bytes(&mut tx, repo, &commits, cap.is_some()).await?;
+        if import {
+            let written =
+                import::write(&mut tx, repo, branch, commits, seq, (&held, &last_use), tip).await?;
+            out = written.revisions;
+            released.extend(written.released);
+        } else {
+            for (i, c) in commits.into_iter().enumerate() {
+                if c.known {
+                    continue;
                 }
+                if stored {
+                    seq = next_commit(&mut tx, repo).await?;
+                }
+                stored = true;
+                let adopted: Vec<Revision> = c
+                    .adopted
+                    .into_iter()
+                    .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
+                    .collect();
+                let changes = c
+                    .items
+                    .iter()
+                    .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
+                    .chain(
+                        adopted
+                            .iter()
+                            .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
+                    )
+                    .collect();
+                let parents = &c.record.parents;
+                folds::check_spellings(&mut tx, repo, parents.first(), parents.get(1), changes)
+                    .await?;
+                let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
+                    (true, Some(p)) => Some(
+                        pointers(&mut *tx, repo, p, Some(&paths))
+                            .await?
+                            .into_iter()
+                            .collect(),
+                    ),
+                    (true, None) => Some(HashMap::new()),
+                    _ => None,
+                };
+                let at = beside.as_mut().unwrap_or(&mut at_branch);
+                let mut revs = Vec::with_capacity(c.items.len());
+                for revision in c.items {
+                    let item = ChangesetItem {
+                        expected_head: at
+                            .get(revision.path.as_str())
+                            .and_then(|r| u64::try_from(*r).ok())
+                            .map(RevisionId),
+                        revision,
+                        lock_holder: None,
+                    };
+                    let commit = (seq, c.record.id);
+                    revs.push(
+                        append_revision(
+                            &mut tx,
+                            repo,
+                            item,
+                            self.bound_now(now),
+                            None,
+                            commit,
+                            (&*at, &HashSet::new()),
+                            &mut Vec::new(),
+                        )
+                        .await?,
+                    );
+                }
+                for r in &revs {
+                    at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
+                    made.insert((c.record.id, r.path.clone()), r.clone());
+                    if held.contains(r.path.as_str()) && last_use.get(r.path.as_str()) == Some(&i) {
+                        released.extend(delete_lock(&mut tx, repo, r.path.as_str()).await?);
+                    }
+                }
+                for r in &adopted {
+                    at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
+                }
+                let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
+                let draft = CommitDraft {
+                    record: c.record,
+                    trees: c.trees,
+                };
+                let on = (!c.side).then_some(branch);
+                store_commit(&mut tx, repo, seq, on, &draft, &pointed).await?;
+                out.extend(revs);
             }
-            for r in &adopted {
-                at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
-            }
-            let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
-            let draft = CommitDraft {
-                record: c.record,
-                trees: c.trees,
-            };
-            let on = (!c.side).then_some(branch);
-            store_commit(&mut tx, repo, seq, on, &draft, &pointed).await?;
-            out.extend(revs);
         }
         released
             .extend(release_spellings(&mut tx, repo, pusher, &covered, self.bound_now(now)).await?);
@@ -2826,7 +2996,30 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::NotFastForward(branch.to_string()));
         }
         guarded?;
+        let written = PushWritten {
+            revisions: out,
+            released: if import {
+                self.free_locks(&mut tx, repo, guard, now).await?
+            } else {
+                Vec::new()
+            },
+        };
+        if let Some(audit) = guard.audit() {
+            for events in audit.pages(&written) {
+                audit::append(&mut tx, &audit.scope, events).await?;
+            }
+        }
+        // The owner's other repositories wait for this lock, so it is taken once everything else slow is written.
+        if let Some(cap) = &cap {
+            check_storage(&mut tx, repo, cap, added).await?;
+        }
         self.queue_checkins(&mut tx, events, &released).await?;
+        if let Some(build) = events {
+            let forced = written.released.iter();
+            let drafts = forced.map(|lock| build(LockChange::Forced(lock)));
+            let drafts = drafts.collect::<Result<Vec<_>>>()?;
+            self.queue_events(&mut tx, &drafts).await?;
+        }
         if created {
             self.queue_branch(
                 &mut tx,
@@ -2851,7 +3044,7 @@ impl MetadataStore for PgMetadataStore {
             .await?;
         }
         tx.commit().await.map_err(db)?;
-        Ok(out)
+        Ok(written)
     }
 
     async fn commit_merge_on(
@@ -3643,6 +3836,67 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         rows.iter().map(revision_from).collect()
+    }
+
+    async fn removed_policies(&self) -> Result<RemovedPolicies> {
+        let listed = async || -> Result<Vec<RepoId>> {
+            let rows: Vec<String> =
+                sqlx::query_scalar("SELECT repo FROM removed_policies ORDER BY repo")
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(db)?;
+            Ok(rows.into_iter().map(RepoId::new).collect())
+        };
+        if listed().await?.is_empty() {
+            return Ok(RemovedPolicies {
+                repos: Vec::new(),
+                held: Box::new(()),
+            });
+        }
+        // A connection of its own: the pool may hold a single one, which the work under the lock needs.
+        let mut held = sqlx::PgConnection::connect_with(&self.pool.connect_options())
+            .await
+            .map_err(db)?;
+        for statement in [
+            "BEGIN".to_string(),
+            format!("SELECT pg_advisory_xact_lock({REMOVED_POLICIES_LOCK})"),
+        ] {
+            sqlx::query(AssertSqlSafe(statement))
+                .execute(&mut held)
+                .await
+                .map_err(db)?;
+        }
+        Ok(RemovedPolicies {
+            repos: listed().await?,
+            held: Box::new(held),
+        })
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()> {
+        sqlx::query("DELETE FROM removed_policies WHERE repo = $1")
+            .bind(repo.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<std::collections::HashMap<ObjectId, u64>> {
+        let hex: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT id, size FROM repo_objects WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(&hex)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.iter()
+            .map(|(id, size)| Ok((object_id(id, "upload id")?, stored(*size, "size")?)))
+            .collect()
     }
 
     async fn content_sizes(
@@ -5040,6 +5294,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM commits WHERE repo = $1",
             "DELETE FROM commit_pointers WHERE repo = $1",
             "DELETE FROM branches WHERE repo = $1",
+            "DELETE FROM removed_policies WHERE repo = $1",
             "DELETE FROM repo_tags WHERE repo = $1",
             "DELETE FROM trees WHERE repo = $1",
             "DELETE FROM repo_objects WHERE repo = $1",

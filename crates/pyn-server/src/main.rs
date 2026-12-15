@@ -664,6 +664,7 @@ async fn main() -> anyhow::Result<()> {
         "cap on unreferenced uploads per repository"
     );
     let repos = Arc::new(repos);
+    repos.settle_removed_policies().await?;
 
     let updates = update_checker(
         update_check,

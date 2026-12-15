@@ -215,9 +215,11 @@ impl RepoService {
             None => None,
         };
         let mut out = Vec::new();
+        // A tree may name the same folder in many places: each pair is compared once and each tree sent once.
+        let (mut compared, mut sent) = (HashSet::new(), HashSet::new());
         let mut stack = vec![(commit.tree, parent_root)];
         while let Some((tree, against)) = stack.pop() {
-            if against == Some(tree) {
+            if against == Some(tree) || !compared.insert((tree, against)) {
                 continue;
             }
             let body = self.tree_body(&tree).await?;
@@ -237,7 +239,9 @@ impl RepoService {
                 let before = old_trees.get(e.name.as_slice()).copied();
                 stack.push((e.id, before));
             }
-            out.push((tree, body));
+            if sent.insert(tree) {
+                out.push((tree, body));
+            }
         }
         Ok(out)
     }
@@ -256,9 +260,10 @@ impl RepoService {
         };
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        let mut compared = HashSet::new();
         let mut stack = vec![(root, old_root)];
         while let Some((tree, against)) = stack.pop() {
-            if against == Some(tree) {
+            if against == Some(tree) || !compared.insert((tree, against)) {
                 continue;
             }
             let entries = parse_tree(self.algorithm(), &self.tree_body(&tree).await?)

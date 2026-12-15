@@ -108,7 +108,7 @@ fn written_shapes() -> Vec<Shape> {
         .collect()
 }
 
-fn limited(name: &str, permissions: &[Permission]) -> Principal {
+pub(super) fn limited(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
         user: user(name),
         permissions: permissions.iter().copied().collect(),
@@ -227,7 +227,7 @@ async fn legacy_put(h: &Harness, branch: &str, p: &RepoPath, text: &str) {
             file_mode: FileMode::Regular,
             author: user("owner"),
             person: Person::for_user(&user("owner"), None),
-            message: format!("{text} (legacy)"),
+            message: format!("{text} (legacy)").into(),
             created_at: h.clock.now(),
             restored_from: None,
             mode,

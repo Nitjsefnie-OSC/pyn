@@ -176,11 +176,11 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
-Errors, as `{code, message}`: `not_fast_forward` (409), `lock_required` and `lock_held` (409), `stale_base` (409),
+Errors, as `{code, message}`: `not_fast_forward` (409, also for a [first push](#the-first-push-is-an-import) when a commit was made while it was being checked), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
-repository lacks, or a commit already stored), `merge_conflict` (409, a merge commit that leaves a diverged exclusive path unresolved), `object_missing` (400), `invalid_request` (400, an empty push or bad base64), `invalid_rules` (400, a policy file on the default branch that does not validate), `push_unsupported` (422), `push_too_large` (413, a commit changing more than 10000 files or a push more than 50000, see [limits](limits.md#request-size-bounds)),
+repository lacks, or a commit already stored), `merge_conflict` (409, a merge commit that leaves a diverged exclusive path unresolved), `object_missing` (400), `invalid_request` (400, an empty push or bad base64), `invalid_rules` (400, a policy file on the default branch that does not validate), `push_unsupported` (422), `push_too_large` (413, a commit changing more than 10000 files, a push more than 50000 or one with more than 50 merge commits; an [import](#the-first-push-is-an-import) has higher bounds; see [limits](limits.md#request-size-bounds)),
 `branch_exists` (409), `invalid_branch_name` (400), `commit_not_found` (404), `forbidden` (403, also for a policy change without the `edit_policy` permission), and the [write rules](enforcement.md)' `review_required` and `policy_changed` (409) and `invalid_path` (400). No offline lock guarantee exists: a lock is judged when the
 push arrives, and `pyn add` and `pyn commit` take no lock, so exclusive work done offline is published only once the
 author holds the lock.
@@ -325,6 +325,59 @@ repository is readable without credentials). A client that keeps commits and tre
   and the CLI's [local commits](workspace.md#local-commits) take it as their default. Readers of the repository see whatever
   email the commits carry.
 
+### The first push is an import
+
+Decision #2274. A push to the default branch of a repository that has **no commits** is accepted whole, as an import, so a
+history built with no server (or any history with merges and side branches) can be published with its commit ids unchanged.
+A server that does this says `push_import: true` in `GET /v1/capabilities`; an older one refuses a first push that holds a
+merge with a root, a second root, a policy change on a merged branch or an exclusive file edited without a lock.
+
+In an import:
+
+- Merge commits are accepted, side commits included, and a side commit may be a root: unrelated histories come in through the
+  merge that joins them. The branch moves along the first-parent line of the last commit and every other commit must still be
+  reached by a merge on it (`push_invalid`).
+- No lock is asked for. An exclusive file edited by several commits gets its revisions in the order the commits are listed, one
+  each, as if they had been made one by one, so `pyn log <path>` shows every edit and a lock taken later is judged against the
+  newest. A merge that settles a path both sides changed needs no lock either (`merge_conflict` is not raised).
+- The revisions are the ones pushing each commit on its own would record. A merge that takes each file from the side that
+  changed it records none; it records one for a file whose merged content is neither side's, or that both sides changed while
+  it was exclusive.
+- A lock someone else holds on a path the import writes still refuses it (`lock_held`, 409): nothing is broken to make room, and
+  the lock stays. The importer's own lock on such a path is used up with the path's last revision, as in any push. A lock on a
+  path the policy at the tip makes shared is released as by any policy commit: it is listed in `released_locks`, audited as a
+  forced unlock and reported as an event.
+- The policy file in the tip commit's tree is the policy once the push is in. It is validated like any policy commit (the
+  pusher needs `edit_policy`; a file that does not validate is `invalid_rules`) and every revision of the import is recorded under
+  it, so no path needs converting and the server adds no commit of its own. A policy file changed on a side branch, or in an
+  earlier commit, is an ordinary file in the history and is not parsed.
+- The commits keep their ids and bytes, authors, author dates and offsets as written, as in any push. They say nothing about who
+  pushed: the revisions and the audit log name the authenticated pusher.
+- It is all or nothing for whoever reads the repository. A refused import leaves the repository with no commits, so the next
+  first push is an import again. Content a client uploaded ahead (`PUT .../objects`, `POST .../objects/packed`, or the blobs of a
+  packed push) is not referenced by anything until the push lands, so an import sent in parts shows nothing before its last
+  request.
+- The server decides this inside the transaction that writes the push, which holds the repository. Of two first pushes at once one
+  wins and the other gets `not_fast_forward`, and a commit made after the check turns the rule off the same way.
+- Bounds are higher: 20000 commits, 500 merge commits and 250000 file changes in all and in one commit ([limits](limits.md#request-size-bounds)).
+  A tree still holds at most 100000 entries.
+- The answer has the shape of any push answer but lists no revisions: `revisions` is empty, so a commit's message is not
+  repeated for each file it changes. The client reads the branch afterwards (history, snapshot or fetch). With
+  `revisions=paths` it lists each path at its newest revision on the branch, and `counts.revisions` counts every revision
+  the branch got.
+- The server takes one import at a time, until its answer is ready. Another one waits up to 10 seconds, then gets
+  `server_busy` (503) with `Retry-After`; nothing of it is stored and the client sends it again. Other pushes are not held
+  up.
+
+Every other check stays: permissions and agent tokens, paths, file modes, content and sizes, the storage limits, the rate and
+upload limits, review and path rules, and a lock someone else holds. The audit log has one `checkin` entry per revision, one `branch_merged` entry per merge commit, one
+`force_unlock` entry per lock the policy released and one `policy_changed` entry for the policy. They are written in the transaction of the push (with PostgreSQL), so an import is
+never in the repository without them. A subscriber gets one branch-moved event for the push, not one for each commit. Any push
+after the first, to this or another branch, is judged as before.
+
+A policy file an import added and removed again is no policy: the repository's initial policy applies on every branch until a
+policy file is committed.
+
 ### Restores in a push
 
 A commit that brings a path back to an older revision says so in a git extra header, one per path:
@@ -382,7 +435,7 @@ is ignored. A commit listed twice is `push_invalid`.
 A side commit is judged as a push of its own branch would be: its revisions are the pusher's, exclusive files need the
 pusher's lock (`lock_required`, `lock_held`), the rules are those of the policy in its history, and it counts to every push
 limit. It is stored with the push, atomically, and no branch is made for it. A side commit that changes `.pyn/pyn.toml` is
-refused (`push_unsupported`): push that branch first. Content a side commit added again after a deletion replaces a file of
+refused (`push_unsupported`): push that branch first (not in a [first push](#the-first-push-is-an-import)). Content a side commit added again after a deletion replaces a file of
 the default branch only under the pusher's lock, as [any merge into it](enforcement.md) does. The answer lists the side
 revisions the branch ends up pointing at, and leaves out the ones the merge dropped. An older server needs the merged
 branch pushed first, and `pyn` says so.

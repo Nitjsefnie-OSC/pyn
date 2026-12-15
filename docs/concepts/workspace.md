@@ -173,9 +173,9 @@ pyn push
 ```
 
 From then on it is a workspace of that repository, with that server's rules and the account's identity on new commits. The
-commits keep their ids. For now the first push takes a history without merge commits: a server refuses one that holds its
-first commit and a merge together, so `pyn config set repo` refuses while the branch you are on holds a merge, and warns
-when another branch does. Tags stay local.
+commits keep their ids. A server takes the first push to a repository with no commits whole, merges included (an
+[import](commits.md#the-first-push-is-an-import)), but `pyn config set repo` still refuses while the branch you are on
+holds a merge, and warns when another branch does. Tags stay local.
 
 While the server does not answer, or refuses the history, `pyn status` and `pyn commit` fail. Until the first push has
 gone through, the way back to working with no server is to remove the setting; nothing else changes:

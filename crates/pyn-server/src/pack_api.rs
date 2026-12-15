@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use crate::caller::{RepoCaller, RepoReader};
 use crate::extract::Query;
 use crate::json::Json;
-use crate::push_api::{MAX_PUSH_BYTES, push_response};
+use crate::push_api::{MAX_PUSH_BYTES, record_push};
 use crate::request_limits::WriteSlots;
 use crate::self_service_api::annotate_held;
 use crate::{ApiResult, AppState, MAX_OBJECT_BYTES, RepoAddress, file_entry_dto, parse_object_id};
@@ -138,7 +138,7 @@ pub(crate) async fn push_packed(
     }: RepoCaller,
     Extension(slots): Extension<WriteSlots>,
     body: Body,
-) -> ApiResult<Json<api::PushResponse>> {
+) -> ApiResult<Response> {
     who.require(Permission::Checkin)?;
     repo.service.ensure_writable().await?;
     let _permit = s.repos.upload_permit(&who.user)?;
@@ -154,13 +154,8 @@ pub(crate) async fn push_packed(
             return Err(e.into());
         }
     };
-    let _slot = slots.acquire().await?;
-    let pushed = repo
-        .service
-        .push_commits_recorded(&who, branch, objects)
-        .await?;
     let listed = query.revisions.unwrap_or_default();
-    push_response(&s, (&repo, &who), branch, pushed, listed).await
+    record_push(&s, (&repo, &who), &slots, branch, objects, listed).await
 }
 
 /// Stores the content frames of a push as they arrive and keeps its commits and trees.

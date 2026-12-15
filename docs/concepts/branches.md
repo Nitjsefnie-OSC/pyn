@@ -17,7 +17,7 @@ and a branch moves only by committing on it. Decisions #233 and #245 set the mod
   policy, and a request that names no branch uses it. The default branch cannot be deleted or renamed, and it can be
   [changed](#changing-the-default-branch).
 - Any other branch is created from a commit (a branch's head, or any commit by id) and starts there. A repository with no
-  commits has nothing to branch from, so only the default branch exists until the first commit.
+  commits has nothing to branch from, so only the default branch exists until the first commit. The first push to such a repository is an [import](commits.md#the-first-push-is-an-import): the history of the default branch arrives whole, merges and side branches included, and no other branch is made by it.
 - A branch moves only by a commit made on it: there is no reset. Deleting a branch removes the name; its commits,
   revisions and trees stay and are still reachable by id.
 - Without `force`, only a branch whose commits are all on the default branch can be deleted (`branch_not_merged`

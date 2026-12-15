@@ -6,11 +6,11 @@ use axum::Extension;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pyn_core::repositories::OpenRepo;
-use pyn_core::{FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError};
+use pyn_core::{FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError, Revision};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
@@ -90,13 +90,17 @@ fn objects_of(
 
 /// Push commits to a branch
 ///
-/// Append client-built commits to a branch, all or none. A branch the server lacks is created by the push.
+/// Append client-built commits to a branch, all or none. A branch the server lacks is created by the push. The first push
+/// to a repository with no commits is an import: merges, unrelated roots and policy changes on side branches are
+/// accepted, no lock is asked for, and the limits are higher. Its answer lists no revisions (with `revisions=paths`, each
+/// path at its newest revision on the branch): the client reads the branch afterwards. The server takes one import at a
+/// time.
 #[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/push", params(RepoAddress), request_body = api::PushRequest, responses(
     (status = 200, body = api::PushResponse),
-    (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an existing exclusive file the push changes without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
+    (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an existing exclusive file the push changes without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
     (status = 400, body = api::ErrorBody, description = "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have and the push does not carry, a commit no merge of the push reaches, or a commit already stored; object_missing for a blob that was not uploaded; invalid_path for a path no client can write (docs/concepts/enforcement.md); invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate"),
-    (status = 413, body = api::ErrorBody, description = "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all; object_too_large for a body over 64 MiB"),
-    (status = 422, body = api::ErrorBody, description = "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch"),
+    (status = 413, body = api::ErrorBody, description = "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all, or it holds more than 50 merge commits (250000 files, 500 merge commits and 256 MiB of paths, messages and authors counted for each file change for the first push to a repository with no commits, which also holds at most 20000 commits); object_too_large for a body over 64 MiB"),
+    (status = 422, body = api::ErrorBody, description = "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch (not in the first push to a repository with no commits)"),
     (status = 404, body = api::ErrorBody, description = "commit_not_found for an unknown parent"),
     (status = 403, body = api::ErrorBody, description = "forbidden without the checkin permission, or without the policy permission for a commit that changes the policy file on the default branch"),
     (status = 429, body = api::ErrorBody, description = "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait"),
@@ -110,7 +114,7 @@ pub(crate) async fn push(
     }: RepoCaller,
     Extension(slots): Extension<WriteSlots>,
     body: Body,
-) -> ApiResult<Json<api::PushResponse>> {
+) -> ApiResult<Response> {
     let _permit = s.repos.upload_permit(&who.user)?;
     let req = read_json::<DecodedPush>(body, MAX_PUSH_BYTES).await?;
     let branch = &repo
@@ -121,23 +125,47 @@ pub(crate) async fn push(
         commits: objects_of(repo.service.algorithm(), req.commits)?,
         trees: objects_of(repo.service.algorithm(), req.trees)?,
     };
-    let _slot = slots.acquire().await?;
-    let pushed = repo
-        .service
-        .push_commits_recorded(&who, branch, objects)
-        .await?;
-    push_response(&s, (&repo, &who), branch, pushed, api::PushRevisions::All).await
+    let listed = api::PushRevisions::All;
+    record_push(&s, (&repo, &who), &slots, branch, objects, listed).await
 }
 
-/// The answer to an accepted push: the branch's head and the revisions, stranded versions and locks it made, the
-/// revisions in full or as each path's last one.
-pub(crate) async fn push_response(
+/// Takes the push and answers it: the branch's head and the revisions, stranded versions and locks it made, the revisions
+/// in full or as each path's last one.
+pub(crate) async fn record_push(
+    s: &AppState,
+    (repo, who): (&OpenRepo, &Principal),
+    slots: &WriteSlots,
+    branch: &str,
+    objects: PushObjects,
+    listed: api::PushRevisions,
+) -> ApiResult<Response> {
+    let turn = match repo.service.takes_import(branch).await? {
+        true => Some(slots.import_turn().await?),
+        false => None,
+    };
+    let slot = slots.acquire().await?;
+    let mut pushed = repo
+        .service
+        .push_commits_recorded(who, branch, objects)
+        .await?;
+    drop(slot);
+    // An import's answer lists no revisions: they are many, and each would repeat its commit's message.
+    if turn.is_some() && listed == api::PushRevisions::All {
+        pushed.revisions = Vec::new();
+    }
+    let answer = push_response(s, (repo, who), branch, pushed, listed).await?;
+    let answer = Json(answer).into_response();
+    drop(turn);
+    Ok(answer)
+}
+
+async fn push_response(
     s: &AppState,
     (repo, who): (&OpenRepo, &Principal),
     branch: &str,
     pushed: Pushed,
     listed: api::PushRevisions,
-) -> ApiResult<Json<api::PushResponse>> {
+) -> ApiResult<api::PushResponse> {
     let head = repo
         .service
         .head_of(branch)
@@ -152,7 +180,7 @@ pub(crate) async fn push_response(
         api::PushRevisions::Paths => {
             counts = Some(api::PushCounts {
                 commits: pushed.commits as u64,
-                revisions: pushed.revisions.len() as u64,
+                revisions: pushed.made as u64,
             });
             paths = last_per_path(pushed.revisions);
         }
@@ -160,7 +188,7 @@ pub(crate) async fn push_response(
     let viewer = who.claimant();
     let mut stranded: Vec<_> = pushed.stranded.into_iter().map(stranded_dto).collect();
     annotate(s, &mut stranded).await?;
-    Ok(Json(api::PushResponse {
+    Ok(api::PushResponse {
         branch: branch.to_string(),
         head: head.to_hex(),
         created: pushed.created,
@@ -173,24 +201,26 @@ pub(crate) async fn push_response(
             .collect(),
         paths,
         counts,
-    }))
+    })
 }
 
-/// Each path's last revision, by path, with the mode it was made under (exclusive, the default, if unrecorded).
-fn last_per_path(revisions: Vec<pyn_core::Revision>) -> Vec<api::PushedPath> {
+/// Each path's last revision, by path.
+fn last_per_path(revisions: Vec<Revision>) -> Vec<api::PushedPath> {
     let mut last = std::collections::BTreeMap::new();
     for rev in revisions {
-        let mode = rev.mode.unwrap_or(pyn_core::Mode::Exclusive);
-        last.insert(rev.path.to_string(), (rev.id.0, rev.deleted, mode));
+        last.insert(rev.path.clone(), pushed_path(rev));
     }
-    last.into_iter()
-        .map(|(path, (revision, deleted, mode))| api::PushedPath {
-            path,
-            revision,
-            mode: crate::mode_dto(mode),
-            deleted,
-        })
-        .collect()
+    last.into_values().collect()
+}
+
+/// A path and its revision, with the mode it was made under (exclusive, the default, if unrecorded).
+fn pushed_path(rev: Revision) -> api::PushedPath {
+    api::PushedPath {
+        path: rev.path.to_string(),
+        revision: rev.id.0,
+        mode: crate::mode_dto(rev.mode.unwrap_or(pyn_core::Mode::Exclusive)),
+        deleted: rev.deleted,
+    }
 }
 
 /// The commits and trees a client lacks, oldest first, a page at a time

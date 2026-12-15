@@ -83,6 +83,12 @@ mod deletion;
 pub use deletion::*;
 mod push_merge;
 pub use push_merge::*;
+mod first_push;
+pub use first_push::*;
+mod import_histories;
+pub use import_histories::*;
+mod pushed_trees;
+pub use pushed_trees::*;
 mod lock_base;
 pub use lock_base::*;
 mod lease;
@@ -598,7 +604,7 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
                 e.name.as_str(),
                 e.kind,
                 e.mode,
-                e.last_change.as_ref().map(|r| r.message.as_str()),
+                e.last_change.as_ref().map(|r| &*r.message),
                 e.lock.as_ref().map(|l| l.holder.account().as_str()),
                 e.locked_count,
             )
@@ -2558,7 +2564,7 @@ pub async fn every_write_is_one_commit_and_a_changeset_is_one(store: Store) {
 
     let pair = h.svc.get_commit(&both[0].commit).await.unwrap();
     assert_eq!(pair.message, "pair");
-    assert_eq!(pair.author.name, "bob");
+    assert_eq!(&*pair.author.name, "bob");
     assert_eq!(pair.parents, vec![first.commit]);
     assert_eq!(pair.changeset, both[0].changeset);
     let paths: Vec<_> = pair.revisions.iter().map(|r| r.path.clone()).collect();
@@ -2674,7 +2680,7 @@ pub async fn a_commit_is_a_real_git_commit_over_a_git_tree(store: Store) {
     };
     assert_eq!(by_hand.id(Algorithm::Sha256).unwrap(), commit.id);
     commit.verify().unwrap();
-    assert_eq!(rev.person.as_ref().unwrap().email, "alice@pyn.invalid");
+    assert_eq!(&*rev.person.as_ref().unwrap().email, "alice@pyn.invalid");
     let report = h.svc.verify(None, false).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert_eq!(report.commits, 2);
@@ -2945,7 +2951,7 @@ pub async fn a_changeset_lands_every_path_as_one_commit(store: Store) {
     assert_eq!(revs.len(), 2);
     assert!(revs[0].changeset.is_some());
     assert_eq!(revs[0].changeset, revs[1].changeset);
-    assert!(revs.iter().all(|r| r.message == "both"));
+    assert!(revs.iter().all(|r| &*r.message == "both"));
     assert_eq!(
         h.svc.history(&map).await.unwrap()[0].changeset,
         revs[1].changeset
@@ -4364,6 +4370,34 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_target_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_with_merges_and_exclusive_edits_needs_no_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_push_after_an_import_is_judged_as_any_push);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_changed_on_a_side_branch_is_in_effect_after_the_import);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_that_does_not_validate_at_the_tip_refuses_the_import);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; unrelated_histories_come_in_one_import);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_may_hold_a_root_over_the_commit_cap);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_may_hold_more_merges_than_a_push);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_refused_import_leaves_the_repository_empty);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_importers_own_lock_is_used_up_by_the_import);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_made_meanwhile_turns_the_import_off);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_first_pushes_at_once_leave_one_import);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_deleted_in_the_import_is_no_policy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; side_roots_take_nothing_from_the_line);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_header_may_name_a_revision_of_the_import);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_of_a_commit_on_the_line_is_accepted);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removed_policy_decides_no_merge);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removed_policy_frees_no_path_a_push_merges_it_into);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_import_policy_holds_on_every_branch_once_the_policy_is_removed);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_into_the_default_branch_revives_no_removed_policy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; random_histories_import_cleanly);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_is_bound_in_its_paths_and_not_its_messages);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_costs_what_its_commits_change);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_folders_without_end_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_folder_path_longer_than_a_path_may_be_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repeated_folder_is_read_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_revision_the_merge_drops_is_not_reported);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_that_merged_the_branch_is_taken);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_commit_cannot_replace_a_file_through_a_deletion);
@@ -5389,7 +5423,7 @@ impl MetadataStore for HookedMeta {
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
         guard: &crate::WriteGuard,
-    ) -> crate::Result<Vec<crate::Revision>> {
+    ) -> crate::Result<crate::PushWritten> {
         self.inner
             .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
             .await
@@ -5717,6 +5751,22 @@ impl MetadataStore for HookedMeta {
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> crate::Result<bool> {
         self.inner.has_content(repo, content).await
+    }
+
+    async fn removed_policies(&self) -> crate::Result<crate::RemovedPolicies> {
+        self.inner.removed_policies().await
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
+        self.inner.removed_policy_settled(repo).await
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        self.inner.uploaded_sizes(repo, ids).await
     }
 
     async fn content_sizes(

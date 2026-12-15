@@ -19,7 +19,7 @@ pub use id::{Algorithm, Kind, ObjectId, hash_object, hash_object_sha256};
 pub use name::{fold_name, is_git_dir_name, names_dir};
 pub use presence::Presence;
 pub use restored::{RESTORED_FROM, parse_restored, restored_header};
-pub use tree::{FileMode, TreeEntry, encode_tree, parse_tree};
+pub use tree::{FileMode, TreeEntry, cmp_entries, encode_tree, parse_tree};
 
 /// Splits at the first `byte`, dropping it.
 pub(crate) fn split_once(s: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {

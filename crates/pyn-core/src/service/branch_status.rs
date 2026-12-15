@@ -39,7 +39,7 @@ impl RepoService {
             });
         };
         let commit = self.meta.get_commit(&self.repo, head).await?;
-        let updated_by = commit.as_ref().map(|c| c.author.name.clone());
+        let updated_by = commit.as_ref().map(|c| c.author.name.to_string());
         let stale = !branch.default
             && commit
                 .as_ref()

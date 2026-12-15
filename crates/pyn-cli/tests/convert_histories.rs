@@ -927,7 +927,8 @@ fn a_case_rename_on_a_branch_that_merges_main_is_refused_when_locked_and_moved_w
 }
 
 #[test]
-fn nine_policy_commits_that_each_lock_existing_files_are_moved_past_the_servers_own_commits() {
+fn nine_policy_commits_that_each_lock_existing_files_are_moved_without_commits_of_the_servers_own()
+{
     let env = common::start_empty();
     let dir = plain(&env, "nine");
     for n in 1..=9 {
@@ -950,7 +951,7 @@ fn nine_policy_commits_that_each_lock_existing_files_are_moved_past_the_servers_
         own += 1;
         at = held.commits[&at].0.parents[0].to_hex();
     }
-    assert_eq!(own, 9, "one commit of the server's own per policy commit");
+    assert_eq!(own, 0, "a first push adds no commit of the server's own");
 }
 
 #[test]

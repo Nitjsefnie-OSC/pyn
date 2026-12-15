@@ -128,9 +128,49 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | file changes (added, changed or removed paths) in one pushed commit | 10000 |
 | merge commits in one push | 50 |
 | file changes across all the commits of one push | 50000 |
+| commits, merge commits and file changes (in one commit and in all) in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 20000, 500, 250000 |
+| paths of the files a first push changes, a path counted again for each change | 32 MiB in all |
+| folders the commits of one push change, counted in each commit; a folder whose two versions hold many entries counts once more for every 64 of them the first time they are compared | 1000000, and 5000000 in a first push |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |
+
+A first push over one of its limits is refused before anything is written, with `push_too_large` (413) for merges, changes,
+folders and paths and `invalid_request` for commits; the message names the limit. The body of a push stays at 64 MiB, so a first push
+with very large trees is bound by that before it is bound by the counts.
+
+Commit messages and authors are not counted per file: the server holds each one once for its commit, however many files
+the commit changes, so a message as long as the message bound (64 KiB) on commits that each change 10000 files is taken
+up to the other limits. They are bound only by the body of the push. Paths are counted for each change, because each
+revision keeps and indexes its own.
+
+The folder bound is there because a small push can name one folder in many places, so the folders to compare never end
+while no file changes. Every push is held to it, and a path built while comparing stops at 4096 bytes (`invalid_path`). No
+repository comes near it: a first push of 250000 files, each alone in a folder 18 deep, compares about 4 million, and
+a push of 50000 files laid out the same way under 1 million. Each pair of folders is compared once per push, so going
+back and forth between the same two costs nothing more. Over the bound the push is refused with `push_too_large`, and
+nothing is stored. Listing what a fetch sends and checking whether a lock names a folder read each folder once, however
+many places name it.
+
+The import limits keep one import, measured whole, inside the memory the bundled Helm chart gives the server by default
+(a 1 GiB limit): the server holds each commit's message and author once, takes one import at a time and answers it without
+its revisions. These were measured on a release build (20 threads) in a 1 GB memory cgroup against Postgres on the local
+network, from the first byte of the request to the last of the answer; the memory is the server process's peak:
+
+| first push | time | memory |
+| --- | --- | --- |
+| 10000 commits, 2000 files, 20 changes each (202000 changes) | 10 s | 340 MB |
+| 20000 commits, 400 files, 12 changes each, a 61 MB body | 12 s | 370 MB |
+| two unrelated histories of the same 80000 files, 500 merge commits between them | 9 s | 260 MB |
+| 240 commits that each change the same 1000 files, messages of 60 bytes | 9 s | 280 MB |
+| 250000 files in one commit, paths of 126 bytes (32 MB of paths) | 35 s | 550 MB |
+| 20000 commits, 229000 distinct files under 126-byte paths in the first, which has a 60000-byte message, 700000 folders that lead nowhere, a 64 MB body, all paths exclusive | 242 s | 705 MB |
+| 25 commits that each change 10000 distinct files, messages of 64 KiB, all paths exclusive | 262 s | 325 MB |
+| four of those at once: one runs, the other three wait 10 s and get `server_busy` | 262 s | 378 MB |
+
+Most of the time of the last three goes to Postgres, which still stores the message with each revision: about 15 GB for
+each of those imports, so they take longer than the CLI's 120 seconds. A crafted push that the folder bound refuses, such as six levels of 160 folders each naming the next
+(56 KB) or a folder of 100000 empty folders swapped by 20000 commits, is refused within about a second.
 
 A push over either file-change bound, or over the merge-commit bound, is refused whole with `413 push_too_large`: the diff stops at the first change past
 the bound, and nothing is stored. The client pushes the commits in smaller batches.

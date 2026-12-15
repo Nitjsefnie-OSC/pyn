@@ -36,7 +36,7 @@ fn who_signed(at: i64) -> Signature {
     }
 }
 
-fn commit_raw(
+pub(super) fn commit_raw(
     tree: ObjectId,
     parents: Vec<ObjectId>,
     message: &[u8],
@@ -56,7 +56,7 @@ fn commit_raw(
 }
 
 /// `build` with the header saying `p` is revision `revision` again.
-fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64, n: i64) -> Built {
+pub(super) fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64, n: i64) -> Built {
     let tree = snapshot_tree(files);
     let raw = pyn_object::Commit {
         tree: tree.root,
@@ -71,7 +71,7 @@ fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64, n: i64) ->
     built_from(raw, tree.trees)
 }
 
-fn built_from(raw: Vec<u8>, trees: Vec<(ObjectId, Vec<u8>)>) -> Built {
+pub(super) fn built_from(raw: Vec<u8>, trees: Vec<(ObjectId, Vec<u8>)>) -> Built {
     let id = hash_object(Algorithm::Sha256, Kind::Commit, &raw).unwrap();
     Built { id, raw, trees }
 }
@@ -159,26 +159,32 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     let stored = h.svc.get_commit(&first.id).await.unwrap();
     assert_eq!(stored.raw, first.raw);
     assert_eq!(stored.revisions.len(), 2);
-    assert_eq!(stored.author.name, "carol");
+    assert_eq!(&*stored.author.name, "carol");
     assert_eq!(stored.author.offset_minutes, 120);
     let stored = h.svc.get_commit(&second.id).await.unwrap();
     assert_eq!(stored.parents, vec![first.id]);
     let paths: Vec<_> = stored.revisions.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(paths, ["Source/a.cpp", "Tools/run.sh"]);
 
-    assert_eq!(revs.len(), 4);
+    // An import lists the newest revision of each path.
+    let listed: Vec<_> = revs.iter().map(|r| (r.path.as_str(), r.id.0)).collect();
+    assert_eq!(
+        listed,
+        [
+            ("Source/b.cpp", 1),
+            ("Source/a.cpp", 2),
+            ("Tools/run.sh", 1)
+        ]
+    );
     let a_hist = h.svc.history(&path("Source/a.cpp")).await.unwrap();
     assert_eq!(a_hist.iter().map(|r| r.id.0).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(a_hist[1].base, Some(RevisionId(1)));
     assert_eq!(a_hist[1].content, a2);
     assert_eq!(a_hist[1].author, user("alice"));
     let person = a_hist[1].person.as_ref().unwrap();
-    assert_eq!(
-        (person.name.as_str(), person.offset_minutes),
-        ("carol", 120)
-    );
+    assert_eq!((&*person.name, person.offset_minutes), ("carol", 120));
     assert_eq!(a_hist[1].created_at.timestamp(), T0 + 2);
-    assert_eq!(a_hist[1].message, "second");
+    assert_eq!(&*a_hist[1].message, "second");
     let run = h.svc.head(&path("Tools/run.sh")).await.unwrap().unwrap();
     assert_eq!(run.file_mode, FileMode::Executable);
     assert_eq!(run.mode, Some(Mode::Shared));
@@ -832,7 +838,7 @@ pub async fn a_pushed_commit_keeps_its_author_time_and_non_utf8_bytes(store: Sto
     assert_eq!(stored.created_at.timestamp(), T0 + 5);
     assert_eq!(stored.author.offset_minutes, -330);
     assert_eq!(stored.committer.offset_minutes, 120);
-    assert_eq!(stored.author.name, "Ren\u{fffd} \u{fffd}Z");
+    assert_eq!(&*stored.author.name, "Ren\u{fffd} \u{fffd}Z");
     assert_eq!(stored.message, "caf\u{fffd}\n");
     stored.verify().unwrap();
     let report = h.svc.verify(None, false).await.unwrap();

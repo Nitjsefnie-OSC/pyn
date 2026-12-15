@@ -295,7 +295,8 @@ impl RepoService {
         Ok(bad)
     }
 
-    /// Checks each commit's id against its fields and that its parents exist; only the oldest commit has none.
+    /// Checks each commit's id against its fields and that its parents exist. A commit with none is a root, and a
+    /// repository imported from unrelated histories has several.
     async fn verify_commits(
         &self,
         mut before: Option<ObjectId>,
@@ -323,12 +324,11 @@ impl RepoService {
             report.commits += page.len() as u64;
             budget.spend(page.len());
             let in_page: HashSet<ObjectId> = page.iter().map(|c| c.id).collect();
-            for (i, c) in page.iter().enumerate() {
+            for c in &page {
                 if c.verify().is_err() {
                     report.problems.push(problem(c));
                 }
-                let oldest = i + 1 == page.len() && !more;
-                let mut linked = !c.parents.is_empty() || oldest;
+                let mut linked = true;
                 for p in &c.parents {
                     linked &=
                         in_page.contains(p) || self.meta.get_commit(&self.repo, p).await?.is_some();

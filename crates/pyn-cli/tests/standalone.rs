@@ -941,7 +941,7 @@ fn a_pushed_repository_stays_connected_and_never_loops_when_the_setting_is_delet
 }
 
 #[test]
-fn a_refused_first_push_names_the_way_back() {
+fn a_refused_first_push_names_the_way_back_and_a_merge_made_after_naming_is_taken() {
     let env = common::start_default_server();
     let s = Solo::new();
     s.commit("a.txt", "1\n", "one");
@@ -959,17 +959,16 @@ fn a_refused_first_push_names_the_way_back() {
     assert!(err.contains("config unset repo"), "{err}");
     s.ok(&["config", "unset", "repo"]);
 
-    // A merge made after the repository was named.
+    // A merge made after the repository was named goes in the first push whole.
     s.ok(&["switch", "-c", "side"]);
     s.commit("b.txt", "b\n", "side");
     s.ok(&["switch", "main"]);
     s.commit("a.txt", "2\n", "two");
     s.ok(&["config", "set", "repo", "alice/empty"]);
     env.ok(&s.w, "alice", &["merge", "side"]);
-    let err = env.fails(&s.w, "alice", &["push"]);
-    assert!(err.contains("config unset repo"), "{err}");
-    s.ok(&["config", "unset", "repo"]);
-    assert_eq!(s.log("s", &[]).len(), 4);
+    env.ok(&s.w, "alice", &["push"]);
+    let log = env.ok(&s.w, "alice", &["log", "--format=%s"]);
+    assert_eq!(log.lines().count(), 4, "{log}");
 }
 
 #[test]

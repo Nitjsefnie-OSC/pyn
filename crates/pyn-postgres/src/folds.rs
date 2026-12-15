@@ -166,6 +166,9 @@ pub(crate) async fn check_spellings(
     collision::check(&changes, &before, merged.as_ref())
 }
 
+/// Paths whose keys are asked for by name.
+const KEYS_AT_ONCE: usize = 20_000;
+
 /// The fold keys of those of `paths` that `writer` holds a live lock on under any spelling; locks those rows.
 pub(crate) async fn spellings_locked(
     tx: &mut Transaction<'_, Postgres>,
@@ -174,13 +177,19 @@ pub(crate) async fn spellings_locked(
     paths: impl IntoIterator<Item = &RepoPath>,
     now: Option<DateTime<Utc>>,
 ) -> Result<HashSet<String>> {
-    let wanted: Vec<String> = paths.into_iter().map(|p| fold_key(p.as_str())).collect();
-    if wanted.is_empty() {
+    let paths: Vec<&RepoPath> = paths.into_iter().collect();
+    if paths.is_empty() {
         return Ok(HashSet::new());
     }
-    Ok(sqlx::query_scalar(
+    // Far more paths than one writer has locks, as in an import: all the writer's locks are read instead.
+    let every = paths.len() > KEYS_AT_ONCE;
+    let wanted: Vec<String> = match every {
+        true => Vec::new(),
+        false => paths.iter().map(|p| fold_key(p.as_str())).collect(),
+    };
+    let held: HashSet<String> = sqlx::query_scalar(
         "SELECT fold_key FROM locks
-         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
+         WHERE repo = $1 AND ($6 OR fold_key = ANY($2)) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
            AND expires_at > COALESCE($4, clock_timestamp())
          FOR UPDATE",
     )
@@ -189,11 +198,17 @@ pub(crate) async fn spellings_locked(
     .bind(writer.account().as_str())
     .bind(now)
     .bind(agent_key(writer))
+    .bind(every)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?
     .into_iter()
-    .collect())
+    .collect();
+    if !every {
+        return Ok(held);
+    }
+    let keys = paths.iter().map(|p| fold_key(p.as_str()));
+    Ok(keys.filter(|k| held.contains(k)).collect())
 }
 
 /// What may land without a lock on its own spelling.

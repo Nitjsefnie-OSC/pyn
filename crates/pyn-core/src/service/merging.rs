@@ -946,8 +946,7 @@ impl RepoService {
         who: &Principal,
         commit: &ObjectId,
     ) -> Result<Vec<StrandedVersion>> {
-        let policy = RepoPath::new(POLICY_PATH)?;
-        let Some(rev) = self.meta.revision_at(&self.repo, commit, &policy).await? else {
+        let Some(rev) = self.policy_file_at(commit).await? else {
             return Ok(Vec::new());
         };
         let rules = self.parse_policy(&rev.content).await?;
@@ -1051,15 +1050,18 @@ impl RepoService {
                 .revision_at(&self.repo, &plan.source, &policy)
                 .await?;
             let current = match &target.head {
-                Some(h) => self.meta.revision_at(&self.repo, h, &policy).await?,
+                Some(h) => self.policy_file_at(h).await?,
                 None => None,
             };
-            if let Some(rev) = arriving
-                && current.as_ref().map(|c| c.id) != Some(rev.id)
-            {
-                Self::check_policy_kept(target, label, rev.deleted)?;
-                self.check_arriving_policy(who, target, &rev.content)
-                    .await?;
+            match arriving {
+                Some(rev) if rev.deleted => {
+                    Self::check_policy_kept(target, label, current.is_some())?;
+                }
+                Some(rev) if current.is_none_or(|c| c.id != rev.id) => {
+                    self.check_arriving_policy(who, target, &rev.content)
+                        .await?;
+                }
+                _ => {}
             }
         }
         let (present, removed, moves) = self.fast_forward_paths(plan).await?;
@@ -1129,8 +1131,9 @@ impl RepoService {
             match &p.verdict {
                 Verdict::Keep | Verdict::Conflict(_) => {}
                 Verdict::Point(r) => {
-                    if is_policy {
-                        Self::check_policy_kept(target, label, r.deleted)?;
+                    if is_policy && r.deleted {
+                        Self::check_policy_kept(target, label, p.ours.is_some())?;
+                    } else if is_policy {
                         policy_content = Some(r.content);
                     }
                     adopted.push((**r).clone());
@@ -1161,7 +1164,7 @@ impl RepoService {
                             file_mode: *file_mode,
                             author: who.user.clone(),
                             person: who.person(),
-                            message: message.clone(),
+                            message: message.as_str().into(),
                             created_at: now,
                             restored_from: None,
                             mode: p.mode,

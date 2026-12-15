@@ -220,8 +220,8 @@ fn display(b: &[u8]) -> String {
 
 fn signature(who: &Person, at: DateTime<Utc>) -> Signature {
     Signature {
-        name: who.name.clone().into_bytes(),
-        email: who.email.clone().into_bytes(),
+        name: who.name.as_bytes().to_vec(),
+        email: who.email.as_bytes().to_vec(),
         time: at.timestamp(),
         offset_minutes: who.offset_minutes,
     }
@@ -261,8 +261,8 @@ impl Commit {
         let parsed = pyn_object::Commit::parse(algorithm, &raw).map_err(object_error)?;
         let id = hash_object(algorithm, Kind::Commit, &raw).map_err(object_error)?;
         let person = |s: &Signature| Person {
-            name: display(&s.name),
-            email: display(&s.email),
+            name: display(&s.name).into(),
+            email: display(&s.email).into(),
             offset_minutes: s.offset_minutes,
         };
         let time = |t: i64| {

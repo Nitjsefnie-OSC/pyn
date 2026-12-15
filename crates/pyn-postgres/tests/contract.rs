@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pyn_core::contract::Store;
+use pyn_core::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, Result, UserId};
 use pyn_postgres::PgMetadataStore;
 
 async fn postgres() -> Store {
@@ -41,4 +42,119 @@ async fn pull_activity_shares_the_audit_order() {
             .unwrap(),
     );
     pyn_core::contract::pull_activity_shares_the_audit_order(store.clone(), store).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_push_audits_in_its_own_transaction() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    pyn_core::contract::a_push_audits_in_its_own_transaction(store.clone(), store).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_removed_policy_is_settled_once_at_upgrade() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let note = async || {
+        let migration = concat!(
+            "DROP TABLE removed_policies;",
+            include_str!("../migrations/0110_removed_policies.sql")
+        );
+        sqlx::raw_sql(migration)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    pyn_core::contract::a_removed_policy_is_settled_once_at_upgrade(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        note,
+    )
+    .await;
+}
+
+/// A log that only wraps the store's, as the server's copy to its own log output does.
+struct Copied {
+    log: Arc<PgMetadataStore>,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl AuditStore for Copied {
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        Some(self.log.as_ref())
+    }
+
+    fn appended(&self, _: &AuditScope, events: &[NewAuditEvent]) {
+        let mut seen = self.seen.lock().unwrap();
+        seen.extend(events.iter().map(|e| e.action.to_string()));
+    }
+
+    async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
+        self.log.record(scope, event).await
+    }
+
+    async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>> {
+        self.log.list(scope, query).await
+    }
+
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &AuditQuery,
+    ) -> Result<Vec<(AuditScope, AuditEvent)>> {
+        self.log.list_across(scopes, query).await
+    }
+
+    async fn actor_appears(&self, actor: &UserId) -> Result<bool> {
+        self.log.actor_appears(actor).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_import_lands_with_its_audit_entries_or_not_at_all() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    for wrapped in [false, true] {
+        let store = Arc::new(
+            PgMetadataStore::connect_in_scratch_schema(&url)
+                .await
+                .unwrap(),
+        );
+        let copied = Arc::new(Copied {
+            log: store.clone(),
+            seen: Default::default(),
+        });
+        let audit: Arc<dyn AuditStore> = match wrapped {
+            true => copied.clone(),
+            false => store.clone(),
+        };
+        let alter = async |change: &'static str| {
+            sqlx::query(change).execute(store.pool()).await.unwrap();
+        };
+        pyn_core::contract::an_import_lands_with_its_audit_entries_or_not_at_all(
+            store.clone(),
+            audit,
+            alter("ALTER TABLE audit_events ADD CONSTRAINT refused CHECK (action <> 'policy_changed')"),
+            alter("ALTER TABLE audit_events DROP CONSTRAINT refused"),
+        )
+        .await;
+        let seen = copied.seen.lock().unwrap().clone();
+        let wanted: &[&str] = match wrapped {
+            true => &["checkin", "checkin", "force_unlock", "policy_changed"],
+            false => &[],
+        };
+        assert_eq!(seen, wanted);
+    }
 }

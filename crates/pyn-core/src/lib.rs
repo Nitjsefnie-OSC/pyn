@@ -47,6 +47,7 @@ pub mod oidc;
 pub mod org_settings;
 pub mod paging;
 pub mod passwords;
+pub mod path_map;
 pub mod preferences;
 pub mod profile;
 pub mod profiles;
@@ -223,15 +224,15 @@ pub use service::{
     DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES, Deletion, Diff, DiffHunk, DiffLine, DiffLineKind,
     DiffOptions, DiffStatus, FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES,
     FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines, Folders,
-    LINES_MAX, LockLimit, LockView, PathChange, PolicyPreview, PushObjects, Pushed, Recorded,
-    RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
+    LINES_MAX, LockLimit, LockView, POLICY_UPGRADE_ACTOR, PathChange, PolicyPreview, PushObjects,
+    Pushed, Recorded, RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, Taking,
     TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET, is_lfs_oid,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
-    LeaseRenewal, LockBase, LockGrant, MetadataStore, Referenced, UploadReservation, hold_reached,
-    lease_end, renewed_expiry,
+    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, Referenced, RemovedPolicies,
+    UploadReservation, hold_reached, lease_end, renewed_expiry,
 };
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};

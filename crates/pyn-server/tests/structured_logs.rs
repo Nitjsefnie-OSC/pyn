@@ -291,6 +291,10 @@ async fn text_is_the_default_format() {
 async fn audit_lines_name_the_event_without_its_detail() {
     let (cap, _guard) = capture(LogFormat::Json);
     let store = LoggedAudit(Arc::new(MemoryAuditStore::new()));
+    assert!(
+        store.inner().is_some(),
+        "a store that keeps its own log is found behind it"
+    );
     store
         .record(
             &AuditScope::Server,

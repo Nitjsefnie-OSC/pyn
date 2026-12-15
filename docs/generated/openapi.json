@@ -16950,7 +16950,7 @@
           "Data transfer"
         ],
         "summary": "Push commits to a branch",
-        "description": "Append client-built commits to a branch, all or none. A branch the server lacks is created by the push.",
+        "description": "Append client-built commits to a branch, all or none. A branch the server lacks is created by the push. The first push\nto a repository with no commits is an import: merges, unrelated roots and policy changes on side branches are\naccepted, no lock is asked for, and the limits are higher. Its answer lists no revisions (with `revisions=paths`, each\npath at its newest revision on the branch): the client reads the branch afterwards. The server takes one import at a\ntime.",
         "operationId": "push",
         "parameters": [
           {
@@ -17023,7 +17023,7 @@
             }
           },
           "409": {
-            "description": "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an existing exclusive file the push changes without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
+            "description": "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an existing exclusive file the push changes without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17033,7 +17033,7 @@
             }
           },
           "413": {
-            "description": "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all; object_too_large for a body over 64 MiB",
+            "description": "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all, or it holds more than 50 merge commits (250000 files, 500 merge commits and 256 MiB of paths, messages and authors counted for each file change for the first push to a repository with no commits, which also holds at most 20000 commits); object_too_large for a body over 64 MiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -17043,7 +17043,7 @@
             }
           },
           "422": {
-            "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch",
+            "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch (not in the first push to a repository with no commits)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17063,7 +17063,7 @@
             }
           },
           "503": {
-            "description": "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
+            "description": "server_busy: no slot for a costly request freed in time, or another first push to a repository with no commits was still running; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -17219,7 +17219,7 @@
             }
           },
           "503": {
-            "description": "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
+            "description": "server_busy: no slot for a costly request freed in time, or another first push to a repository with no commits was still running; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -28461,7 +28461,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PushCounts",
-                "description": "With `revisions=paths`: what the push made. Omitted otherwise."
+                "description": "With `revisions=paths`: what the push made, every revision counted. Omitted otherwise."
               },
               {
                 "type": "null"
@@ -28495,7 +28495,7 @@
             "items": {
               "$ref": "#/components/schemas/Revision"
             },
-            "description": "The revisions the commits made, in commit order, each commit's by path."
+            "description": "The revisions the commits made, in commit order, each commit's by path. Empty for the first push to a repository\nwith no commits: the client reads the branch afterwards."
           },
           "stranded": {
             "type": "array",
@@ -30315,6 +30315,10 @@
           "passkeys": {
             "type": "boolean",
             "description": "The server can register and sign in with passkeys: it has a public address WebAuthn accepts (a host name over\nhttps, or localhost). Without it, only authenticator apps are offered."
+          },
+          "push_import": {
+            "type": "boolean",
+            "description": "The first push to a repository with no commits is accepted whole, as an import: merges, unrelated roots and\npolicy changes on side branches included, with no lock asked for. An older server refuses such a push."
           },
           "push_restores": {
             "type": "boolean",

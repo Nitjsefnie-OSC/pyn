@@ -12,6 +12,10 @@ use crate::{PgMetadataStore, db, stored};
 
 #[async_trait]
 impl AuditStore for PgMetadataStore {
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        None
+    }
+
     async fn actor_appears(&self, actor: &UserId) -> Result<bool> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM audit_events WHERE lower(actor) = $1)")
             .bind(actor.as_str().to_lowercase())
@@ -29,43 +33,7 @@ impl AuditStore for PgMetadataStore {
             return Ok(());
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
-        // Serializes appends to one log so each event chains to the one before it.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(scope.key())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        let mut previous: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT hash FROM audit_events WHERE repo = $1 ORDER BY id DESC LIMIT 1",
-        )
-        .bind(scope.key())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?
-        .flatten();
-        for event in events {
-            let hash = event.hash(scope, previous.as_deref());
-            sqlx::query(
-                "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-            )
-            .bind(scope.key())
-            .bind(event.at)
-            .bind(event.actor.as_str())
-            .bind(event.action.as_str())
-            .bind(event.path.as_ref().map(RepoPath::as_str))
-            .bind(&event.detail)
-            .bind(&hash)
-            .bind(&previous)
-            .bind(event.acting_admin.as_ref().map(UserId::as_str))
-            .bind(event.times.keys().cloned().collect::<Vec<_>>())
-            .bind(event.times.values().copied().collect::<Vec<_>>())
-            .bind(i32::try_from(event.hash_version()).map_err(|e| PynError::Storage(e.to_string()))?)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-            previous = Some(hash);
-        }
+        append(&mut tx, scope, events).await?;
         tx.commit().await.map_err(db)?;
         Ok(())
     }
@@ -127,6 +95,111 @@ impl AuditStore for PgMetadataStore {
             .map(|r| Ok((AuditScope::from_key(r.get("repo")), event(r)?)))
             .collect()
     }
+}
+
+/// Appends the events to the scope's log inside `tx`, chained to its newest one.
+pub(crate) async fn append(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &AuditScope,
+    events: Vec<NewAuditEvent>,
+) -> Result<()> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    // Serializes appends to one log so each event chains to the one before it.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(scope.key())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let mut previous: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT hash FROM audit_events WHERE repo = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(scope.key())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .flatten();
+    // Events without named times go in batches; the others one by one, so the ids keep the chain's order.
+    let mut batch: Vec<(NewAuditEvent, String, Option<String>, i32)> = Vec::new();
+    for event in events {
+        let hash = event.hash(scope, previous.as_deref());
+        let version =
+            i32::try_from(event.hash_version()).map_err(|e| PynError::Storage(e.to_string()))?;
+        let single = !event.times.is_empty();
+        let row = (event, hash.clone(), previous.clone(), version);
+        previous = Some(hash);
+        if single || batch.len() >= 2_000 {
+            flush(tx, scope, std::mem::take(&mut batch)).await?;
+        }
+        if single {
+            insert_one(tx, scope, &row).await?;
+        } else {
+            batch.push(row);
+        }
+    }
+    flush(tx, scope, batch).await?;
+    Ok(())
+}
+
+type Chained = (NewAuditEvent, String, Option<String>, i32);
+
+async fn insert_one(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &AuditScope,
+    (event, hash, previous, version): &Chained,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(scope.key())
+    .bind(event.at)
+    .bind(event.actor.as_str())
+    .bind(event.action.as_str())
+    .bind(event.path.as_ref().map(RepoPath::as_str))
+    .bind(&event.detail)
+    .bind(hash)
+    .bind(previous)
+    .bind(event.acting_admin.as_ref().map(UserId::as_str))
+    .bind(event.times.keys().cloned().collect::<Vec<_>>())
+    .bind(event.times.values().copied().collect::<Vec<_>>())
+    .bind(version)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+async fn flush(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &AuditScope,
+    rows: Vec<Chained>,
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
+         SELECT $1, t.at, t.actor, t.action, t.path, t.detail, t.hash, t.previous, t.admin, '{}', '{}', t.version
+         FROM UNNEST($2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
+                     $9::text[], $10::int[]) WITH ORDINALITY AS t(at, actor, action, path, detail, hash, previous, admin, version, n)
+         ORDER BY t.n",
+    )
+    .bind(scope.key())
+    .bind(rows.iter().map(|r| r.0.at).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.0.actor.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.0.action.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.0.path.as_ref().map(RepoPath::as_str)).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.0.detail.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.2.as_deref()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.0.acting_admin.as_ref().map(UserId::as_str)).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.3).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 fn event(r: &PgRow) -> Result<AuditEvent> {

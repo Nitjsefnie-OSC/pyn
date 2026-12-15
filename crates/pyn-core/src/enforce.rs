@@ -105,6 +105,14 @@ pub struct WriteGuard {
     written: HashMap<String, Vec<RepoPath>>,
     /// The policies under which a lock on another spelling of a written path is enforced.
     rules: Vec<Arc<Rules>>,
+    import: Option<Import>,
+    audit: Option<crate::audit::PushAudit>,
+}
+
+/// The first push to a repository with no commits, with the policy it brings.
+#[derive(Debug, Clone)]
+struct Import {
+    policy: Option<Arc<Rules>>,
 }
 
 impl WriteGuard {
@@ -124,6 +132,8 @@ impl WriteGuard {
             lock_checked: Vec::new(),
             written: HashMap::new(),
             rules: Vec::new(),
+            import: None,
+            audit: None,
         };
         for path in &lock_checked {
             guard.note_written(path.clone());
@@ -143,6 +153,34 @@ impl WriteGuard {
         }
         self.rules = rules;
         self
+    }
+
+    /// Marks a push judged as the import into a repository with no commits, which applies `policy`; the store checks
+    /// that there still are none.
+    pub(crate) fn importing(mut self, policy: Option<Arc<Rules>>) -> Self {
+        self.import = Some(Import { policy });
+        self
+    }
+
+    /// Has a store that keeps the audit log with the repository write the push's entries in its transaction.
+    pub(crate) fn auditing(mut self, audit: crate::audit::PushAudit) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
+    pub fn audit(&self) -> Option<&crate::audit::PushAudit> {
+        self.audit.as_ref()
+    }
+
+    /// Whether the write is an import, which needs no lock for a path it edits: a repository with no commits holds none.
+    pub fn import(&self) -> bool {
+        self.import.is_some()
+    }
+
+    /// Whether the policy an import applies makes `path` shared, so the store releases a lock on it.
+    pub fn frees(&self, path: &RepoPath) -> bool {
+        let policy = self.import.as_ref().and_then(|i| i.policy.as_ref());
+        policy.is_some_and(|rules| rules.mode_for(path) == Mode::Shared)
     }
 
     fn note_written(&mut self, path: RepoPath) {

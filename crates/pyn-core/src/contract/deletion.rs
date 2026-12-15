@@ -51,7 +51,7 @@ pub async fn a_deletion_is_a_revision_that_leaves_the_branch_without_the_path(st
     let before = h.svc.head_commit().await.unwrap();
 
     let rev = delete_on(&h, "main", "alice", &b, 1).await.unwrap();
-    assert!(rev.deleted && rev.id == RevisionId(2) && rev.message == "remove");
+    assert!(rev.deleted && rev.id == RevisionId(2) && &*rev.message == "remove");
     assert!(rev.changeset.is_some());
     rev.verify().unwrap();
     assert_eq!(rev.mode, Some(crate::Mode::Shared));

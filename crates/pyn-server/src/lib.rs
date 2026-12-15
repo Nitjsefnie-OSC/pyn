@@ -1254,7 +1254,7 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         author_public: None,
         author_identity: r.person.map(person_dto),
         hash_version: r.hash_version,
-        message: r.message,
+        message: r.message.to_string(),
         created_at: r.created_at,
         restored_from: r.restored_from.map(|r| r.0),
         mode: r.mode.map(mode_dto),
@@ -1310,8 +1310,8 @@ pub(crate) fn audit_entry_dto(e: pyn_core::AuditEvent, with_path: bool) -> api::
 
 fn person_dto(p: pyn_core::Person) -> api::Person {
     api::Person {
-        name: p.name,
-        email: p.email,
+        name: p.name.to_string(),
+        email: p.email.to_string(),
         offset_minutes: p.offset_minutes,
     }
 }
@@ -1378,6 +1378,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         push_restores: true,
         push_side_commits: true,
         agent_tokens: true,
+        push_import: true,
     })
 }
 

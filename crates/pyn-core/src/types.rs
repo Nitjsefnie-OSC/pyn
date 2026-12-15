@@ -158,6 +158,8 @@ pub const MAX_IMPORT_FOLDERS: usize = 5_000_000;
 /// Most bytes of the paths of the files an import changes, a path counted for each change. Messages and authors are held once
 /// for their commit and bound by the size of the push.
 pub const MAX_IMPORT_PATH_BYTES: usize = 32 * 1024 * 1024;
+/// Most folders deep a path in a built tree may be; git's default `core.maxTreeDepth`.
+pub const MAX_TREE_DEPTH: usize = 2048;
 /// Most entries in one tree a push brings or a check-in builds.
 pub const MAX_TREE_ENTRIES: usize = 100_000;
 

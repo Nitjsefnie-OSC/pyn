@@ -132,6 +132,7 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | paths of the files a first push changes, a path counted again for each change | 32 MiB in all |
 | folders the commits of one push change, counted in each commit; a folder whose two versions hold many entries counts once more for every 64 of them the first time they are compared | 1000000, and 5000000 in a first push |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
+| folders the changes of one check-in, merge or policy conversion touch, and how deep a path may be (git's `core.maxTreeDepth`) | 1000000 folders (counted once each), 2048 folders deep; refused with `invalid_request` before any tree is built |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |
 

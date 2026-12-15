@@ -731,7 +731,7 @@ async fn draft_with(
         }
         None => None,
     };
-    let mut edit = TreeEdit::new(parent_tree, changes);
+    let mut edit = TreeEdit::new(parent_tree, changes)?;
     while let Some(id) = edit.wanted() {
         let body: Vec<u8> =
             sqlx::query_scalar("SELECT body FROM trees WHERE repo = $1 AND id = $2")

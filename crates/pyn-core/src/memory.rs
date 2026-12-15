@@ -464,7 +464,7 @@ impl State {
         (author, message, at): (&Person, &str, DateTime<Utc>),
         changeset: Option<String>,
     ) -> Result<CommitDraft> {
-        let mut edit = TreeEdit::new(parent.map(|c| c.tree), changes);
+        let mut edit = TreeEdit::new(parent.map(|c| c.tree), changes)?;
         while let Some(id) = edit.wanted() {
             let body = self
                 .trees

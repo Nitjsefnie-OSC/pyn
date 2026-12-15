@@ -3,7 +3,8 @@
 //! Trees are plain git trees of every file with its blob id and file mode; an exclusive path's revision is not in them.
 //! Stores persist the trees a commit adds and hand back raw bodies to `TreeEdit`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use pyn_object::{
@@ -11,7 +12,9 @@ use pyn_object::{
 };
 
 use crate::error::{PynError, Result};
-use crate::types::{Commit, MAX_TREE_ENTRIES, NewRevision, Person, RepoPath};
+use crate::types::{
+    Commit, MAX_PUSH_FOLDERS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, NewRevision, Person, RepoPath,
+};
 
 fn object_error(e: pyn_object::Error) -> PynError {
     PynError::Storage(format!("git object: {e}"))
@@ -34,16 +37,46 @@ pub struct TreeBuild {
 }
 
 /// Applies file changes to a stored root tree. The caller loops: `wanted` names a tree it must `supply`, until none is
-/// left, then `finish` builds the new trees. Only the directories on the changed paths are ever loaded.
+/// left, then `finish` builds the new trees. Only the directories on the changed paths are ever loaded. The changes are
+/// sorted once and each folder is built in one pass over its slice, so the cost follows the total length of the paths.
 pub struct TreeEdit {
     root: Option<ObjectId>,
     changes: Vec<TreeChange>,
-    touched: BTreeSet<String>,
+    pending: Vec<Frame>,
     loaded: HashMap<ObjectId, Vec<TreeEntry>>,
 }
 
-fn parent_dirs(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/').filter_map(|(i, _)| path.get(..i))
+/// A stored folder and the slice of changes under it; `off` is the byte length of its path plus the slash.
+struct Frame {
+    id: ObjectId,
+    lo: usize,
+    hi: usize,
+    off: usize,
+}
+
+/// A folder being built: `next` is the subfolder to descend into next.
+struct Open<'a> {
+    dir: &'a str,
+    off: usize,
+    entries: HashMap<Vec<u8>, TreeEntry>,
+    files: Vec<&'a TreeChange>,
+    subs: Vec<(&'a str, usize, usize)>,
+    next: usize,
+}
+
+/// The changes under one folder: file changes at its level and the subfolders as `(name, lo, hi)` runs.
+type Level<'a> = (Vec<&'a TreeChange>, Vec<(&'a str, usize, usize)>);
+
+/// Folder by folder, so that every folder's changes are one run.
+fn cmp_paths(a: &str, b: &str) -> Ordering {
+    a.split('/').cmp(b.split('/'))
+}
+
+fn components_in_common(a: &str, b: &str) -> usize {
+    a.split('/')
+        .zip(b.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -55,32 +88,89 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 impl TreeEdit {
-    pub fn new(root: Option<ObjectId>, changes: Vec<TreeChange>) -> Self {
-        let mut touched = BTreeSet::new();
+    /// Refuses a change set deeper than `MAX_TREE_DEPTH` or touching more than `MAX_PUSH_FOLDERS` folders.
+    pub fn new(root: Option<ObjectId>, mut changes: Vec<TreeChange>) -> Result<Self> {
+        // Stable, so the last change to a path wins.
+        changes.sort_by(|a, b| cmp_paths(a.path.as_str(), b.path.as_str()));
+        let mut folders = 0usize;
+        let mut previous = "";
         for c in &changes {
-            touched.extend(parent_dirs(c.path.as_str()).map(str::to_string));
+            let path = c.path.as_str();
+            let depth = path.matches('/').count();
+            if depth >= MAX_TREE_DEPTH {
+                return Err(PynError::InvalidRequest(format!(
+                    "a path is more than {MAX_TREE_DEPTH} folders deep"
+                )));
+            }
+            let shared = components_in_common(previous, path).min(depth);
+            folders += depth - shared;
+            if folders > MAX_PUSH_FOLDERS {
+                return Err(PynError::InvalidRequest(format!(
+                    "the changes touch more than {MAX_PUSH_FOLDERS} folders"
+                )));
+            }
+            previous = path;
         }
-        Self {
+        let pending = root
+            .map(|id| Frame {
+                id,
+                lo: 0,
+                hi: changes.len(),
+                off: 0,
+            })
+            .into_iter()
+            .collect();
+        Ok(Self {
             root,
             changes,
-            touched,
+            pending,
             loaded: HashMap::new(),
+        })
+    }
+
+    fn level(&self, lo: usize, hi: usize, off: usize) -> Level<'_> {
+        let mut files = Vec::new();
+        let mut subs: Vec<(&str, usize, usize)> = Vec::new();
+        for (i, c) in self.changes.iter().enumerate().take(hi).skip(lo) {
+            let rest = c.path.as_str().get(off..).unwrap_or_default();
+            match rest.split_once('/') {
+                None => files.push(c),
+                Some((first, _)) => match subs.last_mut() {
+                    Some(last) if last.0 == first => last.2 = i + 1,
+                    _ => subs.push((first, i, i + 1)),
+                },
+            }
         }
+        (files, subs)
     }
 
     /// The next stored tree on a changed path that has not been supplied yet.
-    pub fn wanted(&self) -> Option<ObjectId> {
-        let mut stack = vec![(self.root?, String::new())];
-        while let Some((id, dir)) = stack.pop() {
-            let Some(entries) = self.loaded.get(&id) else {
-                return Some(id);
+    pub fn wanted(&mut self) -> Option<ObjectId> {
+        while let Some(frame) = self.pending.last() {
+            let Some(entries) = self.loaded.get(&frame.id) else {
+                return Some(frame.id);
             };
-            for e in entries.iter().filter(|e| e.mode.is_tree()) {
-                let child = join(&dir, &String::from_utf8_lossy(&e.name));
-                if self.touched.contains(&child) {
-                    stack.push((e.id, child));
-                }
-            }
+            let (lo, hi, off) = (frame.lo, frame.hi, frame.off);
+            let trees: HashMap<&[u8], ObjectId> = entries
+                .iter()
+                .filter(|e| e.mode.is_tree())
+                .map(|e| (e.name.as_slice(), e.id))
+                .collect();
+            let children: Vec<Frame> = self
+                .level(lo, hi, off)
+                .1
+                .into_iter()
+                .filter_map(|(name, lo, hi)| {
+                    trees.get(name.as_bytes()).map(|&id| Frame {
+                        id,
+                        lo,
+                        hi,
+                        off: off + name.len() + 1,
+                    })
+                })
+                .collect();
+            self.pending.pop();
+            self.pending.extend(children);
         }
         None
     }
@@ -91,13 +181,53 @@ impl TreeEdit {
         Ok(())
     }
 
+    /// Builds the trees with an explicit stack: a path may be 2048 folders deep, more than recursion survives.
     pub fn finish(self) -> Result<TreeBuild> {
         let algorithm = self.algorithm();
-        let mut trees = Vec::new();
-        let root = self
-            .build("", self.root.as_ref(), algorithm, &mut trees)?
-            .ok_or_else(|| PynError::Storage("the root tree is never dropped".into()))?;
-        Ok(TreeBuild { root, trees })
+        let mut out = Vec::new();
+        let mut stack = vec![self.open(0, self.changes.len(), 0, self.root.as_ref())?];
+        loop {
+            let Some(top) = stack.last_mut() else {
+                return Err(PynError::Storage("the root tree is never dropped".into()));
+            };
+            if let Some(&(name, lo, hi)) = top.subs.get(top.next) {
+                let current = top.entries.get(name.as_bytes());
+                if current.is_some_and(|e| !e.mode.is_tree()) {
+                    return Err(PynError::InvalidRequest(format!(
+                        "{} is a file in the repository",
+                        join(top.dir, name)
+                    )));
+                }
+                let existing = current.map(|e| e.id);
+                let child = self.open(lo, hi, top.off + name.len() + 1, existing.as_ref())?;
+                stack.push(child);
+                continue;
+            }
+            let Some(done) = stack.pop() else {
+                continue;
+            };
+            let id = Self::close(done, algorithm, &mut out)?;
+            let Some(parent) = stack.last_mut() else {
+                let root =
+                    id.ok_or_else(|| PynError::Storage("the root tree is never dropped".into()))?;
+                return Ok(TreeBuild { root, trees: out });
+            };
+            let Some(&(name, ..)) = parent.subs.get(parent.next) else {
+                return Err(PynError::Storage("tree build lost its place".into()));
+            };
+            parent.next += 1;
+            parent.entries.remove(name.as_bytes());
+            if let Some(id) = id {
+                parent.entries.insert(
+                    name.as_bytes().to_vec(),
+                    TreeEntry {
+                        mode: FileMode::Tree,
+                        name: name.as_bytes().to_vec(),
+                        id,
+                    },
+                );
+            }
+        }
     }
 
     fn algorithm(&self) -> Algorithm {
@@ -108,82 +238,73 @@ impl TreeEdit {
             .unwrap_or(Algorithm::Sha256)
     }
 
-    /// The tree of `dir` with the changes in, or `None` when it ends up empty (git has no empty folders).
-    fn build(
+    /// Starts a folder: its stored entries, with the files the changes name taken out.
+    fn open(
         &self,
-        dir: &str,
+        lo: usize,
+        hi: usize,
+        off: usize,
         existing: Option<&ObjectId>,
-        algorithm: Algorithm,
-        out: &mut Vec<(ObjectId, Vec<u8>)>,
-    ) -> Result<Option<ObjectId>> {
-        let mut entries = match existing {
+    ) -> Result<Open<'_>> {
+        let mut entries: HashMap<Vec<u8>, TreeEntry> = match existing {
             Some(id) => self
                 .loaded
                 .get(id)
                 .ok_or_else(|| PynError::Storage(format!("tree {id} was not loaded")))?
-                .clone(),
-            None => Vec::new(),
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        // Files leave before the subfolders are built and arrive after, so one change set can swap a file and a folder.
-        let mut files = Vec::new();
-        let mut subdirs = BTreeSet::new();
-        for c in &self.changes {
-            let Some(rest) = c.path.as_str().strip_prefix(&prefix) else {
-                continue;
-            };
-            match rest.split_once('/') {
-                None => {
-                    entries.retain(|e| e.mode.is_tree() || e.name != rest.as_bytes());
-                    if !c.removed {
-                        files.push((rest, c));
-                    }
-                }
-                Some((first, _)) => {
-                    subdirs.insert(first.to_string());
-                }
-            }
-        }
-        for name in subdirs {
-            let current = entries.iter().find(|e| e.name == name.as_bytes());
-            if current.is_some_and(|e| !e.mode.is_tree()) {
-                return Err(PynError::InvalidRequest(format!(
-                    "{prefix}{name} is a file in the repository"
-                )));
-            }
-            let child_existing = current.map(|e| e.id);
-            let child = self.build(&join(dir, &name), child_existing.as_ref(), algorithm, out)?;
-            entries.retain(|e| e.name != name.as_bytes());
-            if let Some(id) = child {
-                entries.push(TreeEntry {
-                    mode: FileMode::Tree,
-                    name: name.into_bytes(),
-                    id,
-                });
-            }
-        }
-        for (name, c) in files {
-            if entries
                 .iter()
-                .any(|e| e.name == name.as_bytes() && e.mode.is_tree())
-            {
+                .map(|e| (e.name.clone(), e.clone()))
+                .collect(),
+            None => HashMap::new(),
+        };
+        let dir = self
+            .changes
+            .get(lo)
+            .and_then(|c| c.path.as_str().get(..off.saturating_sub(1)))
+            .unwrap_or("");
+        let (files, subs) = self.level(lo, hi, off);
+        // Files leave before the subfolders are built and arrive after, so one change set can swap a file and a folder.
+        for c in &files {
+            let name = c.path.as_str().as_bytes().get(off..).unwrap_or_default();
+            if entries.get(name).is_some_and(|e| !e.mode.is_tree()) {
+                entries.remove(name);
+            }
+        }
+        Ok(Open {
+            dir,
+            off,
+            entries,
+            files,
+            subs,
+            next: 0,
+        })
+    }
+
+    /// The folder's tree with its files in, or `None` when it ends up empty (git has no empty folders).
+    fn close(
+        mut open: Open<'_>,
+        algorithm: Algorithm,
+        out: &mut Vec<(ObjectId, Vec<u8>)>,
+    ) -> Result<Option<ObjectId>> {
+        let (dir, off) = (open.dir, open.off);
+        let entries = &mut open.entries;
+        for c in open.files.into_iter().filter(|c| !c.removed) {
+            let name = c.path.as_str().as_bytes().get(off..).unwrap_or_default();
+            if entries.get(name).is_some_and(|e| e.mode.is_tree()) {
                 return Err(PynError::InvalidRequest(format!(
                     "{} is a folder in the repository",
                     c.path
                 )));
             }
-            entries.retain(|e| e.name != name.as_bytes());
-            entries.push(TreeEntry {
-                mode: c.mode,
-                name: name.as_bytes().to_vec(),
-                id: c.id,
-            });
+            entries.insert(
+                name.to_vec(),
+                TreeEntry {
+                    mode: c.mode,
+                    name: name.to_vec(),
+                    id: c.id,
+                },
+            );
         }
-        if entries.is_empty() && !dir.is_empty() {
+        if entries.is_empty() && off != 0 {
             return Ok(None);
         }
         if entries.len() > MAX_TREE_ENTRIES {
@@ -196,6 +317,7 @@ impl TreeEdit {
                 }
             )));
         }
+        let entries: Vec<TreeEntry> = open.entries.into_values().collect();
         let body = encode_tree(algorithm, &entries).map_err(object_error)?;
         let id = hash_object(algorithm, Kind::Tree, &body).map_err(object_error)?;
         out.push((id, body));
@@ -205,7 +327,7 @@ impl TreeEdit {
 
 /// The root tree of `files` built from nothing; for checking a stored tree against a snapshot.
 pub fn tree_of(files: Vec<TreeChange>) -> Result<TreeBuild> {
-    TreeEdit::new(None, files).finish()
+    TreeEdit::new(None, files)?.finish()
 }
 
 /// Whole seconds, the resolution of a git commit time.
@@ -357,5 +479,81 @@ impl NewRevision {
             id: self.content,
             removed: self.deleted,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str, byte: u8) -> TreeChange {
+        TreeChange {
+            path: RepoPath::from_stored(path).unwrap(),
+            mode: FileMode::Regular,
+            id: ObjectId::from_bytes(Algorithm::Sha1, &[byte; 20]).unwrap(),
+            removed: false,
+        }
+    }
+
+    #[test]
+    fn deep_paths_are_refused_before_any_work() {
+        let deep = format!("{}f", "a/".repeat(MAX_TREE_DEPTH));
+        assert!(TreeEdit::new(None, vec![change(&deep, 1)]).is_err());
+        let ok = format!("{}f", "a/".repeat(MAX_TREE_DEPTH - 1));
+        assert!(TreeEdit::new(None, vec![change(&ok, 1)]).is_ok());
+    }
+
+    #[test]
+    fn many_deep_paths_are_refused_by_the_folder_bound() {
+        let changes = (0..10_000u32)
+            .map(|i| change(&format!("d{i}/{}f", "a/".repeat(2000)), 1))
+            .collect();
+        let started = std::time::Instant::now();
+        assert!(TreeEdit::new(None, changes).is_err());
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn a_wide_change_set_builds_in_one_pass() {
+        let changes: Vec<_> = (0..10_000u32)
+            .map(|i| change(&format!("d{}/e{}/f{i}", i % 100, i % 7), 1))
+            .collect();
+        let started = std::time::Instant::now();
+        let built = tree_of(changes).unwrap();
+        assert_eq!(built.trees.len(), 1 + 100 + 700);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn a_deep_valid_path_builds_on_a_small_stack() {
+        let path = format!("{}f", "a/".repeat(MAX_TREE_DEPTH - 1));
+        let built = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || tree_of(vec![change(&path, 1)]).map(|b| b.trees.len()))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(built.unwrap(), MAX_TREE_DEPTH);
+    }
+
+    #[test]
+    fn a_file_and_a_folder_swap_in_one_change_set() {
+        let first = tree_of(vec![change("a", 1)]).unwrap();
+        let mut edit = TreeEdit::new(
+            Some(first.root),
+            vec![
+                TreeChange {
+                    removed: true,
+                    ..change("a", 1)
+                },
+                change("a/b", 2),
+            ],
+        )
+        .unwrap();
+        while let Some(id) = edit.wanted() {
+            let body = &first.trees.iter().find(|t| t.0 == id).unwrap().1;
+            edit.supply(id, body).unwrap();
+        }
+        assert_eq!(edit.finish().unwrap().trees.len(), 2);
     }
 }

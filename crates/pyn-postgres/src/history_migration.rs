@@ -62,7 +62,7 @@ impl PgMetadataStore {
                         removed: false,
                     });
                 }
-                let mut edit = TreeEdit::new(parent.as_ref().map(|p| p.1), changes);
+                let mut edit = TreeEdit::new(parent.as_ref().map(|p| p.1), changes)?;
                 while let Some(id) = edit.wanted() {
                     let body = trees.get(&id).ok_or_else(|| {
                         PynError::Storage(format!("tree {id} is missing while migrating"))

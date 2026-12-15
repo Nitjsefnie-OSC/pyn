@@ -312,10 +312,10 @@ async fn a_refusal_is_not_retried() {
 #[tokio::test]
 async fn an_unreachable_store_is_a_clear_storage_error_after_the_retries() {
     let dir = tempfile::tempdir().unwrap();
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // Held open and hanging up on every client: a freed port could be taken by another process.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
     let mut s = settings(port, dir.path());
     s.max_attempts = 2;
     let store = S3ObjectStore::open(s)

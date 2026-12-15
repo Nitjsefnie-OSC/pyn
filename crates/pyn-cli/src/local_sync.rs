@@ -1527,25 +1527,30 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         return delete_remote(backend, Some(&store), &req).map(|()| false);
     }
     let current = branch::name(Some(ws));
+    let mut follow_after = false;
     let pairs: Vec<(String, String)> = if req.refspecs.is_empty() {
         if branch::is_detached(Some(ws)) {
             bail!("You are not currently on a branch; name the branch to push, or switch to one");
         }
-        // A clone of an empty repository had no server branch to follow yet; it follows the one of its name.
-        if store.upstream(&current)?.is_none()
+        // A clone of an empty repository follows the branch of its name once that push succeeds.
+        let unborn = store.upstream(&current)?.is_none()
             && store.published(&current)?.is_none()
-            && backend.head_commit()?.is_none()
-        {
-            store.set_upstream(&current, Some(&current))?;
-        }
-        let Some(remote) = store.upstream(&current)? else {
-            if store.tip(&current)?.is_none() {
-                bail!("You are not currently on a branch with commits.");
+            && backend.head_commit()?.is_none();
+        let remote = match store.upstream(&current)? {
+            Some(remote) => remote,
+            None if unborn => {
+                follow_after = true;
+                current.clone()
             }
-            bail!(
-                "The current branch {current} has no upstream branch.\n\
-                 To push the current branch and set the remote as upstream, use\n\n    pyn push --set-upstream origin {current}"
-            );
+            None => {
+                if store.tip(&current)?.is_none() {
+                    bail!("You are not currently on a branch with commits.");
+                }
+                bail!(
+                    "The current branch {current} has no upstream branch.\n\
+                     To push the current branch and set the remote as upstream, use\n\n    pyn push --set-upstream origin {current}"
+                );
+            }
         };
         vec![(current.clone(), remote)]
     } else {
@@ -1562,14 +1567,51 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
             })
             .collect::<Result<_>>()?
     };
-    for (local, remote) in &pairs {
-        push_branch(backend, ws, &store, (local, remote))?;
-        if req.set_upstream {
-            store.set_upstream(local, Some(remote))?;
-            println!("branch '{local}' set up to track 'origin/{remote}'.");
+    // Like git, every refspec is checked before anything is sent, then every branch is tried and each refusal is reported.
+    for (local, _) in &pairs {
+        if store.tip(local)?.is_none() {
+            return Err(Rejected(format!("error: src refspec {local} does not match any")).into());
         }
     }
-    Ok(true)
+    let (mut sent, mut errors) = (false, Vec::new());
+    for (local, remote) in &pairs {
+        match push_branch(backend, ws, &store, (local, remote)) {
+            Ok(()) => {
+                sent = true;
+                if req.set_upstream || follow_after {
+                    store.set_upstream(local, Some(remote))?;
+                }
+                if req.set_upstream {
+                    println!("branch '{local}' set up to track 'origin/{remote}'.");
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() {
+        return Ok(true);
+    }
+    if sent {
+        crate::standalone::connected(ws)?;
+    }
+    Err(join_refusals(errors))
+}
+
+/// One error as it is; several as one of the first's kind with every text, so each refused branch is reported.
+fn join_refusals(mut errors: Vec<anyhow::Error>) -> anyhow::Error {
+    if errors.len() == 1 {
+        return errors.remove(0);
+    }
+    let text = errors
+        .iter()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    match errors.first() {
+        Some(e) if e.is::<LockRejected>() => LockRejected(text).into(),
+        Some(e) if e.is::<Rejected>() => Rejected(text).into(),
+        _ => anyhow::anyhow!(text),
+    }
 }
 
 /// `push --delete <branch>` and `push origin :<branch>`: removes branches from the server.

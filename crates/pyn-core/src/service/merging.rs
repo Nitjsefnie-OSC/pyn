@@ -1123,6 +1123,8 @@ impl RepoService {
             .head
             .ok_or_else(|| PynError::InvalidRequest("the target has no commits".into()))?;
         let now = self.clock.now();
+        let detail = brief(&message);
+        let shared: Arc<str> = message.as_str().into();
         let mut adopted = Vec::new();
         let mut items = Vec::new();
         let mut policy_content = None;
@@ -1164,7 +1166,7 @@ impl RepoService {
                             file_mode: *file_mode,
                             author: who.user.clone(),
                             person: who.person(),
-                            message: message.as_str().into(),
+                            message: shared.clone(),
                             created_at: now,
                             restored_from: None,
                             mode: p.mode,
@@ -1250,12 +1252,7 @@ impl RepoService {
                 who.into(),
                 AuditAction::Checkin,
                 &rev.path,
-                format!(
-                    "r{}: {} (merge {})",
-                    rev.id,
-                    brief(&rev.message),
-                    written.commit
-                ),
+                format!("r{}: {} (merge {})", rev.id, detail, written.commit),
             )
             .await?;
         }

@@ -9,7 +9,9 @@ use super::push::{Built, Files, build, build_merge, objects, restoring, set};
 use super::{
     Audit, Harness, MemoryObjectStore, RULES, Store, blob, harness, harness_on, path, who,
 };
-use crate::{FileMode, Mode, ObjectId, Permission, PushObjects, PynError, RepoId, RevisionId};
+use crate::{
+    FileMode, Mode, ObjectId, Permission, PushObjects, PynError, RepoId, Revision, RevisionId,
+};
 
 const MAP: &str = "Content/e.umap";
 const POLICY: &str = ".pyn/pyn.toml";
@@ -286,7 +288,11 @@ pub async fn side_roots_take_nothing_from_the_line(store: Store) {
         .await
         .unwrap();
     let history = h.svc.history(&path(MAP)).await.unwrap();
-    let of = |message: &str| history.iter().find(|r| &*r.message == message).unwrap();
+    let mut said = Vec::new();
+    for r in &history {
+        said.push((super::said(&h.svc, r).await, r));
+    }
+    let of = |message: &str| said.iter().find(|(m, _)| m == message).unwrap().1;
     assert_eq!(of("root two").base, None, "a root has no base");
     assert_eq!(of("edit on the line").base, Some(of("root one").id));
     verified(&h).await;
@@ -555,6 +561,10 @@ pub async fn random_histories_import_cleanly(store: Store) {
     }
 }
 
+async fn message_of(h: &Harness, r: &Revision) -> String {
+    super::said(&h.svc, r).await
+}
+
 /// What a repository keeps of its history: each path's revisions, and what each commit points anew.
 async fn kept(h: &Harness, commits: &[ObjectId]) -> Vec<String> {
     let (repo, mut out, mut paths) = (h.svc.repo(), Vec::new(), BTreeSet::new());
@@ -575,7 +585,7 @@ async fn kept(h: &Harness, commits: &[ObjectId]) -> Vec<String> {
                 r.mode,
                 r.deleted,
                 r.commit,
-                r.message,
+                message_of(h, &r).await,
                 r.restored_from
             ));
         }
@@ -695,7 +705,10 @@ pub async fn a_clean_merge_in_an_import_records_no_revision(store: Store) {
     ] {
         let mut history = h.svc.history(&path(name)).await.unwrap();
         history.sort_by_key(|r| r.id);
-        let made: Vec<_> = history.iter().map(|r| &*r.message).collect();
+        let mut made = Vec::new();
+        for r in &history {
+            made.push(super::said(&h.svc, r).await);
+        }
         assert_eq!(made, wanted, "{name}");
     }
     verified(&h).await;
@@ -928,7 +941,7 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
 pub async fn an_import_is_bound_in_its_paths_and_not_its_messages(store: Store) {
     let h = harness(store);
     let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
-    let message = "m".repeat(crate::MAX_MESSAGE_BYTES - 1);
+    let message = "m".repeat(64 * 1024);
     let mut parts = Parts::default();
     let mut tip = None;
     for n in 0..crate::types::MAX_IMPORT_CHANGES / crate::MAX_COMMIT_CHANGES {
@@ -1070,7 +1083,10 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         "bob's lock is released"
     );
     let converted = svc.head(&map).await.unwrap().unwrap();
-    assert_eq!(&*converted.message, "Convert to exclusive: policy r2");
+    assert_eq!(
+        super::said(&svc, &converted).await,
+        "Convert to exclusive: policy r2"
+    );
     let after = trail(&svc).await;
     let made: Vec<_> = after[before.len()..]
         .iter()

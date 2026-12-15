@@ -26,8 +26,8 @@ use crate::store::PushWritten;
 use crate::stranded::StrandedVersion;
 use crate::types::{
     Commit, Lock, MAX_COMMIT_CHANGES, MAX_IMPORT_CHANGES, MAX_IMPORT_COMMITS, MAX_IMPORT_MERGES,
-    MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES,
-    NewRevision, PushedCommit, RepoPath, Revision, RevisionId,
+    MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision,
+    PushedCommit, RepoPath, Revision, RevisionId,
 };
 
 /// Raw git objects a push carries: commits oldest first, and the trees they need that the server may not have.
@@ -542,7 +542,7 @@ impl RepoService {
             )
             .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
-        let audit = self.push_audit(who, (branch, made), merges, None);
+        let audit = self.push_audit(who, (branch, made), merges, None, briefs_of(&commits));
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .write_push(who, branch, commits, now, cap, events, guard, audit)
@@ -636,6 +636,7 @@ impl RepoService {
         (branch, created): (&str, Option<ObjectId>),
         merges: Vec<(ObjectId, ObjectId)>,
         policy: Option<RevisionId>,
+        briefs: HashMap<ObjectId, String>,
     ) -> PushAudit {
         let (actor, acting_admin, at) =
             (who.user.clone(), who.acting_admin.clone(), self.clock.now());
@@ -662,7 +663,11 @@ impl RepoService {
                 } else {
                     AuditAction::Checkin
                 };
-                let detail = format!("r{}: {} (push)", rev.id, brief(&rev.message));
+                let detail = format!(
+                    "r{}: {} (push)",
+                    rev.id,
+                    briefs.get(&rev.commit).map_or("", String::as_str)
+                );
                 events.push(event(action, Some(&rev.path), detail));
                 if let Some(source) = rev.restored_from {
                     let detail = format!("r{} restored from r{source} (push)", rev.id);
@@ -877,11 +882,6 @@ impl RepoService {
         }
         let record = Commit::from_raw(self.algorithm(), raw, None)
             .map_err(|e| invalid(format!("commit {id}: {e}")))?;
-        if record.message.len() > MAX_MESSAGE_BYTES {
-            return Err(invalid(format!(
-                "commit {id} has a message over {MAX_MESSAGE_BYTES} bytes"
-            )));
-        }
         record.verify().map_err(|_| {
             unsupported(format!(
                 "commit {id} cannot be recorded as sent; its message must end with a newline"
@@ -1065,6 +1065,20 @@ impl RepoService {
         }
         Ok((items, policy))
     }
+}
+
+/// What each pushed commit's audit entries quote of its message.
+pub(super) fn briefs_of(commits: &[PushedCommit]) -> HashMap<ObjectId, String> {
+    commits
+        .iter()
+        .map(|c| {
+            let message = &c.record.message;
+            (
+                c.record.id,
+                brief(message.strip_suffix('\n').unwrap_or(message)),
+            )
+        })
+        .collect()
 }
 
 /// The items of `record` that its `pyn-restored-from` headers name, each with the revision it restores.

@@ -40,7 +40,6 @@ const POLICY_PATH: &str = ".pyn/pyn.toml";
 const IGNORE_PATH: &str = ".pyn/ignore";
 const MAX_COMMIT_CHANGES: usize = 10_000;
 const MAX_TREE_ENTRIES: usize = 100_000;
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 255;
 const MAX_BRANCH_BYTES: usize = 200;
 const MAX_REPORTED: usize = 8;
@@ -126,9 +125,6 @@ fn unpushable(body: &[u8]) -> Option<String> {
     let in_range = |t: i64| chrono::DateTime::from_timestamp(t, 0).is_some();
     if !in_range(commit.author.time) || !in_range(commit.committer.time) {
         return Some("its author or commit time is out of range".to_string());
-    }
-    if commit.message.len() > MAX_MESSAGE_BYTES {
-        return Some("its message is over 64 KiB".to_string());
     }
     (!commit.message.ends_with(b"\n")).then(|| "its message is empty".to_string())
 }

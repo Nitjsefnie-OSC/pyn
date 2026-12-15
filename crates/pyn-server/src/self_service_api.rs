@@ -312,7 +312,7 @@ impl Identified for api::OrgMember {
 
 impl Named for api::Revision {
     fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
-        (UserId::new(&self.author), self.created_at)
+        (UserId::new(&self.author), self.written_at)
     }
     fn set_current(&mut self, now: Option<String>) {
         self.author_current = now;

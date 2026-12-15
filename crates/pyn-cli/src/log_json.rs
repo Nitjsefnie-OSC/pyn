@@ -150,7 +150,7 @@ fn path_entries(
                 "commit": r.commit,
                 "author": author(&r.author, r.author_current.as_deref()),
                 "at": r.created_at,
-                "summary": subject_and_body(&r.message).0,
+                "summary": subject_and_body(r.message.as_deref().unwrap_or_default()).0,
                 "published": true,
                 "deleted": r.deleted,
                 "restored_from": r.restored_from,

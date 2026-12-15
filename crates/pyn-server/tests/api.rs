@@ -591,6 +591,63 @@ async fn a_path_history_is_paged_oldest_first_by_a_cursor() {
 }
 
 #[tokio::test]
+async fn whole_messages_are_read_in_one_request_of_at_most_100() {
+    let app = app().await;
+    let mut ids = Vec::new();
+    for (n, message) in ["one\n\nbody of one", "two"].into_iter().enumerate() {
+        let put = Request::put("/v1/repos/owner/game/objects")
+            .cred(&Cred::dev("bob"))
+            .body(Body::from(format!("x{n}")))
+            .unwrap();
+        let r = app.clone().oneshot(put).await.unwrap();
+        let obj: api::PutObjectResponse =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let body = serde_json::json!({"path": format!("Source/{n}.cpp"), "content": obj.content, "base_revision": null, "message": message});
+        let r = app
+            .clone()
+            .oneshot(json_post("/v1/repos/owner/game/checkin", "bob", body))
+            .await
+            .unwrap();
+        let rev: api::Revision =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        ids.push(rev.commit);
+    }
+    let absent = "f".repeat(ids[0].len());
+    let uri = format!(
+        "/v1/repos/owner/game/commits/messages?ids={},{absent},{},{}",
+        ids[1], ids[0], ids[1]
+    );
+    let (status, bytes) = get_as(&app, &uri, "alice").await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<api::CommitMessage> = serde_json::from_slice(&bytes).unwrap();
+    let found: Vec<_> = found
+        .iter()
+        .map(|m| (m.id.as_str(), m.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (ids[1].as_str(), "two"),
+            (ids[0].as_str(), "one\n\nbody of one")
+        ]
+    );
+
+    let many = vec![ids[0].as_str(); 101].join(",");
+    let uri = format!("/v1/repos/owner/game/commits/messages?ids={many}");
+    let (status, bytes) = get_as(&app, &uri, "alice").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err: api::ErrorBody = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(err.code, "invalid_request");
+    let (status, _) = get_as(
+        &app,
+        "/v1/repos/owner/game/commits/messages?ids=xyz",
+        "alice",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn tree_and_summary_describe_the_landing_page() {
     let app = app().await;
     let body = serde_json::json!({"path": "Content/a.umap", "base_revision": null});
@@ -635,12 +692,20 @@ async fn tree_and_summary_describe_the_landing_page() {
     assert_eq!(wire["entries"][1]["locked_count"], 0);
     let source = root.entries[1].last_change.as_ref().unwrap();
     assert_eq!(
+        (&source.message, &source.created_at, &source.author_identity),
+        (&None, &None, &None),
+        "the commit's, listed once"
+    );
+    let said = root.commits.iter().find(|c| c.id == source.commit).unwrap();
+    assert_eq!(
         (
             source.path.as_str(),
             source.author.as_str(),
-            source.message.as_str()
+            said.subject.as_str(),
+            said.subject_truncated,
+            said.has_body
         ),
-        ("Source/a.cpp", "bob", "add a")
+        ("Source/a.cpp", "bob", "add a", false, false)
     );
 
     let (status, bytes) = get_as(&app, "/v1/repos/owner/game/tree?path=Content/", "alice").await;
@@ -4072,7 +4137,7 @@ async fn a_changeset_checks_in_every_path_or_none() {
     assert!(
         done.revisions
             .iter()
-            .all(|r| r.changeset.as_deref() == Some(done.changeset.as_str()) && r.message == "both")
+            .all(|r| r.changeset.as_deref() == Some(done.changeset.as_str()) && r.message.is_none())
     );
 
     let r = send(
@@ -4151,7 +4216,7 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
     assert_eq!(done.revisions.len(), 1);
     let gone = &done.revisions[0];
     assert!(
-        (gone.deleted, gone.id, gone.hash_version) == (true, 2, 3),
+        (gone.deleted, gone.id, gone.hash_version) == (true, 2, 5),
         "{gone:?}"
     );
 
@@ -4259,7 +4324,8 @@ async fn commits_and_snapshots_are_served_per_commit() {
         page.commits[0]
             .revisions
             .iter()
-            .all(|r| r.author_identity.is_some())
+            .all(|r| (&r.author_identity, &r.message, &r.created_at) == (&None, &None, &None)),
+        "the author, message and time are the commit's"
     );
     let modes: Vec<_> = page.commits[0]
         .revisions

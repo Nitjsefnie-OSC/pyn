@@ -609,11 +609,8 @@ pub async fn a_conversion_follows_its_admitted_policy_commit(store: Store) {
         .unwrap();
     let rev = h.svc.revision_on("main", &asset).await.unwrap().unwrap();
     assert_eq!(rev.mode, Some(Mode::Exclusive));
-    assert!(
-        rev.message.starts_with("Convert to exclusive"),
-        "{}",
-        rev.message
-    );
+    let message = super::said(&h.svc, &rev).await;
+    assert!(message.starts_with("Convert to exclusive"), "{message}");
 }
 
 /// pyn#1751: no write moves an exclusive path someone else holds a live lock on, whether the lock was there first or

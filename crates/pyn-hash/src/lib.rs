@@ -6,11 +6,17 @@ use sha2::{Digest, Sha256};
 pub const REVISION_TAG: &str = "pyn-revision-v1";
 pub const REVISION_V2_TAG: &str = "pyn-revision-v2";
 pub const REVISION_V3_TAG: &str = "pyn-revision-v3";
+pub const REVISION_V4_TAG: &str = "pyn-revision-v4";
+pub const REVISION_V5_TAG: &str = "pyn-revision-v5";
 /// The `hash_version` a revision stores for each revision encoding.
 pub const REVISION_V1: u32 = 1;
 pub const REVISION_V2: u32 = 2;
 /// A revision that deletes its path: the v2 fields under its own tag.
 pub const REVISION_V3: u32 = 3;
+/// The v2 fields without the message, which the commit id covers.
+pub const REVISION_V4: u32 = 4;
+/// A revision that deletes its path: the v4 fields under their own tag.
+pub const REVISION_V5: u32 = 5;
 /// The `hash_version` an audit event stores for each audit encoding.
 pub const AUDIT_V1: u32 = 1;
 pub const AUDIT_V2: u32 = 2;
@@ -49,6 +55,21 @@ pub struct RevisionV2Fields<'a> {
     /// Minutes east of UTC.
     pub author_offset_minutes: i32,
     pub message: &'a str,
+    pub restored_from: Option<u64>,
+    pub commit_algorithm: &'a str,
+    pub commit_id: &'a str,
+}
+
+/// The fields a v4 revision hash covers: those of v2 without the message, author identity and time, which the commit
+/// id already covers.
+#[derive(Debug, Clone, Copy)]
+pub struct RevisionV4Fields<'a> {
+    pub path: &'a str,
+    pub file_mode: &'a str,
+    pub blob_algorithm: &'a str,
+    pub blob_id: &'a str,
+    pub previous: Option<&'a str>,
+    pub user: &'a str,
     pub restored_from: Option<u64>,
     pub commit_algorithm: &'a str,
     pub commit_id: &'a str,
@@ -136,6 +157,28 @@ pub fn revision_hash_v2(f: &RevisionV2Fields<'_>) -> String {
 /// The hash of a revision that deletes its path; `file_mode` and `blob_id` are those of the removed content.
 pub fn revision_hash_v3(f: &RevisionV2Fields<'_>) -> String {
     v2_fields(Encoder::new(REVISION_V3_TAG), f)
+}
+
+pub fn revision_hash_v4(f: &RevisionV4Fields<'_>) -> String {
+    v4_fields(Encoder::new(REVISION_V4_TAG), f)
+}
+
+/// The hash of a revision that deletes its path; `file_mode` and `blob_id` are those of the removed content.
+pub fn revision_hash_v5(f: &RevisionV4Fields<'_>) -> String {
+    v4_fields(Encoder::new(REVISION_V5_TAG), f)
+}
+
+fn v4_fields(mut e: Encoder, f: &RevisionV4Fields<'_>) -> String {
+    e.str(f.path);
+    e.str(f.file_mode);
+    e.str(f.blob_algorithm);
+    e.str(f.blob_id);
+    e.opt_str(f.previous);
+    e.str(f.user);
+    e.opt_u64(f.restored_from);
+    e.str(f.commit_algorithm);
+    e.str(f.commit_id);
+    e.finish()
 }
 
 fn v2_fields(mut e: Encoder, f: &RevisionV2Fields<'_>) -> String {
@@ -272,6 +315,83 @@ mod tests {
         let v3 = revision_hash_v3(&first_v2());
         assert_eq!(v3, VECTOR_REVISION_V3_1);
         assert_ne!(v3, revision_hash_v2(&first_v2()));
+    }
+
+    fn first_v4() -> RevisionV4Fields<'static> {
+        let v2 = first_v2();
+        RevisionV4Fields {
+            path: v2.path,
+            file_mode: v2.file_mode,
+            blob_algorithm: v2.blob_algorithm,
+            blob_id: v2.blob_id,
+            previous: None,
+            user: v2.user,
+            restored_from: None,
+            commit_algorithm: v2.commit_algorithm,
+            commit_id: v2.commit_id,
+        }
+    }
+
+    #[test]
+    fn revision_v4_and_v5_vectors_are_frozen() {
+        let v4 = revision_hash_v4(&first_v4());
+        let v5 = revision_hash_v5(&first_v4());
+        assert_eq!(
+            v4,
+            "7c8a13a6af927d99e5da5ca532106e7418f7370e2cfc928b570e6b458c887ed0"
+        );
+        assert_eq!(
+            v5,
+            "bc2f556fd6630f4b244fa68c71869f743602f0732526ee7f283cf5e190f589cb"
+        );
+        assert_ne!(v4, v5);
+        assert_ne!(v4, revision_hash_v2(&first_v2()));
+    }
+
+    #[test]
+    fn every_v4_field_changes_the_hash() {
+        let base = revision_hash_v4(&first_v4());
+        let variants = [
+            RevisionV4Fields {
+                path: "b",
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                file_mode: "120000",
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                blob_algorithm: "sha1",
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                blob_id: "x",
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                previous: Some("p"),
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                user: "bob",
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                restored_from: Some(0),
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                commit_algorithm: "sha1",
+                ..first_v4()
+            },
+            RevisionV4Fields {
+                commit_id: "x",
+                ..first_v4()
+            },
+        ];
+        for v in variants {
+            assert_ne!(revision_hash_v4(&v), base);
+        }
     }
 
     #[test]

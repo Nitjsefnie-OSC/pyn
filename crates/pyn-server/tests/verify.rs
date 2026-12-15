@@ -146,7 +146,7 @@ async fn verify_reports_a_clean_repository_and_every_break() {
         &RepoId::new("t"),
         &RepoPath::new("a.txt").unwrap(),
         RevisionId(1),
-        |r| r.message = "rewritten".into(),
+        |r| r.author = pyn_core::UserId::new("mallory"),
     );
     let (_, body) = get(&w.app, "/v1/repos/owner/game/verify?path=a.txt").await;
     let report: api::VerifyReport = serde_json::from_slice(&body).unwrap();
@@ -163,7 +163,7 @@ async fn a_tampered_revision_is_a_500_with_a_stable_code_and_a_missing_path_a_40
         &RepoId::new("t"),
         &RepoPath::new("a.txt").unwrap(),
         RevisionId(2),
-        |r| r.message = "rewritten".into(),
+        |r| r.author = pyn_core::UserId::new("mallory"),
     );
     let (status, body) = get(&w.app, "/v1/repos/owner/game/history?path=a.txt").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

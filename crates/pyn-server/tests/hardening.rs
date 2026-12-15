@@ -563,7 +563,7 @@ async fn new_writes_refuse_reserved_and_oversized_paths_and_text() {
         &alice,
         "POST",
         "/v1/repos/alice/game/checkin",
-        Some(json!({"path": "ok.txt", "content": blob, "message": "x".repeat(70_000)})),
+        Some(json!({"path": "ok.txt", "content": blob, "message": "x\u{1}y"})),
     )
     .await;
     assert!(r.is(StatusCode::BAD_REQUEST, "invalid_request"));

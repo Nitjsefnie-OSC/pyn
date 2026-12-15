@@ -11863,6 +11863,70 @@
         "x-pyn-reach": "public_repo_read:contents:read"
       }
     },
+    "/v1/repos/{owner}/{name}/commits/messages": {
+      "get": {
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Get whole commit messages",
+        "description": "The message of each commit `ids` names that the repository holds, in the order first named; other ids are left\nout. Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "operationId": "commit_messages",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "full commit ids separated by commas, at most 100",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommitMessage"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed id or more than 100",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/commits/{commit}": {
       "get": {
         "tags": [
@@ -23122,6 +23186,23 @@
           }
         }
       },
+      "CommitMessage": {
+        "type": "object",
+        "description": "A commit's whole message, from `GET /commits/messages`.",
+        "required": [
+          "id",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message as stored, without its final newline."
+          }
+        }
+      },
       "CommitPage": {
         "type": "object",
         "required": [
@@ -23142,6 +23223,42 @@
               "null"
             ],
             "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          }
+        }
+      },
+      "CommitSubject": {
+        "type": "object",
+        "description": "What an answer that lists revisions shows of each commit they name, once per commit however many revisions it\nmade. Only the subject is listed; whole messages come from `GET /commits/messages` or `GET /commits/{commit}`.",
+        "required": [
+          "id",
+          "subject",
+          "subject_truncated",
+          "has_body",
+          "author",
+          "created_at"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "has_body": {
+            "type": "boolean",
+            "description": "Set when the message goes on after its first paragraph."
+          },
+          "id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "description": "Git's subject: the message's first paragraph joined on single spaces, cut to 1024 bytes on a character boundary."
+          },
+          "subject_truncated": {
+            "type": "boolean",
+            "description": "Set when the subject is longer than `subject`."
           }
         }
       },
@@ -24686,6 +24803,13 @@
           "ref"
         ],
         "properties": {
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommitSubject"
+            },
+            "description": "The commits the revisions name, each once."
+          },
           "next_cursor": {
             "type": [
               "string",
@@ -30071,8 +30195,6 @@
           "content",
           "author",
           "hash_version",
-          "message",
-          "created_at",
           "file_mode",
           "commit",
           "hash"
@@ -30092,7 +30214,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Person",
-                "description": "The structured author the v2 hash covers; absent for a v1 revision, whose hash predates it."
+                "description": "The structured author a version 2 or 3 hash covers; absent for the other versions. From version 4 the author\nis the commit's."
               },
               {
                 "type": "null"
@@ -30135,12 +30257,16 @@
             "description": "The content's git blob id (SHA-256 hex of `blob <len>\\0` followed by the content)."
           },
           "created_at": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The time a version 1 to 3 hash covers; from version 4 it is absent and the commit's is used."
           },
           "deleted": {
             "type": "boolean",
-            "description": "The revision removes the path from its branch; `content` and `file_mode` are those of the version removed.\nIts `hash_version` is 3."
+            "description": "The revision removes the path from its branch; `content` and `file_mode` are those of the version removed.\nIts `hash_version` is 3 or 5."
           },
           "file_mode": {
             "$ref": "#/components/schemas/FileMode",
@@ -30153,7 +30279,7 @@
           "hash_version": {
             "type": "integer",
             "format": "int32",
-            "description": "The encoding `hash` uses: 1 or 2. Version 2 requires `author_identity`, version 1 forbids it.",
+            "description": "The encoding `hash` uses, 1 to 5 (docs/concepts/integrity.md). Versions 2 and 3 require `author_identity`.",
             "minimum": 0
           },
           "id": {
@@ -30169,7 +30295,11 @@
             "description": "The content string this revision's `hash` covers, when it differs from `content`: revisions that predate blob\nids, whose hash covers the SHA-256 hex of the bare content."
           },
           "message": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The message a version 1 to 3 hash covers, which those revisions carry. From version 4 it is absent: the\ncommit's subject is listed once in the `commits` of a listing, its whole message by `GET /commits/{commit}`."
           },
           "mode": {
             "oneOf": [
@@ -31706,6 +31836,13 @@
           "ref"
         ],
         "properties": {
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommitSubject"
+            },
+            "description": "The commits the `last_change` of the entries name, each once."
+          },
           "entries": {
             "type": "array",
             "items": {

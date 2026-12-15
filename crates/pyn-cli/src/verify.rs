@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use pyn_hash::{
-    REVISION_V1, REVISION_V2, REVISION_V3, RevisionFields, RevisionV2Fields, revision_hash,
-    revision_hash_v2, revision_hash_v3,
+    REVISION_V1, REVISION_V2, REVISION_V3, REVISION_V4, REVISION_V5, RevisionFields,
+    RevisionV2Fields, RevisionV4Fields, revision_hash, revision_hash_v2, revision_hash_v3,
+    revision_hash_v4, revision_hash_v5,
 };
 use pyn_object::{ObjectId, Signature};
 use pyn_proto as api;
@@ -135,23 +136,44 @@ fn served_revisions(api: &Api, path: Option<&str>) -> Result<Vec<api::Revision>>
 fn version_problem(r: &api::Revision) -> bool {
     !matches!(
         (r.hash_version, &r.author_identity, r.deleted),
-        (REVISION_V1, None, false) | (REVISION_V2, Some(_), false) | (REVISION_V3, Some(_), true)
+        (REVISION_V1 | REVISION_V4, None, false)
+            | (REVISION_V2, Some(_), false)
+            | (REVISION_V3, Some(_), true)
+            | (REVISION_V5, None, true)
     )
 }
 
 fn expected(r: &api::Revision) -> String {
+    let algorithm = |hex: &str| ObjectId::parse(hex).map_or("unknown", |id| id.algorithm().name());
+    if r.hash_version >= REVISION_V4 {
+        let fields = RevisionV4Fields {
+            path: &r.path,
+            file_mode: r.file_mode.as_str(),
+            blob_algorithm: algorithm(&r.content),
+            blob_id: &r.content,
+            previous: r.previous.as_deref(),
+            user: &r.author,
+            restored_from: r.restored_from,
+            commit_algorithm: algorithm(&r.commit),
+            commit_id: &r.commit,
+        };
+        return if r.deleted {
+            revision_hash_v5(&fields)
+        } else {
+            revision_hash_v4(&fields)
+        };
+    }
     let Some(who) = &r.author_identity else {
         return revision_hash(&RevisionFields {
             path: &r.path,
             content: r.legacy_content.as_deref().unwrap_or(&r.content),
             previous: r.previous.as_deref(),
             author: &r.author,
-            created_micros: r.created_at.timestamp_micros(),
-            message: &r.message,
+            created_micros: r.created_at.map_or(0, |t| t.timestamp_micros()),
+            message: r.message.as_deref().unwrap_or_default(),
             restored_from: r.restored_from,
         });
     };
-    let algorithm = |hex: &str| ObjectId::parse(hex).map_or("unknown", |id| id.algorithm().name());
     let fields = RevisionV2Fields {
         path: &r.path,
         file_mode: r.file_mode.as_str(),
@@ -161,9 +183,9 @@ fn expected(r: &api::Revision) -> String {
         user: &r.author,
         author_name: &who.name,
         author_email: &who.email,
-        created_micros: r.created_at.timestamp_micros(),
+        created_micros: r.created_at.map_or(0, |t| t.timestamp_micros()),
         author_offset_minutes: who.offset_minutes,
-        message: &r.message,
+        message: r.message.as_deref().unwrap_or_default(),
         restored_from: r.restored_from,
         commit_algorithm: algorithm(&r.commit),
         commit_id: &r.commit,

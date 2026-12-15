@@ -153,12 +153,12 @@ impl Rows {
             .await
             .map_err(db)?;
         }
-        // Each row still carries its commit's message, so a batch is bound in bytes as well.
+        // A batch is bound in bytes as well as rows.
         let mut rows = Vec::new();
         let mut text = 0;
         for (at, size, seq) in std::mem::take(&mut self.revisions) {
             let rev = made.get(at).ok_or_else(overflow)?;
-            text += rev.message.len() + rev.path.as_str().len();
+            text += rev.path.as_str().len();
             rows.push((rev, size, seq));
             if rows.len() >= CHUNK || text >= BATCH_BYTES {
                 insert_revisions(tx, repo, &std::mem::take(&mut rows)).await?;
@@ -201,21 +201,14 @@ impl Rows {
     }
 }
 
+/// The first revision encoding that leaves its commit's message, author and time to the commit.
+const REVISION_V4: u32 = 4;
+
 async fn insert_revisions(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     rows: &[(&Revision, u64, u64)],
 ) -> Result<()> {
-    let people = |r: &Revision| {
-        r.person
-            .clone()
-            .ok_or_else(|| PynError::Storage("a new revision has no author identity".into()))
-    };
-    let mut persons = Vec::with_capacity(rows.len());
-    for (r, _, _) in rows {
-        persons.push(people(r)?);
-    }
-    let offsets: Vec<i32> = persons.iter().map(|p| p.offset_minutes).collect();
     let mut versions = Vec::with_capacity(rows.len());
     let mut sizes = Vec::with_capacity(rows.len());
     let mut commit_nos = Vec::with_capacity(rows.len());
@@ -223,6 +216,11 @@ async fn insert_revisions(
     let mut restored = Vec::with_capacity(rows.len());
     let mut bases = Vec::with_capacity(rows.len());
     for (r, size, seq) in rows {
+        if r.hash_version < REVISION_V4 {
+            return Err(PynError::Storage(
+                "an imported revision keeps no copy of its commit's message, author or time".into(),
+            ));
+        }
         versions.push(column_i32(r.hash_version, "hash version")?);
         sizes.push(column(*size, "size")?);
         commit_nos.push(column(*seq, "commit number")?);
@@ -248,8 +246,8 @@ async fn insert_revisions(
     .bind(ids)
     .bind(rows.iter().map(|(r, _, _)| r.content.to_hex()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(r, _, _)| r.author.as_str()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(r, _, _)| r.message.as_ref()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(r, _, _)| r.created_at).collect::<Vec<_>>())
+    .bind(vec![None::<&str>; rows.len()])
+    .bind(vec![None::<DateTime<Utc>>; rows.len()])
     .bind(restored)
     .bind(
         rows.iter()
@@ -267,9 +265,9 @@ async fn insert_revisions(
     )
     .bind(rows.iter().map(|(r, _, _)| r.commit.to_hex()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(r, _, _)| r.file_mode.as_str()).collect::<Vec<_>>())
-    .bind(persons.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>())
-    .bind(persons.iter().map(|p| p.email.as_ref()).collect::<Vec<_>>())
-    .bind(offsets)
+    .bind(vec![None::<&str>; rows.len()])
+    .bind(vec![None::<&str>; rows.len()])
+    .bind(vec![None::<i32>; rows.len()])
     .bind(versions)
     .bind(bases)
     .bind(rows.iter().map(|(r, _, _)| r.deleted).collect::<Vec<_>>())

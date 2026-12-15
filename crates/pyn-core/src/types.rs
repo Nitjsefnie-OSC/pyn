@@ -132,8 +132,6 @@ impl std::fmt::Display for RepoPath {
 
 /// Longest name or title (token, SSH key), in bytes.
 pub const MAX_LABEL_BYTES: usize = 256;
-/// Longest commit or revision message, in bytes.
-pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// Most paths in one changeset.
 pub const MAX_CHANGESET_ITEMS: usize = 10_000;
 /// Most commits in one push.
@@ -174,16 +172,15 @@ pub fn validate_label(what: &str, text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-/// A message: at most `MAX_MESSAGE_BYTES` bytes, control characters only newline, tab and carriage return.
+/// A message of any length (git has no limit), with control characters only newline, tab and carriage return.
 pub fn validate_message(text: &str) -> Result<()> {
-    if text.len() > MAX_MESSAGE_BYTES
-        || text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
     {
-        return Err(PynError::InvalidRequest(format!(
-            "a message is at most {MAX_MESSAGE_BYTES} bytes without control characters other than newline and tab"
-        )));
+        return Err(PynError::InvalidRequest(
+            "a message has no control characters other than newline and tab".into(),
+        ));
     }
     Ok(())
 }
@@ -248,13 +245,13 @@ pub struct Revision {
     /// The content string the v1 hash covers, when it is not the blob id: revisions migrated from SHA-256 content hashes.
     pub legacy_content: Option<String>,
     pub author: UserId,
-    /// The structured author the v2 hash covers; `None` for a v1 revision.
+    /// The structured author a v2 or v3 hash covers; `None` for v1 and from v4, which read it from the commit.
     pub person: Option<Person>,
-    /// The encoding `hash` uses (`pyn_hash::REVISION_V1`, `REVISION_V2` or `REVISION_V3`); it must agree with
+    /// The encoding `hash` uses (`pyn_hash::REVISION_V1` to `REVISION_V5`); it must agree with
     /// `person` and `deleted`.
     pub hash_version: u32,
-    /// Shared with the other revisions of its commit.
-    pub message: Arc<str>,
+    /// The message a v1 to v3 hash covers; later versions leave it out and read it from the commit.
+    pub legacy_message: Option<Arc<str>>,
     pub created_at: DateTime<Utc>,
     /// Set when this revision restores the content of an earlier one.
     pub restored_from: Option<RevisionId>,
@@ -301,6 +298,77 @@ pub struct Commit {
     pub revisions: Vec<Revision>,
 }
 
+/// Longest subject a listing of revisions carries per commit, in bytes; longer subjects are cut, as GitHub
+/// shortens long titles in lists. The stored message is never shortened.
+pub const MAX_SUBJECT_BYTES: usize = 1024;
+
+/// What a listing of revisions shows of a commit they name, once per commit: the message's subject, the author
+/// and the time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSubject {
+    pub id: ObjectId,
+    /// Git's subject: the first paragraph joined on single spaces, at most `MAX_SUBJECT_BYTES`.
+    pub subject: String,
+    /// Set when the subject was longer than `subject`.
+    pub subject_truncated: bool,
+    /// Set when the message goes on after its first paragraph.
+    pub has_body: bool,
+    pub author: Person,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The characters git's blank-line rule strips: not Unicode whitespace.
+const GIT_BLANK: [char; 4] = [' ', '\t', '\n', '\r'];
+
+impl CommitSubject {
+    /// `subject` cut to `MAX_SUBJECT_BYTES` on a character boundary, and whether it was longer.
+    pub fn cut(subject: &str) -> (String, bool) {
+        let mut end = subject.len().min(MAX_SUBJECT_BYTES);
+        while !subject.is_char_boundary(end) {
+            end -= 1;
+        }
+        (
+            subject.get(..end).unwrap_or_default().to_string(),
+            subject.len() > MAX_SUBJECT_BYTES,
+        )
+    }
+
+    /// Git's subject (`%s`) of `message`, cut, with `subject_truncated` and `has_body`. `message` may be a prefix of
+    /// the stored one (`complete` false): a first paragraph that does not end inside it counts as truncated.
+    pub fn split(message: &str, complete: bool) -> (String, bool, bool) {
+        let blank = |line: &str| line.trim_matches(GIT_BLANK).is_empty();
+        let mut lines = message.split('\n').peekable();
+        while lines.next_if(|l| blank(l)).is_some() {}
+        let mut joined = String::new();
+        while let Some(line) = lines.next_if(|l| !blank(l)) {
+            if !joined.is_empty() {
+                joined.push(' ');
+            }
+            joined.push_str(line.trim_end_matches(GIT_BLANK));
+        }
+        let ended = lines.peek().is_some();
+        let has_body = lines.any(|l| !blank(l));
+        let (subject, cut) = Self::cut(&joined);
+        match (complete, ended) {
+            (true, _) => (subject, cut, has_body),
+            (false, true) => (subject, cut, true),
+            (false, false) => (subject, true, true),
+        }
+    }
+
+    pub fn of(commit: &Commit) -> Self {
+        let (subject, subject_truncated, has_body) = Self::split(&commit.message, true);
+        Self {
+            id: commit.id,
+            subject,
+            subject_truncated,
+            has_body,
+            author: commit.author.clone(),
+            created_at: commit.created_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRevision {
     pub path: RepoPath,
@@ -308,7 +376,7 @@ pub struct NewRevision {
     pub file_mode: FileMode,
     pub author: UserId,
     pub person: Person,
-    /// Shared with the other revisions of its commit.
+    /// The commit's message, kept once in the commit; a revision does not copy it. Shared by the items of a commit.
     pub message: Arc<str>,
     pub created_at: DateTime<Utc>,
     pub restored_from: Option<RevisionId>,
@@ -403,6 +471,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_git_blanks_end_a_paragraph() {
+        let split = |m: &str| CommitSubject::split(m, true);
+        assert_eq!(
+            split("見出し\u{3000}\n"),
+            ("見出し\u{3000}".into(), false, false)
+        );
+        assert_eq!(split("a\n\u{a0}\nb"), ("a \u{a0} b".into(), false, false));
+        assert_eq!(split("a\n\x0c\nb"), ("a \x0c b".into(), false, false));
+    }
+
+    #[test]
     fn paths_cannot_escape_or_alias() {
         for bad in ["", "/etc/passwd", "a/../b", "a//b", "a/", "./a", "a\\b"] {
             assert!(RepoPath::new(bad).is_err(), "{bad:?} should be rejected");
@@ -460,14 +539,14 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_messages_are_bounded() {
+    fn labels_are_bounded_and_messages_are_not() {
         assert_eq!(validate_label("name", "  ci  ").unwrap(), "ci");
         for bad in ["", "a\u{1}b", "a\nb", &"x".repeat(257)] {
             assert!(validate_label("name", bad).is_err(), "{bad:?}");
         }
         assert!(validate_message("line\n\tindented").is_ok());
         assert!(validate_message("a\u{0}b").is_err());
-        assert!(validate_message(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
+        assert!(validate_message(&"x".repeat(1 << 20)).is_ok());
     }
 
     #[test]

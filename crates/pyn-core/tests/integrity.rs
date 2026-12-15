@@ -85,11 +85,11 @@ async fn an_untouched_repository_verifies_clean() {
 }
 
 #[tokio::test]
-async fn an_altered_message_is_found_and_never_served() {
+async fn an_altered_revision_is_found_and_never_served() {
     let w = world();
     let a = three_revisions(&w).await;
     w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
-        r.message = "rewritten".into()
+        r.author = UserId::new("mallory")
     });
 
     let report = w.svc.verify(None, false).await.unwrap();
@@ -220,8 +220,9 @@ async fn a_removed_or_reordered_revision_breaks_the_link() {
 async fn a_checkin_cannot_extend_a_tampered_head() {
     let w = world();
     let a = three_revisions(&w).await;
-    w.meta
-        .tamper(&w.repo, &a, RevisionId(3), |r| r.message = "x".into());
+    w.meta.tamper(&w.repo, &a, RevisionId(3), |r| {
+        r.author = UserId::new("mallory")
+    });
     let c = w.svc.upload_blob(b"four".to_vec()).await.unwrap();
     let err = w
         .svc
@@ -548,12 +549,12 @@ async fn a_commit_pointer_cache_that_differs_from_what_the_commit_made_is_report
 }
 
 #[tokio::test]
-async fn a_v2_revision_covers_its_file_mode_and_commit() {
+async fn a_revision_covers_its_file_mode_and_commit() {
     let w = world();
     let a = path("Source/a.cpp");
     commit(&w, &a, "one").await;
     let rev = w.svc.head(&a).await.unwrap().unwrap();
-    assert!(rev.person.is_some());
+    assert_eq!(rev.person, None, "the author is the commit's");
     w.meta.tamper(&w.repo, &a, rev.id, |r| {
         r.file_mode = pyn_core::FileMode::Executable;
     });
@@ -570,8 +571,8 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
     let w = world();
     let a = three_revisions(&w).await;
     w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
-        assert_eq!(r.hash_version, 2);
-        r.hash_version = 1;
+        assert_eq!(r.hash_version, 4);
+        r.hash_version = 2;
     });
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     let found: Vec<_> = report
@@ -585,14 +586,14 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
         is_corrupt(&err)
             && err
                 .to_string()
-                .contains("version 1 but has a structured author"),
+                .contains("version 2 but has no structured author"),
         "{err}"
     );
     assert!(is_corrupt(&w.svc.history(&a).await.unwrap_err()));
 
     w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
-        r.hash_version = 2;
-        r.person = None;
+        r.hash_version = 4;
+        r.person = Some(pyn_core::Person::for_user(&r.author, None));
     });
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     assert_eq!(report.problems[0].kind, BreakKind::Version);
@@ -601,18 +602,18 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
     let err = w.svc.read(&a, Some(RevisionId(2))).await.unwrap_err();
     assert!(
         err.to_string()
-            .contains("version 2 but has no structured author"),
+            .contains("version 4 but has a structured author"),
         "{err}"
     );
 
     w.meta
-        .tamper(&w.repo, &a, RevisionId(2), |r| r.hash_version = 4);
+        .tamper(&w.repo, &a, RevisionId(2), |r| r.hash_version = 9);
     let err = w.svc.read(&a, Some(RevisionId(2))).await.unwrap_err();
-    assert!(err.to_string().contains("unknown version 4"), "{err}");
+    assert!(err.to_string().contains("unknown version 9"), "{err}");
 }
 
 #[tokio::test]
-async fn a_deletion_revision_is_v3_and_its_flag_cannot_be_flipped() {
+async fn a_deletion_revision_is_v5_and_its_flag_cannot_be_flipped() {
     let w = world();
     let a = three_revisions(&w).await;
     let removed = w
@@ -629,7 +630,7 @@ async fn a_deletion_revision_is_v3_and_its_flag_cannot_be_flipped() {
         )
         .await
         .unwrap();
-    assert_eq!((removed[0].hash_version, removed[0].deleted), (3, true));
+    assert_eq!((removed[0].hash_version, removed[0].deleted), (5, true));
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
 
@@ -644,9 +645,9 @@ async fn a_deletion_revision_is_v3_and_its_flag_cannot_be_flipped() {
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     assert_eq!(report.problems[0].kind, BreakKind::Version);
     w.meta.tamper(&w.repo, &a, RevisionId(4), |r| {
-        r.hash_version = 3;
+        r.hash_version = 5;
         r.content = removed[0].content;
-        r.message = "other".into();
+        r.author = UserId::new("mallory");
     });
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     assert_eq!(report.problems[0].kind, BreakKind::Hash);
@@ -679,7 +680,7 @@ fn v1_revision() -> pyn_core::Revision {
         author: UserId::new("alice"),
         person: None,
         hash_version: 1,
-        message: "first".into(),
+        legacy_message: Some("first".into()),
         created_at: Utc.timestamp_micros(1_700_000_000_123_456).unwrap(),
         restored_from: None,
         mode: None,
@@ -713,7 +714,7 @@ async fn a_path_history_page_checks_its_revisions_and_the_link_to_the_page_befor
         r.previous = Some(RevisionHash::new("00"));
     });
     w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
-        r.message = "rewritten".into()
+        r.author = UserId::new("mallory")
     });
     assert!(page(None).await.is_ok());
     assert!(is_corrupt(&page(Some(1)).await.unwrap_err()));
@@ -782,8 +783,9 @@ async fn a_stepped_verify_finds_what_one_pass_finds_at_every_budget() {
     }
 
     let first = w.svc.commits(None, None).await.unwrap().commits[3].id;
-    w.meta
-        .tamper(&w.repo, &a, RevisionId(2), |r| r.message = "x".into());
+    w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
+        r.author = UserId::new("mallory")
+    });
     w.meta.tamper(&w.repo, &b, RevisionId(2), |r| {
         r.previous = Some(RevisionHash::new("0".repeat(64)));
         r.hash = r.expected_hash();
@@ -815,8 +817,9 @@ async fn a_path_check_resumes_inside_the_path() {
     for t in ["1", "2", "3", "4", "5"] {
         commit(&w, &a, t).await;
     }
-    w.meta
-        .tamper(&w.repo, &a, RevisionId(4), |r| r.message = "x".into());
+    w.meta.tamper(&w.repo, &a, RevisionId(4), |r| {
+        r.author = UserId::new("mallory")
+    });
     for budget in 1..=7 {
         let (got, steps) = stepped(&w, Some(&a), false, budget).await;
         assert_eq!((got.paths, got.revisions), (1, 5), "budget {budget}");

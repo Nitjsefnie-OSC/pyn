@@ -62,8 +62,24 @@ A message is a subject, a blank line and a body, as in git. The **subject** is t
 lines joined by single spaces; the **body** is what follows the blank lines after it, and may be empty. The stored message and
 the API are unchanged: the server keeps and returns the text as written, and each client derives the split. The CLI shows
 the subject alone wherever a message sits on one line (the `MESSAGE` column of `pyn log`, `pyn ls`, `pyn restore`, `pyn branch`,
-`pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Leading blank lines are not part
-of the subject, and the server drops them when it stores a message.
+`pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Where the CLI shows a
+server's listing without reading messages (`pyn ls`, `pyn restore`, `pyn log --json` past the local store), the subject is
+the listing's, formed as git forms `%s`. Leading blank lines are not part of the subject, and the server drops them when it
+stores a message.
+
+A message has no length limit of its own, as in git (a pushed commit is bound only by the body of its push), and it is
+kept once, in its commit. A revision does not copy it, nor the author or the time: it refers to its commit by id. An
+answer that lists revisions (`GET /history`, `GET /tree`) leaves `message`, `author_identity` and `created_at` out of
+them and lists the commits they name once each in `commits`, as a list on GitHub shows a commit's title: `id`, `subject`
+(the first paragraph of the message with its lines joined by single spaces, trailing whitespace dropped, cut to 1 KiB on a
+character boundary), `subject_truncated` (the subject is longer, or the paragraph runs past the first 8,192 characters the
+server reads), `has_body` (the message goes on after its first paragraph), `author` and `created_at`. The whole
+message comes from `GET /commits/{commit}`, or for up to 100 commits at once from `GET /commits/messages`; the stored message
+is never shortened ([limits](limits.md#request-size-bounds)).
+Only a revision made before this change, with a version 1 to 3 hash, still carries `message`, `author_identity` and
+`created_at`, because that hash covers them ([integrity](integrity.md)). A client takes the rest from the entry of
+`commits` whose `id` is the revision's `commit`. The CLI reads no messages in `ls`, `restore` or `log --json`; `pyn log`
+as text reads the messages of the rows it prints through `GET /commits/messages`.
 
 ## Signed commits
 
@@ -122,6 +138,7 @@ for an old commit reads old revisions and never changes any file's history.
 | Request | Returns |
 | --- | --- |
 | `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first (default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
+| `GET /v1/repos/{owner}/{name}/commits/messages?ids=` | `[{id, message}]`: the whole message, without its final newline, of each commit the comma-separated full ids name, in the order first named; ids the repository does not hold are left out; `400 invalid_request` for a malformed id or more than 100 |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}` | one commit; `404 commit_not_found` for an id the repository does not have |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}/diff?context=` | the commit's changes against its first parent, as [diffs](diff.md#a-commits-changes) show them |
 | `GET /v1/repos/{owner}/{name}/snapshot?commit=&branch=&after=&limit=` | the snapshot of a commit, or of a branch's head (the default branch's if neither is given), ordered by path, 200 per page (max 1000); `commit` is null for an empty repository |
@@ -148,12 +165,13 @@ A bad timestamp or path, an unknown or ambiguous `from` or `to`, or `from` with 
 same filters through `MetadataStore::commits_matching`.
 
 File content at any revision is fetched with `GET .../content?path=&revision=`, so a snapshot entry's `revision` and `content` are
-enough to fetch every file. Every revision in the API carries the `commit` it belongs to, its `file_mode` and, for revisions
-made since the commit record landed, the structured `author_identity` its hash covers. A checkin or changeset entry takes an
+enough to fetch every file. Every revision in the API carries the `commit` it belongs to and its `file_mode`; a revision with a
+version 2 or 3 hash also carries the structured `author_identity` the hash covers, and later ones take the author from
+the commit. A checkin or changeset entry takes an
 optional `file_mode` (`100644` by default, `100755` or `120000`; a symbolic link's content is its target path). Reading is allowed to whoever may read the repository.
 
 A changeset can also carry `deletions` (`path` and `base_revision`, the revision being removed; see [deleting a path](README.md#deleting-a-path)). A deletion is a revision with `deleted: true`
-and `hash_version` 3 in the commit that removes the path from the commit's tree (a folder left empty goes with it, git having no empty folders), and its `content` and `file_mode` are those of the version removed. Snapshots,
+and `hash_version` 5 (3 before decision #2413) in the commit that removes the path from the commit's tree (a folder left empty goes with it, git having no empty folders), and its `content` and `file_mode` are those of the version removed. Snapshots,
 files and trees leave deleted paths out; history and the commit's `revisions` list them. The response lists the entries' revisions in request order, then the deletions'.
 
 ## Pushed commits

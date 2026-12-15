@@ -22,6 +22,7 @@ mod database_time;
 mod default_branch;
 mod fork_source;
 mod import_lock;
+mod memory_bound;
 mod newer_values;
 mod pool;
 mod ratelimit;

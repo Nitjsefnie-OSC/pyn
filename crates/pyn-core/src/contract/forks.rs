@@ -243,8 +243,13 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
         .await
         .unwrap();
     h.svc.create_branch(&alice, "feature", None).await.unwrap();
-    let side = blob(&h, "feature edit").await;
     let regular = crate::FileMode::Regular;
+    let only = blob(&h, "feature only file").await;
+    h.svc
+        .checkin_on("feature", &alice, &b, only, regular, None, "b1".into())
+        .await
+        .unwrap();
+    let side = blob(&h, "feature edit").await;
     h.svc
         .checkin_on(
             "feature",
@@ -255,11 +260,6 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
             Some(RevisionId(1)),
             "a2".into(),
         )
-        .await
-        .unwrap();
-    let only = blob(&h, "feature only file").await;
-    h.svc
-        .checkin_on("feature", &alice, &b, only, regular, None, "b1".into())
         .await
         .unwrap();
     let main_two = blob(&h, "main two").await;
@@ -347,6 +347,19 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
     assert_eq!(bytes, b"main two");
     let history = f.svc.history(&a).await.unwrap();
     assert_eq!(history.len(), 3, "the revision chain stays whole");
+    let said = f
+        .svc
+        .commit_messages(history.iter().map(|r| r.commit))
+        .await
+        .unwrap();
+    let said: Vec<_> = said.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        said,
+        ["a1", "a2", "a3"],
+        "the side commit's record comes along"
+    );
+    let report = f.svc.verify(None, false).await.unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert!(store.history(&fork.id, &b, None).await.unwrap().is_empty());
     let on_head = |repo: RepoId| {
         let store = store.clone();
@@ -364,7 +377,8 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
             .await
             .unwrap()
             .len(),
-        on_head(source.clone()).await
+        on_head(source.clone()).await + 2,
+        "the default branch's commits, and the side commit a kept revision names with its own ancestor"
     );
     assert!(
         store

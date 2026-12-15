@@ -606,8 +606,11 @@ fn person_line(ctx: &Context<'_>, who: &Signature) -> String {
     }
 }
 
+/// What git's blank-line rule strips: not Unicode whitespace.
+const GIT_BLANK: [char; 4] = [' ', '\t', '\n', '\r'];
+
 fn is_blank(line: &str) -> bool {
-    line.trim().is_empty()
+    line.trim_matches(GIT_BLANK).is_empty()
 }
 
 fn skip_blank_lines(text: &str) -> &str {
@@ -633,7 +636,7 @@ pub(crate) fn subject_and_body(message: &str) -> (String, &str) {
         if !subject.is_empty() {
             subject.push(' ');
         }
-        subject.push_str(line.trim_end());
+        subject.push_str(line.trim_end_matches(GIT_BLANK));
         rest = tail;
     }
     (subject, skip_blank_lines(rest))
@@ -884,6 +887,13 @@ fn join(items: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_git_blanks_end_a_paragraph() {
+        assert_eq!(subject_and_body("見出し\u{3000}\n").0, "見出し\u{3000}");
+        assert_eq!(subject_and_body("a\n\u{a0}\nb").0, "a \u{a0} b");
+        assert_eq!(subject_and_body("a\n\x0c\nb").0, "a \x0c b");
+    }
 
     #[test]
     fn extreme_commit_times_format_without_overflow() {

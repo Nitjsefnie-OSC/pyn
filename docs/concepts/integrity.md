@@ -63,12 +63,20 @@ str(commit_id)          the git commit id of the commit that made the revision, 
 `file_mode` and `blob_id` are those of the version the deletion removed and `previous` is the hash of the path's last revision.
 The tag alone tells it apart from v2, so no field is added and the v2 encoding is untouched.
 
+**Revision v4 and v5** are the revisions of a commit's changes, written from decision #2413: the v2 fields in the same order
+without `str(message)`, `str(author_name)`, `str(author_email)`, `i64(created_micros)` and `i32(author_offset_minutes)`,
+under the tags `pyn-revision-v4` and `pyn-revision-v5` (a deletion, as v3 is to v2). The commit id covers the message, the
+author and the time, so a revision no longer carries copies of them: they are stored once, in the commit, and read from it
+(PostgreSQL leaves `revisions.message`, `created_at`, `author_name`, `author_email` and `author_offset` empty for these
+revisions, and the API leaves `message`, `created_at` and `author_identity` out of them). A long message on a commit that changes many files is not multiplied by the number of files. Revisions of
+versions 1 to 3 keep their copies and verify as before.
+
 A v2 hash covers the commit id, and the commit id covers the tree and the parent, so the revision, its commit and the
-repository state at that commit cannot be changed independently. Which encoding a revision uses is stored with it as `hash_version` (`1`, `2` or `3`;
+repository state at that commit cannot be changed independently. Which encoding a revision uses is stored with it as `hash_version` (`1` to `5`;
 `revisions.hash_version` in PostgreSQL, `hash_version` in the API), never inferred. Rows that existed before v2 are version 1 and keep their hash, never
-rewritten; new revisions are version 2, or version 3 when they delete the path. A version must agree with the stored fields: versions 2 and 3 need the structured
+rewritten; new revisions are version 4, or version 5 when they delete the path. A version must agree with the stored fields: versions 2 and 3 need the structured
 author (`revisions.author_name`, `author_email` and `author_offset` in PostgreSQL, `author_identity` in the API),
-version 1 must not have one, and version 3 is exactly the revisions with `deleted` set (`revisions.deleted`, `deleted` in the API). A disagreement, or a version that names no known encoding, is corrupt history: it is never re-encoded to
+versions 1, 4 and 5 must not have one, and versions 3 and 5 are exactly the revisions with `deleted` set (`revisions.deleted`, `deleted` in the API). A disagreement, or a version that names no known encoding, is corrupt history: it is never re-encoded to
 make it fit.
 
 **Audit event**, in this order (version 1):
@@ -127,6 +135,8 @@ user `alice`, author `Alice <alice@example.com>`, time `1700000000123456` and co
 | v2 revision `Content/a.umap`, mode `100644`, no previous, offset 0, message `first` | `5b9cb79dd9a6deb197f72c532eb669b72d1e0820c6a8cb56bbc5d0fc838d52ed` |
 | the same with mode `100755`, previous set to the hash above, name `Alice Liddell`, offset -330, message `restore`, restored from 1, commit id `cd` repeated 32 times | `3d2323ad77d4713b6667982fe3f18a4613bdd068a56c023af00a61caa7e5bbe8` |
 | v3 revision (a deletion) with the fields of the first v2 row | `081218b2d39da72996468114f21b3281bc73fdaddba7118b06d189d7e8c4ad8d` |
+| v4 revision with the fields of the first v2 row, without the message, author identity and time | `7c8a13a6af927d99e5da5ca532106e7418f7370e2cfc928b570e6b458c887ed0` |
+| v5 revision (a deletion) with the same fields | `bc2f556fd6630f4b244fa68c71869f743602f0732526ee7f283cf5e190f589cb` |
 
 v1 and audit vectors, with content string `e3b0c442...b855` (the SHA-256 of the empty file, as stored before blob ids), author `alice`
 and time `1700000000123456`:

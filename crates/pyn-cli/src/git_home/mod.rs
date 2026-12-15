@@ -626,6 +626,7 @@ impl Backend for GitHome {
             return Ok(api::TreeListing {
                 path: path.into(),
                 entries: Vec::new(),
+                commits: Vec::new(),
                 at,
             });
         };
@@ -668,6 +669,7 @@ impl Backend for GitHome {
         Ok(api::TreeListing {
             path: path.into(),
             entries,
+            commits: Vec::new(),
             at,
         })
     }

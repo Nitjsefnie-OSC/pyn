@@ -642,6 +642,7 @@ impl RepoService {
             (branch, None),
             judged.merges,
             applied.as_ref().map(|(_, id)| *id),
+            super::push::briefs_of(&judged.commits),
         );
         let guard = self.admit(who, admission).await?.importing(policy);
         let reason = Some(super::SHARED_BY_POLICY.to_string());

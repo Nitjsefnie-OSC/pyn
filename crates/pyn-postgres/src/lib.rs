@@ -1,6 +1,7 @@
 //! PostgreSQL `MetadataStore`. Every lock and revision operation is one atomic statement or transaction.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
@@ -16,9 +17,9 @@ use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts,
-    HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock, LockBase,
-    LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
+    Commit, CommitFilter, CommitSubject, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits,
+    HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock,
+    LockBase, LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
     PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
     PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout,
     RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
@@ -121,6 +122,9 @@ pub struct PoolSettings {
     pub tls: DatabaseTls,
 }
 
+/// Characters of a message a listing reads to form its subject; a first paragraph longer than this counts as cut.
+const SUBJECT_PREFIX_CHARS: usize = 8192;
+
 impl Default for PoolSettings {
     fn default() -> Self {
         Self {
@@ -174,7 +178,22 @@ fn lock_from(row: &PgRow) -> Result<Lock> {
     })
 }
 
-const REVISION_COLUMNS: &str = "id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted";
+/// Read from `REVISIONS` or `revisions_with_commit`: a version 4 or later revision takes its time from its commit and
+/// has no message or author of its own; an older one keeps its own unless the commit gives the same message back.
+const REVISION_COLUMNS: &str = "id, path, content, author, CASE WHEN hash_version < 4 THEN COALESCE(message, CASE WHEN right(commit_message, 1) = E'\\n' THEN left(commit_message, -1) ELSE commit_message END) END AS message, COALESCE(created_at, commit_time) AS created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted";
+
+/// `revisions` with the commit columns `REVISION_COLUMNS` reads, under the same name.
+const REVISIONS: &str =
+    "(SELECT v.*, c.message AS commit_message, c.created_at AS commit_time FROM revisions v
+     LEFT JOIN commits c ON c.repo = v.repo AND c.id = v.commit_id) AS revisions";
+
+/// The rows of `source` (aliased `v`, holding every revision column) with the commit columns `REVISION_COLUMNS` reads.
+fn revisions_with_commit(source: &str) -> String {
+    format!(
+        "(SELECT v.*, c.message AS commit_message, c.created_at AS commit_time FROM {source}
+          LEFT JOIN commits c ON c.repo = v.repo AND c.id = v.commit_id)"
+    )
+}
 
 /// The first-parent chain from commit `$2` of repository `$1`, nearest first.
 const CHAIN: &str = "WITH RECURSIVE chain(id, parent, depth) AS (
@@ -230,8 +249,11 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
         author: UserId::new(row.get::<String, _>("author")),
         person,
         hash_version: stored(row.get::<i32, _>("hash_version"), "hash_version")?,
-        message: row.get("message"),
-        created_at: row.get("created_at"),
+        legacy_message: row.get::<Option<String>, _>("message").map(Arc::from),
+        // A row with no time and no commit to give one fails its hash check.
+        created_at: row
+            .get::<Option<DateTime<Utc>>, _>("created_at")
+            .unwrap_or(DateTime::UNIX_EPOCH),
         restored_from: row
             .get::<Option<i64>, _>("restored_from")
             .map(|r| stored(r, "restored_from").map(RevisionId))
@@ -322,6 +344,48 @@ async fn reachable_commits(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)
+}
+
+/// `reachable` and the commits the revisions a default-branch fork keeps name, with their ancestors: a fork keeps their
+/// records, as git keeps every object a kept one refers to.
+async fn kept_commits(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    reachable: &[String],
+) -> Result<Vec<String>> {
+    let known: HashSet<&String> = reachable.iter().collect();
+    let named: Vec<String> = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+        "SELECT DISTINCT src.commit_id FROM {} AND src.commit_id IS NOT NULL",
+        kept_revisions("$2")
+    )))
+    .bind(repo.as_str())
+    .bind(reachable)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .filter(|c| !known.contains(c))
+    .collect();
+    let mut all = reachable.to_vec();
+    if named.is_empty() {
+        return Ok(all);
+    }
+    let side: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE reach(id) AS (
+             SELECT unnest($2::text[])
+             UNION
+             SELECT p.id FROM reach r JOIN commits c ON c.repo = $1 AND c.id = r.id
+             CROSS JOIN LATERAL unnest(c.parents) AS p(id)
+         )
+         SELECT r.id FROM reach r JOIN commits c ON c.repo = $1 AND c.id = r.id",
+    )
+    .bind(repo.as_str())
+    .bind(&named)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    all.extend(side.into_iter().filter(|c| !known.contains(c)));
+    Ok(all)
 }
 
 /// Every tree the root trees of `commits` reach in `repo`.
@@ -562,10 +626,7 @@ async fn append_revision(
         expected_head,
         commit.1,
     );
-    let person = created
-        .person
-        .as_ref()
-        .ok_or_else(|| PynError::Storage("a new revision has no author identity".into()))?;
+    // A new revision keeps no copy of its commit's author and time: they are read from the commit.
     // The repository's writes are serialized by `next_commit`; the guard still refuses a line that moved.
     let inserted = sqlx::query(
         "INSERT INTO revisions (repo, path, id, content, author, message, created_at, restored_from, mode, size, changeset,
@@ -579,8 +640,8 @@ async fn append_revision(
     .bind(next)
     .bind(content.to_hex())
     .bind(created.author.as_str())
-    .bind(&created.message)
-    .bind(created.created_at)
+    .bind(None::<&str>)
+    .bind(None::<DateTime<Utc>>)
     .bind(line)
     .bind(
         created
@@ -596,9 +657,9 @@ async fn append_revision(
     .bind(created.previous.as_ref().map(RevisionHash::as_str))
     .bind(created.commit.to_hex())
     .bind(created.file_mode.as_str())
-    .bind(&person.name)
-    .bind(&person.email)
-    .bind(person.offset_minutes)
+    .bind(None::<&str>)
+    .bind(None::<&str>)
+    .bind(None::<i32>)
     .bind(column_i32(created.hash_version, "hash version")?)
     .bind(created.base.map(|b| column(b.0, "revision id")).transpose()?)
     .bind(created.deleted)
@@ -1600,7 +1661,7 @@ impl PgMetadataStore {
 
     async fn revisions_of(&self, repo: &RepoId, commits: &[String]) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions WHERE repo = $1 AND commit_id = ANY($2)
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS} WHERE repo = $1 AND commit_id = ANY($2)
              ORDER BY commit_no DESC, path COLLATE \"C\""
         )))
         .bind(repo.as_str())
@@ -2537,10 +2598,10 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>> {
-        let row = sqlx::query(
-            "SELECT id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted FROM revisions
-             WHERE repo = $1 AND path = $2 ORDER BY id DESC LIMIT 1",
-        )
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+                 WHERE repo = $1 AND path = $2 ORDER BY id DESC LIMIT 1"
+        )))
         .bind(repo.as_str())
         .bind(path.as_str())
         .fetch_optional(&self.pool)
@@ -3588,10 +3649,10 @@ impl MetadataStore for PgMetadataStore {
         path: &RepoPath,
         id: RevisionId,
     ) -> Result<Option<Revision>> {
-        let row = sqlx::query(
-            "SELECT id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted FROM revisions
-             WHERE repo = $1 AND path = $2 AND id = $3",
-        )
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+                 WHERE repo = $1 AND path = $2 AND id = $3"
+        )))
         .bind(repo.as_str())
         .bind(path.as_str())
         .bind(key(id.0))
@@ -3627,6 +3688,63 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         rows.iter().map(commit_from).collect()
+    }
+
+    async fn commit_subjects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<CommitSubject>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT id, author_name, author_email, author_offset, created_at,
+                    left(message, {}) AS prefix
+             FROM commits WHERE repo = $1 AND id = ANY($2)",
+            SUBJECT_PREFIX_CHARS + 1
+        )))
+        .bind(repo.as_str())
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let prefix = row.get::<&str, _>("prefix");
+                let cut = prefix.char_indices().nth(SUBJECT_PREFIX_CHARS);
+                let (subject, subject_truncated, has_body) = CommitSubject::split(
+                    &prefix[..cut.map_or(prefix.len(), |(i, _)| i)],
+                    cut.is_none(),
+                );
+                Ok(CommitSubject {
+                    id: object_id(&row.get::<String, _>("id"), "commit id")?,
+                    subject,
+                    subject_truncated,
+                    has_body,
+                    author: Person {
+                        name: row.get("author_name"),
+                        email: row.get("author_email"),
+                        offset_minutes: row.get("author_offset"),
+                    },
+                    created_at: row.get("created_at"),
+                })
+            })
+            .collect()
+    }
+
+    async fn commit_messages(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<Vec<(ObjectId, String)>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows = sqlx::query("SELECT id, message FROM commits WHERE repo = $1 AND id = ANY($2)")
+            .bind(repo.as_str())
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let id = object_id(&row.get::<String, _>("id"), "commit id")?;
+                Ok((id, row.get("message")))
+            })
+            .collect()
     }
 
     async fn commits_by_prefix(
@@ -3825,7 +3943,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $1 AND (path, id) IN
                  (SELECT path, revision FROM commit_pointers WHERE repo = $1 AND commit_id = $2)
              ORDER BY path COLLATE \"C\""
@@ -4317,7 +4435,7 @@ impl MetadataStore for PgMetadataStore {
                  FROM chain JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
                  ORDER BY p.path COLLATE \"C\", chain.depth
              )
-             SELECT {REVISION_COLUMNS} FROM revisions JOIN latest ON path = lpath AND id = lrev
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS} JOIN latest ON path = lpath AND id = lrev
              WHERE repo = $1 AND NOT deleted ORDER BY path COLLATE \"C\""
         )))
         .bind(repo.as_str())
@@ -4344,7 +4462,7 @@ impl MetadataStore for PgMetadataStore {
                    AND ($4::text IS NULL OR p.path COLLATE \"C\" > $4::text COLLATE \"C\")
                  ORDER BY p.path COLLATE \"C\", chain.depth
              )
-             SELECT {REVISION_COLUMNS} FROM revisions JOIN latest ON path = lpath AND id = lrev
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS} JOIN latest ON path = lpath AND id = lrev
              WHERE repo = $1 AND NOT deleted ORDER BY path COLLATE \"C\" LIMIT $5"
         )))
         .bind(repo.as_str())
@@ -4369,11 +4487,12 @@ impl MetadataStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM (
-                 SELECT DISTINCT ON (path COLLATE \"C\") * FROM revisions
-                 WHERE repo = $1 AND ($2::text IS NULL OR path COLLATE \"C\" > $2::text COLLATE \"C\")
-                 ORDER BY path COLLATE \"C\", id DESC LIMIT $3
-             ) heads ORDER BY path COLLATE \"C\""
+            "SELECT {REVISION_COLUMNS} FROM {} heads ORDER BY path COLLATE \"C\"",
+            revisions_with_commit(
+                "(SELECT DISTINCT ON (path COLLATE \"C\") * FROM revisions
+                  WHERE repo = $1 AND ($2::text IS NULL OR path COLLATE \"C\" > $2::text COLLATE \"C\")
+                  ORDER BY path COLLATE \"C\", id DESC LIMIT $3) v"
+            )
         )))
         .bind(repo.as_str())
         .bind(after.map(RepoPath::as_str))
@@ -4392,7 +4511,7 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $2 AND path = $3 AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
              ORDER BY id"
         )))
@@ -4419,7 +4538,7 @@ impl MetadataStore for PgMetadataStore {
         };
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $2 AND path = $3 AND {past}
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
              ORDER BY {order} LIMIT $5"
@@ -4455,8 +4574,8 @@ impl MetadataStore for PgMetadataStore {
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT {REVISION_COLUMNS} FROM
-                 (SELECT r.*, c.seq AS commit_seq FROM revisions r
-                  JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
+                 (SELECT r.*, c.seq AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
+                  FROM revisions r JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
                AND ($3::text IS NULL
@@ -4466,8 +4585,8 @@ impl MetadataStore for PgMetadataStore {
                                $4::text COLLATE \"C\", $5::bigint)))
                AND ($7::text IS NULL OR starts_with(path, $7))
                AND (cardinality($8::text[]) = 0 OR author = ANY($8))
-               AND ($9::timestamptz IS NULL OR created_at >= $9)
-               AND ($10::timestamptz IS NULL OR created_at <= $10)
+               AND ($9::timestamptz IS NULL OR COALESCE(created_at, commit_time) >= $9)
+               AND ($10::timestamptz IS NULL OR COALESCE(created_at, commit_time) <= $10)
              ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
              LIMIT $6"
         )))
@@ -4700,7 +4819,8 @@ impl MetadataStore for PgMetadataStore {
                     None => Vec::new(),
                 };
                 let trees = reachable_trees(&mut tx, &source, &commits).await?;
-                Some((commits, trees, lfs, (name, head)))
+                let records = kept_commits(&mut tx, &source, &commits).await?;
+                Some((commits, trees, lfs, (name, head), records))
             }
         };
         sqlx::query(
@@ -4737,7 +4857,7 @@ impl MetadataStore for PgMetadataStore {
         })?;
         let branch: Vec<String> = picked
             .iter()
-            .map(|(_, _, _, (name, _))| (*name).clone())
+            .map(|(_, _, _, (name, _), _)| (*name).clone())
             .collect();
         for table in FORKED_TABLES {
             let columns: Vec<String> = sqlx::query_scalar(
@@ -4767,12 +4887,17 @@ impl MetadataStore for PgMetadataStore {
             let all = format!("{table} src WHERE src.repo = $1");
             let (from, array): (String, Option<&[String]>) = match &picked {
                 None => (all, None),
-                Some((commits, trees, lfs, _)) => match table {
+                Some((commits, trees, lfs, _, records)) => match table {
                     "revisions" => (kept_revisions("$3"), Some(commits)),
-                    "commits" => (format!("{all} AND src.id = ANY($3)"), Some(commits)),
-                    "commit_pointers" | "repo_tags" => {
-                        (format!("{all} AND src.commit_id = ANY($3)"), Some(commits))
-                    }
+                    "commits" => (format!("{all} AND src.id = ANY($3)"), Some(records)),
+                    "commit_pointers" => (
+                        format!(
+                            "{all} AND src.commit_id = ANY($3) AND EXISTS (SELECT 1 FROM revisions k
+                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision)"
+                        ),
+                        Some(records),
+                    ),
+                    "repo_tags" => (format!("{all} AND src.commit_id = ANY($3)"), Some(commits)),
                     "branches" => (format!("{all} AND src.name = ANY($3)"), Some(&branch)),
                     "trees" => (format!("{all} AND src.id = ANY($3)"), Some(trees)),
                     "lfs_objects" => (format!("{all} AND src.oid = ANY($3)"), Some(lfs)),
@@ -4804,7 +4929,7 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        if let Some((_, _, _, (_, head))) = &picked {
+        if let Some((_, _, _, (_, head), _)) = &picked {
             let kept =
                 sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
                     .bind(fork.id.as_str())
@@ -6300,18 +6425,18 @@ mod tests {
         let revs = store.history(&repo, &path, None).await.unwrap();
         assert!(pyn_core::integrity::verify_revisions(&revs).is_empty());
 
-        sqlx::query("UPDATE revisions SET message = 'x' WHERE id = 1")
+        sqlx::query("UPDATE revisions SET author = 'mallory' WHERE id = 1")
             .execute(&store.pool)
             .await
             .unwrap();
         let revs = store.history(&repo, &path, None).await.unwrap();
         assert_eq!(pyn_core::integrity::verify_revisions(&revs).len(), 1);
 
-        sqlx::query("UPDATE revisions SET message = 'm' WHERE id = 1")
+        sqlx::query("UPDATE revisions SET author = 'u' WHERE id = 1")
             .execute(&store.pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE revisions SET hash_version = 1 WHERE id = 2")
+        sqlx::query("UPDATE revisions SET hash_version = 2 WHERE id = 2")
             .execute(&store.pool)
             .await
             .unwrap();
@@ -6322,12 +6447,101 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_version_2_revision_keeps_verifying_once_its_message_is_read_from_the_commit() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        let repo = RepoId::new("r");
+        let (same, other) = (
+            RepoPath::new("same").unwrap(),
+            RepoPath::new("other").unwrap(),
+        );
+        for (n, path) in [&same, &other].into_iter().enumerate() {
+            let rev = NewRevision {
+                path: path.clone(),
+                content: ObjectId::from_hex(REPO_ALGORITHM, &format!("{:064x}", n + 1)).unwrap(),
+                file_mode: FileMode::Regular,
+                author: UserId::new("u"),
+                person: Person::for_user(&UserId::new("u"), None),
+                message: "from the commit".into(),
+                created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                restored_from: None,
+                mode: Mode::Shared,
+                deleted: false,
+                size: 1,
+                changeset: None,
+            };
+            store
+                .commit_revision(&repo, rev, None, None, Utc::now())
+                .await
+                .unwrap();
+        }
+        let rows = sqlx::query_scalar::<_, Option<String>>("SELECT message FROM revisions")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, [None, None], "a new revision keeps no copy");
+        let copies: Vec<(Option<String>, Option<DateTime<Utc>>)> =
+            sqlx::query_as("SELECT author_name, created_at FROM revisions")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert!(copies.iter().all(|c| c.0.is_none() && c.1.is_none()));
+
+        // Rewrite both as version 2 rows that carry their own message, as before this change.
+        for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
+            let mut rev = store.history(&repo, path, None).await.unwrap().remove(0);
+            let person = Person::for_user(&UserId::new("u"), None);
+            rev.hash_version = 2;
+            rev.legacy_message = Some(message.into());
+            rev.person = Some(person.clone());
+            let hash = rev.expected_hash();
+            sqlx::query(
+                "UPDATE revisions SET hash_version = 2, message = $2, hash = $3, created_at = $4,
+                        author_name = $5, author_email = $6, author_offset = $7 WHERE path = $1",
+            )
+            .bind(path.as_str())
+            .bind(message)
+            .bind(hash.as_str())
+            .bind(rev.created_at)
+            .bind(&*person.name)
+            .bind(&*person.email)
+            .bind(person.offset_minutes)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        let migration = include_str!("../migrations/0112_revision_message_once.sql");
+        let update = &migration[migration.find("UPDATE revisions").unwrap()..];
+        sqlx::query(update).execute(&store.pool).await.unwrap();
+
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT path, message FROM revisions ORDER BY path")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("other".to_string(), Some("its own text".to_string())),
+                ("same".to_string(), None)
+            ]
+        );
+        for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
+            let revs = store.history(&repo, path, None).await.unwrap();
+            assert_eq!(revs[0].legacy_message.as_deref(), Some(message));
+            assert!(pyn_core::integrity::verify_revisions(&revs).is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn verify_finds_a_tampered_base_on_a_branch() {
         use pyn_core::memory::{MemoryAuditStore, MemoryObjectStore};
         use pyn_core::{
             BreakKind, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig, UserId,
         };
-        use std::sync::Arc;
 
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = Arc::new(
@@ -6390,7 +6604,6 @@ mod tests {
         use pyn_core::{
             Deletion, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig, UserId,
         };
-        use std::sync::Arc;
 
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = Arc::new(
@@ -6506,9 +6719,15 @@ mod tests {
             sqlx::query(stmt).execute(&store.pool).await.unwrap();
         }
         migrate(&store).await;
+        // The old backfill reads the time a revision no longer copies, so only the counts are compared.
+        let counts = |all: Vec<HeadCounts>| {
+            all.into_iter()
+                .map(|c| (c.files, c.exclusive_files))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            (uncounted().await, read().await),
-            (0, stored),
+            (uncounted().await, counts(read().await)),
+            (0, counts(stored)),
             "the migration counted every commit"
         );
     }

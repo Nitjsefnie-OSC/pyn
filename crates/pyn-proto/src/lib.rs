@@ -169,6 +169,29 @@ pub struct Person {
     pub offset_minutes: i32,
 }
 
+/// What an answer that lists revisions shows of each commit they name, once per commit however many revisions it
+/// made. Only the subject is listed; whole messages come from `GET /commits/messages` or `GET /commits/{commit}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CommitSubject {
+    pub id: String,
+    /// Git's subject: the message's first paragraph joined on single spaces, cut to 1024 bytes on a character boundary.
+    pub subject: String,
+    /// Set when the subject is longer than `subject`.
+    pub subject_truncated: bool,
+    /// Set when the message goes on after its first paragraph.
+    pub has_body: bool,
+    pub author: Person,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A commit's whole message, from `GET /commits/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CommitMessage {
+    pub id: String,
+    /// The message as stored, without its final newline.
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Revision {
     pub id: u64,
@@ -187,13 +210,22 @@ pub struct Revision {
     /// The author's public identity (the current name's account when renamed); absent when no active account holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_public: Option<PublicIdentity>,
-    /// The structured author the v2 hash covers; absent for a v1 revision, whose hash predates it.
-    #[serde(default)]
+    /// The structured author a version 2 or 3 hash covers; absent for the other versions. From version 4 the author
+    /// is the commit's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_identity: Option<Person>,
-    /// The encoding `hash` uses: 1 or 2. Version 2 requires `author_identity`, version 1 forbids it.
+    /// The encoding `hash` uses, 1 to 5 (docs/concepts/integrity.md). Versions 2 and 3 require `author_identity`.
     pub hash_version: u32,
-    pub message: String,
-    pub created_at: DateTime<Utc>,
+    /// The message a version 1 to 3 hash covers, which those revisions carry. From version 4 it is absent: the
+    /// commit's subject is listed once in the `commits` of a listing, its whole message by `GET /commits/{commit}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The time a version 1 to 3 hash covers; from version 4 it is absent and the commit's is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
+    /// When the revision was written, its commit's time from version 4: the server's own, never sent.
+    #[serde(skip)]
+    pub written_at: DateTime<Utc>,
     /// Set when this revision restored the content of an earlier one.
     pub restored_from: Option<u64>,
     /// The path's mode when the revision was made; absent for revisions that predate recording it.
@@ -203,7 +235,7 @@ pub struct Revision {
     /// The git file mode of the content.
     pub file_mode: FileMode,
     /// The revision removes the path from its branch; `content` and `file_mode` are those of the version removed.
-    /// Its `hash_version` is 3.
+    /// Its `hash_version` is 3 or 5.
     #[serde(default)]
     pub deleted: bool,
     /// The id of the commit this revision belongs to; see `Commit`.
@@ -1066,6 +1098,9 @@ pub struct TreeListing {
     pub path: String,
     /// Folders first, then files, each by name.
     pub entries: Vec<TreeEntry>,
+    /// The commits the `last_change` of the entries name, each once.
+    #[serde(default)]
+    pub commits: Vec<CommitSubject>,
     /// What the read was made at: the `ref` or `branch` asked for, resolved.
     #[serde(rename = "ref")]
     pub at: ReadRef,
@@ -2440,6 +2475,9 @@ pub struct HistoryAuthors {
 pub struct HistoryPage {
     /// With `path`: that path's revisions, oldest first. Without: newest first.
     pub revisions: Vec<Revision>,
+    /// The commits the revisions name, each once.
+    #[serde(default)]
+    pub commits: Vec<CommitSubject>,
     /// Pass as `before` to fetch the next page (the next newer one with `path`, the next older one without); null on the last page.
     #[schema(required = true)]
     pub next_cursor: Option<String>,

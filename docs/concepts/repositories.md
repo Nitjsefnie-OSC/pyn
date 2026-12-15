@@ -621,7 +621,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,renew,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `GET /v1/owners/{owner}/locks`, `POST /v1/owners/{owner}/force-unlock` | locks across an owner's repositories, filtered and paged, and their forced removal; see [across an owner's repositories](README.md#across-an-owners-repositories) |
-| `/v1/repos/{owner}/{name}/{commits,commits/{commit},commits/{commit}/diff,snapshot}` | [commits and snapshots](commits.md) |
+| `/v1/repos/{owner}/{name}/{commits,commits/messages,commits/{commit},commits/{commit}/diff,snapshot}` | [commits and snapshots](commits.md) |
 | `/v1/repos/{owner}/{name}/{members,roles,invites,users,teams,base-role}` | who has access ([base role](access/roles.md#base-role)) |
 
 Account routes do not name a repository: `/v1/register` (and `/v1/register/verify`, `/v1/register/resend`), `/v1/admin`, `/v1/login`, `/v1/session`, `/v1/me`, `/v1/me/password`,

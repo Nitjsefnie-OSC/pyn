@@ -1568,6 +1568,11 @@ fn table() -> Vec<Entry> {
             crate::list_commits,
         ),
         get(
+            "/v1/repos/{owner}/{name}/commits/messages",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            crate::commit_messages,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/commits/{commit}",
             Reach::PublicRepoRead(need(Contents, Read)),
             crate::get_commit,

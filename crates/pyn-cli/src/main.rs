@@ -4341,7 +4341,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(_) => Some(backend.pyn_server("log --ref")?),
                 None => None,
             };
-            let revs = match path {
+            let mut revs: Vec<api::Revision> = match path {
                 _ if rest == 0 => Vec::new(),
                 Some(path) => match server {
                     Some(api) => pyn_server::path_history_at(api, &path, at.as_deref())?,
@@ -4358,10 +4358,18 @@ fn run(cli: Cli) -> Result<()> {
                     None => backend.repo_history(filter.as_deref(), rest)?,
                 },
             };
+            if !revs.is_empty() {
+                let api = match server {
+                    Some(api) => api,
+                    None => backend.pyn_server("log")?,
+                };
+                pyn_server::whole_messages(api, &mut revs)?;
+            }
             let exclusive = exclusive_paths(&revs);
             let mut rows = local_rows;
             rows.extend(revs.into_iter().map(|r| {
-                let (subject, body) = commit_format::subject_and_body(&r.message);
+                let (subject, body) =
+                    commit_format::subject_and_body(r.message.as_deref().unwrap_or_default());
                 let restored = match (r.deleted, r.restored_from) {
                     (true, _) => " (deleted)".to_string(),
                     (false, Some(n)) => format!(" (restored from r{n})"),
@@ -4376,7 +4384,7 @@ fn run(cli: Cli) -> Result<()> {
                     snapshot::short(&r.commit).to_string(),
                     rev,
                     commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                    time::local(r.created_at),
+                    r.created_at.map(time::local).unwrap_or_default(),
                     format!("{subject}{restored}"),
                 ];
                 if repo_wide {
@@ -4822,7 +4830,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(
                         "{} ({}, r{})",
-                        commit_format::subject_and_body(&r.message).0,
+                        commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
                         commit_format::shown_name(&r.author, r.author_current.as_deref()),
                         r.id
                     )
@@ -5338,13 +5346,13 @@ fn restore(
         "Restore {path} to r{} ({}, \"{}\").",
         source.id,
         commit_format::shown_name(&source.author, source.author_current.as_deref()),
-        commit_format::subject_and_body(&source.message).0
+        commit_format::subject_and_body(source.message.as_deref().unwrap_or_default()).0
     );
     println!(
         "The current head r{} ({}, \"{}\") stays in history; the restore becomes r{}.",
         head.id,
         commit_format::shown_name(&head.author, head.author_current.as_deref()),
-        commit_format::subject_and_body(&head.message).0,
+        commit_format::subject_and_body(head.message.as_deref().unwrap_or_default()).0,
         head.id.saturating_add(1)
     );
     if !yes {

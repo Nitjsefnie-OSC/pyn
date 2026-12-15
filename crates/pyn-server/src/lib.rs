@@ -427,6 +427,7 @@ struct RepoAddress {
         history_authors,
         verify,
         list_commits,
+        commit_messages,
         get_commit,
         snapshot,
         branch_api::list_branches,
@@ -488,6 +489,7 @@ struct RepoAddress {
         api::VerifyReport,
         api::VerifyProblem,
         api::Commit,
+        api::CommitMessage,
         api::SignatureVerification,
         api::VerificationState,
         api::UnverifiedReason,
@@ -1243,7 +1245,28 @@ fn lock_dto(l: pyn_core::Lock, viewer: &Claimant) -> api::Lock {
     }
 }
 
+/// What a listing of revisions shows of the commits `ids` name, once each.
+async fn commit_subjects(
+    service: &pyn_core::RepoService,
+    ids: impl Iterator<Item = pyn_core::ObjectId>,
+) -> Result<Vec<api::CommitSubject>, ApiError> {
+    Ok(service
+        .commit_subjects(ids)
+        .await?
+        .into_iter()
+        .map(|c| api::CommitSubject {
+            id: c.id.to_hex(),
+            subject: c.subject,
+            subject_truncated: c.subject_truncated,
+            has_body: c.has_body,
+            author: person_dto(c.author),
+            created_at: c.created_at,
+        })
+        .collect())
+}
+
 fn revision_dto(r: pyn_core::Revision) -> api::Revision {
+    let created_at = r.own_time();
     api::Revision {
         id: r.id.0,
         path: r.path.to_string(),
@@ -1254,8 +1277,9 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         author_public: None,
         author_identity: r.person.map(person_dto),
         hash_version: r.hash_version,
-        message: r.message.to_string(),
-        created_at: r.created_at,
+        message: r.legacy_message.map(|m| m.to_string()),
+        created_at,
+        written_at: r.created_at,
         restored_from: r.restored_from.map(|r| r.0),
         mode: r.mode.map(mode_dto),
         file_mode: file_mode_dto(r.file_mode),
@@ -1994,11 +2018,14 @@ async fn history(
             .service
             .history_page_at(&at, &RepoPath::from_stored(path)?, seek, q.limit)
             .await?;
+        let commits =
+            commit_subjects(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
         let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
         self_service_api::annotate_revisions(&s, &mut revisions).await?;
         signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
         return Ok(Json(api::HistoryPage {
             revisions,
+            commits,
             next_cursor: page.next.map(encode_path_cursor),
             at: read_ref_dto(&at),
         }));
@@ -2009,11 +2036,13 @@ async fn history(
         .service
         .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
         .await?;
+    let commits = commit_subjects(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
     let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
     Ok(Json(api::HistoryPage {
         revisions,
+        commits,
         next_cursor: page.next.map(|c| c.encode()),
         at: read_ref_dto(&at),
     }))
@@ -2240,6 +2269,49 @@ async fn list_commits(
         commits,
         next_before: page.next.map(|n| n.to_hex()),
     }))
+}
+
+const MAX_MESSAGES_PER_REQUEST: usize = 100;
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    ids: String,
+}
+
+/// Get whole commit messages
+///
+/// The message of each commit `ids` names that the repository holds, in the order first named; other ids are left
+/// out. Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits/messages",
+    params(RepoAddress, ("ids" = String, Query, description = "full commit ids separated by commas, at most 100")),
+    responses((status = 200, body = Vec<api::CommitMessage>),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed id or more than 100")))]
+async fn commit_messages(
+    RepoReader { repo, .. }: RepoReader,
+    Query(q): Query<MessagesQuery>,
+) -> ApiResult<Json<Vec<api::CommitMessage>>> {
+    let named: Vec<&str> = q.ids.split(',').filter(|i| !i.is_empty()).collect();
+    if named.len() > MAX_MESSAGES_PER_REQUEST {
+        return Err(PynError::InvalidRequest(format!(
+            "at most {MAX_MESSAGES_PER_REQUEST} ids per request, got {}",
+            named.len()
+        ))
+        .into());
+    }
+    let ids = named
+        .into_iter()
+        .map(|i| parse_object_id(repo.service.algorithm(), i))
+        .collect::<Result<Vec<_>, _>>()?;
+    let found = repo.service.commit_messages(ids).await?;
+    Ok(Json(
+        found
+            .into_iter()
+            .map(|(id, message)| api::CommitMessage {
+                id: id.to_hex(),
+                message,
+            })
+            .collect(),
+    ))
 }
 
 /// Get a commit
@@ -2483,6 +2555,13 @@ async fn tree(
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let viewer = principal.claimant();
+    let commits = commit_subjects(
+        &repo.service,
+        entries
+            .iter()
+            .filter_map(|e| e.last_change.as_ref().map(|r| r.commit)),
+    )
+    .await?;
     let mut entries: Vec<_> = entries
         .into_iter()
         .map(|e| tree_entry_dto(e, &viewer))
@@ -2497,6 +2576,7 @@ async fn tree(
     Ok(Json(api::TreeListing {
         path: trimmed.to_string(),
         entries,
+        commits,
         at: read_ref_dto(&at),
     }))
 }

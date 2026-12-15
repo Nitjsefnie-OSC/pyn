@@ -518,6 +518,9 @@ fn fill(w: &World, path: &str) -> String {
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
+    if path.ends_with("/commits/messages") {
+        return format!("{out}?ids={}", w.head);
+    }
     let query = match path.rsplit('/').next().unwrap_or_default() {
         "content" | "lines" => "?path=Content/m.umap",
         "diff" if !path.contains("/pulls/") => "?head=topic",

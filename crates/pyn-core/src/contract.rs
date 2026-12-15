@@ -597,6 +597,12 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     }
 
     let root = svc.tree(None).await.unwrap();
+    let mut said_by = std::collections::HashMap::new();
+    for e in &root {
+        if let Some(r) = &e.last_change {
+            said_by.insert(e.name.clone(), said(&svc, r).await);
+        }
+    }
     let summary: Vec<_> = root
         .iter()
         .map(|e| {
@@ -604,7 +610,7 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
                 e.name.as_str(),
                 e.kind,
                 e.mode,
-                e.last_change.as_ref().map(|r| &*r.message),
+                said_by.get(&e.name).map(String::as_str),
                 e.lock.as_ref().map(|l| l.holder.account().as_str()),
                 e.locked_count,
             )
@@ -2680,7 +2686,8 @@ pub async fn a_commit_is_a_real_git_commit_over_a_git_tree(store: Store) {
     };
     assert_eq!(by_hand.id(Algorithm::Sha256).unwrap(), commit.id);
     commit.verify().unwrap();
-    assert_eq!(&*rev.person.as_ref().unwrap().email, "alice@pyn.invalid");
+    assert_eq!(rev.person, None, "the author is the commit's");
+    assert_eq!(&*commit.author.email, "alice@pyn.invalid");
     let report = h.svc.verify(None, false).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert_eq!(report.commits, 2);
@@ -2951,7 +2958,9 @@ pub async fn a_changeset_lands_every_path_as_one_commit(store: Store) {
     assert_eq!(revs.len(), 2);
     assert!(revs[0].changeset.is_some());
     assert_eq!(revs[0].changeset, revs[1].changeset);
-    assert!(revs.iter().all(|r| &*r.message == "both"));
+    for r in &revs {
+        assert_eq!(said(&h.svc, r).await, "both");
+    }
     assert_eq!(
         h.svc.history(&map).await.unwrap()[0].changeset,
         revs[1].changeset
@@ -3327,6 +3336,11 @@ fn restricted(name: &str, permissions: &[Permission]) -> Principal {
         narrowed: false,
         agent: None,
     }
+}
+
+/// The message of `r`'s commit, as the revision was recorded.
+async fn said(svc: &crate::RepoService, r: &crate::Revision) -> String {
+    svc.commit_messages([r.commit]).await.unwrap().remove(0).1
 }
 
 async fn put_on(
@@ -4368,6 +4382,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removal_against_an_edit_is_still_a_conflict);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_source_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_target_merges);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_long_message_on_a_commit_of_many_files_is_held_once);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_listing_shows_a_commits_subject_within_its_bound);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_listing_marks_a_paragraph_past_its_read_bound_truncated);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_with_merges_and_exclusive_edits_needs_no_lock);
@@ -5675,6 +5692,22 @@ impl MetadataStore for HookedMeta {
         ids: &[ObjectId],
     ) -> crate::Result<Vec<crate::Commit>> {
         self.inner.commits_by_id(repo, ids).await
+    }
+
+    async fn commit_subjects(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<Vec<crate::CommitSubject>> {
+        self.inner.commit_subjects(repo, ids).await
+    }
+
+    async fn commit_messages(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<Vec<(ObjectId, String)>> {
+        self.inner.commit_messages(repo, ids).await
     }
 
     async fn commits_by_prefix(

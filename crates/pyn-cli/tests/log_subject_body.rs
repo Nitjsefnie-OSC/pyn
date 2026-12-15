@@ -137,7 +137,10 @@ fn restore_and_ls_print_the_subject_only() {
     env.ok(&ws, "alice", &["commit", "Content/m.umap", "-m", MULTI]);
     env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
     let ls = env.ok(&ws, "alice", &["ls", "Content"]);
-    assert!(ls.contains("first line second line (alice, r2)"), "{ls}");
+    assert!(
+        ls.contains("  first line second line (alice, r2)"),
+        "the listing's subject: {ls}"
+    );
     let out = env.ok(&ws, "alice", &["restore", "Content/m.umap", "1", "--yes"]);
     assert!(
         out.contains("The current head r2 (alice, \"first line second line\")"),

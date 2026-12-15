@@ -6,7 +6,7 @@ use pyn_core::{
 use sqlx::{PgPool, Row};
 
 use crate::num::key;
-use crate::{REVISION_COLUMNS, db, revision_from};
+use crate::{REVISION_COLUMNS, REVISIONS, db, revision_from};
 
 // Arbitrary constant: concurrent starts take turns instead of hashing the same rows twice.
 const LOCK_KEY: i64 = 0x0070_796e_6861_7368;
@@ -29,7 +29,7 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<()> {
     for p in &paths {
         let (repo, path): (String, String) = (p.get("repo"), p.get("path"));
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions WHERE repo = $1 AND path = $2 ORDER BY id"
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS} WHERE repo = $1 AND path = $2 ORDER BY id"
         )))
         .bind(&repo)
         .bind(&path)

@@ -50,7 +50,8 @@ is `400 invalid_request` (list a folder below it, or page through the file list 
 | `lock` | the live lock and its holder, on files only |
 | `locked_count` | on folders only: how many live locks are held at any depth under the folder, so a client can badge it without reading the lock list; `0` when read at a tag or commit, where no locks are shown. Absent (null) on files, which carry `lock` |
 
-"Last change" is a revision: numbered per path, with author, message, time and the id of its [commit](commits.md). A folder's mode is computed from the files that exist, not from the rules alone, so an exclusive glob that matches
+"Last change" is a revision: numbered per path, with the account that wrote it and the id of its [commit](commits.md),
+whose subject, author and time the listing's `commits` gives once per commit ([commits](commits.md#commit-messages)). A folder's mode is computed from the files that exist, not from the rules alone, so an exclusive glob that matches
 nothing yet does not make a folder `mixed`.
 
 ## Summary
@@ -93,7 +94,8 @@ and [tags](branches.md#tags).
   a path with more than `limit` revisions no longer arrives in one response. Each revision on a page is checked against its hash,
   the revision before it and its base, so a corrupt page is refused rather than served.
 - **Repository-wide** (no `path`): revisions of every path, **newest first**, as the same `Revision` objects (`id`, `path`,
-  `author`, `message`, `created_at`, ...), paged.
+  `author`, `commit`, ...), paged. Both list the commits the page's revisions name once each in `commits`, with
+  their subject, author and time.
 
 | Parameter | Meaning |
 | --- | --- |

@@ -108,7 +108,7 @@ fn verify_reports_tampered_history_and_audit_log() {
         &RepoId::new("t"),
         &RepoPath::new("Source/a.ts").unwrap(),
         RevisionId(2),
-        |r| r.message = "rewritten".into(),
+        |r| r.author = pyn_core::UserId::new("mallory"),
     );
     let out = env.run(&home, "alice", &["verify"]);
     assert_eq!(out.status.code(), Some(1));

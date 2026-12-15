@@ -1,5 +1,6 @@
 //! The backend for a repository hosted on a pyn server, over its HTTP API.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::route::route;
@@ -58,9 +59,10 @@ impl PynServer {
         loop {
             let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
             query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-            let page: api::HistoryPage = api
+            let mut page: api::HistoryPage = api
                 .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
                 .json()?;
+            from_commits(&mut page.revisions, &page.commits);
             let reached = page.revisions.last().is_some_and(|r| r.id >= id);
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             if let Some(found) = page.revisions.into_iter().find(|r| r.id == id) {
@@ -392,7 +394,56 @@ pub fn tree_at(api: &Api, path: Option<&str>, at: Option<&str>) -> Result<api::T
     if let Some(p) = path {
         req = req.query(&[("path", p)]);
     }
-    api.send(req)?.json()
+    let mut listing: api::TreeListing = api.send(req)?.json()?;
+    let changes = listing
+        .entries
+        .iter_mut()
+        .filter_map(|e| e.last_change.as_mut());
+    from_commits(changes, &listing.commits);
+    Ok(listing)
+}
+
+/// Gives each revision that leaves them to its commit the subject and time of that commit, from the `commits` of
+/// its listing; `whole_messages` replaces the subject with the whole message where one is shown.
+fn from_commits<'a>(
+    revisions: impl IntoIterator<Item = &'a mut api::Revision>,
+    commits: &[api::CommitSubject],
+) {
+    for r in revisions {
+        let Some(c) = commits.iter().find(|c| c.id == r.commit) else {
+            continue;
+        };
+        r.created_at.get_or_insert(c.created_at);
+        r.message.get_or_insert_with(|| c.subject.clone());
+    }
+}
+
+/// Most ids `GET /commits/messages` takes in one request.
+const MESSAGES_PER_REQUEST: usize = 100;
+
+/// Gives each revision whose commit carries its message (hash version 4 on) the whole message of that commit, read
+/// in one request per 100 commits.
+pub fn whole_messages(api: &Api, revisions: &mut [api::Revision]) -> Result<()> {
+    let mut ids: Vec<&str> = Vec::new();
+    for r in revisions.iter().filter(|r| r.hash_version >= 4) {
+        if !ids.contains(&r.commit.as_str()) {
+            ids.push(&r.commit);
+        }
+    }
+    let mut read: HashMap<String, String> = HashMap::new();
+    for chunk in ids.chunks(MESSAGES_PER_REQUEST) {
+        let req = api
+            .get(&api.repo_route("/commits/messages")?)
+            .query(&[("ids", chunk.join(","))]);
+        let found: Vec<api::CommitMessage> = api.send(req)?.json()?;
+        read.extend(found.into_iter().map(|m| (m.id, m.message)));
+    }
+    for r in revisions.iter_mut().filter(|r| r.hash_version >= 4) {
+        if let Some(message) = read.get(&r.commit) {
+            r.message = Some(message.clone());
+        }
+    }
+    Ok(())
 }
 
 /// What `at` names on the server: its kind and commit.
@@ -425,9 +476,10 @@ pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<ap
     loop {
         let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
         query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-        let page: api::HistoryPage = api
+        let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
+        from_commits(&mut page.revisions, &page.commits);
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {
@@ -453,9 +505,10 @@ pub fn repo_history_at(
         let mut query = vec![("limit", (limit - revs.len()).min(200).to_string())];
         query.extend(filter.map(|f| ("filter", f.to_string())));
         query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-        let page: api::HistoryPage = api
+        let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
+        from_commits(&mut page.revisions, &page.commits);
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {
@@ -528,6 +581,90 @@ mod tests {
         assert!(repo_history_at(&api, Some("*.c"), 10, None).is_err());
         let (api, _) = api_with(vec![page(&[], Some("s1"))]);
         assert!(repo_history_at(&api, None, 10, None).is_err());
+    }
+
+    fn v4(id: u64, commit: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "path": format!("f{id}"), "content": "c", "author": "u", "message": null,
+            "created_at": null, "commit": commit, "hash": "h", "file_mode": "100644",
+            "hash_version": 4, "deleted": false, "restored_from": null, "previous": null,
+            "base": null, "mode": null, "changeset": null, "author_identity": null,
+            "legacy_content": null,
+        })
+    }
+
+    fn subject(commit: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": commit, "subject": format!("subject of {commit}"), "subject_truncated": false,
+            "has_body": true, "author": {"name": "u", "email": "u@x", "offset_minutes": 0},
+            "created_at": "2026-10-08T09:00:00Z",
+        })
+    }
+
+    #[test]
+    fn a_folder_listing_of_commits_with_bodies_reads_no_message() {
+        let commits: Vec<String> = (0..300).map(|n| format!("c{n}")).collect();
+        let entries: Vec<_> = commits
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                serde_json::json!({
+                    "name": format!("f{n}"), "path": format!("f{n}"), "kind": "file",
+                    "mode": "exclusive", "last_change": v4(n as u64 + 1, c), "lock": null,
+                })
+            })
+            .collect();
+        let listing = serde_json::json!({
+            "path": "", "entries": entries,
+            "commits": commits.iter().map(|c| subject(c)).collect::<Vec<_>>(),
+            "ref": {"kind": "branch", "name": "main", "commit": "c0"},
+        });
+        let (api, canned) = api_with(vec![listing.to_string()]);
+        let listing = tree_at(&api, None, None).unwrap();
+        assert_eq!(
+            canned.seen.lock().unwrap().len(),
+            1,
+            "only the listing is read"
+        );
+        let last = listing.entries[7].last_change.as_ref().unwrap();
+        assert_eq!(last.message.as_deref(), Some("subject of c7"));
+        assert!(last.created_at.is_some());
+    }
+
+    #[test]
+    fn a_revision_lookup_reads_no_message() {
+        let page = serde_json::json!({
+            "revisions": [v4(1, "c1"), v4(2, "c2")], "commits": [subject("c1"), subject("c2")],
+            "next_cursor": null, "ref": {"kind": "branch", "name": "main", "commit": "c2"},
+        });
+        let (api, canned) = api_with(vec![page.to_string()]);
+        let found = PynServer::new(api).path_revision("a", 2).unwrap().unwrap();
+        assert_eq!(found.message.as_deref(), Some("subject of c2"));
+        assert_eq!(canned.seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn whole_messages_are_read_once_per_hundred_commits() {
+        let mut revs: Vec<api::Revision> = (0..150)
+            .map(|n| serde_json::from_value(v4(n, &format!("c{}", n % 120))).unwrap())
+            .collect();
+        let mut old: api::Revision = serde_json::from_value(v4(200, "old")).unwrap();
+        old.hash_version = 2;
+        old.message = Some("as written".into());
+        revs.push(old);
+        let answer = |range: std::ops::Range<u32>| {
+            let found: Vec<_> = range
+                .map(|n| serde_json::json!({"id": format!("c{n}"), "message": format!("s{n}\n\nbody")}))
+                .collect();
+            serde_json::Value::from(found).to_string()
+        };
+        let (api, canned) = api_with(vec![answer(0..100), answer(100..120)]);
+        whole_messages(&api, &mut revs).unwrap();
+        let seen = canned.seen.lock().unwrap();
+        let sizes: Vec<usize> = seen.iter().map(|q| q[0].1.split(',').count()).collect();
+        assert_eq!(sizes, [100, 20], "each commit is named once");
+        assert_eq!(revs[125].message.as_deref(), Some("s5\n\nbody"));
+        assert_eq!(revs[150].message.as_deref(), Some("as written"));
     }
 
     #[test]

@@ -76,8 +76,8 @@ pub async fn a_push_deletes_shared_paths_and_whole_folders(store: Store) {
     assert!(pushed.stranded.is_empty());
     for r in &pushed.revisions {
         r.verify().unwrap();
-        assert_eq!(r.hash_version, 3);
-        assert_eq!(&*r.message, "remove b and sub");
+        assert_eq!(r.hash_version, 5);
+        assert_eq!(super::said(&h.svc, r).await, "remove b and sub");
         assert_eq!(r.author, user("alice"));
         assert_eq!(r.mode, Some(Mode::Shared));
     }

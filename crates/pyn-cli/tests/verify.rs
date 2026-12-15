@@ -36,7 +36,7 @@ fn a_rewritten_revision_is_reported_with_exit_one() {
         &RepoId::new("t"),
         &RepoPath::new("Source/a.ts").unwrap(),
         RevisionId(2),
-        |r| r.message = "rewritten".into(),
+        |r| r.author = pyn_core::UserId::new("mallory"),
     );
     let home = env.dir("home");
 
@@ -110,7 +110,7 @@ fn a_flipped_hash_version_is_reported_as_a_version_mismatch() {
         &RepoId::new("t"),
         &RepoPath::new("Source/a.ts").unwrap(),
         RevisionId(1),
-        |r| r.hash_version = 1,
+        |r| r.hash_version = 2,
     );
     let home = env.dir("home");
 

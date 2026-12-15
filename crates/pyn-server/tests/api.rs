@@ -7090,6 +7090,48 @@ async fn paged_lists_follow_their_cursor_to_the_end_and_filter_before_the_cut() 
 }
 
 #[tokio::test]
+async fn a_repository_list_filters_by_q_and_pages_through_the_filter() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let alice = register_and_sign_in(&app, "alice").await;
+    for name in ["game", "gamekit", "art"] {
+        create_repo(&app, &alice, name).await;
+    }
+    let key = |v: &serde_json::Value| v["name"].as_str().unwrap().to_string();
+    assert_eq!(
+        pages(&app, &alice, "/v1/repos?q=GAME", 1, "repos", key).await,
+        [vec!["game"], vec!["gamekit"]],
+        "case-insensitive filter, second page by `after`"
+    );
+    let r = send(&app, "GET", "/v1/repos?q=zzz", &alice, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let page: serde_json::Value = body_json(r).await;
+    assert!(page["repos"].as_array().unwrap().is_empty());
+    let cases = [
+        (
+            "/v1/repos?owner=alice&include=public&q=game".to_string(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/repos?owner=alice&include=public&q=".to_string(),
+            StatusCode::OK,
+        ),
+        (
+            "/v1/repos?owner=alice&include=public&q=%20".to_string(),
+            StatusCode::OK,
+        ),
+        (
+            format!("/v1/repos?q={}", "a".repeat(65)),
+            StatusCode::BAD_REQUEST,
+        ),
+        (format!("/v1/repos?q={}", "a".repeat(64)), StatusCode::OK),
+    ];
+    for (uri, want) in cases {
+        let r = send(&app, "GET", &uri, &alice, None).await;
+        assert_eq!(r.status(), want, "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn a_lock_list_narrows_to_one_path_and_summaries_count_without_the_list() {
     let app = router(state_with(false, RegistrationMode::Open).await);
     let alice = register_and_sign_in(&app, "alice").await;

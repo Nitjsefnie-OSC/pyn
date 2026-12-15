@@ -1087,13 +1087,16 @@ impl Repositories {
 
     /// One page of the repositories the identity belongs to (every repository for the development identity),
     /// optionally one owner's, ordered by address after `after` (`owner/name`), with the identity's role in each.
+    /// `query` keeps those whose address contains it, case-insensitively.
     pub async fn list(
         &self,
         who: &Identity,
         owner: Option<&UserId>,
+        query: Option<&str>,
         after: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<(RepoRecord, Option<Role>)>, Option<String>)> {
+        let query = crate::access_service::organizations::search_term(query)?;
         let after = after.map(repo_cursor).transpose()?;
         let mut found: Vec<RepoRecord> = match &who.credential {
             Credential::Unrestricted => self.meta.list_repos(owner).await?,
@@ -1116,6 +1119,9 @@ impl Repositories {
             after
                 .as_ref()
                 .is_none_or(|(o, n)| (r.owner.as_str(), r.name.as_str()) > (o.as_str(), *n))
+                && query
+                    .as_deref()
+                    .is_none_or(|q| r.address().to_lowercase().contains(q))
         });
         found.sort_by(|a, b| (a.owner.as_str(), &a.name).cmp(&(b.owner.as_str(), &b.name)));
         let (found, next) = cut(found, limit, RepoRecord::address);

@@ -389,7 +389,12 @@ async fn a_frozen_user_owner_refuses_every_write_under_it_and_stays_readable() {
 
     let bob = session("bob");
     assert_eq!(
-        w.repos.list(&bob, None, None, 200).await.unwrap().0.len(),
+        w.repos
+            .list(&bob, None, None, None, 200)
+            .await
+            .unwrap()
+            .0
+            .len(),
         1
     );
     let again = w.repos.open("alice", "game").await.unwrap();
@@ -641,7 +646,7 @@ async fn a_frozen_organization_refuses_every_write_under_it_and_stays_readable()
     );
     assert_eq!(
         w.repos
-            .list(&session("bob"), Some(&acme), None, 200)
+            .list(&session("bob"), Some(&acme), None, None, 200)
             .await
             .unwrap()
             .0

@@ -389,7 +389,7 @@ async fn organization_owners_resolve_to_admin_on_every_repository_it_owns() {
             .contains(&personal.id)
     );
 
-    let listed = w.repos.list(&alice, None, None, 200).await.unwrap().0;
+    let listed = w.repos.list(&alice, None, None, None, 200).await.unwrap().0;
     assert_eq!(
         listed
             .iter()
@@ -402,7 +402,7 @@ async fn organization_owners_resolve_to_admin_on_every_repository_it_owns() {
     );
     assert!(
         w.repos
-            .list(&carol, None, None, 200)
+            .list(&carol, None, None, None, 200)
             .await
             .unwrap()
             .0
@@ -865,7 +865,7 @@ async fn removing_a_member_drops_their_direct_grants_in_the_organizations_reposi
     assert!(w.access.orgs_of(&user("bob")).await.unwrap().is_empty());
     assert!(
         w.repos
-            .list(&bob, None, None, 200)
+            .list(&bob, None, None, None, 200)
             .await
             .unwrap()
             .0
@@ -950,7 +950,7 @@ async fn the_member_role_alone_grants_no_repository_access() {
     );
     assert!(
         w.repos
-            .list(&bob, None, None, 200)
+            .list(&bob, None, None, None, 200)
             .await
             .unwrap()
             .0

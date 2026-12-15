@@ -228,7 +228,7 @@ async fn the_repository_limit_stops_creation_and_shrinking_deletes_nothing() {
         .unwrap();
     assert_eq!(
         w.repos
-            .list(&session("alice"), None, None, 200)
+            .list(&session("alice"), None, None, None, 200)
             .await
             .unwrap()
             .0

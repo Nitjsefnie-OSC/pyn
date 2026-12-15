@@ -233,6 +233,7 @@ pub(crate) enum RepoInclude {
 pub(crate) struct ListReposQuery {
     owner: Option<String>,
     include: Option<RepoInclude>,
+    q: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
@@ -240,10 +241,11 @@ pub(crate) struct ListReposQuery {
 #[utoipa::path(get, tag = "Repositories", summary = "List repositories you can access", path = "/v1/repos",
     params(("owner" = Option<String>, Query, description = "only this owner's repositories"),
            ("include" = inline(Option<RepoInclude>), Query, description = "`public`, which needs `owner`: also list that owner's public repositories, with a null `role` where the caller has none"),
+           ("q" = Option<String>, Query, description = "only repositories whose `owner/name` contains this text, case-insensitively (at most 64 characters); not with `include`"),
            ("after" = Option<String>, Query, description = "return repositories after this `owner/name`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
     responses((status = 200, body = api::RepoPage, description = "the repositories the caller has a role in; public repositories without a role are listed only with `include=public`"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`, an unknown `include`, or `include` without `owner`"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`, an unknown `include`, `include` without `owner` or with `q`, or a `q` over 64 characters"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn list_repos(
     State(s): State<AppState>,
@@ -254,7 +256,16 @@ pub(crate) async fn list_repos(
     let after = q.after.as_deref();
     let limit = crate::page_size(q.limit);
     let (found, next_after) = match (q.include, owner) {
-        (None, owner) => s.repos.list(&who, owner.as_ref(), after, limit).await?,
+        (Some(_), _) if q.q.as_deref().is_some_and(|t| !t.trim().is_empty()) => {
+            return Err(
+                PynError::InvalidRequest("`q` does not combine with `include`".into()).into(),
+            );
+        }
+        (None, owner) => {
+            s.repos
+                .list(&who, owner.as_ref(), q.q.as_deref(), after, limit)
+                .await?
+        }
         (Some(RepoInclude::Public), Some(owner)) => {
             s.repos
                 .visible_page(&owner, Some(&who), after, limit)

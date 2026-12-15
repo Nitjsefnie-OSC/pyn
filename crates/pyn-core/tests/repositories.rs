@@ -279,17 +279,17 @@ async fn listing_shows_the_repositories_you_belong_to() {
             .collect()
     };
     assert_eq!(
-        names(w.repos.list(&alice, None, None, 200).await.unwrap().0),
+        names(w.repos.list(&alice, None, None, None, 200).await.unwrap().0),
         ["alice/one:admin", "alice/two:admin"]
     );
     assert_eq!(
-        names(w.repos.list(&bob, None, None, 200).await.unwrap().0),
+        names(w.repos.list(&bob, None, None, None, 200).await.unwrap().0),
         ["alice/one:reader", "bob/three:admin"]
     );
     assert_eq!(
         names(
             w.repos
-                .list(&bob, Some(&user("bob")), None, 200)
+                .list(&bob, Some(&user("bob")), None, None, 200)
                 .await
                 .unwrap()
                 .0
@@ -301,8 +301,56 @@ async fn listing_shows_the_repositories_you_belong_to() {
         credential: Credential::Unrestricted,
     };
     assert_eq!(
-        w.repos.list(&dev, None, None, 200).await.unwrap().0.len(),
+        w.repos
+            .list(&dev, None, None, None, 200)
+            .await
+            .unwrap()
+            .0
+            .len(),
         3
+    );
+}
+
+#[tokio::test]
+async fn listing_filters_by_owner_and_name_case_insensitively_and_pages() {
+    let w = world();
+    let alice = session("alice");
+    for n in ["alpha", "alphabet", "beta"] {
+        w.repos
+            .create(&alice, &user("alice"), n, None, None)
+            .await
+            .unwrap();
+    }
+    let found = |q: &'static str, after: Option<&'static str>, limit| {
+        let (w, alice) = (&w, &alice);
+        async move {
+            let (page, next) = w
+                .repos
+                .list(alice, None, Some(q), after, limit)
+                .await
+                .unwrap();
+            (
+                page.into_iter()
+                    .map(|(r, _)| r.address())
+                    .collect::<Vec<_>>(),
+                next,
+            )
+        }
+    };
+    let (page, next) = found("ALPH", None, 1).await;
+    assert_eq!(
+        (page, next.as_deref()),
+        (vec!["alice/alpha".into()], Some("alice/alpha"))
+    );
+    let (page, next) = found("alph", next.as_deref().map(|_| "alice/alpha"), 1).await;
+    assert_eq!((page, next), (vec!["alice/alphabet".into()], None));
+    assert_eq!(found("ice/b", None, 10).await.0, ["alice/beta"]);
+    assert!(found("zzz", None, 10).await.0.is_empty());
+    assert!(
+        w.repos
+            .list(&alice, None, Some(&"x".repeat(65)), None, 10)
+            .await
+            .is_err()
     );
 }
 
@@ -1029,7 +1077,7 @@ async fn listing_and_activity_read_only_the_callers_repositories() {
             .unwrap();
     }
     counting.take_full_scans();
-    let (mine, _) = w.repos.list(&alice, None, None, 200).await.unwrap();
+    let (mine, _) = w.repos.list(&alice, None, None, None, 200).await.unwrap();
     assert_eq!(mine.len(), 2);
     let query = pyn_core::ActivityQuery::default();
     w.repos.activity(&alice, &query).await.unwrap();

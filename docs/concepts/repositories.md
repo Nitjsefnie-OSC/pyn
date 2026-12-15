@@ -569,7 +569,7 @@ page is shorter than `limit` only when it is the last.
 
 | Route | Answer | Order and cursor | Filters |
 | --- | --- | --- | --- |
-| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner`, `include=public` (with `owner`: [its public repositories too](#visibility)) |
+| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner`, `q` (`owner/name` contains it, case-insensitive, at most 64 characters, not with `include`), `include=public` (with `owner`: [its public repositories too](#visibility)) |
 | `GET /v1/explore/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/forks` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
@@ -589,7 +589,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`); `?owner=&include=public` adds that owner's [public ones](#visibility) |
+| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`); `?q=text` keeps those whose `owner/name` contains the text, case-insensitively, paged the same way; `?owner=&include=public` adds that owner's [public ones](#visibility) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
 | `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?, starter_policy?, starter_default?, import_policy?}` ([the starter policy](pyn-toml.md#pyntoml-is-a-tracked-file)) |
 | `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |

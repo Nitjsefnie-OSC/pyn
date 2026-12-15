@@ -10252,6 +10252,15 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "description": "only repositories whose `owner/name` contains this text, case-insensitively (at most 64 characters); not with `include`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "description": "return repositories after this `owner/name`",
@@ -10283,7 +10292,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a malformed `after`, an unknown `include`, or `include` without `owner`",
+            "description": "invalid_request: a malformed `after`, an unknown `include`, `include` without `owner` or with `q`, or a `q` over 64 characters",
             "content": {
               "application/json": {
                 "schema": {

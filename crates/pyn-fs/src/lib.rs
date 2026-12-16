@@ -108,10 +108,42 @@ fn storage(e: impl std::fmt::Display) -> PynError {
     PynError::Storage(e.to_string())
 }
 
-/// Hard-links `from` at `to` without replacing it; `false` if `to` already exists.
+/// Flushes a directory's entries to disk (Unix; a no-op elsewhere).
+async fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    tokio::fs::File::open(dir)
+        .await
+        .map_err(storage)?
+        .sync_all()
+        .await
+        .map_err(storage)?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Creates `dir`; when that made new directories, syncs them and their parents up to `root`.
+async fn create_dir_synced(dir: &Path, root: &Path) -> Result<()> {
+    if tokio::fs::try_exists(dir).await.map_err(storage)? {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(dir).await.map_err(storage)?;
+    for d in dir.ancestors() {
+        sync_dir(d).await?;
+        if d == root || !d.starts_with(root) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Hard-links `from` at `to` without replacing it, then syncs the directory; `false` if `to` already exists.
 async fn link_new(from: &Path, to: &Path) -> Result<bool> {
     match tokio::fs::hard_link(from, to).await {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            sync_dir(parent(to)?).await?;
+            Ok(true)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(storage(e)),
     }
@@ -291,9 +323,7 @@ impl FsObjectStore {
             }
             let tmp = TempPath::new(&self.root)?;
             tokio::fs::copy(&from, &tmp.path).await.map_err(storage)?;
-            tokio::fs::create_dir_all(parent(&to)?)
-                .await
-                .map_err(storage)?;
+            create_dir_synced(parent(&to)?, &self.root).await?;
             link_new(&tmp.path, &to).await?;
             return Ok(());
         }
@@ -344,9 +374,7 @@ impl FsSpaceStore {
         {
             return Ok(false);
         }
-        tokio::fs::create_dir_all(parent(&raw)?)
-            .await
-            .map_err(storage)?;
+        create_dir_synced(parent(&raw)?, &self.root).await?;
         let len = tokio::fs::metadata(tmp).await.map_err(storage)?.len();
         let tmp_owned = tmp.to_path_buf();
         let compress = tokio::task::spawn_blocking(move || {
@@ -480,15 +508,14 @@ impl ObjectStore for FsSpaceStore {
         let dest = self
             .manifest_path(key)?
             .ok_or_else(|| storage("this space keeps no chunk manifests"))?;
-        tokio::fs::create_dir_all(parent(&dest)?)
-            .await
-            .map_err(storage)?;
+        create_dir_synced(parent(&dest)?, &self.root).await?;
         let tmp = TempPath::new(&self.root)?;
         let mut file = create_temp(&tmp.path).await?;
         file.write_all(&bytes).await.map_err(storage)?;
         file.sync_all().await.map_err(storage)?;
         drop(file);
-        tokio::fs::rename(&tmp.path, &dest).await.map_err(storage)
+        tokio::fs::rename(&tmp.path, &dest).await.map_err(storage)?;
+        sync_dir(parent(&dest)?).await
     }
 
     async fn get_manifest(&self, key: &ObjectId) -> Result<Option<Vec<u8>>> {
@@ -662,5 +689,22 @@ impl ObjectBackend for FsObjectStore {
             .map_err(storage)?
             .map_err(storage)?;
         Ok(!walked.paths.is_empty())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod sync_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dir_helpers_create_and_link() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a").join("bc");
+        create_dir_synced(&dir, root.path()).await.unwrap();
+        let src = root.path().join("src");
+        tokio::fs::write(&src, b"x").await.unwrap();
+        let dst = dir.join("obj");
+        assert!(link_new(&src, &dst).await.unwrap());
+        assert!(!link_new(&src, &dst).await.unwrap());
     }
 }

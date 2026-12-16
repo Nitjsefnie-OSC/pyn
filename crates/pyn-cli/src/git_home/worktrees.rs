@@ -423,6 +423,9 @@ pub(crate) fn find<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tr
 }
 
 /// What a `locked` file holds: the reason and a newline, or nothing.
+/// What `locked` holds while `add` is still making the work tree, as in git.
+pub(crate) const INITIALIZING: &str = "initializing\n";
+
 pub(crate) fn reason_text(reason: Option<&str>) -> String {
     reason.map_or_else(String::new, |r| format!("{r}\n"))
 }
@@ -605,6 +608,8 @@ pub(crate) struct Made<'a> {
     /// Whether the folder is ours to fill: the pointer file in it is the one made here.
     claimed: bool,
     keep_locked: bool,
+    /// What `locked` holds once the work tree is made, when it stays locked.
+    final_lock: String,
 }
 
 impl<'a> Made<'a> {
@@ -624,6 +629,7 @@ impl<'a> Made<'a> {
             folders: Vec::new(),
             claimed: false,
             keep_locked: lock,
+            final_lock: reason_text(reason),
         };
         for (n, old) in replaced.into_iter().enumerate() {
             let aside = layout
@@ -636,13 +642,9 @@ impl<'a> Made<'a> {
             }
             made.replaced.push((old, aside));
         }
-        let text = match lock {
-            true => reason_text(reason),
-            false => "initializing\n".to_string(),
-        };
         let claimed = made
             .claim_admin()
-            .and_then(|()| Ok(std::fs::write(made.admin.join("locked"), text)?));
+            .and_then(|()| Ok(std::fs::write(made.admin.join("locked"), INITIALIZING)?));
         match claimed {
             Ok(()) => Ok(made),
             Err(e) => {
@@ -719,9 +721,11 @@ impl<'a> Made<'a> {
 
     /// Ends an `add` that went well.
     pub(crate) fn finish(self) {
-        if !self.keep_locked {
-            let _ = std::fs::remove_file(self.admin.join("locked"));
-        }
+        let locked = self.admin.join("locked");
+        let _ = match self.keep_locked {
+            true => std::fs::write(locked, &self.final_lock),
+            false => std::fs::remove_file(locked),
+        };
         for (_, aside) in &self.replaced {
             let _ = std::fs::remove_dir_all(aside);
         }
@@ -1143,10 +1147,34 @@ pub(crate) fn prune_in(common: &Path, args: &PruneArgs) -> Result<()> {
             std::fs::remove_dir_all(&dir)?;
         }
     }
+    for (name, dir) in replaced_leftovers(common) {
+        if args.verbose || args.dry_run {
+            eprintln!("Removing {name}: left by an `add` that was killed");
+        }
+        if !args.dry_run {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
     if !args.dry_run {
         let _ = std::fs::remove_dir(common.join("worktrees"));
     }
     Ok(())
+}
+
+/// Admin folders that an `add` set aside (`worktree-replaced-<pid>-<n>`) and was killed before it dropped them.
+fn replaced_leftovers(common: &Path) -> Vec<(String, PathBuf)> {
+    let mut left = Vec::new();
+    for entry in std::fs::read_dir(common).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let pid = name
+            .strip_prefix("worktree-replaced-")
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok());
+        if pid.is_some_and(|pid| !super::gc::process_alive(pid)) {
+            left.push((name, entry.path()));
+        }
+    }
+    left
 }
 
 /// Whether `dir` is what an `add` running now has made a moment ago, before the lock that keeps it from `prune`.
@@ -1351,4 +1379,30 @@ pub(crate) fn repair_in(
         crate::workspace_lock::exit(1);
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_drops_what_a_killed_add_set_aside_and_keeps_a_running_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead = dir.path().join("worktree-replaced-4000000000-0");
+        let mine = dir
+            .path()
+            .join(format!("worktree-replaced-{}-0", std::process::id()));
+        for folder in [&dead, &mine] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let args = |dry_run| PruneArgs {
+            dry_run,
+            verbose: false,
+            expire: None,
+        };
+        prune_in(dir.path(), &args(true)).unwrap();
+        assert!(dead.exists());
+        prune_in(dir.path(), &args(false)).unwrap();
+        assert!(!dead.exists() && mine.exists());
+    }
 }

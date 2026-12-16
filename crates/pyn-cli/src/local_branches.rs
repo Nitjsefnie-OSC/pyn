@@ -278,7 +278,8 @@ impl LocalStore {
     }
 
     /// [`LocalStore::create_branch`] for a branch that follows the server's `upstream`. The settings are locked first, so
-    /// that a branch is not left without its upstream when they cannot be written.
+    /// that a branch is not left without its upstream when they cannot be written; the rename lock comes first, so
+    /// that waiting for a rename never holds the settings.
     pub fn create_following(
         &self,
         name: &str,
@@ -286,6 +287,10 @@ impl LocalStore {
         start: &str,
         upstream: &str,
     ) -> Result<String> {
+        let _renames = match self.recorder.renaming.load(Ordering::SeqCst) {
+            true => None,
+            false => Some(self.rename_lock()?),
+        };
         let mut config = ConfigFile::lock(&self.config_file())?;
         let listed = self.create_branch(name, at, start)?;
         follow(&mut config, &listed, Some(upstream))?;

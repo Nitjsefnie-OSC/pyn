@@ -505,7 +505,7 @@ fn finish(
     };
     let message = format!("clone: from {}", redact_text(url));
     let config_path = git.repo.git().common_dir().join("config");
-    let mut file = ConfigFile::read(&config_path)?;
+    let mut file = ConfigFile::lock(&config_path)?;
     if opts.mirror {
         file.add("remote", Some(origin), "fetch", "+refs/*:refs/*")?;
         file.add("remote", Some(origin), "mirror", "true")?;
@@ -520,7 +520,7 @@ fn finish(
     if let Some(f) = filter {
         register_in(&mut file, git.config(), origin, f)?;
     }
-    file.write(&config_path)?;
+    file.save()?;
     let git = if filter.is_some() { git.reopen()? } else { git };
 
     let remote_id = |branch: &str| {

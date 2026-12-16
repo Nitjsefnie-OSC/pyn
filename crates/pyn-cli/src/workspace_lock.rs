@@ -324,10 +324,11 @@ fn clear_ref_locks(ws: &Workspace, began: SystemTime, try_lock: TryLock) {
     }
     let store = ws.store_path();
     let own = ws.head_dir();
+    let mut young = Vec::new();
     for name in ["HEAD.lock", "packed-refs.lock", "config.lock"] {
-        clear_if_left(&store.join(name), began);
+        clear_if_left(&store.join(name), began, &mut young);
     }
-    clear_if_left(&own.join("HEAD.lock"), began);
+    clear_if_left(&own.join("HEAD.lock"), began, &mut young);
     let mut folders = vec![store.join("refs"), store.join("logs"), own.join("logs")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -335,17 +336,39 @@ fn clear_ref_locks(ws: &Workspace, began: SystemTime, try_lock: TryLock) {
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 folders.push(path);
             } else if path.extension().is_some_and(|e| e == "lock") {
-                clear_if_left(&path, began);
+                clear_if_left(&path, began, &mut young);
+            }
+        }
+    }
+    // A command killed just before this one left a lock too young to tell from a running one: wait, and clear it if
+    // it is still the same file.
+    if !young.is_empty() {
+        std::thread::sleep(LEFT);
+        for (lock, was) in young {
+            let meta = std::fs::symlink_metadata(&lock);
+            if meta.is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|at| at == was)) {
+                let _ = std::fs::remove_file(&lock);
             }
         }
     }
 }
 
-fn clear_if_left(lock: &Path, began: SystemTime) {
-    let left = |at: SystemTime| at >= began && at.elapsed().is_ok_and(|age| age >= LEFT);
-    let meta = std::fs::symlink_metadata(lock);
-    if meta.is_ok_and(|m| m.is_file() && m.modified().is_ok_and(left)) {
-        let _ = std::fs::remove_file(lock);
+fn clear_if_left(lock: &Path, began: SystemTime, young: &mut Vec<(PathBuf, SystemTime)>) {
+    let Ok(meta) = std::fs::symlink_metadata(lock) else {
+        return;
+    };
+    let Some(at) = meta
+        .modified()
+        .ok()
+        .filter(|at| meta.is_file() && *at >= began)
+    else {
+        return;
+    };
+    match at.elapsed() {
+        Ok(age) if age >= LEFT => {
+            let _ = std::fs::remove_file(lock);
+        }
+        _ => young.push((lock.to_owned(), at)),
     }
 }
 
@@ -439,7 +462,11 @@ mod tests {
 
         at(&holder, 30);
         drop(now(&ws, system).unwrap());
-        assert!(older.exists() && !left.exists() && fresh.exists());
+        assert!(older.exists() && !left.exists());
+        assert!(
+            !fresh.exists(),
+            "a lock left a moment ago is cleared once it stays"
+        );
     }
 
     #[test]

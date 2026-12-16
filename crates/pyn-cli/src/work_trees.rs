@@ -152,6 +152,20 @@ pub fn holder(ws: &Workspace, name: &str) -> Option<PathBuf> {
         .map(|other| other.ws.root)
 }
 
+/// [`holder`] for a work tree being added, whose registry folder is `admin`: another one still being added counts only
+/// if it was registered first, so that of two `add`s of one branch at the same moment one goes on.
+fn holder_before(ws: &Workspace, name: &str, admin: &Path) -> Option<PathBuf> {
+    let ours = admin.file_name();
+    let first = |place: &Place| match &place.admin {
+        Some(other) if read_trimmed(&other.join("locked")).as_deref() == Some("initializing") => {
+            other.file_name() < ours
+        }
+        _ => true,
+    };
+    let found = holders(ws, name).into_iter().find(first);
+    found.map(|other| other.ws.root)
+}
+
 /// The other work trees on a branch that is being renamed, which run no command until this is dropped.
 pub struct Followers {
     trees: Vec<(Place, Option<OtherHeld>)>,
@@ -675,7 +689,7 @@ fn populate(
     } = start
     {
         if args.force == 0
-            && let Some(elsewhere) = holder(&linked, name)
+            && let Some(elsewhere) = holder_before(&linked, name, made.admin())
         {
             bail!(used(name, &elsewhere));
         }

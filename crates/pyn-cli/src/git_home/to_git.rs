@@ -465,9 +465,9 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     guard.1 = true;
     let finish = || -> Result<usize> {
         let config = git_dir.join("config");
-        let mut file = ConfigFile::read(&config)?;
+        let mut file = ConfigFile::lock(&config)?;
         file.set("core", None, "bare", "false")?;
-        file.write(&config)?;
+        file.save()?;
         let git = GitHome::open_at(&ws.root)?;
         let writable = match plan.heads.get(&current) {
             Some(head) => write_index(&git, head)?,

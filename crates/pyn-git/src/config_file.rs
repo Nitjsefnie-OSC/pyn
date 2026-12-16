@@ -95,6 +95,18 @@ impl Drop for LockedConfig {
     }
 }
 
+/// The file a link to a configuration file leads to, which is what gets locked and replaced, as in git: the link stays.
+fn behind_links(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&at) else {
+            break;
+        };
+        at = at.parent().map_or(target.clone(), |dir| dir.join(&target));
+    }
+    at
+}
+
 fn line_of(text: &str, pos: usize) -> usize {
     text.as_bytes()
         .iter()
@@ -231,6 +243,7 @@ impl ConfigFile {
 
     /// Takes `<path>.lock` and then reads `path`, so that no edit made meanwhile is lost.
     pub fn lock(path: &Path) -> Result<LockedConfig> {
+        let path = &behind_links(path);
         let lock = lock_path(path);
         let out = create_lock_within(&lock, LOCK_TRIES)?;
         let mut locked = LockedConfig {
@@ -246,6 +259,7 @@ impl ConfigFile {
     /// Writes through `<path>.lock` and a rename, keeping the file's permissions. To change a file that is there, use
     /// [`ConfigFile::lock`], which reads it under the lock.
     pub fn write(&self, path: &Path) -> Result<()> {
+        let path = &behind_links(path);
         let lock = lock_path(path);
         let out = create_lock_within(&lock, LOCK_TRIES)?;
         LockedConfig {
@@ -805,6 +819,27 @@ mod tests {
         assert_eq!(ConfigFile::read(&path).unwrap().subsections("s").len(), 20);
         drop(ConfigFile::lock(&path).unwrap());
         assert!(!dir.path().join("config.lock").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_changed_where_it_leads_and_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("config");
+        std::fs::write(&real, "[a]\n\tb = 1\n").unwrap();
+        std::os::unix::fs::symlink("real", &link).unwrap();
+        let mut f = ConfigFile::lock(&link).unwrap();
+        f.set("a", None, "c", "2").unwrap();
+        f.save().unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "[a]\n\tb = 1\n\tc = 2\n"
+        );
+        ConfigFile::default().write(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "");
     }
 
     #[test]

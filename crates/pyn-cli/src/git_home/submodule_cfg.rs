@@ -87,6 +87,11 @@ pub(super) fn local(git: &GitHome) -> Result<ConfigFile> {
     read_file(&local_path(git))
 }
 
+/// `.git/config` locked and read, to be changed and saved without losing an edit made meanwhile.
+pub(super) fn lock_local(git: &GitHome) -> Result<pyn_git::LockedConfig> {
+    Ok(ConfigFile::lock(&local_path(git))?)
+}
+
 /// The last value of `submodule.<name>.<key>` in `.git/config`.
 pub(super) fn local_value(git: &GitHome, name: &str, key: &str) -> Result<Option<String>> {
     Ok(local(git)?

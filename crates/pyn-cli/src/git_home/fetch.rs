@@ -305,10 +305,10 @@ fn is_pristine(git: &GitHome) -> Result<bool> {
 /// Switches an empty repository to the remote's object format.
 fn adopt_format(git: &GitHome, format: Algorithm) -> Result<GitHome> {
     let path = git.repo.git().common_dir().join("config");
-    let mut file = ConfigFile::read(&path)?;
+    let mut file = ConfigFile::lock(&path)?;
     file.set("core", None, "repositoryformatversion", "1")?;
     file.set("extensions", None, "objectformat", format.name())?;
-    file.write(&path)?;
+    file.save()?;
     git.reopen()
 }
 

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, FromArgMatches, Subcommand};
-use pyn_git::IndexEntry;
+use pyn_git::{ConfigFile, IndexEntry};
 use pyn_gitwork::{Pathspec, SubmoduleIgnore};
 use pyn_object::ObjectId;
 
@@ -510,10 +510,10 @@ fn add(scope: &Scope, cwd: &Path, args: AddArgs) -> Result<()> {
             ..Module::default()
         },
     )?;
-    let mut local = cfg::local(git)?;
+    let mut local = cfg::lock_local(git)?;
     local.set("submodule", Some(&name), "url", &clone_url)?;
     local.set("submodule", Some(&name), "active", "true")?;
-    local.write(&cfg::local_path(git))?;
+    local.save()?;
     let opened = git.open_index()?;
     let mut entries = entries_of(&opened.index);
     let meta = std::fs::symlink_metadata(&work)?;
@@ -534,14 +534,14 @@ fn connect(work: &Path, git_dir: &Path) -> Result<()> {
         format!("gitdir: {}\n", relative(work, git_dir).display()),
     )?;
     let path = git_dir.join("config");
-    let mut file = cfg::read_file(&path)?;
+    let mut file = ConfigFile::lock(&path)?;
     file.set(
         "core",
         None,
         "worktree",
         &relative(git_dir, work).display().to_string(),
     )?;
-    Ok(file.write(&path)?)
+    Ok(file.save()?)
 }
 
 /// Makes the work tree and index of a repository whose files are gone match `id`, detached.
@@ -562,7 +562,7 @@ fn init_one(scope: &Scope, l: &Link, named: bool) -> Result<()> {
     let Some(m) = module_of(&modules, &l.path) else {
         return Err(unmapped(scope, &l.path));
     };
-    let local = cfg::local(git)?;
+    let mut local = cfg::lock_local(git)?;
     if !named && !listed(git, &local, &l.path)? {
         return Ok(());
     }
@@ -576,7 +576,6 @@ fn init_one(scope: &Scope, l: &Link, named: bool) -> Result<()> {
         ))
     })?;
     let resolved = cfg::resolve_url(git, url, true)?;
-    let mut local = local;
     if local.values("submodule", None, "active").is_empty() {
         local.set("submodule", Some(&m.name), "active", "true")?;
     }
@@ -584,7 +583,7 @@ fn init_one(scope: &Scope, l: &Link, named: bool) -> Result<()> {
     if let Some(u) = m.update.as_deref().filter(|u| !u.starts_with('!')) {
         local.set("submodule", Some(&m.name), "update", u)?;
     }
-    local.write(&cfg::local_path(git))?;
+    local.save()?;
     if !scope.quiet {
         eprintln!(
             "Submodule '{}' ({resolved}) registered for path '{}'",
@@ -932,16 +931,16 @@ fn sync(scope: &Scope, cwd: &Path, args: &SyncArgs) -> Result<()> {
         if !scope.quiet {
             println!("Synchronizing submodule url for '{}'", scope.shown(&l.path));
         }
-        let mut local = cfg::local(git)?;
+        let mut local = cfg::lock_local(git)?;
         local.set("submodule", Some(&m.name), "url", &resolved)?;
-        local.write(&cfg::local_path(git))?;
+        local.save()?;
         if scope.populated(&l.path)? {
             let child = scope.open(&l.path)?;
             let remote = default_remote(&child);
             let path = child.repo.git().common_dir().join("config");
-            let mut file = cfg::read_file(&path)?;
+            let mut file = ConfigFile::lock(&path)?;
             file.set("remote", Some(&remote), "url", &resolved)?;
-            file.write(&path)?;
+            file.save()?;
             if args.recursive {
                 let child = scope.open(&l.path)?;
                 sync(&scope.child(&child, &l.path), cwd, args)?;
@@ -1003,10 +1002,9 @@ fn deinit(scope: &Scope, cwd: &Path, args: &DeinitArgs) -> Result<()> {
                 println!("Cleared directory '{shown}'");
             }
         }
-        let path = cfg::local_path(git);
-        let mut local = cfg::local(git)?;
+        let mut local = cfg::lock_local(git)?;
         if local.remove_section("submodule", Some(&m.name)) {
-            local.write(&path)?;
+            local.save()?;
             if !scope.quiet {
                 let url = m.url.clone().unwrap_or_default();
                 println!(

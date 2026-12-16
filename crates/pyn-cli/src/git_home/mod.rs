@@ -41,6 +41,7 @@ mod convert_default;
 mod convert_history;
 mod convert_model;
 mod convert_plan;
+mod convert_storage;
 mod count_objects;
 mod decorate;
 mod describe;

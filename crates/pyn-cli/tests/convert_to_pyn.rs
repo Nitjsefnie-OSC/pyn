@@ -9,7 +9,7 @@ use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::{Env, start_empty};
+use common::{Env, start_empty, start_with_accounts};
 use pyn_proto as api;
 
 pub(crate) const NEW: &str = "alice/moved";
@@ -648,6 +648,20 @@ fn a_message_without_a_final_newline_is_converted_with_one() {
         messages.contains(&"Add b (#7)\n\nbody text\n".to_string()),
         "{messages:?}"
     );
+}
+
+#[test]
+fn a_history_past_the_storage_limit_is_refused_before_the_repository_is_created() {
+    let env = start_with_accounts(&["alice"]);
+    let dir = plain(&env, "big");
+    commit(&dir, "big.bin", &[7u8; 4096], "big");
+    let set = env.run(
+        &dir,
+        "root",
+        &["admin", "limits", "set", "alice", "--storage", "2K"],
+    );
+    ok(&set);
+    refused(&env, &dir, 128, "does not fit alice's storage limit");
 }
 
 #[test]

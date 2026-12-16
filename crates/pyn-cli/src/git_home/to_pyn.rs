@@ -23,6 +23,7 @@ use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_history::{Change, History};
 use super::convert_model::Ruled;
 use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
+use super::convert_storage;
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -723,6 +724,41 @@ fn existing_policy(api: &Api) -> Result<Policy> {
         .context("the repository's policy could not be read; nothing was changed")
 }
 
+/// Refuses a history that passes a storage limit, or says plainly that the limits could not be read.
+fn check_storage(
+    git: &GitHome,
+    rw: &Rewrite,
+    api: &Api,
+    (owner, name): (&str, &str),
+    exists: bool,
+) {
+    let found = match convert_storage::ceilings(api, owner, name, exists) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!(
+                "warning: could not check the storage limits ({e:#}); the server may still refuse the history part way"
+            );
+            return;
+        }
+    };
+    if found.is_empty() {
+        return;
+    }
+    let mut needed = 0u64;
+    for old in rw.blobs.keys() {
+        match git.repo.blob(old) {
+            Ok(bytes) => needed += bytes.len() as u64,
+            Err(e) => {
+                eprintln!("warning: could not size the files to check the storage limits ({e:#})");
+                return;
+            }
+        }
+    }
+    if let Some(why) = convert_storage::over(needed, &found) {
+        fatal(&format!("{why}. Nothing was changed"));
+    }
+}
+
 /// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
 fn discard_if_empty(api: &Api, owner: &str, name: &str) {
     if is_empty(api) {
@@ -1319,6 +1355,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "`--exclusive` writes the starter policy, and this repository already has a .pyn/pyn.toml",
         );
     }
+    check_storage(&git, &rw, &api, (owner, name), existing.is_some());
     let tags = git.repo.refs().list("refs/tags/")?.len();
     let ids = if rw.from == TARGET {
         "Object ids stay as they are (SHA-256)".to_string()

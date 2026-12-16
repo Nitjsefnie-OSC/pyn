@@ -1166,12 +1166,18 @@ pub(crate) fn store_entry(store: &LocalStore, id: &ObjectId, message: &str) -> R
         let old = store.repo().refs().resolve(STASH)?;
         let expect = old.map_or(Expect::Absent, Expect::Id);
         let done = store.move_ref(STASH, expect, id, Reason::new(id, message));
-        let changed = matches!(
-            done.as_ref()
-                .err()
-                .and_then(|e| e.downcast_ref::<pyn_git::Error>()),
-            Some(pyn_git::Error::RefChanged(_))
-        );
+        // A lock that another stash holds through its fsyncs is waited out like a ref it moved.
+        let changed = match done
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<pyn_git::Error>())
+        {
+            Some(pyn_git::Error::RefChanged(_)) => true,
+            Some(pyn_git::Error::Io { source, .. }) => {
+                source.kind() == std::io::ErrorKind::AlreadyExists
+            }
+            _ => false,
+        };
         tries += 1;
         if !changed || tries >= 50 {
             return done.context("recording the stash; nothing was changed");

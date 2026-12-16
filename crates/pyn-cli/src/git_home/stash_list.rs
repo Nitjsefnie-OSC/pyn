@@ -40,7 +40,11 @@ pub(crate) struct Located {
 
 /// Resolves `stash@{N}`, `N`, the newest (none given) or any stash-like commit.
 pub(crate) fn locate(repo: &Repo, name: Option<&str>) -> Result<Located> {
-    let all = entries(repo)?;
+    let mut all: Vec<ObjectId> = entries(repo)?.iter().map(|e| e.new).collect();
+    // As in git a ref whose log has been expired still names the newest stash.
+    if all.is_empty() {
+        all.extend(repo.refs().resolve(STASH)?);
+    }
     let (n, label, bare) = match name {
         None if all.is_empty() => {
             eprintln!("No stash entries found.");
@@ -60,9 +64,9 @@ pub(crate) fn locate(repo: &Repo, name: Option<&str>) -> Result<Located> {
         }
     };
     match all.get(n) {
-        Some(e) => Ok(Located {
+        Some(id) => Ok(Located {
             n: Some(n),
-            id: e.new,
+            id: *id,
             name: label,
         }),
         None if all.is_empty() => Err(Refused(format!("{label} is not a valid reference")).into()),
@@ -158,6 +162,13 @@ pub(crate) fn drop_found(logs: &Logs<'_>, found: &Located, quiet: bool) -> Resul
         .n
         .with_context(|| format!("'{}' is not a stash reference", found.name))?;
     let refs = logs.repo.refs();
+    if n == 0 && entries(logs.repo)?.is_empty() {
+        moved(refs.delete(STASH, Expect::Id(found.id)).map_err(Into::into))?;
+        if !quiet {
+            println!("Dropped {} ({})", found.name, found.id);
+        }
+        return Ok(());
+    }
     let (mut at, mut top) = (None, None);
     refs.edit_reflog(STASH, |mut log| -> Result<_> {
         let place = log.len().checked_sub(n + 1);

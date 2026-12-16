@@ -298,6 +298,22 @@ fn print_preview(
 }
 
 /// `aside` puts uncommitted changes aside first, once it is known that there is something to merge.
+/// When the branch could not be moved, puts the files back where the branch still is, so they do not pass for its own.
+fn undo_on_failure(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    back: Option<ObjectId>,
+    moved: Result<()>,
+) -> Result<()> {
+    let Err(e) = moved else { return Ok(()) };
+    let Some(back) = back else { return Err(e) };
+    match local_switch::bring_to(backend, ws, store, &back) {
+        Ok(()) => Err(e),
+        Err(undo) => Err(e.context(format!("the files could not be put back either: {undo:#}"))),
+    }
+}
+
 pub fn run(
     backend: &dyn Backend,
     api: &Api,
@@ -354,7 +370,8 @@ pub fn run(
         local_switch::bring_to(backend, ws, &store, &theirs)?;
         let earlier = forwarded::standing(&store, &here);
         let why = format!("merge {spec}: Fast-forward");
-        store.move_branch((&here, "merging"), was, &theirs, Reason::new(&theirs, &why))?;
+        let moved = store.move_branch((&here, "merging"), was, &theirs, Reason::new(&theirs, &why));
+        undo_on_failure(backend, ws, &store, ours, moved)?;
         if let Some(ours) = ours {
             forwarded::note(&store, &here, (&ours, &theirs), earlier)?;
         }
@@ -458,7 +475,8 @@ pub fn run(
     )?;
     local_switch::bring_to(backend, ws, &store, &tip)?;
     let why = format!("merge {spec}: Merge made by the 'ort' strategy.");
-    store.move_branch((&here, "merging"), was, &tip, Reason::new(&tip, &why))?;
+    let moved = store.move_branch((&here, "merging"), was, &tip, Reason::new(&tip, &why));
+    undo_on_failure(backend, ws, &store, Some(ours), moved)?;
     println!("Merge made by the 'ort' strategy.");
     print_paths(&before, &joined.files);
     hint();

@@ -309,6 +309,7 @@ mod staging;
 mod stale_edit_lock;
 mod standalone;
 mod starter_policy;
+mod stash_leftovers;
 mod status;
 mod status_short;
 mod switch_refusal_status;

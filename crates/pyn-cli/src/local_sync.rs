@@ -184,6 +184,20 @@ impl LocalStore {
         Ok(known)
     }
 
+    /// Whether `target` is reachable from `from`; stops at the first sight of it, so a fast-forward reads only what is new.
+    pub(crate) fn reaches(&self, from: ObjectId, target: &ObjectId) -> Result<bool> {
+        let (mut known, mut queue) = (HashSet::new(), vec![from]);
+        while let Some(id) = queue.pop() {
+            if id == *target {
+                return Ok(true);
+            }
+            if known.insert(id) {
+                queue.extend(self.repo().commit(&id)?.parents);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn tree_of(&self, commit: Option<ObjectId>) -> Result<Option<ObjectId>> {
         Ok(match commit {
             Some(id) => Some(self.repo().commit(&id)?.tree),

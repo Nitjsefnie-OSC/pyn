@@ -122,6 +122,12 @@ fn marked(store: &LocalStore, text: &str) -> Result<Option<ObjectId>> {
     if !base.is_empty() && repo.expand_ref_name(base)?.is_none() {
         return Ok(None);
     }
+    if let Some(why) = store
+        .stuck_head()?
+        .filter(|_| matches!(base, "" | "HEAD" | "@"))
+    {
+        bail!("{text} cannot be read: {why}");
+    }
     Ok(Some(repo.resolve(text)?))
 }
 

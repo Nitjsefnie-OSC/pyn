@@ -783,6 +783,18 @@ fn a_tag_on_a_branch_deleted_everywhere_is_still_listed() {
 }
 
 #[test]
+fn log_of_the_hash_of_an_unpublished_commit_says_to_push() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a0\n", None);
+    let ws = clone(&env, "ws");
+    commit(&env, &ws, "Source/b.cpp", "not pushed");
+    let hash = env.ok(&ws, "alice", &["show", "--no-patch", "--format=%H", "HEAD"]);
+    let refused = env.fails(&ws, "alice", &["log", hash.trim()]);
+    assert!(refused.contains("unpublished local commit"), "{refused}");
+    assert!(!refused.contains("is not a known commit"), "{refused}");
+}
+
+#[test]
 fn update_refuses_a_commit_the_server_does_not_have_before_it_touches_a_file() {
     let env = start();
     env.seed("alice", "Source/a.cpp", "a0\n", None);

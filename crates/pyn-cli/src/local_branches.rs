@@ -27,6 +27,22 @@ pub(crate) const RENAMING: &str = "refs/renaming/";
 /// How long a rename waits for another one.
 const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+pub(crate) enum Attempt {
+    Held,
+    Busy,
+    /// The disk has no file locks, so renames cannot be told apart; go on without, as git's ref locks do.
+    Unsupported,
+}
+
+pub(crate) fn attempt(tried: Result<(), std::fs::TryLockError>) -> std::io::Result<Attempt> {
+    match tried {
+        Ok(()) => Ok(Attempt::Held),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Attempt::Busy),
+        Err(std::fs::TryLockError::Error(e)) if no_locks(&e) => Ok(Attempt::Unsupported),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Whether the disk has no file locks at all.
 pub(crate) fn no_locks(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error() == Some(ENOLCK)
@@ -221,14 +237,9 @@ impl LocalStore {
         let begun = std::time::Instant::now();
         let mut said = false;
         loop {
-            match file.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                // A disk without file locks cannot tell renames apart; go on without, as git's ref locks do.
-                Err(std::fs::TryLockError::Error(e)) if no_locks(&e) => break,
-                Err(std::fs::TryLockError::Error(e)) => {
-                    return Err(e).context("waiting for a branch rename");
-                }
+            match attempt(file.try_lock()).context("waiting for a branch rename")? {
+                Attempt::Held | Attempt::Unsupported => break,
+                Attempt::Busy => {}
             }
             if begun.elapsed() > RENAME_WAIT {
                 bail!("another branch rename is still running; try again when it is done");
@@ -244,14 +255,10 @@ impl LocalStore {
     /// [`LocalStore::rename_lock`] if nobody has it.
     pub(crate) fn try_rename_lock(&self) -> Result<Option<RenameLock<'_>>> {
         let file = self.rename_lock_file()?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(RenameLock::new(self, file))),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(e)) if no_locks(&e) => {
-                Ok(Some(RenameLock::new(self, file)))
-            }
-            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-        }
+        Ok(match attempt(file.try_lock())? {
+            Attempt::Busy => None,
+            Attempt::Held | Attempt::Unsupported => Some(RenameLock::new(self, file)),
+        })
     }
 
     /// The remote-tracking branches and their tips, by name without `origin/`.
@@ -339,6 +346,26 @@ impl LocalStore {
             return Ok(());
         }
         let _lock = self.rename_lock()?;
+        self.recover_locked()
+    }
+
+    /// [`LocalStore::recover_renames`] for a command that was not asked to: it leaves a rename that is running alone.
+    pub(crate) fn recover_if_idle(&self) -> Result<()> {
+        if !self.rename_pending()? && self.staged_logs()?.is_empty() {
+            return Ok(());
+        }
+        // Without file locks a rename that is running cannot be told from one that was killed.
+        let file = self.rename_lock_file()?;
+        match file.try_lock() {
+            Ok(()) => {
+                let _lock = RenameLock::new(self, file);
+                self.recover_locked()
+            }
+            Err(_) => Ok(()),
+        }
+    }
+
+    fn recover_locked(&self) -> Result<()> {
         for (name, id) in self.renaming()? {
             let full = format!("{HEADS}{name}");
             let refs = self.repo().refs();
@@ -564,6 +591,7 @@ impl LocalStore {
             if told.get() {
                 moved(old)?;
                 let _ = self.rename_head(&made, old, tip);
+                let _ = self.log_landed(old, tip);
             }
             refs.put_back(&kept, tip)?;
             let _ = refs.cut_reflog(&full, log_len);

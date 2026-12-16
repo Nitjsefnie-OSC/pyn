@@ -525,6 +525,26 @@ fn abort_at_a_stop_puts_back_the_branch_and_the_files() {
 }
 
 #[test]
+fn abort_after_a_cut_off_replay_replaces_the_files_it_had_written() {
+    let (env, ws) = with_local();
+    let before = head(&ws);
+    let out = interactive(
+        &env,
+        &ws,
+        |i| format!("pick {}\nbreak\npick {}\npick {}\n", i[0], i[1], i[2]),
+        &[],
+    );
+    assert!(out.status.success(), "{}", stdout(&out));
+    // What the abort writes back, left by a run that was killed before it recorded the file.
+    write(&ws, "Source/b.cpp", "b1\n");
+    write(&ws, "Source/c.cpp", "c1\n");
+    env.ok(&ws, "alice", &["rebase", "--abort"]);
+    assert_eq!(head(&ws), before);
+    assert_eq!(read(&ws, "Source/b.cpp"), "b1\n");
+    assert_eq!(read(&ws, "Source/c.cpp"), "c1\n");
+}
+
+#[test]
 fn break_stops_and_continue_and_skip_go_on() {
     let (env, ws) = with_local();
     let sheet = |i: &[String]| format!("pick {}\nbreak\npick {}\npick {}\n", i[0], i[1], i[2]);

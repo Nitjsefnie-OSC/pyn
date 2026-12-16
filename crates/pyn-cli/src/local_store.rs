@@ -235,6 +235,10 @@ impl LocalStore {
             recorder,
         };
         let _ = store.adopt_upstreams();
+        // A linked tree has no command of its own that repairs a rename, as the main one's changes do.
+        if ws.link().is_some() {
+            let _ = store.recover_if_idle();
+        }
         let _ = store.adopt_renamed(ws);
         let _ = store.follow_if_idle();
         Some(store)
@@ -1040,6 +1044,36 @@ mod tests {
             .unwrap_err();
         assert_eq!(refs.resolve("refs/heads/main").unwrap(), Some(made));
         assert!(refs.resolve("refs/heads/other").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_commit_that_lands_after_head_left_its_branch_is_logged_when_the_rename_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let fake = chain();
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        let refs = store.repo.refs();
+        let (first, late) = (
+            parse_id(&fake.commits[1].id).unwrap(),
+            parse_id(&"22".repeat(32)).unwrap(),
+        );
+        let calls = std::cell::Cell::new(0);
+        let commits_meanwhile = |_: &str| {
+            calls.set(calls.get() + 1);
+            let to = if calls.get() == 1 { first } else { late };
+            Ok(refs.update("refs/heads/main", &to)?)
+        };
+        store
+            .rename_branch(
+                ("main", "other"),
+                None,
+                false,
+                (|| Ok(()), commits_meanwhile),
+            )
+            .unwrap_err();
+        let log = refs.read_reflog("HEAD").unwrap();
+        assert_eq!(log.last().map(|l| l.new), Some(late));
     }
 
     #[test]

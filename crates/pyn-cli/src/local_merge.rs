@@ -1783,11 +1783,17 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     };
     // A file the workspace does not record is not the operation's to overwrite.
     let known = ws.load_state()?;
-    let force: BTreeSet<String> = touched
+    let mut force: BTreeSet<String> = touched
         .iter()
         .filter(|p| known.contains_key(*p) || !ws.has(p))
         .cloned()
         .collect();
+    force.extend(written_by_the_operation(
+        &store,
+        backend,
+        ws,
+        (&disk, &back),
+    )?);
     materialize(
         &store,
         backend,
@@ -1827,6 +1833,32 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         short(&op.orig)
     );
     autostash::put_back(backend, ws, &store)
+}
+
+/// Paths whose file holds the bytes of either side of an abort: an operation cut off while writing files leaves some
+/// that its state does not record, and overwriting what it wrote loses nothing.
+fn written_by_the_operation(
+    store: &LocalStore,
+    backend: &dyn Backend,
+    ws: &Workspace,
+    (disk, back): (&Files, &Files),
+) -> Result<BTreeSet<String>> {
+    let mut own = BTreeSet::new();
+    for key in disk.keys().chain(back.keys()) {
+        let path = name(key);
+        let abs = ws.abs(&path);
+        if !ws.has(&path) || !std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let (_, bytes) = localfile::read(&abs)?;
+        for entry in [disk.get(key), back.get(key)].into_iter().flatten() {
+            if store.blob(backend, &entry.id.to_hex())? == bytes {
+                own.insert(path.clone());
+                break;
+            }
+        }
+    }
+    Ok(own)
 }
 
 /// Forgets the rebase in progress: the branch stays where the replay left it and the files are not touched.

@@ -78,18 +78,20 @@ pub fn too_many_paths(path: Option<&str>, args: &GitLogArgs, cwd: &Path) -> bool
 }
 
 /// A revision argument resolved to a full commit id; the empty side of `..` is `HEAD`.
-/// A tag leads to its commit, which must be published: the listing is the server's.
+/// The commit must be published: the listing is the server's.
 fn resolve(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
-    if let Some(named) = local_tags::expand_at(cwd, text)? {
-        let id = snapshot::resolve(backend, &named.rev)?;
-        if !local_tags::listed_at(backend, cwd, &id)? {
-            bail!(
-                "'{text}' names an unpublished local commit; `pyn log` revisions read the server's history, so push first"
-            );
-        }
-        return Ok(id);
+    let rev = match local_tags::expand_at(cwd, text)? {
+        Some(named) => named.rev,
+        None if text.is_empty() => "HEAD".to_string(),
+        None => text.to_string(),
+    };
+    let id = snapshot::resolve(backend, &rev)?;
+    if !local_tags::listed_at(backend, cwd, &id)? {
+        bail!(
+            "'{text}' names an unpublished local commit; `pyn log` revisions read the server's history, so push first"
+        );
     }
-    snapshot::resolve(backend, if text.is_empty() { "HEAD" } else { text })
+    Ok(id)
 }
 
 /// Builds the `/commits` filter from the options, the revision arguments and the path.

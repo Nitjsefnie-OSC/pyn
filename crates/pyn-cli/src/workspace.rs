@@ -1291,6 +1291,23 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probing_again_replaces_a_case_value_kept_from_another_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        let kept = ws
+            .dir
+            .join(LOCAL_ONLY)
+            .join("state")
+            .join("case_insensitive");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "true").unwrap();
+        assert!(ws.case_insensitive().unwrap());
+        assert!(!ws.probe_case_insensitive().unwrap());
+        assert!(!ws.case_insensitive().unwrap());
+    }
+
     #[cfg(unix)]
     #[test]
     fn making_a_file_writable_does_not_open_it_to_group_and_others() {

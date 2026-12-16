@@ -232,6 +232,8 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             "`pyn reset` works on the local commits of a workspace that keeps them; `pyn migrate` converts an older one"
         );
     };
+    // Before any file changes, so a `HEAD` that cannot move stops the reset first.
+    store.follow_workspace()?;
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };

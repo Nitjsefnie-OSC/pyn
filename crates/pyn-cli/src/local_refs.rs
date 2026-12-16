@@ -27,6 +27,9 @@ pub fn reflog(ws: &Workspace, args: git_home::ReflogArgs) -> Result<()> {
         let why = crate::fatal_message(&e);
         eprintln!("warning: a branch rename was interrupted and could not be ended: {why}");
     }
+    if let Some(why) = store.stuck_head()? {
+        eprintln!("warning: {why}");
+    }
     let file = store.config_file();
     let config = match args.reads_limits() {
         true => git_home::effective_store(&file)?,
@@ -456,6 +459,18 @@ impl LocalStore {
         }
     }
 
+    /// A leftover `HEAD.lock` keeps `HEAD` behind the workspace, so its log lacks the last switch; says what to remove.
+    pub(crate) fn stuck_head(&self) -> Result<Option<String>> {
+        let lock = self.repo().git().git_dir().join("HEAD.lock");
+        Ok((lock.exists() && self.behind()?.is_some()).then(|| {
+            format!(
+                "HEAD is behind the workspace and {} is left in the store, so the log of HEAD lacks the last switch; \
+                 remove it when no pyn command is running",
+                lock.display()
+            )
+        }))
+    }
+
     /// The ref `HEAD` has to go to, when it is not on the branch the workspace is on.
     fn behind(&self) -> Result<Option<String>> {
         // `HEAD` is read first, as a switch running meanwhile writes it last.
@@ -483,9 +498,7 @@ impl LocalStore {
     pub(crate) fn fetched(&self, old: Option<ObjectId>, new: &ObjectId) -> Result<Reason> {
         let why = match old {
             None => "fetch: storing head",
-            Some(old) if old == *new || self.ancestors(Some(*new))?.contains(&old) => {
-                "fetch: fast-forward"
-            }
+            Some(old) if self.reaches(*new, &old)? => "fetch: fast-forward",
             Some(_) => "fetch: forced-update",
         };
         Ok(Reason::new(new, why))
@@ -600,6 +613,27 @@ impl LocalStore {
     ) -> Reason {
         let from = was.unwrap_or_else(|| ObjectId::zero(ALGORITHM));
         Reason::default().with_own(from, vec![(*at, renaming(old, new))])
+    }
+
+    /// Gives the log of `HEAD` the commit that landed on `old` while it was renamed, which `HEAD` was not on to record.
+    pub(crate) fn log_landed(&self, old: &str, tip: &ObjectId) -> Result<()> {
+        let refs = self.repo().refs();
+        let full = format!("{HEADS}{old}");
+        let Some(now) = refs.resolve(&full)?.filter(|now| now != tip) else {
+            return Ok(());
+        };
+        if self.recorder.log_end()? == Some(now) || refs.head()? != Ref::Symbolic(full.clone()) {
+            return Ok(());
+        }
+        let why = refs
+            .read_reflog(&full)?
+            .pop()
+            .filter(|l| l.new == now)
+            .map_or_else(String::new, |l| l.message);
+        self.logged("HEAD", || {
+            self.recorder
+                .append("HEAD", self.recorder.log_end()?, &[(now, why)])
+        })
     }
 
     /// Deletes the ref of a branch that is renamed, if it is at `at`, leaving its log for [`LocalStore::place_log`].
@@ -823,6 +857,28 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_may_write_finishes_a_nested_rename_that_was_cut_off() {
+        let (_dir, ws, store) = store();
+        let one = id("11");
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        store.stage_log("main", "main/a/b", &one).unwrap();
+        refs.delete("refs/heads/main", Expect::Any).unwrap();
+        for name in ["refs/renaming/main", "refs/heads/main/a/b"] {
+            store.put_quietly(name, Expect::Absent, &one).unwrap();
+        }
+        // A running rename is left alone.
+        let lock = store.rename_lock().unwrap();
+        let other = LocalStore::open(&ws).unwrap();
+        other.recover_if_idle().unwrap();
+        assert!(other.rename_pending().unwrap());
+        drop(lock);
+        other.recover_if_idle().unwrap();
+        assert!(!other.rename_pending().unwrap());
+        assert_eq!(crate::branch::name(Some(&ws)), "main/a/b");
+    }
+
+    #[test]
     fn a_cut_off_rename_is_finished_where_the_disk_lists_another_spelling() {
         let (_dir, _ws, store) = store();
         let one = id("11");
@@ -896,6 +952,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_leftover_head_lock_with_head_behind_is_named() {
+        let (_dir, ws, store) = store();
+        let one = id("11");
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        refs.update("refs/heads/side", &one).unwrap();
+        assert!(store.stuck_head().unwrap().is_none());
+        crate::branch::set_current(&ws, "side").unwrap();
+        assert!(store.stuck_head().unwrap().is_none());
+        let lock = ws.store_path().join("HEAD.lock");
+        std::fs::write(&lock, "").unwrap();
+        let why = store.stuck_head().unwrap().unwrap();
+        assert!(why.contains("HEAD.lock"), "{why}");
+        let e = crate::local_tags::expand(&store, "HEAD@{1}").err().unwrap();
+        assert!(e.to_string().contains("HEAD.lock"), "{e}");
+    }
+
     /// What a rename of `topic` to `fresh` leaves when it is killed with the old ref gone.
     fn cut_off(store: &LocalStore, at: &ObjectId) {
         store.repo().refs().update("refs/heads/topic", at).unwrap();
@@ -951,6 +1025,32 @@ mod tests {
         // The commit is not stored here; the lookup got as far as its id.
         let e = crate::local_tags::resolve_target(&store, "main", "HEAD").unwrap_err();
         assert!(e.to_string().contains(&one.to_hex()), "{e}");
+    }
+
+    #[test]
+    fn a_lock_attempt_tells_a_busy_disk_from_one_without_locks() {
+        use crate::local_branches::{Attempt, attempt};
+        use std::fs::TryLockError;
+        assert!(matches!(attempt(Ok(())), Ok(Attempt::Held)));
+        assert!(matches!(
+            attempt(Err(TryLockError::WouldBlock)),
+            Ok(Attempt::Busy)
+        ));
+        let none = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert!(matches!(
+            attempt(Err(TryLockError::Error(none))),
+            Ok(Attempt::Unsupported)
+        ));
+        #[cfg(target_os = "linux")]
+        {
+            let enolck = std::io::Error::from_raw_os_error(37);
+            assert!(matches!(
+                attempt(Err(TryLockError::Error(enolck))),
+                Ok(Attempt::Unsupported)
+            ));
+        }
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(attempt(Err(TryLockError::Error(denied))).is_err());
     }
 
     #[test]

@@ -634,6 +634,32 @@ fn folds_case(ws: &Path) -> bool {
 }
 
 #[test]
+fn a_forced_rename_over_another_spelling_leaves_one_branch_and_one_setting() {
+    let (env, ws) = seeded();
+    if !folds_case(&ws) {
+        return;
+    }
+    server_branch(&env, "feature");
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["branch", "work"]);
+    env.ok(&ws, "alice", &["branch", "-u", "origin/feature", "work"]);
+    env.ok(&ws, "alice", &["branch", "-M", "main", "WORK"]);
+    let listed = branches(&env, &ws);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].starts_with("* ") && listed[0][2..].eq_ignore_ascii_case("work"));
+    let settings = config(&ws);
+    let sections = settings
+        .lines()
+        .filter(|l| l.to_ascii_lowercase().starts_with("[branch "))
+        .collect::<Vec<_>>();
+    assert_eq!(sections.len(), 1, "{settings}");
+    assert!(
+        sections[0].to_ascii_lowercase().contains("\"work\""),
+        "{settings}"
+    );
+}
+
+#[test]
 fn a_change_of_case_renames_the_branch_and_keeps_its_commits() {
     for flag in ["-m", "-M"] {
         let (env, ws) = seeded();

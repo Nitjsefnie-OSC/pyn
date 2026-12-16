@@ -994,10 +994,32 @@ mod tests {
         let refs = store.repo().refs();
         assert!(!refs.has_reflog("refs/heads/topic"));
 
+        // Killed with both names there: the rename goes on to its end.
         refs.delete("refs/heads/fresh", Expect::Any).unwrap();
         cut_off(&store, &one);
+        let undo = store.repo().git().common_dir().join("renaming.undo");
+        std::fs::write(&undo, "").unwrap();
         store.recover_renames().unwrap();
-        assert_eq!(lines(&store, "refs/heads/topic").len(), 1);
+        assert!(refs.resolve("refs/heads/topic").unwrap().is_none());
+        assert_eq!(lines(&store, "refs/heads/fresh").len(), 2);
+        assert!(!refs.has_reflog("refs/heads/topic") && !undo.exists());
+        assert!(store.staged_logs().unwrap().is_empty());
+
+        // A commit on the old branch since is no rename to finish: it is left as it is.
+        refs.delete("refs/heads/fresh", Expect::Any).unwrap();
+        refs.delete("refs/heads/topic", Expect::Any).unwrap();
+        cut_off(&store, &one);
+        let two = id("22");
+        store
+            .move_ref(
+                "refs/heads/topic",
+                Expect::Id(one),
+                &two,
+                Reason::new(&two, "commit: more"),
+            )
+            .unwrap();
+        store.recover_renames().unwrap();
+        assert_eq!(refs.resolve("refs/heads/topic").unwrap(), Some(two));
         assert_eq!(lines(&store, "refs/heads/fresh").len(), 1);
         assert!(store.staged_logs().unwrap().is_empty());
     }

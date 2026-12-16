@@ -438,6 +438,43 @@ fn a_ref_lock_of_a_killed_command_does_not_block_the_way_out_of_an_autostash() {
 }
 
 #[test]
+fn a_head_lock_of_a_killed_switch_is_cleared_and_the_switch_logged_by_the_next_change() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.ok(&["branch", "topic"]);
+    let store = s.w.join(".pyn/local_only/store");
+    let lock = store.join("HEAD.lock");
+    fs::write(&lock, "").unwrap();
+    s.ok(&["switch", "topic"]);
+    // The command that held the lock was killed: its holder file is older than the lock.
+    let ago = |secs| std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    let holder = File::create(s.state("workspace.lock.holder")).unwrap();
+    holder.set_modified(ago(60)).unwrap();
+    drop(holder);
+    File::options()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(ago(5))
+        .unwrap();
+    s.write("b.txt", "two\n");
+    s.ok(&["add", "b.txt"]);
+    s.ok(&["commit", "-m", "two"]);
+    assert!(!lock.exists());
+    let log = s.ok(&["reflog"]);
+    let whys: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once("}: "))
+        .map(|(_, w)| w)
+        .collect();
+    assert_eq!(
+        whys[..2],
+        ["commit: two", "checkout: moving from main to topic"],
+        "{log}"
+    );
+}
+
+#[test]
 fn settings_that_do_not_parse_are_named_and_left_as_they_are() {
     let s = Solo::new();
     let user = s.home.join("config.toml");

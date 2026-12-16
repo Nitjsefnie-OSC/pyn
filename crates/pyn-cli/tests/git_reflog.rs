@@ -742,6 +742,7 @@ fn expiring_and_deleting() {
         &["reflog", "delete", "--verbose", "main@{1}", "side@{0}"],
         &["reflog", "delete", "HEAD@{99}"],
         &["reflog", "delete", "HEAD"],
+        &["reflog", "delete", "@{2}"],
         &["reflog", "delete", "nosuch@{0}"],
         &["reflog", "expire", "nosuch"],
     ];

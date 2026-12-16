@@ -408,11 +408,10 @@ fn delete(git: &Logs<'_>, args: DeleteArgs) -> Result<()> {
         let Some((typed, n)) = parsed else {
             bail!("not a reflog: {selector}");
         };
-        let full = if typed.is_empty() {
-            git.repo.current_log()?
-        } else {
-            expand(git, typed)?
-        };
+        if typed.is_empty() {
+            bail!("no reflog for '{selector}'");
+        }
+        let full = expand(git, typed)?;
         picked.push((full, n));
     }
     for (name, n) in picked {

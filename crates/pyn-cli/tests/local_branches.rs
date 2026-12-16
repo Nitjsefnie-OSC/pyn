@@ -195,6 +195,10 @@ fn branches_are_listed_created_renamed_and_deleted_like_git() {
     assert!(err.contains("cannot delete branch"), "{err}");
     let err = env.fails(&ws, "alice", &["branch", "three"]);
     assert!(err.contains("already exists"), "{err}");
+    env.ok(&ws, "alice", &["branch", "d/x"]);
+    let err = env.fails(&ws, "alice", &["branch", "d"]);
+    assert!(err.contains("cannot lock ref 'refs/heads/d'"), "{err}");
+    assert!(!err.contains("reflog"), "{err}");
 }
 
 #[test]

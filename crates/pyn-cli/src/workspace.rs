@@ -757,7 +757,7 @@ impl Workspace {
         }
         for path in written {
             if let Some(kept) = self.file_in_folder(path, removed)? {
-                return Err(NotAFolder(format!(
+                return Err(crate::local_sync::Declined(format!(
                     "{path} would replace the folder holding {kept}; move it away; nothing was changed"
                 ))
                 .into());

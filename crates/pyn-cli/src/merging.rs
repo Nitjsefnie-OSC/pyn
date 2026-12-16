@@ -1304,7 +1304,12 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
         state.paths.keys().map(String::as_str),
         restored.iter().copied(),
         &added,
-    )?;
+    )
+    // git ends an abort over a file in the way with 128.
+    .map_err(|e| match e.downcast::<crate::local_sync::Declined>() {
+        Ok(d) => anyhow::anyhow!(d.0),
+        Err(e) => e,
+    })?;
     ws.check_collisions(wanted.keys().copied())?;
     let untracked: Vec<&str> = restored
         .into_iter()

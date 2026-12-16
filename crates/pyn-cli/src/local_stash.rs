@@ -756,7 +756,7 @@ impl Stashes<'_> {
                 check(key)?;
                 set_read_only(&file, false)?;
                 std::fs::remove_file(&file).with_context(|| format!("removing {path}"))?;
-                branch::remove_empty_parents(self.ws, &path);
+                prune_empty_folders(self.ws, &path);
             }
         }
         for (key, entry) in targets {
@@ -1196,6 +1196,34 @@ fn identity(store: &LocalStore) -> Result<(Signature, Signature)> {
         })
     };
     Ok((who("author")?, who("committer")?))
+}
+
+/// Removes the empty folders in the folder of `path`, and the folders above it that end up empty, as `git clean -d` does.
+fn prune_empty_folders(ws: &Workspace, path: &str) {
+    fn prune(dir: &Path, keep: &Path) -> bool {
+        if keep.starts_with(dir) {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        let mut empty = true;
+        for entry in entries.flatten() {
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            let reserved = entry.file_name() == ".pyn" || entry.file_name() == ".git";
+            if !is_dir || reserved || !prune(&entry.path(), keep) {
+                empty = false;
+            }
+        }
+        empty && std::fs::remove_dir(dir).is_ok()
+    }
+    let keep = std::env::current_dir().unwrap_or_default();
+    let mut dir = ws.abs(path);
+    while dir.pop() && dir != ws.root && dir.starts_with(&ws.root) {
+        if !prune(&dir, &keep) {
+            break;
+        }
+    }
 }
 
 /// Says which of `paths` have changes that are not staged and which are untracked files.

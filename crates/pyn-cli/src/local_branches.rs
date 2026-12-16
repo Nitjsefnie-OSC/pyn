@@ -304,6 +304,11 @@ impl LocalStore {
         {
             bail!("a branch named '{name}' already exists");
         }
+        if let Some((other, _)) = self.heads()?.into_iter().find(|(n, _)| nests(n, name)) {
+            bail!(
+                "cannot lock ref '{HEADS}{name}': '{HEADS}{other}' exists; cannot create '{HEADS}{name}'"
+            );
+        }
         Ok(())
     }
 

@@ -1481,3 +1481,17 @@ fn a_conflict_in_a_file_one_side_made_executable_keeps_the_permission() {
     same(&t);
     assert!(executable(&t.pyn));
 }
+
+#[test]
+fn stash_u_removes_the_empty_folders_of_what_it_puts_aside() {
+    let t = Twin::sha1();
+    t.write("keep", "k\n");
+    assert!(t.run_pyn(&["add", "."]).status.success());
+    assert!(t.run_pyn(&["commit", "-m", "base"]).status.success());
+    t.write(".venv/bin/python", "p\n");
+    fs::create_dir_all(t.pyn.join(".venv/lib/empty")).unwrap();
+    fs::create_dir_all(t.pyn.join("elsewhere")).unwrap();
+    assert!(t.run_pyn(&["stash", "-u"]).status.success());
+    assert!(!t.pyn.join(".venv").exists());
+    assert!(t.pyn.join("elsewhere").exists());
+}

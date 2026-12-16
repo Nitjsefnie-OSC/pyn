@@ -146,9 +146,10 @@ fn check_removable(
     cached: bool,
 ) -> Result<()> {
     let (mut staged, mut cache, mut local) = (Vec::new(), Vec::new(), Vec::new());
+    let unmerged = crate::unmerged::recorded(ws)?;
     for path in paths {
         let file = ws.abs(path);
-        if !ws.has(path) || file.is_dir() {
+        if !ws.has(path) || file.is_dir() || unmerged.contains_key(path) {
             continue;
         }
         let (mode, content) = localfile::read(&file)?;
@@ -301,7 +302,8 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
             remove_file(ws, path)?;
         }
     }
-    index.save(ws)
+    index.save(ws)?;
+    crate::unmerged::resolve(ws, matched.iter().chain(&gone))
 }
 
 /// Stages the moved file at its new path (nothing when it matches the last commit there) and its old path's removal.

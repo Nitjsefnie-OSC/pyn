@@ -252,10 +252,14 @@ fn a_conflict_marks_the_file_and_keeps_the_entry() {
         assert!(pyn["t"].contains(side) && git["t"].contains(side), "{side}");
     }
     let shown = t.pyn_ok(&["status", "--porcelain"]);
-    assert_eq!(shown, "M  gone\n M t\n", "what merged is staged, as in git");
+    assert_eq!(
+        shown, "M  gone\nUU t\n",
+        "what merged is staged, the conflict is unmerged"
+    );
 
     // Put right and dropped, the work goes on.
     t.pyn_ok(&["checkout", "--", "t"]);
+    t.pyn_ok(&["add", "t"]);
     t.pyn_ok(&["restore", "--staged", "gone"]);
     t.pyn_ok(&["checkout", "--", "gone"]);
     t.pyn_ok(&["stash", "drop"]);
@@ -922,6 +926,7 @@ fn a_branch_from_a_stash_is_not_made_where_the_stash_would_not_fit() {
     t.write("t", "mine\n");
     refused("t");
     t.pyn_ok(&["checkout", "--", "t"]);
+    t.pyn_ok(&["add", "t"]);
     // An edit elsewhere comes along, as with any switch.
     t.write("gone", "carried\n");
     t.pyn_ok(&["stash", "branch", "fresh"]);

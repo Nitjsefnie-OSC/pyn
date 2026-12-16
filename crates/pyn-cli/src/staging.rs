@@ -301,7 +301,9 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
         }
     }
     let state = ws.load_state()?;
-    let conflicted = crate::merging::conflicted(ws);
+    let held: BTreeSet<String> = crate::unmerged::recorded(ws)?.into_keys().collect();
+    let mut conflicted = crate::merging::conflicted(ws);
+    conflicted.extend(held.iter().cloned());
     let mut ops = BTreeMap::new();
     let mut ignored = Vec::new();
     for (path, known) in &state {
@@ -313,7 +315,7 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
             continue;
         }
         if !ws.has(path) {
-            if conflicted.contains(path) && !crate::merging::is_local(ws) {
+            if conflicted.contains(path) && !held.contains(path) && !crate::merging::is_local(ws) {
                 eprintln!(
                     "warning: {path} was deleted; a merge conflict cannot be resolved by deleting the file, so it is not staged"
                 );
@@ -328,8 +330,9 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
             continue;
         }
         let (file_mode, bytes) = localfile::read(&file)?;
-        if !known.changed(file_mode, &bytes) && !conflicted.contains(path) {
-            if index.entries.contains_key(path) {
+        if !known.changed(file_mode, &bytes) && (!conflicted.contains(path) || held.contains(path))
+        {
+            if index.entries.contains_key(path) || held.contains(path) {
                 ops.insert(path.clone(), Op::Unstage);
             }
             continue;
@@ -469,9 +472,11 @@ fn stage(
         }
         _ => {}
     }
+    let resolved: Vec<String> = plan.ops.keys().cloned().collect();
     apply(ws, &mut index, &state, plan.ops, args)?;
     if !args.dry_run {
         index.save(ws)?;
+        crate::unmerged::resolve(ws, resolved.iter())?;
     }
     if plan.ignored.is_empty() {
         return Ok(false);
@@ -492,7 +497,8 @@ fn apply(
     ops: BTreeMap<String, Op>,
     args: &AddArgs,
 ) -> Result<()> {
-    let conflicted = crate::merging::conflicted(ws);
+    let mut conflicted = crate::merging::conflicted(ws);
+    conflicted.extend(crate::unmerged::recorded(ws)?.into_keys());
     for (path, op) in ops {
         match op {
             Op::Put { file_mode, bytes } => {
@@ -747,6 +753,7 @@ pub fn commit(
     }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
+    crate::unmerged::refuse_commit(ws)?;
     if index.entries.is_empty() {
         if take.paths.is_empty() {
             eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
@@ -926,6 +933,7 @@ pub fn amend(
     }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
+    crate::unmerged::refuse_commit(ws)?;
     let old_message = String::from_utf8_lossy(&old.message)
         .trim_end_matches('\n')
         .to_string();
@@ -1073,6 +1081,7 @@ fn after_local_commit(
         }
     }
     rest.save(ws)?;
+    crate::unmerged::clear(ws)?;
     let first = crate::commit_format::subject_and_body(message).0;
     let root = if made.root { " (root-commit)" } else { "" };
     say!(

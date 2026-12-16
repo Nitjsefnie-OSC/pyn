@@ -8,6 +8,7 @@ use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
+use crate::git_home::Exits;
 use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
 use crate::local_sync::api_mode;
@@ -220,6 +221,13 @@ fn file_above(ws: &Workspace, path: &str) -> Option<String> {
 
 pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<()> {
     merging::refuse_during_merge(ws, "reset")?;
+    if args.soft && !crate::unmerged::recorded(ws)?.is_empty() {
+        return Err(Exits(
+            128,
+            "Cannot do a soft reset in the middle of a merge.".into(),
+        )
+        .into());
+    }
     let commit = args.commit()?;
     let kind = match (args.soft, args.hard) {
         (true, _) => Kind::Soft,
@@ -415,6 +423,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     store.move_tip(&branch, tip, target, Reason::new(&target, &why))?;
     ws.save_state(&state)?;
     index.save(ws)?;
+    if kind != Kind::Soft {
+        crate::unmerged::clear(ws)?;
+    }
     let at = short(&target.to_hex()).to_string();
     if store.standalone() {
         println!("Branch '{branch}' is now at {at}");

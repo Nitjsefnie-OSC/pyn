@@ -51,7 +51,9 @@ staged; `--index` also stages what was staged.
   the command before anything changes.
 - **A conflict.** A text file both sides changed gets conflict markers; of a binary file or a link your present version stays,
   and a file that one side deleted is left there. The rest is put back and staged, as in git, the entry stays on the list and
-  the exit code is `1`. Put the file right and `pyn stash drop` it, or go back with `pyn reset --hard`.
+  the exit code is `1`. The conflicted files are unmerged, as in git: `pyn status` lists them, `pyn commit` is refused (exit
+  `128`) and so are `stash` and `pop` (exit `1`, `<file>: needs merge`) until each is resolved with `pyn add` or `pyn rm`.
+  The commit then has one parent. Then `pyn stash drop` the entry, or go back with `pyn reset --hard`.
 - **Untracked files.** One that exists again is not overwritten: the rest is put back, the entry stays, and the exit code is
   `1`, as in git.
 
@@ -89,8 +91,8 @@ An exclusive file you changed without holding its lock stops `--autostash` as it
 
 ## Differences from git
 
-- A conflicted file is not marked unmerged in the staging area, which PYN does only while a merge is in progress: it shows as
-  modified. Git refuses `commit` until it is settled; `pyn commit` records the rest of the stash, which is staged, without it.
+- The unmerged files are recorded apart from a merge, so there is no merge to conclude or abort; `pyn reset --hard` or
+  `--mixed` clears them.
   As in git, `pyn commit -a` takes the markers in.
 - Two names that differ only in how an accent is written could not be written back: such a stash is refused (exit `1`) before
   anything changes. Ignore one of the files or name the others.

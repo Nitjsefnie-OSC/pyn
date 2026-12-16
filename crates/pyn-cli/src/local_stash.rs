@@ -67,6 +67,7 @@ pub fn stash(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: StashArgs)
     ) && !merging::is_paused(ws)
     {
         merging::refuse_during_merge(ws, "stash")?;
+        crate::unmerged::refuse(ws)?;
     }
     let config = crate::git_home::effective_store(&store.config_file())?;
     let logs = crate::local_refs::logs(&store, &config);
@@ -947,7 +948,13 @@ impl Stashes<'_> {
         let conflicted = !merged.conflicts.is_empty();
         let index = match &restaged {
             Some(files) if !conflicted => self.index_of(&local, files)?,
-            _ if conflicted => self.index_of(&local, &merged.files)?,
+            _ if conflicted => {
+                let mut index = self.index_of(&local, &merged.files)?;
+                index
+                    .entries
+                    .retain(|p, _| !merged.conflicts.contains_key(p.as_bytes()));
+                index
+            }
             _ => {
                 // Nothing but the staging area says that a new file is tracked.
                 let mut files = local.staged.clone();
@@ -984,6 +991,17 @@ impl Stashes<'_> {
         }
         let mut wrong = Vec::new();
         if conflicted {
+            let why = |p: &Vec<u8>| match (base.get(p), ours.get(p), theirs.get(p)) {
+                (_, None, _) => "deleted by us",
+                (_, _, None) => "deleted by them",
+                (None, ..) => "both added",
+                _ => "both modified",
+            };
+            let marked = merged
+                .conflicts
+                .keys()
+                .map(|p| (name(p), why(p).to_string()));
+            crate::unmerged::record(self.ws, marked.collect())?;
             let paths: Vec<String> = merged.conflicts.keys().map(|p| name(p)).collect();
             wrong.push(format!(
                 "these files were changed here and in the stash, and need to be merged by hand:\n\t{}",

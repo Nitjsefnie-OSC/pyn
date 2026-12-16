@@ -115,6 +115,7 @@ mod token_args;
 mod transfer;
 mod transport;
 mod two_factor;
+mod unmerged;
 mod unsupported;
 mod update;
 mod userconfig;

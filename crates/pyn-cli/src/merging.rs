@@ -453,16 +453,19 @@ pub fn refuse_during_merge(ws: &Workspace, what: &str) -> Result<()> {
 
 /// The paths the merge in progress still has unmerged: conflicted and not staged since.
 pub fn unmerged(ws: &Workspace) -> Result<BTreeMap<String, String>> {
+    let mut out = crate::unmerged::recorded(ws)?;
     let Some(state) = load(ws)? else {
-        return Ok(BTreeMap::new());
+        return Ok(out);
     };
     let index = Index::load(ws)?;
-    Ok(state
-        .paths
-        .into_iter()
-        .filter(|(p, t)| t.conflict.is_some() && !index.entries.contains_key(p))
-        .filter_map(|(p, t)| t.conflict.map(|c| (p, c)))
-        .collect())
+    out.extend(
+        state
+            .paths
+            .into_iter()
+            .filter(|(p, t)| t.conflict.is_some() && !index.entries.contains_key(p))
+            .filter_map(|(p, t)| t.conflict.map(|c| (p, c))),
+    );
+    Ok(out)
 }
 
 /// The conflicted paths of the merge in progress, staged or not; `add` stages them even when they look unchanged.

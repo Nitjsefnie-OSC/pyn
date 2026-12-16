@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use crate::work_trees::Site;
+use crate::work_trees::{Site, text};
 
 #[test]
 fn the_newest_stash_comes_back_after_its_log_is_expired() {
@@ -97,4 +97,60 @@ fn a_file_with_a_backslash_in_its_name_is_refused_and_nothing_is_committed() {
             "{extra:?}: {status}"
         );
     }
+}
+
+fn conflicted_pop(s: &Site) {
+    s.write(&s.main, "a.txt", "stashed\n");
+    s.ok(&s.main, &["stash"]);
+    s.commit(&s.main, "a.txt", "other\n", "two");
+    let out = s.run_with(&s.main, &[], &["stash", "pop"]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn a_conflict_from_stash_pop_is_unmerged_and_blocks_the_commit_until_resolved() {
+    let s = Site::new();
+    conflicted_pop(&s);
+    let status = s.ok(&s.main, &["status", "--porcelain"]);
+    assert!(status.starts_with("UU a.txt"), "{status}");
+    assert!(s.ok(&s.main, &["stash", "list"]).contains("stash@{0}"));
+    assert!(!s.main.join(".pyn/local_only/state/merge.toml").exists());
+
+    let out = s.run_with(&s.main, &[], &["commit", "-m", "x"]);
+    assert_eq!(out.status.code(), Some(128));
+    assert!(text(&out.stderr).contains("unmerged files"));
+    assert_eq!(s.subjects(&s.main, &[]), ["two", "one"]);
+    assert!(
+        s.fails(&s.main, &["stash", "pop"])
+            .contains("a.txt: needs merge")
+    );
+
+    s.write(&s.main, "a.txt", "resolved\n");
+    s.ok(&s.main, &["add", "a.txt"]);
+    s.ok(&s.main, &["commit", "-m", "fixed"]);
+    assert_eq!(s.subjects(&s.main, &[]), ["fixed", "two", "one"]);
+    assert_eq!(
+        s.ok(&s.main, &["log", "-1", "--format=%P"])
+            .split_whitespace()
+            .count(),
+        1
+    );
+    assert_eq!(s.ok(&s.main, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn an_unmerged_path_is_resolved_by_removing_it_and_cleared_by_a_hard_reset() {
+    let s = Site::new();
+    conflicted_pop(&s);
+    s.ok(&s.main, &["rm", "a.txt"]);
+    s.ok(&s.main, &["commit", "-m", "gone"]);
+    assert_eq!(s.subjects(&s.main, &[]), ["gone", "two", "one"]);
+
+    let s = Site::new();
+    conflicted_pop(&s);
+    s.ok(&s.main, &["reset", "--hard", "--yes"]);
+    assert_eq!(s.ok(&s.main, &["status", "--porcelain"]), "");
+    s.write(&s.main, "b.txt", "b\n");
+    s.ok(&s.main, &["add", "b.txt"]);
+    s.ok(&s.main, &["commit", "-m", "next"]);
 }

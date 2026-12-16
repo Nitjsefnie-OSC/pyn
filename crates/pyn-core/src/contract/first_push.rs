@@ -127,6 +127,31 @@ fn pyn_object_id(text: &str) -> ObjectId {
     .unwrap()
 }
 
+pub async fn commits_list_in_git_order_whatever_order_they_arrived(store: Store) {
+    let h = harness(store);
+    let g = history(&h).await;
+    let arrival = [&g.root, &g.local, &g.side, &g.side2, &g.merge];
+    push(&h, "alice", &arrival).await.unwrap();
+    let want = [&g.merge, &g.local, &g.side2, &g.side, &g.root].map(|b| b.id);
+    let page = h.svc.commits(None, Some(2)).await.unwrap();
+    let got: Vec<_> = page.commits.iter().map(|c| c.id).collect();
+    assert_eq!((got, page.next), (want[..2].to_vec(), Some(want[1])));
+    let rest = h.svc.commits(page.next.as_ref(), Some(10)).await.unwrap();
+    let got: Vec<_> = rest.commits.iter().map(|c| c.id).collect();
+    assert_eq!((got, rest.next), (want[2..].to_vec(), None));
+    let filter = crate::CommitFilter {
+        grep: Some("side".into()),
+        ..Default::default()
+    };
+    let found = h
+        .svc
+        .commits_filtered("main", None, &filter, None, Some(10))
+        .await
+        .unwrap();
+    let got: Vec<_> = found.commits.iter().map(|c| c.id).collect();
+    assert_eq!(got, vec![g.side2.id, g.side.id]);
+}
+
 pub async fn the_push_after_an_import_is_judged_as_any_push(store: Store) {
     let h = harness(store);
     let g = history(&h).await;

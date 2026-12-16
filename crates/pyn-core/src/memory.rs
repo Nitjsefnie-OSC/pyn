@@ -44,6 +44,7 @@ use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
     top_folder,
 };
+use crate::log_order::{LogNode, after_cursor};
 use crate::merge::{MergeWrite, MergeWritten};
 use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
@@ -254,6 +255,18 @@ impl State {
 
     fn commit_record(&self, repo: &RepoId, id: &ObjectId) -> Option<&Commit> {
         self.commits.get(repo)?.iter().find(|c| &c.id == id)
+    }
+
+    fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Vec<ObjectId> {
+        let nodes: Vec<LogNode> = self
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .rev()
+            .map(|c| (c.id, c.created_at.timestamp(), c.parents.clone()))
+            .collect();
+        crate::log_order::log_order(&nodes, tip)
     }
 
     /// `tip` and everything reachable from it through any parent.
@@ -2253,20 +2266,11 @@ impl MetadataStore for MemoryMetadataStore {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let st = self.state.locked();
-        let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
-        let reachable = tip.map(|t| st.ancestors(repo, t));
-        let end = match before {
-            Some(b) => all.iter().position(|c| &c.id == b).unwrap_or(0),
-            None => all.len(),
-        };
-        Ok(all
-            .get(..end)
-            .unwrap_or_default()
+        let order = st.log_order(repo, tip);
+        Ok(after_cursor(&order, before)
             .iter()
-            .rev()
-            .filter(|c| reachable.as_ref().is_none_or(|r| r.contains(&c.id)))
             .take(limit)
-            .filter_map(|c| st.full_commit(repo, &c.id))
+            .filter_map(|id| st.full_commit(repo, id))
             .collect())
     }
 
@@ -2279,20 +2283,12 @@ impl MetadataStore for MemoryMetadataStore {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let st = self.state.locked();
-        let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
-        let reachable = tip.map(|t| st.ancestors(repo, t));
         let excluded = filter.exclude.as_ref().map(|e| st.ancestors(repo, e));
-        let end = match before {
-            Some(b) => all.iter().position(|c| &c.id == b).unwrap_or(0),
-            None => all.len(),
-        };
-        Ok(all
-            .get(..end)
-            .unwrap_or_default()
+        let order = st.log_order(repo, tip);
+        Ok(after_cursor(&order, before)
             .iter()
-            .rev()
-            .filter(|c| reachable.as_ref().is_none_or(|r| r.contains(&c.id)))
-            .filter(|c| excluded.as_ref().is_none_or(|x| !x.contains(&c.id)))
+            .filter(|id| excluded.as_ref().is_none_or(|x| !x.contains(id)))
+            .filter_map(|id| st.commit_record(repo, id))
             .filter(|c| filter.matches_record(c))
             .filter_map(|c| st.full_commit(repo, &c.id))
             .filter(|c| filter.matches_path(c))

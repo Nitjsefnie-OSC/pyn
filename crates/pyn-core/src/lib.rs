@@ -39,6 +39,7 @@ pub mod integrity;
 pub mod languages;
 pub mod limit_events;
 pub mod limits;
+pub mod log_order;
 pub mod memory;
 pub mod merge;
 pub mod object;

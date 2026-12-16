@@ -255,12 +255,12 @@ fn commit_id(c: &api::Commit) -> Option<String> {
     git.id(algorithm).ok().map(|id: ObjectId| id.to_hex())
 }
 
-/// Recomputes every commit id from its fields and checks that each commit's parents are commits that came before it.
-/// `commits` is newest first, as served.
+/// Recomputes every commit id from its fields and checks that each commit's parents are among the commits listed,
+/// whatever order they are served in (git's log order can list a parent before a child with equal times).
 fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
     let mut out = Vec::new();
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for c in commits.iter().rev() {
+    let known: std::collections::HashSet<&str> = commits.iter().map(|c| c.id.as_str()).collect();
+    for c in commits {
         let at = |kind: &str| {
             (
                 kind.to_string(),
@@ -271,17 +271,13 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
         if commit_id(c).as_deref() != Some(c.id.as_str()) {
             out.push(at("hash_mismatch"));
         }
-        let linked = c.parents.iter().all(|p| seen.contains(p.as_str()))
-            && (!c.parents.is_empty() || seen.is_empty());
-        if !linked {
+        if !c.parents.iter().all(|p| known.contains(p.as_str())) {
             out.push(at("broken_link"));
         }
         if c.revisions.iter().any(|r| r.commit != c.id) {
             out.push(at("broken_link"));
         }
-        seen.insert(c.id.as_str());
     }
-    out.reverse();
     out
 }
 

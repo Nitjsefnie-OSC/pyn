@@ -12,6 +12,7 @@ use futures_util::TryStreamExt;
 use pyn_core::branch::{DEFAULT_BRANCH, conflicts};
 use pyn_core::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use pyn_core::enforce::{changed_by_push, push_bases};
+use pyn_core::log_order::{after_cursor, log_order};
 use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
@@ -201,6 +202,9 @@ const CHAIN: &str = "WITH RECURSIVE chain(id, parent, depth) AS (
         UNION ALL
         SELECT c.id, c.parent, chain.depth + 1 FROM chain JOIN commits c ON c.repo = $1 AND c.id = chain.parent
     )";
+
+/// Commits fetched per round trip while a filtered listing fills a page.
+const LOG_CHUNK: usize = 500;
 
 /// Commit `$1`'s ancestors through every parent, itself included, as `anc(id)`; empty when `$1` is NULL.
 const ANCESTORS: &str = "WITH RECURSIVE anc(id) AS (
@@ -2056,6 +2060,86 @@ impl Drop for PgMetadataStore {
     }
 }
 
+impl PgMetadataStore {
+    /// Commits reachable from `tip` (every commit when `None`) in `git log` order.
+    async fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Result<Vec<ObjectId>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "{ANCESTORS}
+             SELECT id, parents, EXTRACT(EPOCH FROM created_at)::bigint AS time FROM commits
+             WHERE repo = $2 AND ($1::text IS NULL OR id IN (SELECT id FROM anc))
+             ORDER BY seq DESC"
+        )))
+        .bind(tip.map(ObjectId::to_hex))
+        .bind(repo.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let nodes = rows
+            .iter()
+            .map(|r| {
+                let parents = r
+                    .get::<Vec<String>, _>("parents")
+                    .iter()
+                    .map(|p| object_id(p, "commit parent"))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((
+                    object_id(&r.get::<String, _>("id"), "commit id")?,
+                    r.get::<i64, _>("time"),
+                    parents,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(log_order(&nodes, tip))
+    }
+
+    /// The commits among `ids` that pass `filter`, in the order of `ids`.
+    async fn commits_in_order(
+        &self,
+        repo: &RepoId,
+        ids: &[String],
+        filter: Option<&CommitFilter>,
+    ) -> Result<Vec<Commit>> {
+        let default = CommitFilter::default();
+        let f = filter.unwrap_or(&default);
+        let mut rows = sqlx::query(AssertSqlSafe(format!(
+            "WITH RECURSIVE
+             ex(id) AS (
+                 SELECT $3::text WHERE $3::text IS NOT NULL
+                 UNION
+                 SELECT p FROM ex JOIN commits c ON c.repo = $1 AND c.id = ex.id CROSS JOIN LATERAL unnest(c.parents) AS p
+             )
+             SELECT {COMMIT_COLUMNS} FROM commits
+             WHERE repo = $1 AND id = ANY($2)
+               AND ($3::text IS NULL OR id NOT IN (SELECT id FROM ex))
+               AND ($4::text IS NULL OR strpos(lower(author_name), $4) > 0 OR strpos(lower(author_email), $4) > 0)
+               AND ($5::timestamptz IS NULL OR authored_at >= $5)
+               AND ($6::timestamptz IS NULL OR authored_at <= $6)
+               AND ($7::text IS NULL OR strpos(lower(message), $7) > 0)
+               AND ($8::text IS NULL OR EXISTS (
+                   SELECT 1 FROM revisions r WHERE r.repo = $1 AND r.commit_id = commits.id
+                       AND (r.path = $8 OR starts_with(r.path, $8 || '/'))))"
+        )))
+        .bind(repo.as_str())
+        .bind(ids)
+        .bind(f.exclude.as_ref().map(ObjectId::to_hex))
+        .bind(f.author.as_deref().map(str::to_lowercase))
+        .bind(f.since)
+        .bind(f.until)
+        .bind(f.grep.as_deref().map(str::to_lowercase))
+        .bind(f.path.as_ref().map(|p| p.as_str().to_string()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let pos: HashMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        rows.sort_by_key(|r| pos.get(r.get::<String, _>("id").as_str()).copied());
+        self.with_revisions(repo, &rows).await
+    }
+}
+
 #[async_trait]
 impl MetadataStore for PgMetadataStore {
     async fn acquire_lock_with_events(
@@ -3772,21 +3856,13 @@ impl MetadataStore for PgMetadataStore {
         before: Option<&ObjectId>,
         limit: usize,
     ) -> Result<Vec<Commit>> {
-        let rows = sqlx::query(AssertSqlSafe(format!(
-            "{ANCESTORS}
-             SELECT {COMMIT_COLUMNS} FROM commits
-             WHERE repo = $2 AND ($1::text IS NULL OR id IN (SELECT id FROM anc))
-               AND ($3::text IS NULL OR seq < (SELECT seq FROM commits WHERE repo = $2 AND id = $3))
-             ORDER BY seq DESC LIMIT $4"
-        )))
-        .bind(tip.map(ObjectId::to_hex))
-        .bind(repo.as_str())
-        .bind(before.map(ObjectId::to_hex))
-        .bind(row_limit(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
-        self.with_revisions(repo, &rows).await
+        let order = self.log_order(repo, tip).await?;
+        let ids: Vec<String> = after_cursor(&order, before)
+            .iter()
+            .take(limit)
+            .map(ObjectId::to_hex)
+            .collect();
+        self.commits_in_order(repo, &ids, None).await
     }
 
     async fn commits_matching(
@@ -3797,45 +3873,17 @@ impl MetadataStore for PgMetadataStore {
         filter: &CommitFilter,
         limit: usize,
     ) -> Result<Vec<Commit>> {
-        let rows = sqlx::query(AssertSqlSafe(format!(
-            "WITH RECURSIVE
-             anc(id) AS (
-                 SELECT $1::text WHERE $1::text IS NOT NULL
-                 UNION
-                 SELECT p FROM anc JOIN commits c ON c.repo = $2 AND c.id = anc.id CROSS JOIN LATERAL unnest(c.parents) AS p
-             ),
-             ex(id) AS (
-                 SELECT $5::text WHERE $5::text IS NOT NULL
-                 UNION
-                 SELECT p FROM ex JOIN commits c ON c.repo = $2 AND c.id = ex.id CROSS JOIN LATERAL unnest(c.parents) AS p
-             )
-             SELECT {COMMIT_COLUMNS} FROM commits
-             WHERE repo = $2 AND ($1::text IS NULL OR id IN (SELECT id FROM anc))
-               AND ($3::text IS NULL OR seq < (SELECT seq FROM commits WHERE repo = $2 AND id = $3))
-               AND ($5::text IS NULL OR id NOT IN (SELECT id FROM ex))
-               AND ($6::text IS NULL OR strpos(lower(author_name), $6) > 0 OR strpos(lower(author_email), $6) > 0)
-               AND ($7::timestamptz IS NULL OR authored_at >= $7)
-               AND ($8::timestamptz IS NULL OR authored_at <= $8)
-               AND ($9::text IS NULL OR strpos(lower(message), $9) > 0)
-               AND ($10::text IS NULL OR EXISTS (
-                   SELECT 1 FROM revisions r WHERE r.repo = $2 AND r.commit_id = commits.id
-                       AND (r.path = $10 OR starts_with(r.path, $10 || '/'))))
-             ORDER BY seq DESC LIMIT $4"
-        )))
-        .bind(tip.map(ObjectId::to_hex))
-        .bind(repo.as_str())
-        .bind(before.map(ObjectId::to_hex))
-        .bind(row_limit(limit))
-        .bind(filter.exclude.as_ref().map(ObjectId::to_hex))
-        .bind(filter.author.as_deref().map(str::to_lowercase))
-        .bind(filter.since)
-        .bind(filter.until)
-        .bind(filter.grep.as_deref().map(str::to_lowercase))
-        .bind(filter.path.as_ref().map(|p| p.as_str().to_string()))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
-        self.with_revisions(repo, &rows).await
+        let order = self.log_order(repo, tip).await?;
+        let mut out: Vec<Commit> = Vec::new();
+        for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
+            let ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
+            out.extend(self.commits_in_order(repo, &ids, Some(filter)).await?);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out.truncate(limit);
+        Ok(out)
     }
 
     async fn missing_commits(

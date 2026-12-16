@@ -485,6 +485,98 @@ pub(super) fn commits_from(
     seen
 }
 
+/// Commits reachable from `tips` but not from `known`, as `git rev-list <tips> --not <known>`: the walk goes newest
+/// first and ends once only known history is left in the queue (with git's slop for clock skew).
+pub(super) fn commits_not_in(
+    git: &GitHome,
+    tips: &[ObjectId],
+    known: &[ObjectId],
+) -> HashSet<ObjectId> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap};
+    const SLOP: u32 = 5;
+    struct Node {
+        known: bool,
+        parents: Vec<ObjectId>,
+    }
+    #[derive(Default)]
+    struct Walk {
+        nodes: HashMap<ObjectId, Node>,
+        heap: BinaryHeap<(i64, Reverse<usize>)>,
+        ids: Vec<ObjectId>,
+    }
+    fn enqueue(git: &GitHome, w: &mut Walk, id: ObjectId, known: bool) {
+        if let Some(n) = w.nodes.get_mut(&id) {
+            n.known |= known;
+            return;
+        }
+        let Ok(c) = git.repo.commit(&id) else { return };
+        w.nodes.insert(
+            id,
+            Node {
+                known,
+                parents: c.parents,
+            },
+        );
+        w.heap.push((c.committer.time, Reverse(w.ids.len())));
+        w.ids.push(id);
+    }
+    let mut w = Walk::default();
+    for id in known {
+        enqueue(git, &mut w, *id, true);
+    }
+    for id in tips {
+        enqueue(git, &mut w, *id, false);
+    }
+    let mut slop = SLOP;
+    while let Some((_, Reverse(at))) = w.heap.pop() {
+        let Some(id) = w.ids.get(at).copied() else {
+            break;
+        };
+        let mut stack = vec![id];
+        let is_known = w.nodes.get(&id).is_some_and(|n| n.known);
+        while let Some(cur) = stack.pop() {
+            let parents = w
+                .nodes
+                .get(&cur)
+                .map(|n| n.parents.clone())
+                .unwrap_or_default();
+            for p in parents {
+                match w.nodes.get_mut(&p) {
+                    Some(n) if is_known && !n.known => {
+                        n.known = true;
+                        stack.push(p);
+                    }
+                    Some(_) => {}
+                    None => enqueue(git, &mut w, p, is_known),
+                }
+            }
+            if !is_known {
+                break;
+            }
+        }
+        let all_known = w.heap.iter().all(|(_, Reverse(i))| {
+            w.ids
+                .get(*i)
+                .and_then(|id| w.nodes.get(id))
+                .is_none_or(|n| n.known)
+        });
+        if all_known {
+            if slop == 0 {
+                break;
+            }
+            slop -= 1;
+        } else {
+            slop = SLOP;
+        }
+    }
+    w.nodes
+        .into_iter()
+        .filter(|(_, n)| !n.known)
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// Specs for the annotated tags that point into the history `entries` send and that the remote lacks.
 fn follow_tags(
     git: &GitHome,
@@ -496,12 +588,11 @@ fn follow_tags(
         .iter()
         .filter_map(|(_, id)| peel_commit(git, id))
         .collect();
-    let known = commits_from(git, &remote_tips, &HashSet::new());
     let tips: Vec<ObjectId> = entries
         .iter()
         .filter_map(|e| e.new.as_ref().and_then(|n| peel_commit(git, n)))
         .collect();
-    let sent = commits_from(git, &tips, &known);
+    let sent = commits_not_in(git, &tips, &remote_tips);
     local
         .iter()
         .filter(|(name, _)| {
@@ -1066,8 +1157,7 @@ fn holding_local_state(
     if tips.is_empty() {
         return None;
     }
-    let known = commits_from(git, known_tips, &HashSet::new());
-    let mut sent: Vec<ObjectId> = commits_from(git, tips, &known).into_iter().collect();
+    let mut sent: Vec<ObjectId> = commits_not_in(git, tips, known_tips).into_iter().collect();
     sent.sort_by_key(ToString::to_string);
     sent.into_iter().find_map(|id| {
         let commit = git.repo.commit(&id).ok()?;
@@ -1256,6 +1346,8 @@ mod tests {
         git.repo.objects().write(Kind::Tree, &body).unwrap()
     }
 
+    static TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
     fn commit(git: &GitHome, parents: &[ObjectId], files: &[(&str, &str)]) -> ObjectId {
         let map = files
             .iter()
@@ -1267,7 +1359,8 @@ mod tests {
         let who = Signature {
             name: b"t".to_vec(),
             email: b"t@example.com".to_vec(),
-            time: 1_700_000_000,
+            time: 1_700_000_000
+                + i64::from(TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             offset_minutes: 0,
         };
         let body = Commit {
@@ -1308,5 +1401,28 @@ mod tests {
         assert!(sent(takes_ours, &[base, side]).is_none());
         let invents = commit(&git, &[base, side], &[("a.txt", "1"), (HELD, "merged")]);
         assert_eq!(sent(invents, &[base, side]).unwrap().0, invents);
+    }
+
+    #[test]
+    fn outgoing_commits_are_those_the_remote_does_not_reach() {
+        let (_tmp, git) = home();
+        let mut tip = commit(&git, &[], &[("a.txt", "0")]);
+        let root = tip;
+        let mut chain = vec![tip];
+        for n in 1..40 {
+            tip = commit(&git, &[tip], &[("a.txt", &n.to_string())]);
+            chain.push(tip);
+        }
+        let remote = chain[30];
+        let one = commit(&git, &[tip], &[("a.txt", "x")]);
+        let out = commits_not_in(&git, &[one], &[remote]);
+        let want: HashSet<ObjectId> = chain[31..].iter().copied().chain([one]).collect();
+        assert_eq!(out, want);
+
+        let side = commit(&git, &[root], &[("b.txt", "s")]);
+        let merge = commit(&git, &[chain[10], side], &[("a.txt", "m")]);
+        let out = commits_not_in(&git, &[merge], &[remote]);
+        assert_eq!(out, HashSet::from([merge, side]));
+        assert!(commits_not_in(&git, &[remote], &[tip]).is_empty());
     }
 }

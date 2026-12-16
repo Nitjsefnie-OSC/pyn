@@ -70,6 +70,20 @@ pub fn fetch(
     placed(ws, entry, &target, (revision, hash), me)
 }
 
+/// Writes the downloaded file `staged` as the file of `entry`.
+pub fn place_file(
+    ws: &Workspace,
+    entry: &api::FileEntry,
+    staged: &Path,
+    found: (u64, String),
+    me: &str,
+) -> Result<FileState> {
+    let target = ws.dest_with_parents(&entry.path)?;
+    set_read_only(&target, false)?;
+    ws.write_file_from(&entry.path, staged)?;
+    placed(ws, entry, &target, found, me)
+}
+
 /// Writes the content `id` of the local store as the file of `entry`.
 pub fn place_blob(
     backend: &dyn Backend,

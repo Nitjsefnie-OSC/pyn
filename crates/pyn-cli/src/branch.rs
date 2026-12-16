@@ -1141,7 +1141,14 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     carry_staged(&mut index, &steps);
-    let failed = apply(backend, ws, &mut state, steps, &locks, &me);
+    let mut staged = stage(ws, &steps, &|path, revision, to| {
+        backend.download(path, Some(revision), to)
+    })?;
+    let failed = apply_all(ws, &mut state, steps, &mut |path, w| {
+        let (file, found) = staged.take(path)?;
+        sync::place_file(ws, &file_entry(w, &locks), &file, found, &me)
+    });
+    drop(staged);
     ws.save_state(&state)?;
     index.save(ws)?;
     set_current(ws, target)?;
@@ -1170,13 +1177,11 @@ pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
 }
 
 /// Takes every step it can, as git does, and returns the paths that failed; `state` is that of the target for them too.
-fn apply(
-    backend: &dyn Backend,
+pub(crate) fn apply_all(
     ws: &Workspace,
     state: &mut BTreeMap<String, FileState>,
     steps: BTreeMap<String, Step>,
-    locks: &[api::Lock],
-    me: &str,
+    fetch: &mut dyn FnMut(&str, &api::SnapshotEntry) -> Result<FileState>,
 ) -> Vec<(String, anyhow::Error)> {
     let mut failed = Vec::new();
     for (path, step) in removals_first(steps) {
@@ -1184,7 +1189,7 @@ fn apply(
             Step::Adopt(w) | Step::Fetch(w) => Some(state_of(w)),
             Step::Remove => None,
         };
-        if let Err(e) = apply_step(backend, ws, state, (path.clone(), step), locks, me) {
+        if let Err(e) = apply_step(ws, state, (path.clone(), step), fetch) {
             match wanted {
                 Some(wanted) => state.insert(path.clone(), wanted),
                 None => state.remove(&path),
@@ -1195,13 +1200,11 @@ fn apply(
     failed
 }
 
-fn apply_step(
-    backend: &dyn Backend,
+pub(crate) fn apply_step(
     ws: &Workspace,
     state: &mut BTreeMap<String, FileState>,
     (path, step): (String, Step),
-    locks: &[api::Lock],
-    me: &str,
+    fetch: &mut dyn FnMut(&str, &api::SnapshotEntry) -> Result<FileState>,
 ) -> Result<()> {
     match step {
         Step::Adopt(w) => {
@@ -1215,12 +1218,59 @@ fn apply_step(
             state.remove(&path);
         }
         Step::Fetch(w) => {
-            let entry = file_entry(&w, locks);
-            let fetched = sync::fetch(backend, ws, &entry, w.revision, me)?;
+            let fetched = fetch(&path, &w)?;
             state.insert(path, fetched);
         }
     }
     Ok(())
+}
+
+/// The revision and content hash of a download.
+type Found = (u64, String);
+
+/// Downloads kept on disk until every one is in hand, removed with the value.
+pub(crate) struct Staged {
+    dir: PathBuf,
+    files: BTreeMap<String, (PathBuf, Found)>,
+}
+
+impl Staged {
+    pub(crate) fn take(&mut self, path: &str) -> Result<(PathBuf, Found)> {
+        self.files
+            .remove(path)
+            .with_context(|| format!("{path} was not downloaded"))
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Downloads the content of every fetch step, so that nothing is changed when one cannot be had.
+pub(crate) fn stage(
+    ws: &Workspace,
+    steps: &BTreeMap<String, Step>,
+    download: &dyn Fn(&str, u64, &Path) -> Result<Found>,
+) -> Result<Staged> {
+    let dir = ws.state_dir().join("switch-stage");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut staged = Staged {
+        dir,
+        files: BTreeMap::new(),
+    };
+    for (n, (path, step)) in steps.iter().enumerate() {
+        if let Step::Fetch(w) = step {
+            std::fs::create_dir_all(&staged.dir)
+                .with_context(|| format!("creating {}", staged.dir.display()))?;
+            let file = staged.dir.join(n.to_string());
+            let found = download(path, w.revision, &file)
+                .with_context(|| format!("reading the content of {path}; no file was changed"))?;
+            staged.files.insert(path.clone(), (file, found));
+        }
+    }
+    Ok(staged)
 }
 
 pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::FileEntry {
@@ -1523,4 +1573,43 @@ fn confirm_discard(why: &str, edited: &[String]) -> Result<()> {
         bail!("not confirmed; nothing was changed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fetch(path: &str) -> (String, Step) {
+        let entry = api::SnapshotEntry {
+            path: path.into(),
+            content: "c".into(),
+            mode: api::Mode::Shared,
+            revision: 1,
+            file_mode: api::FileMode::Regular,
+        };
+        (path.into(), Step::Fetch(entry))
+    }
+
+    #[test]
+    fn a_failed_download_leaves_the_workspace_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "old").unwrap();
+        let steps: BTreeMap<_, _> = [fetch("a.txt"), fetch("b.txt")].into();
+        let result = stage(&ws, &steps, &|path, _, to| {
+            if path == "b.txt" {
+                bail!("connection lost");
+            }
+            std::fs::write(to, "new")?;
+            Ok((1, "h".into()))
+        });
+        let err = result.err().expect("the download fails");
+        assert!(err.to_string().contains("no file was changed"), "{err:#}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "old"
+        );
+        assert!(!dir.path().join("b.txt").exists());
+        assert!(!ws.state_dir().join("switch-stage").exists());
+    }
 }

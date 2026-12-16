@@ -17,7 +17,7 @@ use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Declined, Rejected};
 use crate::snapshot::short;
 use crate::staging::Index;
-use crate::sync::{self, mode_name};
+use crate::sync;
 use crate::workspace::{FileState, Workspace, set_read_only};
 use crate::{local_sync, local_tags, localfile, merging};
 
@@ -589,7 +589,9 @@ pub(crate) fn go(
         .unwrap_or_default();
     let me = backend.whoami().unwrap_or_default();
     branch::carry_staged(&mut index, &steps);
-    let failed = apply_all(backend, ws, &mut state, steps, &locks, &me);
+    let failed = branch::apply_all(ws, &mut state, steps, &mut |path, w| {
+        place(backend, ws, (path, w), (&locks, &me))
+    });
     // `HEAD` goes first: should it fail to, the old records show the files as changes to the branch that was left.
     let (why, lost) = settle(ws, store, (spec, name, already), found).with_context(|| {
         let detach = match found {
@@ -774,7 +776,9 @@ pub(crate) fn bring_to(
     bring_content(backend, store, &steps)?;
     // As in git a failure leaves the records, so what was written shows as changes to the commit HEAD stays on.
     for step in branch::removals_first(steps) {
-        apply(backend, ws, &mut state, step, &locks, &me)?;
+        branch::apply_step(ws, &mut state, step, &mut |path, w| {
+            place(backend, ws, (path, w), (&locks, &me))
+        })?;
     }
     ws.save_state(&state)?;
     index.save(ws)
@@ -798,72 +802,21 @@ fn bring_content(
     Ok(())
 }
 
-/// Takes every step it can, as git does, and returns the paths that failed; `state` is that of the target for them too.
-fn apply_all(
+/// Writes the content of `w` from the local store as the file at `path`.
+fn place(
     backend: &dyn Backend,
     ws: &Workspace,
-    state: &mut BTreeMap<String, FileState>,
-    steps: BTreeMap<String, Step>,
-    locks: &[api::Lock],
-    me: &str,
-) -> Vec<(String, anyhow::Error)> {
-    let mut failed = Vec::new();
-    for (path, step) in branch::removals_first(steps) {
-        let wanted = match &step {
-            Step::Adopt(w) | Step::Fetch(w) => Some(branch::state_of(w)),
-            Step::Remove => None,
-        };
-        if let Err(e) = apply(backend, ws, state, (path.clone(), step), locks, me) {
-            match wanted {
-                Some(wanted) => state.insert(path.clone(), wanted),
-                None => state.remove(&path),
-            };
-            failed.push((path, e));
-        }
-    }
-    failed
-}
-
-fn apply(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    state: &mut BTreeMap<String, FileState>,
-    (path, step): (String, Step),
-    locks: &[api::Lock],
-    me: &str,
-) -> Result<()> {
-    match step {
-        Step::Adopt(w) => {
-            state.insert(path, branch::state_of(&w));
-        }
-        Step::Remove => {
-            let target = ws.dest(&path)?;
-            set_read_only(&target, false)?;
-            let _ = std::fs::remove_file(&target);
-            branch::remove_empty_parents(ws, &path);
-            state.remove(&path);
-        }
-        Step::Fetch(w) => {
-            let bytes = backend.blob(&w.content, None)?;
-            let target = ws.dest_with_parents(&path)?;
-            set_read_only(&target, false)?;
-            ws.write_file(&path, &bytes)?;
-            localfile::apply(&target, &path, w.file_mode)?;
-            let entry = branch::file_entry(&w, locks);
-            set_read_only(&target, sync::wants_read_only(ws, &entry, me))?;
-            state.insert(
-                path,
-                FileState {
-                    revision: w.revision,
-                    hash: w.content.clone(),
-                    legacy: false,
-                    mode: mode_name(w.mode).to_string(),
-                    file_mode: w.file_mode,
-                },
-            );
-        }
-    }
-    Ok(())
+    (path, w): (&str, &api::SnapshotEntry),
+    (locks, me): (&[api::Lock], &str),
+) -> Result<FileState> {
+    let bytes = backend.blob(&w.content, None)?;
+    let target = ws.dest_with_parents(path)?;
+    set_read_only(&target, false)?;
+    ws.write_file(path, &bytes)?;
+    localfile::apply(&target, path, w.file_mode)?;
+    let entry = branch::file_entry(w, locks);
+    set_read_only(&target, sync::wants_read_only(ws, &entry, me))?;
+    Ok(branch::state_of(w))
 }
 
 /// `pyn switch --detach` and `pyn checkout <commit>`: HEAD moves to the commit `spec` names, on no branch.

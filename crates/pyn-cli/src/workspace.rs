@@ -740,6 +740,25 @@ impl Workspace {
         Ok(file)
     }
 
+    /// As [`Self::write_file`], streaming the content of `source`.
+    pub fn write_file_from(&self, repo_path: &str, source: &Path) -> Result<PathBuf> {
+        let file = self.dest_with_parents(repo_path)?;
+        let (tmp, mut out) =
+            new_beside(&file).with_context(|| format!("writing {}", file.display()))?;
+        let written = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            std::io::copy(&mut std::fs::File::open(source)?, &mut out)?;
+            out.flush()?;
+            drop(out);
+            crate::platform::replace_file(&tmp, &file)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written.with_context(|| format!("writing {}", file.display()))?;
+        Ok(file)
+    }
+
     /// [`Self::check_paths`] for a change that first removes `removed`, whose files may stand where folders will be,
     /// and then writes `written`, which may stand where only those files are.
     pub fn check_replacing<'a>(

@@ -1141,9 +1141,8 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     carry_staged(&mut index, &steps);
-    let applied = apply(backend, ws, &mut state, steps, &locks, &me);
+    let failed = apply(backend, ws, &mut state, steps, &locks, &me);
     ws.save_state(&state)?;
-    applied?;
     index.save(ws)?;
     set_current(ws, target)?;
     if already {
@@ -1151,7 +1150,10 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     } else {
         eprintln!("Switched to branch '{target}'");
     }
-    Ok(())
+    match crate::local_switch::unwritten(&failed) {
+        Some(problem) => Err(crate::git_home::Exits(1, problem).into()),
+        None => Ok(()),
+    }
 }
 
 /// Staged changes to files both branches share stay staged, on the new branch's revision; the rest are dropped, which only
@@ -1167,6 +1169,7 @@ pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
     });
 }
 
+/// Takes every step it can, as git does, and returns the paths that failed; `state` is that of the target for them too.
 fn apply(
     backend: &dyn Backend,
     ws: &Workspace,
@@ -1174,24 +1177,47 @@ fn apply(
     steps: BTreeMap<String, Step>,
     locks: &[api::Lock],
     me: &str,
-) -> Result<()> {
+) -> Vec<(String, anyhow::Error)> {
+    let mut failed = Vec::new();
     for (path, step) in removals_first(steps) {
-        match step {
-            Step::Adopt(w) => {
-                state.insert(path, state_of(&w));
-            }
-            Step::Remove => {
-                let target = ws.dest(&path)?;
-                set_read_only(&target, false)?;
-                let _ = std::fs::remove_file(&target);
-                remove_empty_parents(ws, &path);
-                state.remove(&path);
-            }
-            Step::Fetch(w) => {
-                let entry = file_entry(&w, locks);
-                let fetched = sync::fetch(backend, ws, &entry, w.revision, me)?;
-                state.insert(path, fetched);
-            }
+        let wanted = match &step {
+            Step::Adopt(w) | Step::Fetch(w) => Some(state_of(w)),
+            Step::Remove => None,
+        };
+        if let Err(e) = apply_step(backend, ws, state, (path.clone(), step), locks, me) {
+            match wanted {
+                Some(wanted) => state.insert(path.clone(), wanted),
+                None => state.remove(&path),
+            };
+            failed.push((path, e));
+        }
+    }
+    failed
+}
+
+fn apply_step(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    state: &mut BTreeMap<String, FileState>,
+    (path, step): (String, Step),
+    locks: &[api::Lock],
+    me: &str,
+) -> Result<()> {
+    match step {
+        Step::Adopt(w) => {
+            state.insert(path, state_of(&w));
+        }
+        Step::Remove => {
+            let target = ws.dest(&path)?;
+            set_read_only(&target, false)?;
+            let _ = std::fs::remove_file(&target);
+            remove_empty_parents(ws, &path);
+            state.remove(&path);
+        }
+        Step::Fetch(w) => {
+            let entry = file_entry(&w, locks);
+            let fetched = sync::fetch(backend, ws, &entry, w.revision, me)?;
+            state.insert(path, fetched);
         }
     }
     Ok(())

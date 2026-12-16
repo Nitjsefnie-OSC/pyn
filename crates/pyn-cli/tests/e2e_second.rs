@@ -290,3 +290,42 @@ fn a_push_of_an_exclusive_path_needs_a_lock() {
             .contains("local commit")
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn a_switch_without_the_local_store_takes_the_files_it_can_and_names_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::with_game();
+    server.seed("Source/a.cpp", "a\n");
+    server.seed("Other/b.cpp", "b\n");
+    let ws = clone_ws(&server, "ws", &["--no-local-store"]);
+    server.ok(&ws, "alice", &["branch", "feature"]);
+    server.ok(&ws, "alice", &["switch", "feature"]);
+    write(&ws, "Source/a.cpp", "a feature\n");
+    write(&ws, "Other/b.cpp", "b feature\n");
+    server.ok(
+        &ws,
+        "alice",
+        &[
+            "commit",
+            "Source/a.cpp",
+            "Other/b.cpp",
+            "-m",
+            "feature work",
+        ],
+    );
+    server.ok(&ws, "alice", &["switch", "main"]);
+
+    let stuck = ws.join("Other/b.cpp");
+    let folder = stuck.parent().unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, err) = server.fails(&ws, "alice", &["switch", "feature"]);
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("Other/b.cpp"), "{err}");
+    assert_eq!(read(&ws, "Source/a.cpp"), "a feature\n");
+    assert_eq!(
+        server.ok(&ws, "alice", &["branch", "--show-current"]),
+        "feature\n"
+    );
+}

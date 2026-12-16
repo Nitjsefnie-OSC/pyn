@@ -702,7 +702,7 @@ fn lost_branch(
 }
 
 /// The message for files that could not be written, if there are any.
-fn unwritten(failed: &[(String, anyhow::Error)]) -> Option<String> {
+pub(crate) fn unwritten(failed: &[(String, anyhow::Error)]) -> Option<String> {
     const SHOWN: usize = 20;
     if failed.is_empty() {
         return None;

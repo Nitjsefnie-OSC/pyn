@@ -2890,10 +2890,23 @@ fn run(cli: Cli) -> Result<()> {
                 | Command::Workspaces(Workspaces::Update { .. })
         )
         || matches!(&cli.command, Command::Branching(Branching::Stash(args)) if args.writes());
-    if let Some(store) = store.as_ref().filter(|_| moves_branches) {
-        store
-            .recover_renames()
-            .context("a branch rename was interrupted and the branch could not be brought back")?;
+    if let Some(store) = store.as_ref().filter(|_| moves_branches)
+        && let Err(e) = store.recover_renames()
+    {
+        let read_only = e.chain().any(|c| {
+            c.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                )
+            })
+        });
+        // A repository that cannot be written is read as it is; the next command that can write finishes the rename.
+        if !read_only {
+            return Err(e.context(
+                "a branch rename was interrupted and the branch could not be brought back",
+            ));
+        }
     }
     let backend = backend.with_store(store, branch::name(ws.as_ref()));
     // After the lock and the store are there, and before anything reads what is damaged.

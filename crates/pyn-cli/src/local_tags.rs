@@ -33,7 +33,16 @@ fn open(ws: Option<&Workspace>) -> Result<LocalStore> {
 pub(crate) fn resolve_target(store: &LocalStore, branch: &str, spec: &str) -> Result<ObjectId> {
     let split = spec.find(['~', '^']).unwrap_or(spec.len());
     let spec = match spec.split_at_checked(split) {
-        Some(("HEAD" | "@", steps)) => format!("refs/heads/{branch}{steps}"),
+        Some(("HEAD" | "@", steps)) => {
+            // A rename cut off between its two names leaves the branch under the third ref only.
+            let full = format!("refs/heads/{branch}");
+            match store.repo().resolve(&full) {
+                Err(_) if let Some(tip) = store.renaming_tip(branch)? => {
+                    format!("{}{steps}", tip.to_hex())
+                }
+                _ => format!("{full}{steps}"),
+            }
+        }
         _ => spec.to_string(),
     };
     Ok(store.repo().resolve(&spec)?)

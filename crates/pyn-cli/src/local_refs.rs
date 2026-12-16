@@ -927,4 +927,38 @@ mod tests {
         assert_eq!(lines(&store, "refs/heads/fresh").len(), 1);
         assert!(store.staged_logs().unwrap().is_empty());
     }
+
+    #[test]
+    fn a_rename_into_a_folder_that_was_cut_off_lists_the_new_name_once() {
+        let (_dir, _ws, store) = store();
+        let one = id("11");
+        for name in ["refs/renaming/main", "refs/heads/main/a/b"] {
+            store.put_quietly(name, Expect::Absent, &one).unwrap();
+        }
+        let names: Vec<_> = store.heads().unwrap().into_iter().map(|h| h.0).collect();
+        assert_eq!(names, ["main/a/b"]);
+        assert_eq!(store.listed_as("main").unwrap(), "main/a/b");
+        assert_eq!(store.listed_as("other").unwrap(), "other");
+    }
+
+    #[test]
+    fn head_resolves_while_the_branch_is_between_its_two_names() {
+        let (_dir, _ws, store) = store();
+        let one = id("11");
+        store
+            .put_quietly("refs/renaming/main", Expect::Absent, &one)
+            .unwrap();
+        // The commit is not stored here; the lookup got as far as its id.
+        let e = crate::local_tags::resolve_target(&store, "main", "HEAD").unwrap_err();
+        assert!(e.to_string().contains(&one.to_hex()), "{e}");
+    }
+
+    #[test]
+    fn a_disk_without_file_locks_is_told_from_one_that_is_busy() {
+        let e = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert!(crate::local_branches::no_locks(&e));
+        assert!(!crate::local_branches::no_locks(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+    }
 }

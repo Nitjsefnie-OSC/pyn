@@ -12,7 +12,7 @@ use crate::backend::Backend;
 use crate::branch::{self, BranchArgs, Step};
 use crate::client::Api;
 use crate::git_home::Exits;
-use crate::local_branches::{DETACHED, same_branch};
+use crate::local_branches::{DETACHED, HEADS, same_branch};
 use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Declined, Rejected};
 use crate::snapshot::short;
@@ -116,7 +116,18 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == here && store.unborn(&here)? {
             return store.point_unborn(ws, &new);
         }
-        let folds = ws.case_insensitive()?;
+        let mut folds = ws.case_insensitive()?;
+        // A name that is there but not under this spelling means the disk changed since it was probed.
+        if !folds
+            && store.exact_tip(&new)?.is_none()
+            && store
+                .repo()
+                .refs()
+                .resolve(&format!("{HEADS}{new}"))?
+                .is_some()
+        {
+            folds = ws.probe_case_insensitive()?;
+        }
         store.check_name(&new)?;
         let others = crate::work_trees::lock_for_rename(ws, &old)?;
         let tip = store.exact_tip(&old)?;
@@ -181,12 +192,13 @@ fn list_branches(store: &LocalStore, here: &str, verbose: bool, scope: Scope) ->
                 None,
             ));
         }
+        let here_listed = store.listed_as(here)?;
         for (name, tip) in store.heads()? {
             let ahead = match store.upstream(&name)? {
                 Some(_) => Some(store.unpublished(&name)?.ahead),
                 None => None,
             };
-            let mark = if name == here { '*' } else { ' ' };
+            let mark = if name == here_listed { '*' } else { ' ' };
             rows.push((mark, name, tip, ahead));
         }
     }

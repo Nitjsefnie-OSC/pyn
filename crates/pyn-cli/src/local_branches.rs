@@ -24,6 +24,21 @@ const REMOTES: &str = "refs/remotes/origin/";
 /// branch is called that.
 pub(crate) const RENAMING: &str = "refs/renaming/";
 
+/// How long a rename waits for another one.
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the disk has no file locks at all.
+pub(crate) fn no_locks(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error() == Some(ENOLCK)
+}
+
+#[cfg(target_os = "linux")]
+const ENOLCK: i32 = 37;
+#[cfg(target_os = "macos")]
+const ENOLCK: i32 = 77;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const ENOLCK: i32 = -1;
+
 /// Whether the detached HEAD's ref takes the name, or a folder of it, on a disk that ignores case.
 fn reserved(name: &str) -> bool {
     let first = name.split('/').next().unwrap_or(name);
@@ -147,7 +162,10 @@ impl LocalStore {
             .filter(|(n, _)| n != DETACHED)
             .collect();
         for (name, id) in self.renaming()? {
-            if !heads.iter().any(|(n, _)| same_branch(n, &name, true)) {
+            if !heads
+                .iter()
+                .any(|(n, _)| same_branch(n, &name, true) || nests(n, &name))
+            {
                 heads.push((name, id));
             }
         }
@@ -164,6 +182,18 @@ impl LocalStore {
         Ok(steps
             .filter_map(|(n, id)| Some((n.strip_prefix(RENAMING)?.to_owned(), id)))
             .collect())
+    }
+
+    /// The name the branch `name` is listed under: its own, or the new one of a rename that was cut off.
+    pub(crate) fn listed_as(&self, name: &str) -> Result<String> {
+        let heads = self.heads()?;
+        if heads.iter().any(|(n, _)| n == name) || self.renaming_tip(name)?.is_none() {
+            return Ok(name.to_owned());
+        }
+        let found = heads
+            .iter()
+            .find(|(n, _)| same_branch(n, name, true) || nests(n, name));
+        Ok(found.map_or_else(|| name.to_owned(), |(n, _)| n.clone()))
     }
 
     /// The tip of a branch that has no ref because its rename is between its two names.
@@ -184,10 +214,30 @@ impl LocalStore {
         std::fs::File::create(&path).with_context(|| format!("locking {}", path.display()))
     }
 
-    /// Held by the process that renames; the system lets go of it when that process ends, however it ends.
+    /// Held by the process that renames; the system lets go of it when that process ends, however it ends. Says so when
+    /// it waits, and gives up after a minute.
     pub(crate) fn rename_lock(&self) -> Result<RenameLock<'_>> {
         let file = self.rename_lock_file()?;
-        file.lock().context("waiting for a branch rename")?;
+        let begun = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                // A disk without file locks cannot tell renames apart; go on without, as git's ref locks do.
+                Err(std::fs::TryLockError::Error(e)) if no_locks(&e) => break,
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(e).context("waiting for a branch rename");
+                }
+            }
+            if begun.elapsed() > RENAME_WAIT {
+                bail!("another branch rename is still running; try again when it is done");
+            }
+            if !std::mem::replace(&mut said, true) {
+                eprintln!("waiting for another branch rename to finish");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         Ok(RenameLock::new(self, file))
     }
 
@@ -197,6 +247,9 @@ impl LocalStore {
         match file.try_lock() {
             Ok(()) => Ok(Some(RenameLock::new(self, file))),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) if no_locks(&e) => {
+                Ok(Some(RenameLock::new(self, file)))
+            }
             Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
         }
     }

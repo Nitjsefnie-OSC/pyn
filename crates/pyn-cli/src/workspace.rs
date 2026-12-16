@@ -697,13 +697,22 @@ impl Workspace {
 
     /// Whether the work tree's disk ignores case: probed once, then kept in `.pyn/local_only/`.
     pub fn case_insensitive(&self) -> Result<bool> {
+        let kept = self
+            .dir
+            .join(LOCAL_ONLY)
+            .join("state")
+            .join("case_insensitive");
+        match std::fs::read_to_string(&kept).as_deref() {
+            Ok("true") => Ok(true),
+            Ok("false") => Ok(false),
+            _ => self.probe_case_insensitive(),
+        }
+    }
+
+    /// Probes the disk again and keeps the answer, for a work tree that was moved to another disk.
+    pub fn probe_case_insensitive(&self) -> Result<bool> {
         let local = self.dir.join(LOCAL_ONLY);
         let kept = local.join("state").join("case_insensitive");
-        match std::fs::read_to_string(&kept).as_deref() {
-            Ok("true") => return Ok(true),
-            Ok("false") => return Ok(false),
-            _ => {}
-        }
         std::fs::create_dir_all(local.join("state"))?;
         let probe = local.join("state").join("case-probe");
         std::fs::write(&probe, "").with_context(|| format!("writing {}", probe.display()))?;

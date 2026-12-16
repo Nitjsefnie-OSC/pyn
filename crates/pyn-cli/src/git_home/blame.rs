@@ -206,6 +206,17 @@ fn parse_args(args: Vec<OsString>, annotate: bool) -> Parsed {
             while let Some(&switch) = cluster.get(i) {
                 let rest: String = cluster.iter().skip(i + 1).collect();
                 match switch {
+                    'h' => {
+                        println!(
+                            "{}",
+                            if annotate {
+                                ANNOTATE_USAGE
+                            } else {
+                                BLAME_USAGE
+                            }
+                        );
+                        std::process::exit(129);
+                    }
                     'b' => p.flags.blank_boundary = true,
                     'f' => p.flags.show_name = true,
                     'n' => p.flags.show_number = true,
@@ -1146,7 +1157,7 @@ fn work_tree_commit(
             (buf, mode)
         }
         other => {
-            let read_from = other.map_or_else(|| file.clone(), std::path::PathBuf::from);
+            let read_from = other.map_or_else(|| file.clone(), |f| root.join(f));
             let meta = std::fs::symlink_metadata(&read_from).map_err(|e| {
                 if other.is_some() {
                     die(format!("Cannot stat '{}': {e}", read_from.display()))

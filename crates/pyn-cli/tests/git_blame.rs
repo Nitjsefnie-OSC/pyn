@@ -193,7 +193,7 @@ fn squeeze(out: &[u8]) -> Vec<u8> {
         .into_bytes()
 }
 
-/// Blanks the time fields of porcelain output and the date of `Not Committed Yet` lines.
+/// Blanks the time fields of porcelain output and the date of `Not Committed Yet` and `--contents` lines.
 pub(crate) fn mask_times(out: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(out);
     let mut result = String::new();
@@ -204,10 +204,12 @@ pub(crate) fn mask_times(out: &[u8]) -> Vec<u8> {
                 line = format!("{key}T\n");
             }
         }
-        if let Some(at) = line.find("Not Committed Yet ") {
-            let start = at + "Not Committed Yet ".len();
-            if line.len() >= start + 25 {
-                line.replace_range(start..start + 25, "DATE");
+        for who in ["Not Committed Yet ", "External file (--contents) "] {
+            if let Some(at) = line.find(who) {
+                let start = at + who.len();
+                if line.len() >= start + 25 {
+                    line.replace_range(start..start + 25, "DATE");
+                }
             }
         }
         result.push_str(&line);

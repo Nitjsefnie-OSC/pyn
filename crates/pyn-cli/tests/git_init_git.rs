@@ -124,6 +124,31 @@ fn both_object_formats_make_an_empty_normal_repository() {
 }
 
 #[test]
+fn blame_contents_resolves_from_the_top_and_help_prints_usage_on_stdout() {
+    let rig = Rig::new();
+    let work = rig.work();
+    rig.ok(&work, &["init-git"]);
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::write(work.join("top.txt"), "a\nb\n").unwrap();
+    fs::write(work.join("sub/f.txt"), "c\n").unwrap();
+    rig.ok(&work, &["add", "top.txt", "sub/f.txt"]);
+    rig.ok(&work, &["commit", "-m", "one"]);
+    let sub = work.join("sub");
+    assert_eq!(
+        rig.pyn(&sub, &["blame", "--contents", "../top.txt", "f.txt"])
+            .code,
+        128
+    );
+    assert!(
+        !rig.ok(&sub, &["blame", "--contents", "top.txt", "f.txt"])
+            .is_empty()
+    );
+    let help = rig.pyn(&sub, &["blame", "-h"]);
+    assert_eq!(help.code, 129);
+    assert!(!help.stdout.is_empty());
+}
+
+#[test]
 fn a_first_commit_works_with_pyn_on_both_formats() {
     for format in ["sha1", "sha256"] {
         let rig = Rig::new();

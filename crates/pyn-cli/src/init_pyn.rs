@@ -160,6 +160,11 @@ fn decide(args: &InitArgs, server: Option<&str>, repo: Option<&str>) -> Result<C
     }
     if let Some(repo) = repo {
         address::split_repo(repo)?;
+        if args.initial_branch.is_some() {
+            crate::usage_error(
+                "`--initial-branch` cannot be used when the repository is connected to the server",
+            );
+        }
     }
     if args.create_on_server {
         return match (server, repo) {
@@ -218,11 +223,6 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         crate::workspace_lock::exit(128);
     }
     let local = !matches!(create, Create::Yes) && remote.repo.is_none();
-    if !local && args.initial_branch.is_some() {
-        crate::usage_error(
-            "`--initial-branch` cannot be used when the repository is connected to the server",
-        );
-    }
     if local {
         crate::local_branches::check_branch_name(&initial_branch)?;
     }
@@ -258,6 +258,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
             &repo,
             remote.token,
             remote.user.or(yours.user),
+            args.quiet,
         )
         .map_err(|e| {
             let kept = standalone::start(&ws, &initial_branch).is_ok();
@@ -280,8 +281,9 @@ fn create_on_server(
     repo: &str,
     token: Option<String>,
     user: Option<String>,
+    quiet: bool,
 ) -> Result<()> {
-    create_with(ws, server, repo, token, user, true)?;
+    create_with(ws, server, repo, token, user, true, quiet)?;
     save_connection(ws, server, repo)
 }
 
@@ -327,6 +329,7 @@ pub fn connect(
             remote.token,
             remote.user.or(yours_user),
             false,
+            false,
         )?;
     }
     crate::standalone::set_pending(ws, Some(url))
@@ -350,6 +353,7 @@ fn create_with(
     token: Option<String>,
     user: Option<String>,
     with_policy: bool,
+    quiet: bool,
 ) -> Result<()> {
     let base = server.trim_end_matches('/').to_string();
     let api = Api {
@@ -377,6 +381,7 @@ fn create_with(
             description: None,
             links: Vec::new(),
             topics: Vec::new(),
+            quiet,
         },
     )?;
     Ok(())

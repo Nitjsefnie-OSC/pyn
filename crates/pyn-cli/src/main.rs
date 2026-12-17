@@ -1054,6 +1054,8 @@ enum RepoCommand {
         /// The name of the default branch; `main` if omitted.
         #[arg(long)]
         default_branch: Option<String>,
+        #[arg(skip)]
+        quiet: bool,
     },
     /// Show a repository: its description, links, topics, languages, visibility, counts and your role.
     Show {
@@ -1668,9 +1670,34 @@ fn print_clap(e: &clap::Error) {
     };
 }
 
+/// A repeated switch means the same as one, as in git; counted, listed and grouped options keep their meaning.
+fn repeats_allowed(cmd: clap::Command) -> clap::Command {
+    use clap::ArgAction;
+    let switches: Vec<_> = cmd
+        .get_arguments()
+        .filter(|a| matches!(a.get_action(), ArgAction::SetTrue | ArgAction::SetFalse))
+        .filter(|a| {
+            !cmd.get_groups()
+                .any(|g| !g.clone().is_multiple() && g.get_args().any(|id| id == a.get_id()))
+        })
+        .map(|a| a.get_id().clone())
+        .collect();
+    let names: Vec<_> = cmd
+        .get_subcommands()
+        .map(|c| c.get_name().to_string())
+        .collect();
+    let mut cmd = switches
+        .into_iter()
+        .fold(cmd, |c, id| c.mut_arg(id.clone(), |a| a.overrides_with(id)));
+    for name in names {
+        cmd = cmd.mut_subcommand(name, repeats_allowed);
+    }
+    cmd
+}
+
 fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     use clap::FromArgMatches;
-    let matches = Cli::command().try_get_matches_from(args)?;
+    let matches = repeats_allowed(Cli::command()).try_get_matches_from(args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
     // A set but empty PYN_TOKEN means no token, so the saved sign-in applies.
     cli.token = cli.token.filter(|t| !t.is_empty());
@@ -5557,6 +5584,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             links,
             topics,
             default_branch,
+            quiet,
         } => {
             let file = match &policy {
                 Some(file) => Some(
@@ -5603,16 +5631,20 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 .send(api.request(Method::POST, "/v1/repos").json(&body))
                 .map_err(|e| explain_create_refusal(e, &org))?
                 .json()?;
-            println!("created {}/{}", made.owner, made.name);
+            if !quiet {
+                println!("created {}/{}", made.owner, made.name);
+            }
             require_default_branch(&made, body.default_branch.as_deref())?;
-            if starter {
+            if starter && !quiet {
                 println!("added {POLICY_PATH}");
             }
             if let Some(bytes) = file {
                 let repo = route("/v1/repos/{owner}/{name}", &[&made.owner, &made.name]);
                 submit_policy(api, &repo, bytes)
                     .context("the repository was created, but its policy was not accepted")?;
-                println!("added {POLICY_PATH}");
+                if !quiet {
+                    println!("added {POLICY_PATH}");
+                }
             }
         }
         RepoCommand::Show { name } => {

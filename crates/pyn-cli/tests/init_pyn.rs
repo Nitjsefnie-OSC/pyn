@@ -338,6 +338,17 @@ fn init_quiet_prints_nothing_on_success() {
 }
 
 #[test]
+fn a_repeated_switch_means_the_same_as_one() {
+    let rig = Rig::new();
+    let out = rig.pyn(&rig.root, &["init", "-q", "-q", "notes"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "");
+    let w = rig.root.join("notes");
+    let out = rig.pyn(&w, &["status", "--short", "--short"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+#[test]
 fn init_rejects_a_bad_branch_name_and_creates_nothing() {
     let rig = Rig::new();
     let target = rig.root.join("bad");
@@ -404,4 +415,31 @@ fn init_rejects_reserved_head_branch_name_and_creates_nothing() {
         assert!(err.contains("not a valid branch name"), "{err}");
         assert!(!target.exists(), "{}", target.display());
     }
+}
+
+#[test]
+fn quiet_create_on_server_prints_nothing() {
+    let env = common::start_empty();
+    let w = env.dir("w");
+    let out = env.run(
+        &w,
+        "alice",
+        &["--repo", "alice/hush", "init", "-q", "--create-on-server"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "");
+    assert!(
+        env.ok(&w, "alice", &["repo", "list"])
+            .contains("alice/hush")
+    );
+}
+
+#[test]
+fn initial_branch_with_a_server_repository_is_refused_before_anything_is_asked() {
+    let env = common::start_empty();
+    let w = env.dir("w");
+    let out = env.run(&w, "alice", &["--repo", "alice/b", "init", "-b", "trunk"]);
+    assert_eq!(out.status.code(), Some(129), "{}", text(&out.stderr));
+    assert!(!text(&out.stderr).contains("Create "));
+    assert!(!w.join(".pyn").exists());
 }

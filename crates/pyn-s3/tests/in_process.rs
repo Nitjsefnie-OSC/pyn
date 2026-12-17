@@ -46,7 +46,9 @@ async fn keys_land_under_prefix_owner_repository_and_kind() {
     let manifest = bucket.join("u1/r1/manifests").join(&hex);
     assert_eq!(std::fs::read(&manifest).unwrap(), b"m");
     assert!(store.delete(&id).await.unwrap());
-    assert!(!at.exists() && !manifest.exists());
+    assert!(!at.exists() && manifest.exists());
+    assert!(store.delete_manifest(&id).await.unwrap());
+    assert!(!manifest.exists());
 
     let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
     let lfs = backend.store(&Space::repo(&scope, Area::Lfs));

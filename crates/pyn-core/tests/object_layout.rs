@@ -589,7 +589,7 @@ async fn deleting_a_repository_completes_when_the_request_is_dropped() {
 }
 
 #[tokio::test]
-async fn the_sweep_clears_the_parts_of_every_repositorys_lapsed_uploads() {
+async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts() {
     let w = world();
     let alice = UserId::new("alice");
     let bytes = b"0123456789abcdef".to_vec();
@@ -625,7 +625,7 @@ async fn the_sweep_clears_the_parts_of_every_repositorys_lapsed_uploads() {
     assert_eq!(lfs_keys(&w).await, 2);
     w.clock.advance(chrono::Duration::hours(25));
     assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 2);
-    assert_eq!(lfs_keys(&w).await, 0);
+    assert_eq!(lfs_keys(&w).await, 2);
 }
 
 async fn avatar(w: &World, name: &str) -> (Space, ObjectId) {

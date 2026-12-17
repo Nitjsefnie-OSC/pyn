@@ -12,7 +12,6 @@ use crate::audit::{Actor, AuditAction, AuditDetail, AuditScope, AuditStore, NewA
 use crate::clock::Clock;
 use crate::deletion::{
     AVATAR_GRACE_HOURS, QueuedRemoval, REMOVAL_SETTLE_HOURS, Removal, RemovalSweep,
-    remove_unreferenced_avatar,
 };
 use crate::error::{PynError, Result};
 use crate::holder::{AgentCaller, AgentView};
@@ -158,17 +157,13 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
 const REMOVAL_BATCH: usize = 500;
 
 impl Repositories {
-    /// Drops the resumable LFS uploads that lapsed and the pieces they stored; returns how many.
+    /// Drops the resumable LFS uploads that lapsed; the pieces they stored are left for garbage collection. Returns how many.
     pub async fn sweep_tus_sessions(&self) -> Result<usize> {
-        let lapsed = self.meta.tus_take_expired(None, self.clock.now()).await?;
-        let n = lapsed.len();
-        for session in lapsed {
-            let repo = session.repo.clone();
-            if let Err(e) = self.drop_lapsed(session).await {
-                tracing::warn!(%repo, error = %e, "the parts of a lapsed upload could not be removed");
-            }
-        }
-        Ok(n)
+        Ok(self
+            .meta
+            .tus_take_expired(None, self.clock.now())
+            .await?
+            .len())
     }
 
     /// Retries the queued object removals; nothing belonging to a repository or account that exists is removed,
@@ -189,7 +184,7 @@ impl Repositories {
                 break;
             }
             let now = self.clock.now();
-            match self.run_removal(&queued, now, stop).await {
+            match self.run_removal(&queued, now).await {
                 Ok(true) => {
                     store
                         .finish_removal(&queued.removal, queued.queued_at)
@@ -208,12 +203,7 @@ impl Repositories {
     }
 
     /// Whether the entry is finished with.
-    async fn run_removal(
-        &self,
-        queued: &QueuedRemoval,
-        now: DateTime<Utc>,
-        stop: &(dyn Fn() -> bool + Send + Sync),
-    ) -> Result<bool> {
+    async fn run_removal(&self, queued: &QueuedRemoval, now: DateTime<Utc>) -> Result<bool> {
         let age = now - queued.queued_at;
         let settled = age >= Duration::hours(REMOVAL_SETTLE_HOURS);
         let access = self.access.store_handle();
@@ -235,38 +225,10 @@ impl Repositories {
                 if age < Duration::hours(AVATAR_GRACE_HOURS) {
                     return Ok(false);
                 }
-                let store = self.objects.store(&space);
-                let mut after: Option<String> = None;
-                loop {
-                    let page = store.list_keys(after.as_deref(), REMOVAL_BATCH).await?;
-                    for key in page.keys {
-                        // The batch may be stale: a newer change restarts the grace period.
-                        if stop()
-                            || access.removal_queued_at(&queued.removal).await?
-                                != Some(queued.queued_at)
-                        {
-                            return Ok(false);
-                        }
-                        let (store, id) = (store.as_ref(), &key.id);
-                        remove_unreferenced_avatar(access, store, owner, id, Some(queued)).await?;
-                    }
-                    match page.next {
-                        Some(next) => after = Some(next),
-                        None => return Ok(true),
-                    }
-                }
+                // Superseded avatars are left for garbage collection (#207); nothing is deleted inline.
+                Ok(true)
             }
         }
-    }
-
-    async fn drop_lapsed(&self, session: crate::TusSession) -> Result<()> {
-        let Some(record) = self.meta.get_repo(&session.repo).await? else {
-            return Ok(());
-        };
-        let scope = self.scope_of(&record).await?;
-        let store = self.objects.store(&Space::repo(&scope, Area::Lfs));
-        crate::service::drop_session_parts(&self.meta, &store, session).await;
-        Ok(())
     }
 
     /// Where `record`'s objects are kept: its owner's account id and its own id.

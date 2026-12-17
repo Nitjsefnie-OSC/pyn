@@ -332,7 +332,7 @@ pub async fn parallel_uploads_never_pass_the_unreferenced_budget(store: Store) {
     svc.upload_blob(b"zz".to_vec()).await.unwrap();
 }
 
-pub async fn a_rejected_upload_removes_only_the_bytes_it_wrote(store: Store) {
+pub async fn a_rejected_upload_leaves_its_bytes_unrecorded(store: Store) {
     let h = harness(store.clone());
     let svc = capped_service(&h, &store, "rejected", 1000);
     let reader = |b: &'static [u8]| -> crate::ObjectReader { Box::pin(std::io::Cursor::new(b)) };
@@ -356,7 +356,7 @@ pub async fn a_rejected_upload_removes_only_the_bytes_it_wrote(store: Store) {
         hasher.update(b"fresh").unwrap();
         hasher.finish().unwrap()
     };
-    assert!(!h.content_of("rejected").exists(&key).await.unwrap());
+    assert!(h.content_of("rejected").exists(&key).await.unwrap());
 
     let kept = svc
         .upload(reader(b"fresh"), Keying::Raw, None, 5)
@@ -370,9 +370,7 @@ pub async fn a_rejected_upload_removes_only_the_bytes_it_wrote(store: Store) {
     assert!(svc.missing_objects(&[key]).await.unwrap().is_empty());
 }
 
-pub async fn a_failed_upload_removes_what_it_wrote_and_leaves_another_repositorys_copy(
-    store: Store,
-) {
+pub async fn a_failed_upload_leaves_what_it_wrote_unrecorded_and_touches_no_copy(store: Store) {
     let h = harness(store.clone());
     let other = other_repo(&h);
     let id = other
@@ -398,7 +396,7 @@ pub async fn a_failed_upload_removes_what_it_wrote_and_leaves_another_repository
         &crate::RepoScope::new(crate::AccountId::new("uowner"), RepoId::new("failing")),
         crate::Area::Content,
     ));
-    assert!(!own.exists(&id).await.unwrap());
+    assert!(own.exists(&id).await.unwrap());
     assert_eq!(failing.missing_objects(&[id]).await.unwrap(), vec![id]);
 }
 
@@ -566,7 +564,7 @@ impl tokio::io::AsyncRead for DeleteAtEof {
     }
 }
 
-pub async fn an_upload_in_flight_during_deletion_leaves_nothing_behind(store: Store) {
+pub async fn an_upload_in_flight_during_deletion_records_nothing(store: Store) {
     let h = harness(store.clone());
     store
         .create_repo(super::repo_record("game", "alice", "game"))
@@ -590,7 +588,7 @@ pub async fn an_upload_in_flight_during_deletion_leaves_nothing_behind(store: St
         pyn_object::Kind::Blob,
         &bytes,
     ));
-    assert_eq!(h.content().size(&id).await.unwrap(), None);
+    assert_eq!(h.content().size(&id).await.unwrap(), Some(len));
     assert!(
         !store
             .object_is_recorded(&RepoId::new("game"), Area::Content, &id)

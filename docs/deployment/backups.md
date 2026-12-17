@@ -209,8 +209,7 @@ services behave the same.
 committed, and an object is never changed once written (its key is its hash), so every object the dump names exists before
 the copy starts and the copy, taken after, includes it. The copy may also include objects written after the dump; nothing in
 that dump names them. An object that disappears from the bucket during the copy is counted as `vanished` and is not an
-error: the server deletes uploads that nothing recorded, content its owner deleted, and avatars replaced at least 24
-hours earlier. Keep a backup run shorter than 24 hours, and take a new backup if a repository, account or organization
+error: the server deletes uploads that nothing recorded and content its owner deleted. Keep a backup run shorter than 24 hours, and take a new backup if a repository, account or organization
 was deleted while one ran, since its dump may name content the copy lacks.
 
 **Garbage collection must keep that true.** Once garbage collection (#207) deletes unreferenced objects, an object that a
@@ -350,10 +349,9 @@ What deletion removes from the live store, and what it leaves:
 | --- | --- |
 | at once: a deleted repository's content, chunks, manifests, LFS objects and icon | until [garbage collection](https://github.com/avalon-initiative/pyn/issues/207): files, history and LFS objects dropped inside a repository (deleted branches and tags, force deletes, rewritten history) |
 | at once: a purged account's or deleted organization's avatars | until the repository is deleted: replaced or removed repository icons |
-| after 24 hours without another change: replaced or removed avatars | until garbage collection: uploads that were stored and recorded but never committed |
-| at once: the parts of a lapsed, cancelled or failed upload | |
+| | until garbage collection: replaced or removed avatars, the parts of a lapsed, cancelled or failed upload, and uploads that were stored and recorded but never committed |
 
-The server records the removal of a deleted repository's or owner's content, and of replaced avatars, and tries every ten
+The server records the removal of a deleted repository's or owner's content, and tries every ten
 minutes until the store accepts it, logging `object removals are still pending` while one is refused. A deleted repository, account or
 organization is cleared a second time at least an hour later. That catches uploads that stored their content before the
 second pass; one still storing after it, and not rolled back, leaves content until `prune-orphaned-objects` removes it.
@@ -372,10 +370,10 @@ Nothing else keeps a readable copy:
 
 #### Removing earlier deletions
 
-Content deleted before PYN recorded deletions, or avatars replaced before it collected them, is removed with
+Content deleted before PYN recorded deletions is removed with
 `pyn-server prune-orphaned-objects`, run with the server's `PYN_DATABASE_URL` and `PYN_S3_*` or `PYN_DATA_DIR`. It
-lists one line for each prefix whose repository or owner the database no longer has and, in the live store, each avatar
-its owner no longer uses. Nothing is removed without `--yes`.
+lists one line for each prefix whose repository or owner the database no longer has. Replaced avatars are not listed;
+they stay until garbage collection. Nothing is removed without `--yes`.
 
 ```bash
 pyn-server prune-orphaned-objects                                  # list the live store

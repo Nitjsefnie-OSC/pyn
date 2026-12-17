@@ -182,10 +182,16 @@ pub trait ObjectStore: Send + Sync {
     async fn exists(&self, hash: &ObjectId) -> Result<bool>;
     /// The object's length in bytes, `None` if it is not stored.
     async fn size(&self, hash: &ObjectId) -> Result<Option<u64>>;
-    /// Removes the object; `false` if it was not stored.
+    /// Removes the stored object at `hash`, not a chunk manifest under the same id; `false` if it was not stored.
     async fn delete(&self, hash: &ObjectId) -> Result<bool>;
 
-    /// Keeps a chunk manifest under the whole object's `key` (see `chunking`); stores that cannot refuse.
+    /// Removes the chunk manifest under `key`, not an object under the same id; `false` if there was none.
+    async fn delete_manifest(&self, _key: &ObjectId) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Keeps a chunk manifest under the whole object's `key` (see `chunking`); create-only: a second put of the
+    /// same key keeps the first and succeeds. Stores that cannot keep manifests refuse.
     async fn put_manifest(&self, _key: &ObjectId, _bytes: Vec<u8>) -> Result<()> {
         Err(PynError::Storage(
             "this store cannot keep chunk manifests".into(),

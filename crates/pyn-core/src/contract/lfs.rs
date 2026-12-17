@@ -458,7 +458,7 @@ pub async fn a_resumable_upload_survives_a_new_service_over_the_same_store(store
     );
 }
 
-pub async fn the_sweep_drops_lapsed_uploads_and_the_parts_they_stored(store: Store) {
+pub async fn the_sweep_drops_lapsed_uploads_and_leaves_the_parts(store: Store) {
     let h = harness(store.clone());
     let bytes = b"0123456789abcdef";
     h.svc
@@ -478,7 +478,7 @@ pub async fn the_sweep_drops_lapsed_uploads_and_the_parts_they_stored(store: Sto
     h.clock.advance(chrono::Duration::hours(25));
     assert_eq!(h.svc.sweep_lapsed_uploads().await.unwrap(), 1);
     assert!(h.svc.lfs_tus_status(&oid(bytes)).await.unwrap().is_none());
-    assert!(!h.lfs_store().exists(&part).await.unwrap());
+    assert!(h.lfs_store().exists(&part).await.unwrap());
 }
 
 pub async fn an_append_holds_the_upload_until_it_ends_or_its_lease_lapses(store: Store) {

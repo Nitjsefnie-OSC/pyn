@@ -10,10 +10,8 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
-use super::uploads::Rollback;
 use crate::error::{PynError, Result};
 use crate::object::{Keying, ObjectReader};
-use crate::object_space::Area;
 use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
 
@@ -136,7 +134,7 @@ impl RepoService {
     }
 
     /// Stores `size` bytes from `reader` as the object `oid`, which must be their sha256; a body that is shorter,
-    /// longer or hashes otherwise is refused and not kept. An oid the repository has already is left alone (`false`).
+    /// longer or hashes otherwise is refused and no object is recorded (its chunks stay for GC). An oid the repository has already is left alone (`false`).
     pub async fn lfs_upload(
         &self,
         by: &UserId,
@@ -185,13 +183,6 @@ impl RepoService {
                 });
             }
         };
-        let mut rollback = Rollback::new(
-            self.meta.clone(),
-            self.repo.clone(),
-            Area::Lfs,
-            self.lfs.clone(),
-            stored.created.clone(),
-        );
         let object = stored.id;
         let have = self.lfs_stored_size(&object).await?;
         if have > size {
@@ -212,7 +203,6 @@ impl RepoService {
             .meta
             .record_lfs_object(&self.repo, &record, cap)
             .await?;
-        rollback.keep();
         Ok((record, fresh))
     }
 

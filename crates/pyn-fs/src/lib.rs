@@ -137,6 +137,15 @@ async fn create_dir_synced(dir: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes the file; `false` if it was not there.
+async fn remove_if_there(path: &Path) -> Result<bool> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(storage(e)),
+    }
+}
+
 /// Hard-links `from` at `to` without replacing it, then syncs the directory; `false` if `to` already exists.
 async fn link_new(from: &Path, to: &Path) -> Result<bool> {
     match tokio::fs::hard_link(from, to).await {
@@ -514,8 +523,8 @@ impl ObjectStore for FsSpaceStore {
         file.write_all(&bytes).await.map_err(storage)?;
         file.sync_all().await.map_err(storage)?;
         drop(file);
-        tokio::fs::rename(&tmp.path, &dest).await.map_err(storage)?;
-        sync_dir(parent(&dest)?).await
+        link_new(&tmp.path, &dest).await?;
+        Ok(())
     }
 
     async fn get_manifest(&self, key: &ObjectId) -> Result<Option<Vec<u8>>> {
@@ -532,16 +541,17 @@ impl ObjectStore for FsSpaceStore {
     async fn delete(&self, hash: &ObjectId) -> Result<bool> {
         let path = self.path_for(hash)?;
         let mut removed = false;
-        let mut targets = vec![path.clone(), packed_path(&path)];
-        targets.extend(self.manifest_path(hash)?);
-        for target in targets {
-            match tokio::fs::remove_file(target).await {
-                Ok(()) => removed = true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(storage(e)),
-            }
+        for target in [path.clone(), packed_path(&path)] {
+            removed |= remove_if_there(&target).await?;
         }
         Ok(removed)
+    }
+
+    async fn delete_manifest(&self, key: &ObjectId) -> Result<bool> {
+        match self.manifest_path(key)? {
+            Some(path) => remove_if_there(&path).await,
+            None => Ok(false),
+        }
     }
 
     async fn list_keys(&self, after: Option<&str>, limit: usize) -> Result<KeyPage> {

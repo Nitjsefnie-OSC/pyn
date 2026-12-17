@@ -189,9 +189,9 @@ cache must revalidate with the `ETag` before each use: a new image takes effect 
 removed answers `404 avatar_not_found` on the next request instead of a `304`. The remaining window is a client that
 displays a copy without asking the server (an open page, or an image it has already decoded) until it next loads the image.
 
-Replaced and removed avatar bytes are deleted from the account's avatar prefix of the object store
-(`<owner>/avatars/<hash>`, see [storage](storage.md#layout)) once its avatar has not changed for 24 hours, so that a
-backup running at the time of a change can still copy them. The avatar in use is never removed, and each account and
+Replaced and removed avatar bytes stay in the account's avatar prefix of the object store
+(`<owner>/avatars/<hash>`, see [storage](storage.md#layout)) until garbage collection (#207) reclaims them, so that a
+backup running at the time of a change can still copy them and a copy taken up again is never lost. The avatar in use is never removed, and each account and
 organization has its own copy of an image. Purging the account or deleting the organization removes the whole prefix at
 once. An account may change its avatar 30 times an hour.
 

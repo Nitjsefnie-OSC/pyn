@@ -202,13 +202,42 @@ pub async fn store_keeps_and_deletes_manifests_with_the_object_key(store: Object
     assert!(store.get_manifest(&key).await.unwrap().is_none());
     store.put_manifest(&key, b"first".to_vec()).await.unwrap();
     assert_eq!(store.get_manifest(&key).await.unwrap().unwrap(), b"first");
-    store.put_manifest(&key, b"second".to_vec()).await.unwrap();
-    assert_eq!(store.get_manifest(&key).await.unwrap().unwrap(), b"second");
     assert!(store.exists(&key).await.unwrap());
     assert_eq!(store.size(&key).await.unwrap(), None);
-    assert!(store.delete(&key).await.unwrap());
+    assert!(!store.delete(&key).await.unwrap());
+    assert!(store.get_manifest(&key).await.unwrap().is_some());
+    assert!(store.delete_manifest(&key).await.unwrap());
+    assert!(!store.delete_manifest(&key).await.unwrap());
     assert!(store.get_manifest(&key).await.unwrap().is_none());
     assert!(!store.exists(&key).await.unwrap());
+}
+
+pub async fn a_second_manifest_for_the_same_key_keeps_the_first(store: Objects) {
+    let key = unknown();
+    store.put_manifest(&key, b"first".to_vec()).await.unwrap();
+    store.put_manifest(&key, b"second".to_vec()).await.unwrap();
+    assert_eq!(store.get_manifest(&key).await.unwrap().unwrap(), b"first");
+}
+
+pub async fn deleting_the_object_or_the_manifest_leaves_the_other_key(store: Objects) {
+    let data = b"both keys".to_vec();
+    let id = blob_id(&data);
+    store
+        .put_stream(
+            stream(&data),
+            Keying::Blob {
+                len: data.len() as u64,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    store.put_manifest(&id, b"m".to_vec()).await.unwrap();
+    assert!(store.delete_manifest(&id).await.unwrap());
+    assert!(store.exists(&id).await.unwrap());
+    store.put_manifest(&id, b"m".to_vec()).await.unwrap();
+    assert!(store.delete(&id).await.unwrap());
+    assert_eq!(store.get_manifest(&id).await.unwrap().unwrap(), b"m");
 }
 
 pub async fn store_handles_objects_across_the_sizes_it_is_given(store: Objects) {
@@ -318,7 +347,7 @@ pub async fn store_lists_every_key_once_across_pages(store: Objects) {
         );
     }
 
-    assert!(store.delete(&whole).await.unwrap());
+    assert!(store.delete_manifest(&whole).await.unwrap());
     let page = store.list_keys(None, 1000).await.unwrap();
     assert!(!page.keys.iter().any(|k| k.id == whole));
 }
@@ -686,6 +715,8 @@ macro_rules! object_store_contract_tests {
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_refuses_an_oversized_stream_and_leaves_nothing);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_refuses_a_stream_that_is_not_the_declared_length);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_keeps_and_deletes_manifests_with_the_object_key);
+        $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; a_second_manifest_for_the_same_key_keeps_the_first);
+        $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_the_object_or_the_manifest_leaves_the_other_key);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_handles_objects_across_the_sizes_it_is_given);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_serves_concurrent_puts_of_the_same_content);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_serves_chunked_objects_through_chunked_store);

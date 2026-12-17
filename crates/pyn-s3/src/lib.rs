@@ -415,22 +415,33 @@ impl ObjectStore for S3SpaceStore {
     }
 
     async fn delete(&self, hash: &ObjectId) -> Result<bool> {
-        let mut removed = false;
-        let mut keys = vec![self.key(hash)?];
-        keys.extend(self.manifest_key(hash)?);
-        for key in keys {
-            if self.inner.client.head(&key).await?.is_some() {
-                self.inner.client.delete(&key).await?;
-                removed = true;
-            }
+        let key = self.key(hash)?;
+        if self.inner.client.head(&key).await?.is_none() {
+            return Ok(false);
         }
-        Ok(removed)
+        self.inner.client.delete(&key).await?;
+        Ok(true)
+    }
+
+    async fn delete_manifest(&self, key: &ObjectId) -> Result<bool> {
+        let Some(at) = self.manifest_key(key)? else {
+            return Ok(false);
+        };
+        if self.inner.client.head(&at).await?.is_none() {
+            return Ok(false);
+        }
+        self.inner.client.delete(&at).await?;
+        Ok(true)
     }
 
     async fn put_manifest(&self, key: &ObjectId, bytes: Vec<u8>) -> Result<()> {
         let at = self
             .manifest_key(key)?
             .ok_or_else(|| storage("this space keeps no chunk manifests"))?;
+        // Same id means same content, so a manifest already there stays.
+        if self.inner.client.head(&at).await?.is_some() {
+            return Ok(());
+        }
         let sha256 = sigv4::sha256_hex(&bytes);
         self.inner
             .client

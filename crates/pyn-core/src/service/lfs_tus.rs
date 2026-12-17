@@ -5,18 +5,13 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
-use pyn_object::ObjectId;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
-use super::uploads::remove_unrecorded;
 use crate::chunking::ChainReader;
 use crate::error::{PynError, Result};
-use crate::object::{Keying, ObjectReader, ObjectStore};
-use crate::object_space::Area;
-use crate::store::MetadataStore;
+use crate::object::{Keying, ObjectReader};
 use crate::types::{LfsObject, TusCancel, TusClaim, TusSession, UserId};
-use std::sync::Arc;
 
 /// How long an upload may sit untouched before it is dropped.
 pub const TUS_SESSION_TTL_HOURS: i64 = 24;
@@ -81,31 +76,14 @@ impl AsyncRead for Lenient {
     }
 }
 
-/// Removes the parts a lapsed or abandoned upload stored in `store`, its repository's LFS space.
-pub(crate) async fn drop_session_parts(
-    meta: &Arc<dyn MetadataStore>,
-    store: &Arc<dyn ObjectStore>,
-    session: TusSession,
-) {
-    remove_unrecorded(meta, &session.repo, Area::Lfs, store, session.created).await;
-}
-
 impl RepoService {
-    async fn drop_parts(&self, ids: Vec<ObjectId>) {
-        remove_unrecorded(&self.meta, &self.repo, Area::Lfs, &self.lfs, ids).await;
-    }
-
-    /// Drops this repository's uploads that lapsed and the parts they stored; returns how many.
+    /// Drops this repository's uploads that lapsed, leaving their parts for garbage collection; returns how many.
     pub async fn sweep_lapsed_uploads(&self) -> Result<usize> {
-        let lapsed = self
+        Ok(self
             .meta
             .tus_take_expired(Some(&self.repo), self.clock.now())
-            .await?;
-        let n = lapsed.len();
-        for session in lapsed {
-            drop_session_parts(&self.meta, &self.lfs, session).await;
-        }
-        Ok(n)
+            .await?
+            .len())
     }
 
     /// Where the upload of `oid` stands, if one is open.
@@ -177,7 +155,7 @@ impl RepoService {
         Ok(TusStatus::of(&opened))
     }
 
-    /// Abandons the upload and removes what it stored.
+    /// Abandons the upload; what it stored is left for garbage collection.
     pub async fn lfs_tus_cancel(
         &self,
         by: &UserId,
@@ -188,10 +166,7 @@ impl RepoService {
             .tus_cancel(&self.repo, oid, by, self.clock.now())
             .await?
         {
-            TusCancel::Removed(s) => {
-                drop_session_parts(&self.meta, &self.lfs, s).await;
-                Ok(())
-            }
+            TusCancel::Removed(_) => Ok(()),
             TusCancel::Busy => Err(TusError::Busy),
             TusCancel::Missing => Err(TusError::NotFound),
         }
@@ -247,7 +222,6 @@ impl RepoService {
             .tus_commit(&self.repo, oid, lease, part, &st.created, expires)
             .await?;
         let Some(s) = committed else {
-            self.drop_parts(st.created).await;
             return Err(TusError::NotFound);
         };
         if s.offset != s.size {
@@ -262,13 +236,6 @@ impl RepoService {
         let result = self
             .lfs_upload(by, oid, Box::pin(joined), s.size, Some(max))
             .await;
-        let mut leftovers = s.created;
-        if let Ok((object, _)) = &result {
-            // Content that chunks to one piece stores that piece under the same key as a part.
-            let kept = self.lfs.chunks_of(&object.object).await.unwrap_or_default();
-            leftovers.retain(|id| !kept.contains(id));
-        }
-        self.drop_parts(leftovers).await;
         let (object, _) = result?;
         Ok(TusAppended {
             status,

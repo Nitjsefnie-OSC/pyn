@@ -22,7 +22,6 @@ mod uploads;
 mod verify;
 pub use lfs::is_lfs_oid;
 pub(crate) use lfs::{LFS_POINTER_MAX_BYTES, lfs_pointer_oid};
-pub(crate) use lfs_tus::drop_session_parts;
 pub use lfs_tus::{
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
     TusError, TusStatus,

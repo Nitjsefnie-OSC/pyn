@@ -669,8 +669,6 @@ pub async fn held(store: &dyn ObjectBackend) -> anyhow::Result<Held> {
 pub struct Known {
     pub repos: HashSet<RepoId>,
     pub accounts: HashSet<AccountId>,
-    /// Each account or organization with the avatar it shows.
-    pub avatars: HashSet<(AccountId, ObjectId)>,
 }
 
 /// What no row of the database accounts for.
@@ -680,8 +678,6 @@ pub struct Orphans {
     pub matched: usize,
     /// Prefixes of repositories and owners that do not exist.
     pub prefixes: BTreeSet<Space>,
-    /// Avatars an existing owner no longer shows.
-    pub avatars: HashSet<(AccountId, ObjectId)>,
 }
 
 impl Orphans {
@@ -691,24 +687,13 @@ impl Orphans {
     }
 
     pub fn lines(&self) -> Vec<String> {
-        let avatars = (self.avatars.iter())
-            .map(|(owner, id)| format!("{}{id}", Space::Avatars(owner.clone()).root()));
-        self.prefixes
-            .iter()
-            .map(Space::root)
-            .chain(avatars)
-            .collect()
+        self.prefixes.iter().map(Space::root).collect()
     }
 }
 
-/// `recorded` is left to the prune commands, which know when it was deleted; replaced avatars are listed only when
-/// `replaced`. Refused when the store holds nothing the database knows, as with the wrong database.
-pub fn orphans(
-    held: &Held,
-    known: &Known,
-    recorded: &Deleted,
-    replaced: bool,
-) -> anyhow::Result<Orphans> {
+/// `recorded` is left to the prune commands, which know when it was deleted. Replaced avatars stay for garbage
+/// collection. Refused when the store holds nothing the database knows, as with the wrong database.
+pub fn orphans(held: &Held, known: &Known, recorded: &Deleted) -> anyhow::Result<Orphans> {
     let mut out = Orphans::default();
     let mut owners = HashSet::new();
     for scope in &held.repos {
@@ -718,13 +703,10 @@ pub fn orphans(
             out.prefixes.insert(Space::repo(scope, Area::Content));
         }
     }
-    for (owner, id) in &held.avatars {
+    for (owner, _) in &held.avatars {
         if known.accounts.contains(owner) {
             if owners.insert(owner) {
                 out.matched += 1;
-            }
-            if replaced && !known.avatars.contains(&(owner.clone(), *id)) {
-                out.avatars.insert((owner.clone(), *id));
             }
         } else if !recorded.accounts.contains(owner) {
             out.prefixes.insert(Space::Avatars(owner.clone()));
@@ -737,23 +719,13 @@ pub fn orphans(
     Ok(out)
 }
 
-pub async fn remove_orphans(
-    store: &dyn ObjectBackend,
-    access: &dyn AccessStore,
-    orphans: &Orphans,
-) -> anyhow::Result<()> {
+pub async fn remove_orphans(store: &dyn ObjectBackend, orphans: &Orphans) -> anyhow::Result<()> {
     for space in &orphans.prefixes {
         let root = space.root();
         store
             .delete_root(space)
             .await
             .map_err(|e| anyhow::anyhow!("removing {root}: {e}"))?;
-    }
-    for (owner, id) in &orphans.avatars {
-        let avatars = store.store(&Space::Avatars(owner.clone()));
-        pyn_core::remove_unreferenced_avatar(access, avatars.as_ref(), owner, id, None)
-            .await
-            .map_err(|e| anyhow::anyhow!("removing avatar {id} of {owner}: {e}"))?;
     }
     Ok(())
 }
@@ -773,14 +745,13 @@ pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
     let known = Known {
         repos: repos.into_iter().collect(),
         accounts: accounts.into_iter().collect(),
-        avatars: meta.avatar_objects().try_collect().await?,
     };
-    // A copy keeps replaced avatars and recently deleted content for the dumps that name them.
+    // A copy keeps recently deleted content for the dumps that name them.
     let recorded = match args.copy {
         Some(_) => deleted_in(&meta, None).await?,
         None => Deleted::default(),
     };
-    let found = orphans(&held, &known, &recorded, args.copy.is_none())?;
+    let found = orphans(&held, &known, &recorded)?;
     let lines = found.lines();
     for line in &lines {
         println!("{line}");
@@ -804,7 +775,7 @@ pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
         args.remove_most || !found.takes_most(),
         "most of the {name} would be removed; check that PYN_DATABASE_URL is the current database of this store, then add --remove-most. Nothing was removed"
     );
-    remove_orphans(store.as_ref(), &meta, &found).await?;
+    remove_orphans(store.as_ref(), &found).await?;
     println!("pruned: {}", lines.len());
     Ok(())
 }
@@ -1213,34 +1184,31 @@ mod tests {
         let known = Known {
             repos: [RepoId::new("kept")].into(),
             accounts: [AccountId::new("u1")].into(),
-            avatars: [(AccountId::new("u1"), ids[2].1)].into(),
         };
-        let found = orphans(&held, &known, &Deleted::default(), true).unwrap();
+        let found = orphans(&held, &known, &Deleted::default()).unwrap();
         assert_eq!(found.prefixes, [space("u1", "gone"), avatars("u2")].into());
-        assert_eq!(found.avatars, [(AccountId::new("u1"), ids[3].1)].into());
-        assert_eq!(found.lines().len(), 3);
+        assert_eq!(found.lines().len(), 2);
         assert_eq!((found.matched, found.takes_most()), (2, false));
         let mostly = Known {
             repos: [RepoId::new("kept")].into(),
             ..Known::default()
         };
-        let most = orphans(&held, &mostly, &Deleted::default(), true).unwrap();
+        let most = orphans(&held, &mostly, &Deleted::default()).unwrap();
         assert_eq!((most.matched, most.takes_most()), (1, true));
 
         let recorded = Deleted {
             repos: [RepoId::new("gone")].into(),
             accounts: [AccountId::new("u2")].into(),
         };
-        let copy = orphans(&held, &known, &recorded, false).unwrap();
+        let copy = orphans(&held, &known, &recorded).unwrap();
         assert!(copy.lines().is_empty());
-        let err = orphans(&held, &Known::default(), &Deleted::default(), true).unwrap_err();
+        let err = orphans(&held, &Known::default(), &Deleted::default()).unwrap_err();
         assert!(err.to_string().contains("Nothing was removed"), "{err}");
 
-        let access = MemoryAccessStore::new();
-        remove_orphans(&store, &access, &found).await.unwrap();
+        remove_orphans(&store, &found).await.unwrap();
         for (n, (space, id)) in ids.iter().enumerate() {
             let there = store.store(space).exists(id).await.unwrap();
-            assert_eq!(there, n == 0 || n == 2, "{space:?}");
+            assert_eq!(there, n == 0 || n == 2 || n == 3, "{space:?}");
         }
     }
 

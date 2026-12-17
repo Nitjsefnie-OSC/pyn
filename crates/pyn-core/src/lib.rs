@@ -141,7 +141,7 @@ pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
     AVATAR_GRACE_HOURS, AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep,
     NAME_RESERVATION_DAYS, NameReservation, PurgeBlockers, QueuedRemoval, REMOVAL_SETTLE_HOURS,
-    Removal, RemovalSweep, remove_unreferenced_avatar,
+    Removal, RemovalSweep,
 };
 pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,

@@ -396,7 +396,7 @@ async fn copy_manifest(
             Some("not copied: the source manifest and its chunks do not hash to its key".into());
     }
     if let Some(problem) = problem {
-        // A rolled-back upload takes its manifest with it.
+        // A source manifest that has since gone was reclaimed meanwhile.
         return Err(match read_source().await? {
             Some(_) => problem,
             None => GONE.into(),
@@ -691,6 +691,10 @@ mod tests {
             self.inner.delete(hash).await
         }
 
+        async fn delete_manifest(&self, key: &ObjectId) -> pyn_core::Result<bool> {
+            self.inner.delete_manifest(key).await
+        }
+
         async fn put_manifest(&self, key: &ObjectId, bytes: Vec<u8>) -> pyn_core::Result<()> {
             self.inner.put_manifest(key, bytes).await
         }
@@ -801,6 +805,7 @@ mod tests {
         // Well formed, but naming only one of the chunks.
         let wrong = manifest_of(&[b"first half "]).1;
         for corrupt in [b"garbage".to_vec(), wrong] {
+            src.store().delete_manifest(&key).await.unwrap();
             src.store().put_manifest(&key, corrupt).await.unwrap();
             let report = run(&src, &dst, &opts(2)).await;
             assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
@@ -832,6 +837,7 @@ mod tests {
         let whole = b"first half second half";
         dst.store().put_chunk(whole.to_vec()).await.unwrap();
         let other = manifest_of(&[whole]).1;
+        dst.store().delete_manifest(&key).await.unwrap();
         dst.store().put_manifest(&key, other.clone()).await.unwrap();
         let report = run(&src, &dst, &opts(2)).await;
         assert!(report.failures.is_empty(), "{:?}", report.failures);

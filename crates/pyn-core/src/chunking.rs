@@ -235,12 +235,6 @@ impl ChunkedStore {
             .await
     }
 
-    async fn discard(&self, created: &[ObjectId]) {
-        for id in created {
-            let _ = self.inner.delete(id).await;
-        }
-    }
-
     async fn manifest(&self, hash: &ObjectId) -> Result<Option<Manifest>> {
         self.inner
             .get_manifest(hash)
@@ -315,10 +309,7 @@ impl ObjectStore for ChunkedStore {
         let mut chunks = Vec::new();
         let mut created = Vec::new();
         loop {
-            if let Err(e) = fill(&mut reader, &mut buf, MAX_CHUNK).await {
-                self.discard(&created).await;
-                return Err(e);
-            }
+            fill(&mut reader, &mut buf, MAX_CHUNK).await?;
             if buf.is_empty() {
                 break;
             }
@@ -327,35 +318,14 @@ impl ObjectStore for ChunkedStore {
             let chunk = std::mem::replace(&mut buf, rest);
             total += chunk.len() as u64;
             let len = chunk.len() as u64;
-            let stored = match self.put_piece(&mut whole, chunk, total, max).await {
-                Ok(stored) => stored,
-                Err(e) => {
-                    self.discard(&created).await;
-                    return Err(e);
-                }
-            };
+            let stored = self.put_piece(&mut whole, chunk, total, max).await?;
             chunks.push((stored.id, len));
             created.extend(stored.created);
         }
-        let hash = match whole.finish() {
-            Ok(hash) => hash,
-            Err(e) => {
-                self.discard(&created).await;
-                return Err(e);
-            }
-        };
-        let fresh = match self.inner.exists(&hash).await {
-            Ok(present) => !present,
-            Err(e) => {
-                self.discard(&created).await;
-                return Err(e);
-            }
-        };
+        let hash = whole.finish()?;
+        let fresh = !self.inner.exists(&hash).await?;
         let manifest = Manifest { total, chunks };
-        if let Err(e) = self.inner.put_manifest(&hash, manifest.encode()).await {
-            self.discard(&created).await;
-            return Err(e);
-        }
+        self.inner.put_manifest(&hash, manifest.encode()).await?;
         if fresh {
             created.push(hash);
         }
@@ -396,7 +366,9 @@ impl ObjectStore for ChunkedStore {
     }
 
     async fn delete(&self, hash: &ObjectId) -> Result<bool> {
-        self.inner.delete(hash).await
+        let object = self.inner.delete(hash).await?;
+        let manifest = self.inner.delete_manifest(hash).await?;
+        Ok(object || manifest)
     }
 
     async fn assemble(&self, chunks: &[ObjectId], max: Option<u64>) -> Result<ObjectId> {

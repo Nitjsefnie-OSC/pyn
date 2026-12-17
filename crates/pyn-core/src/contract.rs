@@ -4187,7 +4187,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_frozen_owner_cannot_take_or_renew_a_lock_but_can_release_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_frozen_owner_refuses_every_write_and_leaves_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_frozen_owner_stays_readable_and_unfreezing_restores_writes);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_freeze_that_lands_during_an_upload_refuses_it_and_keeps_no_object);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_freeze_that_lands_during_an_upload_refuses_it_and_records_no_object);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; revisions_keep_the_mode_they_were_made_under);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_checkouts_have_exactly_one_winner);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; holder_can_renew_and_the_lease_moves_forward);
@@ -4468,7 +4468,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; assembling_needs_chunks_the_repository_uploaded);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; unreferenced_uploads_are_capped_per_repository);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_object_is_recorded_once_and_read_back_by_its_oid);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_leaves_nothing_behind);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_records_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_new_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_does_not_hash_to_its_oid_is_refused_and_kept_nowhere);
@@ -4478,7 +4478,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_count_against_the_storage_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_bytes_are_reported_and_count_against_the_owner_cap_across_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resumable_upload_survives_a_new_service_over_the_same_store);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_the_parts_they_stored);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_leaves_the_parts);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_append_holds_the_upload_until_it_ends_or_its_lease_lapses);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; open_resumable_uploads_are_limited_per_user_and_count_against_the_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_lfs_uploads_and_checkins_cannot_exceed_the_owner_cap);
@@ -4487,8 +4487,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_text_merge_over_the_cost_bound_is_left_to_a_person);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; upload_reservations_hold_the_budget_until_released_or_expired);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; parallel_uploads_never_pass_the_unreferenced_budget);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_upload_removes_only_the_bytes_it_wrote);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_removes_what_it_wrote_and_leaves_another_repositorys_copy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_upload_leaves_its_bytes_unrecorded);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_leaves_what_it_wrote_unrecorded_and_touches_no_copy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_object_is_recorded_only_for_the_repository_and_area_that_recorded_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_referenced_object_is_listed_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_over_the_size_bound_is_refused);

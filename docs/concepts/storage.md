@@ -92,7 +92,7 @@ value the server does not know is refused.
 
 The `ObjectStore` trait (one space, see [layout](#layout)) works on streams: `put_stream` writes from a reader while hashing (the caller declares the length up front, so the blob header can be hashed
 as the bytes stream; a body of any other length is refused as `length_mismatch`) and enforces a size limit,
-`read` returns the object or a byte range as a stream, and `delete` removes an object. Whole-buffer `put` and `get` remain
+`read` returns the object or a byte range as a stream, `delete` removes an object and `delete_manifest` removes a chunk manifest, each without the other key of the same id. Whole-buffer `put` and `get` remain
 as conveniences. The server streams uploads (`PUT /v1/repos/{owner}/{name}/objects`, up to 16 GiB per object, then
 `413 object_too_large`; the `Content-Length` is the declared length, and a request without one is refused) and downloads, and `GET .../content` honours a single `Range: bytes=` header (`206`, or
 `416` outside the content). The CLI streams uploads and `pyn get --output` downloads.
@@ -162,12 +162,16 @@ names them, and chunks stop counting once an assembled object holds them. Blobs 
 do not count either. These unreferenced records are also the input
 a future garbage collection works from.
 
-An upload that fails after storing bytes removes only the objects it newly created in this repository's prefix, and only
-those this repository has not recorded; another repository's identical bytes are objects of its own and are never touched.
-The check is a separate step from the delete, so a record landing in the gap between the two (a second upload of the same
-bytes to the same repository) can still lose its bytes; the window is the time of one metadata query plus one delete, and
-a repository whose record points at missing bytes sees `object_missing` and uploads again. If the check itself fails the
-object is left in place for garbage collection.
+An upload that fails or is dropped after storing bytes deletes nothing: the bytes stay in the store, unrecorded, and
+garbage collection (#207) reclaims them after a grace period. Deleting inline could remove a chunk or blob that a second
+upload of the same bytes in the same repository had meanwhile recorded. The same holds for the pieces of a lapsed,
+cancelled or finished resumable LFS upload and for superseded avatars. What is still deleted inline is content already
+unreachable by design: a deleted repository's or owner's prefix and `prune-orphans`.
+
+A chunk manifest is create-only on every store: a second put under the same id keeps the first and succeeds, because the
+id is the hash of the content. Assembling content that is already stored from another set of chunks therefore never
+swaps the manifest under a published object. The filesystem store links the manifest into place without replacing it;
+S3 checks for the key before the put, so two assemblies of the same content at the same instant can still both write.
 
 While an upload streams in, the server writes it to a temp file named `.tmp-` and a random 128-bit suffix in the root of the data
 directory, created exclusively, and links it into place without replacing an object that exists. The temp file is
@@ -257,7 +261,7 @@ the object is the same.
 
 Reads use one GetObject with a `Range` header, clamped as the trait says; an object that does not exist is `None`.
 `exists` and `size` are one HeadObject (`exists` also looks for the manifest when the object is absent), and `delete`
-removes the object and its manifest. Chunks are not removed when an object is deleted, as with every store
+removes the object only and `delete_manifest` the manifest; `ChunkedStore` removes both. Chunks are not removed when an object is deleted, as with every store
 ([garbage collection](#chunking)).
 
 ### Failure behaviour

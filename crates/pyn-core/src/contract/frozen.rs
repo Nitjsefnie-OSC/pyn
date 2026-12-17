@@ -250,7 +250,7 @@ impl AsyncRead for FreezeOnRead {
     }
 }
 
-pub async fn a_freeze_that_lands_during_an_upload_refuses_it_and_keeps_no_object(store: Store) {
+pub async fn a_freeze_that_lands_during_an_upload_refuses_it_and_records_no_object(store: Store) {
     let h = harness(store);
     let bytes = b"in flight".to_vec();
     let len = bytes.len() as u64;
@@ -260,6 +260,6 @@ pub async fn a_freeze_that_lands_during_an_upload_refuses_it_and_keeps_no_object
     });
     refused(h.svc.upload(reader, Keying::Blob { len }, None, len).await);
     let id = hash_object(Algorithm::Sha256, Kind::Blob, &bytes).unwrap();
-    assert!(!h.content().exists(&id).await.unwrap());
+    assert!(h.content().exists(&id).await.unwrap());
     assert_eq!(h.store.unreferenced_bytes(h.svc.repo()).await.unwrap(), 0);
 }

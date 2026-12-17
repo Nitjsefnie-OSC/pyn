@@ -92,13 +92,15 @@ impl ObjectStore for MemorySpaceStore {
     }
 
     async fn delete(&self, hash: &ObjectId) -> Result<bool> {
-        let blob = self.objects.locked().remove(hash).is_some();
-        let manifest = self.manifests.locked().remove(hash).is_some();
-        Ok(blob || manifest)
+        Ok(self.objects.locked().remove(hash).is_some())
+    }
+
+    async fn delete_manifest(&self, key: &ObjectId) -> Result<bool> {
+        Ok(self.manifests.locked().remove(key).is_some())
     }
 
     async fn put_manifest(&self, key: &ObjectId, bytes: Vec<u8>) -> Result<()> {
-        self.manifests.locked().insert(*key, bytes);
+        self.manifests.locked().entry(*key).or_insert(bytes);
         Ok(())
     }
 

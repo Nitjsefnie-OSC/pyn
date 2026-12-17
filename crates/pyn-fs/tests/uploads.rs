@@ -132,7 +132,7 @@ async fn a_cancelled_upload_leaves_no_temp_file_and_frees_its_budget() {
 }
 
 #[tokio::test]
-async fn a_short_or_long_body_leaves_nothing_behind() {
+async fn a_short_or_long_body_leaves_no_temp_file_and_no_record() {
     for chunked in [false, true] {
         let rig = rig(100 << 20, chunked).await;
         let body = vec![b'q'; (3 << 20) / 2];
@@ -158,7 +158,11 @@ async fn a_short_or_long_body_leaves_nothing_behind() {
             .await
             .unwrap_err();
         assert!(matches!(short, PynError::LengthMismatch { .. }), "{short}");
-        assert!(files_under(&rig.root).is_empty(), "chunked={chunked}");
+        let temps = files_under(&rig.root).into_iter().any(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".tmp-"))
+        });
+        assert!(!temps, "chunked={chunked}");
     }
 }
 

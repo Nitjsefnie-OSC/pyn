@@ -666,3 +666,54 @@ pub async fn a_fork_names_its_source_only_to_a_caller_who_may_know_of_it(
         assert_eq!(found, Some(source.address()), "public source, {case}");
     }
 }
+
+/// pyn#2495: a fork starts with its source's policy applied, so no copy of the server owes it a change of policy.
+pub async fn a_fork_starts_with_its_sources_policy_applied(store: Store) {
+    store
+        .create_repo(repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let h = harness(store.clone());
+    let policy = path(crate::rules::POLICY_PATH);
+    let text = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+    let content = blob(&h, text).await;
+    h.svc
+        .checkin(&who("alice"), &policy, content, None, "policy".into())
+        .await
+        .unwrap();
+    let mark = store.applied_policy(&h.svc.repo().clone()).await.unwrap();
+    assert!(mark.is_some());
+    let head = store
+        .list_branches(&RepoId::new("game"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|b| b.default)
+        .and_then(|b| b.head);
+    let copies = [
+        ("fork1", "bob", ForkCopy::All),
+        (
+            "fork2",
+            "carol",
+            ForkCopy::DefaultBranch {
+                name: "main".to_string(),
+                head,
+                lfs: Vec::new(),
+            },
+        ),
+    ];
+    for (id, owner, copy) in copies {
+        let fork = store
+            .fork_repo_with_events(
+                fork_record(id, owner, "game"),
+                &copy,
+                Default::default(),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.applied_policy(&fork.id).await.unwrap(), mark, "{id}");
+        let pending = store.pending_policies(100).await.unwrap();
+        assert!(!pending.contains(&fork.id), "{id}");
+    }
+}

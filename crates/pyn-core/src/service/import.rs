@@ -652,6 +652,7 @@ impl RepoService {
             .await?;
         if let Some((rules, id)) = applied {
             self.apply(id, rules);
+            self.meta.set_applied_policy(&self.repo, id).await?;
         }
         let mut revisions = written.revisions;
         // A side revision the branch does not point at is no part of what the push did to it.

@@ -205,16 +205,18 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
         now: DateTime<Utc>,
     ) -> Result<Option<Lock>> {
-        self.force_release_lock_with_events(repo, path, now, None, None)
+        self.force_release_lock_with_events(repo, path, now, None, None, None)
             .await
     }
 
-    /// Like `force_release_lock`, queueing `Forced` in the same transaction when a lock was removed.
+    /// Like `force_release_lock`, queueing `Forced` in the same transaction when a lock was removed. With `acquired`
+    /// only a lock taken at that instant is removed, so a newer lock on the path stays.
     async fn force_release_lock_with_events(
         &self,
         repo: &RepoId,
         path: &RepoPath,
         now: DateTime<Utc>,
+        acquired: Option<DateTime<Utc>>,
         events: Option<LockEventBuilder<'_>>,
         audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>>;
@@ -662,6 +664,18 @@ pub trait MetadataStore: Send + Sync {
 
     /// Takes `repo` off `removed_policies`, its change of policy applied.
     async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()>;
+
+    /// Holds the claim to apply `repo`'s change of policy against every other copy of the server until dropped.
+    async fn policy_claim(&self, repo: &RepoId) -> Result<Box<dyn std::any::Any + Send>>;
+
+    /// The policy file revision whose change of policy was last applied to `repo`.
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>>;
+
+    /// Records `revision` as applied; an older one never replaces a newer.
+    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()>;
+
+    /// Up to `limit` repositories whose default branch holds a policy file newer than the applied one.
+    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>>;
 
     /// The revisions the commit's pointer cache records, ordered by path: the paths whose revision differs from its
     /// first parent's, including those a merge adopted from the other parent.

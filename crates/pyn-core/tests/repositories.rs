@@ -1160,6 +1160,25 @@ async fn a_removed_policy_is_settled_once_at_upgrade() {
 }
 
 #[tokio::test]
+async fn the_sweep_applies_a_pending_policy_change_once() {
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let (access, audit) = (
+        Arc::new(MemoryAccessStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+    );
+    let note = async || meta.note_applied_policies();
+    let unmark = async |repo: &pyn_core::RepoId| meta.forget_applied_policy(repo);
+    pyn_core::contract::the_sweep_applies_a_pending_policy_change_once(
+        meta.clone(),
+        access,
+        audit,
+        note,
+        unmark,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn pull_activity_shares_the_audit_order() {
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new().with_audit_ids(&audit));

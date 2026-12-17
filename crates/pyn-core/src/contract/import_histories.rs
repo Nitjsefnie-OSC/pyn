@@ -1526,3 +1526,102 @@ impl crate::AuditStore for Refusing {
         self.log.actor_appears(actor).await
     }
 }
+
+/// pyn#2495: the start and the sweep apply what a repository's policy file owes and nothing twice. `note` runs the backfill
+/// of the applied marks as an upgrade does; `unmark` takes one repository's mark away.
+pub async fn the_sweep_applies_a_pending_policy_change_once(
+    meta: Store,
+    access_store: super::Access,
+    audit: Audit,
+    note: impl AsyncFn(),
+    unmark: impl AsyncFn(&RepoId),
+) {
+    let clock = Arc::new(crate::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let contents = Arc::new(MemoryObjectStore::new());
+    let alice = crate::Identity {
+        user: super::user("alice"),
+        credential: crate::Credential::Session,
+    };
+    access_store
+        .ensure_user(&alice.user, chrono::DateTime::UNIX_EPOCH)
+        .await
+        .unwrap();
+    let copy = || {
+        let events = Arc::new(crate::MemoryLimitEvents::new());
+        let access = crate::AccessService::new(access_store.clone(), clock.clone(), events);
+        crate::Repositories::new(
+            meta.clone(),
+            contents.clone(),
+            audit.clone(),
+            Arc::new(access.with_registry(meta.clone())),
+            clock.clone(),
+            crate::Rules::from_toml(RULES).unwrap(),
+        )
+    };
+    let repos = copy();
+    let h = harness_on(meta.clone(), contents.clone(), RepoId::new("unused"), RULES);
+    let content = blob(&h, "content").await;
+    let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+    let mut ids = Vec::new();
+    for (name, removed) in [("owed", false), ("gone", true)] {
+        let record = repos
+            .create(&alice, &alice.user, name, None, None)
+            .await
+            .unwrap();
+        ids.push(record.id);
+        let svc = repos.open("alice", name).await.unwrap().service;
+        svc.upload_blob(b"content".to_vec()).await.unwrap();
+        let policy = svc.upload_blob(policy.into()).await.unwrap();
+        let mut files = Files::new();
+        for file in ["Art/x", "Source/a"] {
+            set(&mut files, file, content);
+        }
+        set(&mut files, POLICY, policy);
+        let mut tip = build(&files, None, "with a policy", 1);
+        let mut pushed = objects(&[&tip]);
+        if removed {
+            files.remove(POLICY);
+            tip = build(&files, Some(tip.id), "policy removed", 2);
+            let more = objects(&[&tip]);
+            pushed.commits.extend(more.commits);
+            pushed.trees.extend(more.trees);
+        }
+        svc.push_commits(&who("alice"), "main", pushed)
+            .await
+            .unwrap();
+    }
+    let (owed, gone) = (ids[0].clone(), ids[1].clone());
+    let head = path(POLICY);
+    let owed_svc = repos.open("alice", "owed").await.unwrap().service;
+    let policy_rev = owed_svc.head(&head).await.unwrap().unwrap().id;
+    assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
+
+    // Upgraded from a store without marks: a repository holding a policy file has it applied, a removed one owes the
+    // removal's own step instead.
+    note().await;
+    assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
+    assert_eq!(meta.applied_policy(&gone).await.unwrap(), None);
+    assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+    assert!(meta.pending_policies(10).await.unwrap().is_empty());
+
+    unmark(&owed).await;
+    assert_eq!(
+        meta.pending_policies(10).await.unwrap(),
+        std::slice::from_ref(&owed)
+    );
+    let art = path("Art/x");
+    let history = || async { meta.history(&owed, &art, None).await.unwrap().len() };
+    let first = history().await;
+    for start in [copy(), copy()] {
+        let swept = start.settle_pending_policies().await.unwrap();
+        assert!(swept <= 1);
+    }
+    assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
+    assert!(meta.pending_policies(10).await.unwrap().is_empty());
+    let after = trail(&owed_svc).await;
+    let count = |what: &str| after.iter().filter(|(_, _, d)| d.contains(what)).count();
+    assert_eq!(count("r1 applied;"), 1, "{after:?}");
+    assert_eq!(count("shared -> exclusive by policy r1"), 1, "{after:?}");
+    assert_eq!(history().await, first + 1, "one conversion revision");
+    assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+}

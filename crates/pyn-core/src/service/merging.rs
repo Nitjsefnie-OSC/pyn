@@ -946,15 +946,10 @@ impl RepoService {
         who: &Principal,
         commit: &ObjectId,
     ) -> Result<Vec<StrandedVersion>> {
-        let Some(rev) = self.policy_file_at(commit).await? else {
+        if self.policy_file_at(commit).await?.is_none() {
             return Ok(Vec::new());
-        };
-        let rules = self.parse_policy(&rev.content).await?;
-        if let Some(old) = self.apply(rev.id, rules) {
-            let new = self.rules();
-            return self.policy_applied(who, &rev, &old, &new).await;
         }
-        Ok(Vec::new())
+        Ok(self.apply_pending_policy(who).await?.0)
     }
 
     /// The paths a fast-forward of the plan's target leaves present, those it removes, and each exclusive one it moves

@@ -2633,17 +2633,20 @@ impl MetadataStore for PgMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         now: DateTime<Utc>,
+        acquired: Option<DateTime<Utc>>,
         events: Option<LockEventBuilder<'_>>,
         audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND expires_at > COALESCE($3, now())
+                 AND ($4::timestamptz IS NULL OR acquired_at = $4)
              RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
         )
         .bind(repo.as_str())
         .bind(path.as_str())
         .bind(self.bound_now(now))
+        .bind(acquired)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
@@ -4137,6 +4140,60 @@ impl MetadataStore for PgMetadataStore {
         Ok(())
     }
 
+    async fn policy_claim(&self, repo: &RepoId) -> Result<Box<dyn std::any::Any + Send>> {
+        // A connection of its own: the pool may hold a single one, which the apply needs.
+        let mut held = sqlx::PgConnection::connect_with(&self.pool.connect_options())
+            .await
+            .map_err(db)?;
+        sqlx::query("BEGIN").execute(&mut held).await.map_err(db)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("policy-apply:{repo}"))
+            .execute(&mut held)
+            .await
+            .map_err(db)?;
+        Ok(Box::new(held))
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>> {
+        let row: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM applied_policies WHERE repo = $1")
+                .bind(repo.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        row.map(|r| Ok(RevisionId(stored(r, "revision")?)))
+            .transpose()
+    }
+
+    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO applied_policies (repo, revision) VALUES ($1, $2)
+             ON CONFLICT (repo) DO UPDATE SET revision = GREATEST(applied_policies.revision, EXCLUDED.revision)",
+        )
+        .bind(repo.as_str())
+        .bind(i64::try_from(revision.0).map_err(|_| PynError::Storage("revision too large".into()))?)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT b.repo FROM branches b
+             JOIN commits c ON c.repo = b.repo AND c.id = b.head
+             JOIN revisions r ON r.repo = b.repo AND r.path = '.pyn/pyn.toml' AND r.id = c.policy_revision
+             LEFT JOIN applied_policies a ON a.repo = b.repo
+             WHERE b.is_default AND NOT r.deleted AND (a.revision IS NULL OR a.revision < r.id)
+             ORDER BY b.repo LIMIT $1",
+        )
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows.into_iter().map(RepoId::new).collect())
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,
@@ -5086,6 +5143,16 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        // The fork starts with the source's policy applied, so it is never pending.
+        sqlx::query(
+            "INSERT INTO applied_policies (repo, revision)
+             SELECT $2, revision FROM applied_policies WHERE repo = $1",
+        )
+        .bind(source.as_str())
+        .bind(fork.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         if let Some((_, _, _, (_, head), _)) = &picked {
             let kept =
                 sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
@@ -5589,6 +5656,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM commit_pointers WHERE repo = $1",
             "DELETE FROM branches WHERE repo = $1",
             "DELETE FROM removed_policies WHERE repo = $1",
+            "DELETE FROM applied_policies WHERE repo = $1",
             "DELETE FROM repo_tags WHERE repo = $1",
             "DELETE FROM trees WHERE repo = $1",
             "DELETE FROM repo_objects WHERE repo = $1",

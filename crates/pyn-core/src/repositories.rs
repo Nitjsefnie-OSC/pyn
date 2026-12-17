@@ -242,6 +242,28 @@ impl Repositories {
         Ok(self.objects.store(&Space::repo(&scope, Area::Content)))
     }
 
+    /// Applies the change of policy of each repository whose default branch holds a policy file newer than the one applied
+    /// (a copy that stopped between the commit and the change). Run it at start and in the sweep; returns how many.
+    pub async fn settle_pending_policies(&self) -> Result<usize> {
+        let who = Principal::unrestricted(UserId::new(crate::service::POLICY_UPGRADE_ACTOR));
+        let mut settled = 0;
+        for repo in self.meta.pending_policies(500).await? {
+            let Some(record) = self.meta.get_repo(&repo).await? else {
+                continue;
+            };
+            let svc = self.service_for(&record).await?;
+            match svc.apply_pending_policy(&who).await {
+                Ok(_) => settled += 1,
+                Err(e) => tracing::error!(
+                    repository = record.address(),
+                    error = %e,
+                    "a change of policy could not be applied; it will be tried again"
+                ),
+            }
+        }
+        Ok(settled)
+    }
+
     /// Removes the leases that ran out, queueing `lock.expired` for each, and the locks of agent tokens that ended
     /// without releasing them; returns how many were removed.
     pub async fn sweep_expired_locks(&self) -> Result<usize> {

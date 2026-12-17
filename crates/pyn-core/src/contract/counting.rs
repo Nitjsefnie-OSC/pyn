@@ -104,12 +104,13 @@ impl MetadataStore for CountingStore {
         repo: &RepoId,
         path: &RepoPath,
         now: chrono::DateTime<Utc>,
+        acquired: Option<chrono::DateTime<Utc>>,
         events: Option<crate::LockEventBuilder<'_>>,
         audit: Option<&crate::LockAudit>,
     ) -> crate::Result<Option<crate::Lock>> {
         self.count();
         self.inner
-            .force_release_lock_with_events(repo, path, now, events, audit)
+            .force_release_lock_with_events(repo, path, now, acquired, events, audit)
             .await
     }
 
@@ -526,6 +527,30 @@ impl MetadataStore for CountingStore {
     async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
         self.count();
         self.inner.removed_policy_settled(repo).await
+    }
+
+    async fn policy_claim(&self, repo: &RepoId) -> crate::Result<Box<dyn std::any::Any + Send>> {
+        self.count();
+        self.inner.policy_claim(repo).await
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {
+        self.count();
+        self.inner.applied_policy(repo).await
+    }
+
+    async fn set_applied_policy(
+        &self,
+        repo: &RepoId,
+        revision: crate::RevisionId,
+    ) -> crate::Result<()> {
+        self.count();
+        self.inner.set_applied_policy(repo, revision).await
+    }
+
+    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
+        self.count();
+        self.inner.pending_policies(limit).await
     }
 
     async fn uploaded_sizes(

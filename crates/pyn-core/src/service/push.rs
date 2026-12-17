@@ -290,7 +290,6 @@ impl RepoService {
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
             .then(|| Chain::new(first_parent, tip));
-        let mut policies = Vec::new();
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
@@ -436,7 +435,7 @@ impl RepoService {
                         return Err(side_policy(record.id));
                     }
                     let parsed = self.check_policy_edit(who, &rev.content).await?;
-                    arrivals.push((record.id, rev.clone(), parsed.clone()));
+                    arrivals.push(record.id);
                     arriving = Some(parsed);
                 }
             }
@@ -472,9 +471,6 @@ impl RepoService {
                     unlocked.push(policy_path.clone());
                 }
                 has_policy = true;
-                if !known {
-                    policies.push(new.clone());
-                }
                 rules = Arc::new(new);
             }
             for item in &items {
@@ -548,24 +544,11 @@ impl RepoService {
             .write_push(who, branch, commits, now, cap, events, guard, audit)
             .await?
             .revisions;
-        let mut applied = policies.into_iter();
-        let mut stranded = Vec::new();
-        let mut released = Vec::new();
-        for rev in &revs {
-            if on_default
-                && rev.path.as_str() == POLICY_PATH
-                && let Some(new) = applied.next()
-                && let Some(old) = self.apply(rev.id, new.clone())
-            {
-                released.extend(self.conversions(&old, &new).await?.released_locks);
-                stranded.extend(self.policy_applied(who, rev, &old, &new).await?);
-            }
-        }
-        for (_, rev, new) in arrivals {
-            if let Some(old) = self.apply(rev.id, new.clone()) {
-                released.extend(self.conversions(&old, &new).await?.released_locks);
-                stranded.extend(self.policy_applied(who, &rev, &old, &new).await?);
-            }
+        let owes = !arrivals.is_empty()
+            || (on_default && revs.iter().any(|r| r.path.as_str() == POLICY_PATH));
+        let (mut stranded, mut released) = (Vec::new(), Vec::new());
+        if owes {
+            (stranded, released) = self.apply_pending_policy(who).await?;
         }
         // A side revision the branch does not point at is no part of what the push did to it.
         let revs: Vec<Revision> = revs

@@ -129,7 +129,7 @@ pub(crate) async fn lock_events(
     }
 }
 
-/// Every `every`, raises `lock.expiring` for leases inside the warning lead and removes lapsed ones with `lock.expired`,
+/// Every `every`, applies owed changes of policy, raises `lock.expiring` for leases inside the warning lead and removes lapsed ones with `lock.expired`,
 /// so a stream shows both when they happen. Each lease's events are claimed in the store, so every copy may run it.
 pub fn spawn_sweep(repos: Arc<Repositories>, every: Duration, drain: Drain) -> JoinHandle<()> {
     tokio::spawn(pyn_core::workload::background(async move {
@@ -141,6 +141,9 @@ pub fn spawn_sweep(repos: Arc<Repositories>, every: Duration, drain: Drain) -> J
             }
             if let Err(e) = repos.sweep_expired_locks().await {
                 tracing::error!(error = %e, "lock expiry sweep failed");
+            }
+            if let Err(e) = repos.settle_pending_policies().await {
+                tracing::error!(error = %e, "policy sweep failed");
             }
         }
     }))

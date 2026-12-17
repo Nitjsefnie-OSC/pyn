@@ -85,6 +85,44 @@ async fn a_removed_policy_is_settled_once_at_upgrade() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_sweep_applies_a_pending_policy_change_once() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let note = async || {
+        let migration = concat!(
+            "DROP TABLE applied_policies; DROP TABLE removed_policies;",
+            include_str!("../migrations/0110_removed_policies.sql"),
+            include_str!("../migrations/0111_removed_policy_revision.sql"),
+            include_str!("../migrations/0115_applied_policies.sql")
+        );
+        sqlx::raw_sql(migration)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    let unmark = async |repo: &pyn_core::RepoId| {
+        sqlx::query("DELETE FROM applied_policies WHERE repo = $1")
+            .bind(repo.as_str())
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    pyn_core::contract::the_sweep_applies_a_pending_policy_change_once(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        note,
+        unmark,
+    )
+    .await;
+}
+
 /// A log that only wraps the store's, as the server's copy to its own log output does.
 struct Copied {
     log: Arc<PgMetadataStore>,

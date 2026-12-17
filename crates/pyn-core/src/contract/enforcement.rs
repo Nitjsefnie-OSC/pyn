@@ -1,10 +1,11 @@
 //! The rule matrix of the enforcement point (pyn#1784): every rule against every way a branch moves, each refused when
 //! the rule says so and allowed when it is met, plus the edge cases of renames, policy changes and racing writes.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use super::push::{Files, build, build_merge, objects, set};
-use super::{Harness, Store, harness_on, path, put_on, user, who};
+use super::{Harness, HookedMeta, Store, harness_on, path, put_on, user, who};
 use crate::Clock;
 use crate::access::{Permission, Principal};
 use crate::memory::MemoryObjectStore;
@@ -1441,4 +1442,382 @@ pub async fn a_pull_request_merges_the_head_it_was_approved_at(store: Store) {
         );
         assert_ne!(head(&h, "f").await, approved);
     }
+}
+
+const ALL_SHARED: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+const ASSETS_AND_POLICY: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n[exclusive]\npaths = [\"Assets/\"]\n";
+
+/// A repository where bob holds a lock under `Assets/`, over a store that can run a hook after a branch read.
+async fn held_lock_repo(store: &Store, id: &str) -> (Harness, Arc<HookedMeta>) {
+    let hooked = HookedMeta::over(store.clone());
+    let h = fresh(&(hooked.clone() as Store), id);
+    policy_commit(&h, ASSETS_AND_POLICY).await;
+    let asset = path("Assets/a.bin");
+    owner_put(&h, "main", &asset, "old").await;
+    let at = pointer(&h, "main", &asset).await;
+    h.svc
+        .checkout_on("main", &asset, &user("bob"), at)
+        .await
+        .unwrap();
+    (h, hooked)
+}
+
+/// The policy commit that makes everything shared, as a future to run once a hook is armed.
+async fn share_everything(
+    h: &Harness,
+) -> impl Future<Output = crate::Result<crate::Revision>> + use<> {
+    let p = path(POLICY_PATH);
+    let base = pointer(h, "main", &p).await;
+    let c = blob(h, ALL_SHARED).await;
+    let svc = h.svc.clone();
+    async move {
+        svc.checkin_on(
+            "main",
+            &who("owner"),
+            &p,
+            c,
+            FileMode::Regular,
+            base,
+            "policy".into(),
+        )
+        .await
+    }
+}
+
+/// pyn#2495: a request that loads the new policy between the commit and its writer's apply does not cost the change its
+/// conversions and lock releases.
+pub async fn a_policy_loaded_by_another_request_first_still_releases_its_locks(store: Store) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut raced = 0;
+    for skip in 0..12 {
+        let (h, hooked) = held_lock_repo(&store, &format!("policy-loaded-{skip}")).await;
+        let write = share_everything(&h).await;
+        let fired = Arc::new(AtomicBool::new(false));
+        let (svc, seen) = (h.svc.clone(), fired.clone());
+        hooked.after_branch_read(
+            skip,
+            Box::new(move || {
+                Box::pin(async move {
+                    svc.load_policy().await.unwrap();
+                    seen.store(
+                        svc.mode_for(&path("Assets/a.bin")) == Mode::Shared,
+                        Ordering::SeqCst,
+                    );
+                })
+            }),
+        );
+        write.await.unwrap();
+        if fired.load(Ordering::SeqCst) {
+            raced += 1;
+        }
+        assert!(h.svc.locks().await.unwrap().is_empty(), "skip {skip}");
+        assert!(
+            store.pending_policies(100).await.unwrap().is_empty(),
+            "skip {skip}"
+        );
+    }
+    assert!(
+        raced > 0,
+        "no run loaded the policy before its writer applied it"
+    );
+}
+
+/// pyn#2495: a process that stops between the policy commit and its apply leaves the change owed, and any copy finishes it.
+pub async fn a_policy_change_a_stopped_process_left_owed_is_applied_by_another(store: Store) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut stopped = 0;
+    for skip in 0..12 {
+        let (h, hooked) = held_lock_repo(&store, &format!("policy-stopped-{skip}")).await;
+        let base = pointer(&h, "main", &path(POLICY_PATH)).await;
+        let write = share_everything(&h).await;
+        let fired = Arc::new(AtomicBool::new(false));
+        let seen = fired.clone();
+        hooked.after_branch_read(
+            skip,
+            Box::new(move || {
+                Box::pin(async move {
+                    seen.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                })
+            }),
+        );
+        let task = tokio::spawn(write);
+        while !fired.load(Ordering::SeqCst) && !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        if !fired.load(Ordering::SeqCst) {
+            task.await.unwrap().unwrap();
+            continue;
+        }
+        task.abort();
+        let _ = task.await;
+        hooked.after_branch_read(usize::MAX, Box::new(|| Box::pin(async {})));
+        if pointer(&h, "main", &path(POLICY_PATH)).await == base {
+            continue;
+        }
+        stopped += 1;
+        assert_eq!(
+            store.pending_policies(100).await.unwrap(),
+            [h.svc.repo().clone()],
+            "skip {skip}"
+        );
+        let other = replica(&h);
+        let who = Principal::unrestricted(user("@policy-upgrade"));
+        other.svc.apply_pending_policy(&who).await.unwrap();
+        assert!(h.svc.locks().await.unwrap().is_empty(), "skip {skip}");
+        assert!(
+            store.pending_policies(100).await.unwrap().is_empty(),
+            "skip {skip}"
+        );
+    }
+    assert!(stopped > 0, "no run stopped after the commit");
+}
+
+const OTHER_EXCLUSIVE: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n[exclusive]\npaths = [\"Other/\"]\n";
+
+/// The repository of `held_lock_repo` with a shared file under `Other/`, and the policy change that turns `Assets/` shared
+/// and `Other/` exclusive, as a future to run once a hook is armed.
+async fn converting_repo(
+    store: &Store,
+    id: &str,
+) -> (
+    Harness,
+    Arc<HookedMeta>,
+    impl Future<Output = crate::Result<crate::Revision>> + use<>,
+) {
+    let (h, hooked) = held_lock_repo(store, id).await;
+    owner_put(&h, "main", &path("Other/b.txt"), "shared").await;
+    let p = path(POLICY_PATH);
+    let base = pointer(&h, "main", &p).await;
+    let c = blob(&h, OTHER_EXCLUSIVE).await;
+    let svc = h.svc.clone();
+    let write = async move {
+        svc.checkin_on(
+            "main",
+            &who("owner"),
+            &p,
+            c,
+            FileMode::Regular,
+            base,
+            "policy".into(),
+        )
+        .await
+    };
+    (h, hooked, write)
+}
+
+/// What the audit log holds about the policy change, one line per entry.
+async fn policy_trail(h: &Harness) -> Vec<String> {
+    let query = crate::AuditQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let mut lines: Vec<String> = h
+        .svc
+        .audit(&query)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            [
+                crate::AuditAction::ModeConverted,
+                crate::AuditAction::PolicyChanged,
+                crate::AuditAction::VersionStranded,
+            ]
+            .iter()
+            .any(|a| e.action == *a)
+        })
+        .map(|e| {
+            let at = e.path.map(|p| p.to_string()).unwrap_or_default();
+            format!("{} {at} {}", e.action, e.detail)
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// pyn#2495: a change of policy cut short and applied again writes no entry twice and no second conversion revision, even
+/// after the converted file was checked in.
+pub async fn a_policy_change_cut_short_repeats_cleanly(store: Store) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let other = path("Other/b.txt");
+    let who = Principal::unrestricted(user("@policy-upgrade"));
+    let (mut cut_after_conversion, mut stopped) = (0, 0);
+    for skip in 0..24 {
+        let (h, hooked, write) = converting_repo(&store, &format!("policy-repeat-{skip}")).await;
+        let fired = Arc::new(AtomicBool::new(false));
+        let seen = fired.clone();
+        hooked.after_branch_read(
+            skip,
+            Box::new(move || {
+                Box::pin(async move {
+                    seen.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                })
+            }),
+        );
+        let task = tokio::spawn(write);
+        while !fired.load(Ordering::SeqCst) && !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        if !fired.load(Ordering::SeqCst) {
+            task.await.unwrap().unwrap();
+            continue;
+        }
+        task.abort();
+        let _ = task.await;
+        hooked.after_branch_read(usize::MAX, Box::new(|| Box::pin(async {})));
+        let history = |h: &Harness| {
+            let (store, repo, other) = (h.store.clone(), h.svc.repo().clone(), other.clone());
+            async move { store.history(&repo, &other, None).await.unwrap().len() }
+        };
+        if history(&h).await > 1 {
+            cut_after_conversion += 1;
+            // Checked in under the new policy before the change is applied again.
+            owner_put(&h, "main", &other, "edited").await;
+        }
+        stopped += 1;
+        let before = history(&h).await;
+        h.svc.apply_pending_policy(&who).await.unwrap();
+        let once = policy_trail(&h).await;
+        assert!(history(&h).await <= before.max(2), "skip {skip}");
+        let mut unique = once.clone();
+        unique.dedup();
+        assert_eq!(once, unique, "skip {skip}: an entry twice");
+        let applied = once.iter().filter(|l| l.contains("r2 applied")).count();
+        assert!(applied <= 1, "skip {skip}: {once:?}");
+        // Another copy that lost the mark finds it all done.
+        let again = history(&h).await;
+        h.svc.apply_pending_policy(&who).await.unwrap();
+        assert_eq!(history(&h).await, again, "skip {skip}");
+        assert_eq!(policy_trail(&h).await, once, "skip {skip}");
+        assert!(
+            store.pending_policies(100).await.unwrap().is_empty(),
+            "skip {skip}"
+        );
+    }
+    assert!(
+        stopped > 0 && cut_after_conversion > 0,
+        "{stopped} {cut_after_conversion}"
+    );
+}
+
+/// pyn#2495: two copies applying the same change of policy at once convert once: the second finds it applied.
+pub async fn two_copies_applying_a_policy_change_at_once_apply_it_once(store: Store) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let other_path = path("Other/b.txt");
+    let who = Principal::unrestricted(user("@policy-upgrade"));
+    let mut paused = 0;
+    for skip in 0..24 {
+        let (h, hooked, write) = converting_repo(&store, &format!("policy-race-{skip}")).await;
+        let fired = Arc::new(AtomicBool::new(false));
+        let seen = fired.clone();
+        hooked.after_branch_read(
+            skip,
+            Box::new(move || {
+                Box::pin(async move {
+                    seen.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                })
+            }),
+        );
+        let task = tokio::spawn(write);
+        while !fired.load(Ordering::SeqCst) && !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        if !fired.load(Ordering::SeqCst) {
+            task.await.unwrap().unwrap();
+            continue;
+        }
+        task.abort();
+        let _ = task.await;
+        let copy = replica(&h);
+        if store.pending_policies(100).await.unwrap().is_empty() {
+            continue;
+        }
+        // The first copy stops inside its apply, the second starts meanwhile.
+        let held = Arc::new(tokio::sync::Notify::new());
+        let (stop, seen) = (held.clone(), fired.clone());
+        seen.store(false, Ordering::SeqCst);
+        let first_fired = fired.clone();
+        hooked.after_branch_read(
+            0,
+            Box::new(move || {
+                Box::pin(async move {
+                    first_fired.store(true, Ordering::SeqCst);
+                    stop.notified().await;
+                })
+            }),
+        );
+        let (first, second) = (h.svc.clone(), copy.svc.clone());
+        let (w1, w2) = (who.clone(), who.clone());
+        let t1 = tokio::spawn(async move { first.apply_pending_policy(&w1).await });
+        while !fired.load(Ordering::SeqCst) && !t1.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        if t1.is_finished() {
+            t1.await.unwrap().unwrap();
+            continue;
+        }
+        paused += 1;
+        let t2 = tokio::spawn(async move { second.apply_pending_policy(&w2).await });
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        held.notify_one();
+        t1.await.unwrap().unwrap();
+        t2.await.unwrap().unwrap();
+        let history = store
+            .history(h.svc.repo(), &other_path, None)
+            .await
+            .unwrap();
+        let ours = history.iter().filter(|r| !r.deleted).count();
+        assert_eq!(ours, 2, "skip {skip}: converted twice");
+        let mut trail = policy_trail(&h).await;
+        trail.extend(policy_trail(&copy).await);
+        let applied = trail.iter().filter(|l| l.contains("r2 applied")).count();
+        assert_eq!(applied, 1, "skip {skip}: applied twice: {trail:?}");
+        assert!(
+            store.pending_policies(100).await.unwrap().is_empty(),
+            "skip {skip}"
+        );
+    }
+    assert!(paused > 0, "no copy stopped inside its apply");
+}
+
+/// pyn#2495: a release by path does not free a lock taken later, under a newer policy.
+pub async fn a_policy_release_never_frees_a_newer_lock(store: Store) {
+    let (h, _hooked) = held_lock_repo(&store, "policy-newer-lock").await;
+    let asset = path("Assets/a.bin");
+    let now = h.clock.now();
+    let held = store
+        .get_lock(h.svc.repo(), &asset, now)
+        .await
+        .unwrap()
+        .unwrap();
+    let stale = held.acquired_at - chrono::Duration::seconds(1);
+    let kept = store
+        .force_release_lock_with_events(h.svc.repo(), &asset, now, Some(stale), None, None)
+        .await
+        .unwrap();
+    assert!(kept.is_none());
+    assert!(
+        store
+            .get_lock(h.svc.repo(), &asset, now)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let freed = store
+        .force_release_lock_with_events(
+            h.svc.repo(),
+            &asset,
+            now,
+            Some(held.acquired_at),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(freed.map(|l| l.path), Some(asset));
 }

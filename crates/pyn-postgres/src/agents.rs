@@ -3,7 +3,8 @@
 
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccountId, AgentRelease, AgentReleaseBuilder, Claimant, EventDraft, RepoId, Result, UserId,
+    AccountId, AgentRelease, AgentReleaseBuilder, AuditScope, Claimant, EventDraft, NewAuditEvent,
+    RepoId, Result, UserId,
 };
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
@@ -130,6 +131,7 @@ impl PgMetadataStore {
         }
         released.sort_by(|a, b| (&a.0, &a.1.path).cmp(&(&b.0, &b.1.path)));
         let mut drafts: Vec<EventDraft> = Vec::new();
+        let mut entries: Vec<(RepoId, NewAuditEvent)> = Vec::new();
         for (repo_id, lock, row) in &released {
             let repo: Option<String> = row.get("repo_name");
             let owner: Option<String> = row.get("repo_owner");
@@ -137,16 +139,21 @@ impl PgMetadataStore {
             if let (Some(build), Some(repo), Some(owner), Some(owner_id)) =
                 (agents, repo, owner, owner_id)
             {
-                drafts.push(build(AgentRelease {
+                let made = build(AgentRelease {
                     lock,
                     repo_id,
                     repo: &repo,
                     owner: &UserId::new(owner),
                     owner_id: &AccountId::new(owner_id),
-                })?);
+                })?;
+                drafts.push(made.event);
+                entries.extend(made.audit.map(|e| (repo_id.clone(), e)));
             }
         }
         self.queue_events(tx, &drafts).await?;
+        for (repo, entry) in entries {
+            crate::audit::append(tx, &AuditScope::Repo(repo), vec![entry]).await?;
+        }
         stored(i64::try_from(released.len()).unwrap_or(i64::MAX), "locks")
     }
 }

@@ -7,7 +7,7 @@ use chrono::SubsecRound;
 use super::*;
 use crate::RepoPath;
 use crate::access::{AgentAccess, GrantScope};
-use crate::limit_events::AgentRelease;
+use crate::limit_events::{AgentRelease, AgentReleased};
 
 fn invalid(why: impl Into<String>) -> PynError {
     PynError::InvalidRequest(why.into())
@@ -91,17 +91,19 @@ impl AccessService {
     /// microseconds a stored lease has: no audit entry.
     pub(super) fn agent_release_event(
         &self,
-    ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + '_ {
+    ) -> impl Fn(AgentRelease<'_>) -> Result<AgentReleased> + Send + Sync + '_ {
         move |r| {
-            self.draft(DomainEvent::LockExpired {
-                owner: r.owner.clone(),
-                owner_id: r.owner_id.clone(),
-                repo: r.repo.to_string(),
-                repo_id: r.repo_id.clone(),
-                path: r.lock.path.clone(),
-                holder: r.lock.holder.account().clone(),
-                expires_at: self.clock.now().trunc_subsecs(6),
-            })
+            Ok(self
+                .draft(DomainEvent::LockExpired {
+                    owner: r.owner.clone(),
+                    owner_id: r.owner_id.clone(),
+                    repo: r.repo.to_string(),
+                    repo_id: r.repo_id.clone(),
+                    path: r.lock.path.clone(),
+                    holder: r.lock.holder.account().clone(),
+                    expires_at: self.clock.now().trunc_subsecs(6),
+                })?
+                .into())
         }
     }
 
@@ -110,7 +112,8 @@ impl AccessService {
         &'a self,
         by: Actor<'a>,
         released: &'a Mutex<Vec<(RepoId, RepoPath)>>,
-    ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + 'a {
+    ) -> impl Fn(AgentRelease<'_>) -> Result<AgentReleased> + Send + Sync + 'a {
+        let in_store = self.log_in_store();
         move |r| {
             let draft = self.draft(DomainEvent::LockReleased {
                 owner: r.owner.clone(),
@@ -126,11 +129,38 @@ impl AccessService {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((r.repo_id.clone(), r.lock.path.clone()));
-            Ok(draft)
+            Ok(AgentReleased {
+                event: draft,
+                audit: in_store.then(|| self.hand_release_entry(by, &r.lock.path)),
+            })
         }
     }
 
-    /// The audit entry of each lock `by` released by hand.
+    fn hand_release_entry(&self, by: Actor<'_>, path: &RepoPath) -> NewAuditEvent {
+        NewAuditEvent {
+            at: self.clock.now(),
+            actor: by.user.clone(),
+            acting_admin: by.acting_admin.cloned(),
+            action: AuditAction::Release,
+            path: Some(path.clone()),
+            detail: "released".to_string(),
+            times: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the audit log is kept by the access store itself, which then wrote the entries with the release.
+    fn log_in_store(&self) -> bool {
+        let Some(audit) = &self.audit else {
+            return false;
+        };
+        let mut log: &dyn AuditStore = audit.as_ref();
+        while let Some(inner) = log.inner() {
+            log = inner;
+        }
+        std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(&self.store))
+    }
+
+    /// The audit entry of each lock `by` released by hand, unless the store wrote it with the release.
     pub(super) async fn record_hand_releases(
         &self,
         by: Actor<'_>,
@@ -139,20 +169,18 @@ impl AccessService {
         let Some(store) = &self.audit else {
             return Ok(());
         };
+        let in_store = self.log_in_store();
         let released = released
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
         for (repo, path) in released {
-            let event = NewAuditEvent {
-                at: self.clock.now(),
-                actor: by.user.clone(),
-                acting_admin: by.acting_admin.cloned(),
-                action: AuditAction::Release,
-                path: Some(path),
-                detail: "released".to_string(),
-                times: BTreeMap::new(),
-            };
-            store.record(&AuditScope::Repo(repo), event).await?;
+            let scope = AuditScope::Repo(repo);
+            let entry = self.hand_release_entry(by, &path);
+            if !in_store {
+                store.record(&scope, entry).await?;
+            } else if store.inner().is_some() {
+                store.appended(&scope, &[entry]);
+            }
         }
         Ok(())
     }

@@ -26,7 +26,9 @@ use crate::account_self::{
     RenameOutcome,
 };
 use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
-use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, brief};
+use crate::audit::{
+    AuditEvent, AuditQuery, AuditScope, AuditStore, LockAudit, NewAuditEvent, brief,
+};
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::collision;
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
@@ -1288,13 +1290,16 @@ impl MemoryMetadataStore {
             if let (Some(build), Some(repo)) = (agents, st.repos.get(repo_id))
                 && let Some(owner_id) = account(&repo.owner)
             {
-                drafts.push(build(AgentRelease {
-                    lock,
-                    repo_id,
-                    repo: &repo.name,
-                    owner: &repo.owner,
-                    owner_id: &owner_id,
-                })?);
+                drafts.push(
+                    build(AgentRelease {
+                        lock,
+                        repo_id,
+                        repo: &repo.name,
+                        owner: &repo.owner,
+                        owner_id: &owner_id,
+                    })?
+                    .event,
+                );
             }
         }
         self.outbox.queue(&drafts)?;
@@ -1333,13 +1338,16 @@ impl MemoryMetadataStore {
             if let (Some(build), Some(repo)) = (agents, st.repos.get(repo_id))
                 && let Some(owner_id) = account(&repo.owner)
             {
-                drafts.push(build(AgentRelease {
-                    lock,
-                    repo_id,
-                    repo: &repo.name,
-                    owner: &repo.owner,
-                    owner_id: &owner_id,
-                })?);
+                drafts.push(
+                    build(AgentRelease {
+                        lock,
+                        repo_id,
+                        repo: &repo.name,
+                        owner: &repo.owner,
+                        owner_id: &owner_id,
+                    })?
+                    .event,
+                );
             }
         }
         self.outbox.queue(&drafts)?;
@@ -1446,6 +1454,7 @@ impl MetadataStore for MemoryMetadataStore {
         base: Option<LockBase<'_>>,
         take_over: bool,
         events: Option<LockEventBuilder<'_>>,
+        _audit: Option<&LockAudit>,
     ) -> Result<LockGrant> {
         let mut st = self.state.locked();
         st.agent_works(repo, who, now)?;
@@ -1538,6 +1547,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_hold: Option<chrono::Duration>,
+        _audit: Option<&LockAudit>,
     ) -> Result<LeaseRenewal> {
         let mut st = self.state.locked();
         let held = |l: &Lock| who.holds(l) && live(l, now);
@@ -1657,6 +1667,7 @@ impl MetadataStore for MemoryMetadataStore {
         who: &Claimant,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
+        _audit: Option<&LockAudit>,
     ) -> Result<()> {
         let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
@@ -1724,6 +1735,7 @@ impl MetadataStore for MemoryMetadataStore {
         path: &RepoPath,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
+        _audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());

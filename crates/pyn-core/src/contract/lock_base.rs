@@ -324,6 +324,7 @@ pub async fn a_lock_grant_compares_its_base_with_the_branch_in_the_same_step(sto
                     Some(base),
                     false,
                     None,
+                    None,
                 )
                 .await
         }

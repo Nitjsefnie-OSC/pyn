@@ -15,7 +15,7 @@ use super::push_merge::Chain;
 use super::tree_walk::{Found, Parsed, TreeWalk};
 use super::{RepoService, changeset_id};
 use crate::access::{Permission, Principal};
-use crate::audit::{AuditAction, AuditScope, AuditStore, NewAuditEvent, PushAudit, brief};
+use crate::audit::{AuditAction, AuditScope, NewAuditEvent, PushAudit, brief};
 use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
 use crate::enforce::{WriteGuard, WritePath};
@@ -595,11 +595,7 @@ impl RepoService {
         guard: WriteGuard,
         audit: PushAudit,
     ) -> Result<PushWritten> {
-        let mut log: &dyn AuditStore = self.audit.as_ref();
-        while let Some(inner) = log.inner() {
-            log = inner;
-        }
-        let in_store = std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(&self.meta));
+        let in_store = self.log_in_store();
         let guard = if in_store {
             guard.auditing(audit.clone())
         } else {

@@ -20,13 +20,13 @@ use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
     Commit, CommitFilter, CommitSubject, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits,
     HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock,
-    LockBase, LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
-    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
-    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout,
-    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
-    RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision, RevisionHash,
-    RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession,
-    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant, MetadataStore,
+    Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp,
+    PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies,
+    RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
+    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
+    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
+    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -2209,6 +2209,7 @@ impl MetadataStore for PgMetadataStore {
         base: Option<LockBase<'_>>,
         take_over: bool,
         events: Option<LockEventBuilder<'_>>,
+        audit: Option<&LockAudit>,
     ) -> Result<LockGrant> {
         // The WHERE clause makes the upsert a no-op when a live lock belongs to another holder, unless $9 lets the
         // account replace one of its agents'.
@@ -2340,6 +2341,14 @@ impl MetadataStore for PgMetadataStore {
                     }
                     self.queue_events(&mut tx, &drafts).await?;
                 }
+                if let Some(audit) = audit {
+                    let mut entries = Vec::new();
+                    if let Some(taken) = &taken_over {
+                        entries.push(audit.entry(LockAuditChange::Displaced(taken)));
+                    }
+                    entries.push(audit.entry(LockAuditChange::Taken(&lock)));
+                    audit::append(&mut tx, &audit.scope, entries).await?;
+                }
                 tx.commit().await.map_err(db)?;
                 return Ok(LockGrant { lock, taken_over });
             }
@@ -2360,6 +2369,7 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_hold: Option<chrono::Duration>,
+        audit: Option<&LockAudit>,
     ) -> Result<LeaseRenewal> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let lease = self.lease_now(&mut tx, now).await?;
@@ -2423,6 +2433,14 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
             renewal.renewed.push(lock);
+        }
+        if let Some(audit) = audit {
+            let entries = renewal
+                .renewed
+                .iter()
+                .map(|l| audit.entry(LockAuditChange::Renewed(l)))
+                .collect();
+            audit::append(&mut tx, &audit.scope, entries).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(renewal)
@@ -2517,6 +2535,7 @@ impl MetadataStore for PgMetadataStore {
         who: &Claimant,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
+        audit: Option<&LockAudit>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // A person's release covers their agents' locks (`Claimant::may_release`); an agent's only its own.
@@ -2539,6 +2558,10 @@ impl MetadataStore for PgMetadataStore {
         if let Some(build) = events {
             let draft = build(LockChange::Released(&lock_from(&row)?))?;
             self.queue_events(&mut tx, &[draft]).await?;
+        }
+        if let Some(audit) = audit {
+            let entry = audit.entry(LockAuditChange::GaveUp(path));
+            audit::append(&mut tx, &audit.scope, vec![entry]).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(())
@@ -2611,6 +2634,7 @@ impl MetadataStore for PgMetadataStore {
         path: &RepoPath,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
+        audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
@@ -2627,6 +2651,10 @@ impl MetadataStore for PgMetadataStore {
         if let (Some(build), Some(lock)) = (events, &lock) {
             let draft = build(LockChange::Forced(lock))?;
             self.queue_events(&mut tx, &[draft]).await?;
+        }
+        if let (Some(audit), Some(lock)) = (audit, &lock) {
+            let entry = audit.entry(LockAuditChange::Forced(lock));
+            audit::append(&mut tx, &audit.scope, vec![entry]).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(lock)

@@ -59,8 +59,8 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::access::{Permission, Principal};
 use crate::audit::{
-    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
-    brief,
+    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, LockAudit,
+    LockAuditChange, NewAuditEvent, brief,
 };
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts, validate_branch_name};
 use crate::clock::Clock;
@@ -517,6 +517,73 @@ impl RepoService {
             .await
     }
 
+    /// Whether the audit log is kept by the metadata store itself, so a change can write its entry in its own transaction.
+    pub(crate) fn log_in_store(&self) -> bool {
+        let mut log: &dyn AuditStore = self.audit.as_ref();
+        while let Some(inner) = log.inner() {
+            log = inner;
+        }
+        std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(&self.meta))
+    }
+
+    /// The entries of lock changes by `actor`; `forced` words the detail of a lock removed by force.
+    fn lock_audit(
+        &self,
+        actor: Actor<'_>,
+        forced: impl Fn(&Lock) -> String + Send + Sync + 'static,
+    ) -> LockAudit {
+        let (user, admin) = (actor.user.clone(), actor.acting_admin.cloned());
+        let at = self.clock.now();
+        LockAudit::new(AuditScope::Repo(self.repo.clone()), move |change| {
+            let (action, path, detail) = match change {
+                LockAuditChange::Displaced(l) => {
+                    (AuditAction::Release, &l.path, "released".to_string().into())
+                }
+                LockAuditChange::GaveUp(p) => {
+                    (AuditAction::Release, p, "released".to_string().into())
+                }
+                LockAuditChange::Taken(l) => (
+                    AuditAction::Checkout,
+                    &l.path,
+                    AuditDetail::from("locked".to_string()).time("expires_at", l.expires_at),
+                ),
+                LockAuditChange::Renewed(l) => (
+                    AuditAction::Checkout,
+                    &l.path,
+                    AuditDetail::from("renewed".to_string()).time("expires_at", l.expires_at),
+                ),
+                LockAuditChange::Forced(l) => (AuditAction::ForceUnlock, &l.path, forced(l).into()),
+            };
+            NewAuditEvent {
+                at,
+                actor: user.clone(),
+                acting_admin: admin.clone(),
+                action,
+                path: Some(path.clone()),
+                detail: detail.text,
+                times: detail.times,
+            }
+        })
+    }
+
+    /// Writes the entries of `changes` where the store did not, and tells a wrapping log of those it did.
+    async fn lock_audited(
+        &self,
+        audit: &LockAudit,
+        in_store: bool,
+        changes: &[LockAuditChange<'_>],
+    ) -> Result<()> {
+        let entries: Vec<NewAuditEvent> = changes.iter().map(|c| audit.entry(*c)).collect();
+        if !in_store {
+            self.audit.record_all(&audit.scope, entries).await
+        } else {
+            if self.audit.inner().is_some() {
+                self.audit.appended(&audit.scope, &entries);
+            }
+            Ok(())
+        }
+    }
+
     fn audit_event(
         &self,
         actor: Actor<'_>,
@@ -942,28 +1009,39 @@ impl RepoService {
             .iter()
             .filter(|l| still(&l.path, Mode::Shared))
         {
-            // A late removal records first, so a run cut short in between still leaves the entry.
-            if settle.is_some() {
-                let detail = format!("{} r{}", released_by_policy(lock), rev.id);
-                if !wrote(AuditAction::ForceUnlock, &lock.path, &detail) {
-                    self.record(who.into(), AuditAction::ForceUnlock, &lock.path, detail)
-                        .await?;
-                    released += 1;
-                }
-                self.meta
-                    .force_release_lock_with_events(&self.repo, &lock.path, now, events.as_deref())
+            let late = settle.is_some();
+            let id = rev.id;
+            let audit = self.lock_audit(who.into(), move |l| {
+                let text = released_by_policy(l);
+                if late { format!("{text} r{id}") } else { text }
+            });
+            let in_store = self.log_in_store();
+            let skip = late
+                && wrote(
+                    AuditAction::ForceUnlock,
+                    &lock.path,
+                    &format!("{} r{}", released_by_policy(lock), rev.id),
+                );
+            // Where the log is apart, a late removal records first, so a run cut short in between still leaves the entry.
+            let first = late && !skip && !in_store;
+            if first {
+                self.lock_audited(&audit, false, &[LockAuditChange::Forced(lock)])
                     .await?;
-                continue;
-            }
-            if self
-                .meta
-                .force_release_lock_with_events(&self.repo, &lock.path, now, events.as_deref())
-                .await?
-                .is_some()
-            {
                 released += 1;
-                let detail = released_by_policy(lock);
-                self.record(who.into(), AuditAction::ForceUnlock, &lock.path, detail)
+            }
+            let forced = self
+                .meta
+                .force_release_lock_with_events(
+                    &self.repo,
+                    &lock.path,
+                    now,
+                    events.as_deref(),
+                    (in_store && !skip).then_some(&audit),
+                )
+                .await?;
+            if let Some(gone) = forced.filter(|_| !skip && !first) {
+                released += 1;
+                self.lock_audited(&audit, in_store, &[LockAuditChange::Forced(&gone)])
                     .await?;
             }
         }
@@ -1718,6 +1796,8 @@ impl RepoService {
         let claimant = who.claimant();
         let now = self.clock.now();
         let events = self.lock_events(Some(who), None).await;
+        let audit = self.lock_audit(who, |_| String::new());
+        let in_store = self.log_in_store();
         let LockGrant { lock, taken_over } = self
             .limit_result(
                 self.meta
@@ -1732,17 +1812,17 @@ impl RepoService {
                         base,
                         taking == Taking::Over,
                         events.as_deref(),
+                        in_store.then_some(&audit),
                     )
                     .await,
             )
             .await?;
-        if taken_over.is_some() {
-            self.record(who, AuditAction::Release, path, "released".to_string())
-                .await?;
+        let mut changes = Vec::new();
+        if let Some(taken) = &taken_over {
+            changes.push(LockAuditChange::Displaced(taken));
         }
-        let detail = AuditDetail::from("locked".to_string()).time("expires_at", lock.expires_at);
-        self.record(who, AuditAction::Checkout, path, detail)
-            .await?;
+        changes.push(LockAuditChange::Taken(&lock));
+        self.lock_audited(&audit, in_store, &changes).await?;
         Ok(lock)
     }
 
@@ -1781,6 +1861,8 @@ impl RepoService {
     pub async fn release<'a>(&self, path: &RepoPath, user: impl Into<Actor<'a>>) -> Result<()> {
         let user = user.into();
         let events = self.lock_events(Some(user), None).await;
+        let audit = self.lock_audit(user, |_| String::new());
+        let in_store = self.log_in_store();
         self.meta
             .release_lock_with_events(
                 &self.repo,
@@ -1788,9 +1870,10 @@ impl RepoService {
                 &user.claimant(),
                 self.clock.now(),
                 events.as_deref(),
+                in_store.then_some(&audit),
             )
             .await?;
-        self.record(user, AuditAction::Release, path, "released".to_string())
+        self.lock_audited(&audit, in_store, &[LockAuditChange::GaveUp(path)])
             .await
     }
 
@@ -1813,6 +1896,8 @@ impl RepoService {
         named.sort();
         named.dedup();
         let now = self.clock.now();
+        let audit = self.lock_audit(user, |_| String::new());
+        let in_store = self.log_in_store();
         let renewal = self
             .meta
             .renew_locks(
@@ -1822,14 +1907,15 @@ impl RepoService {
                 now,
                 now + self.config.lease,
                 self.rules().max_lease(),
+                in_store.then_some(&audit),
             )
             .await?;
-        for lock in &renewal.renewed {
-            let detail =
-                AuditDetail::from("renewed".to_string()).time("expires_at", lock.expires_at);
-            self.record(user, AuditAction::Checkout, &lock.path, detail)
-                .await?;
-        }
+        let changes: Vec<_> = renewal
+            .renewed
+            .iter()
+            .map(LockAuditChange::Renewed)
+            .collect();
+        self.lock_audited(&audit, in_store, &changes).await?;
         Ok(renewal)
     }
 
@@ -1933,17 +2019,23 @@ impl RepoService {
         let events = self
             .lock_events(Some(actor), Some(reason.trim().to_string()))
             .await;
+        let reason = reason.trim().to_string();
+        let audit = self.lock_audit(actor, move |l| {
+            format!("removed {}'s lock: {reason}", l.holder.account())
+        });
+        let in_store = self.log_in_store();
         let lock = self
             .meta
-            .force_release_lock_with_events(&self.repo, path, self.clock.now(), events.as_deref())
+            .force_release_lock_with_events(
+                &self.repo,
+                path,
+                self.clock.now(),
+                events.as_deref(),
+                in_store.then_some(&audit),
+            )
             .await?
             .ok_or_else(|| PynError::NotLocked(path.clone()))?;
-        let detail = format!(
-            "removed {}'s lock: {}",
-            lock.holder.account(),
-            reason.trim()
-        );
-        self.record(actor, AuditAction::ForceUnlock, path, detail)
+        self.lock_audited(&audit, in_store, &[LockAuditChange::Forced(&lock)])
             .await?;
         Ok(lock)
     }

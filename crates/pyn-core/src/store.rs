@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 
+use crate::audit::LockAudit;
 use crate::branch::Branch;
 #[cfg(any(feature = "test-support", feature = "contract"))]
 use crate::branch::DEFAULT_BRANCH;
@@ -130,7 +131,7 @@ pub trait MetadataStore: Send + Sync {
         let who = Claimant::from(owner);
         let grant = self
             .acquire_lock_with_events(
-                repo, path, &who, now, expires_at, max_locks, None, None, false, None,
+                repo, path, &who, now, expires_at, max_locks, None, None, false, None, None,
             )
             .await?;
         Ok(grant.lock)
@@ -155,6 +156,7 @@ pub trait MetadataStore: Send + Sync {
         base: Option<LockBase<'_>>,
         take_over: bool,
         events: Option<LockEventBuilder<'_>>,
+        audit: Option<&LockAudit>,
     ) -> Result<LockGrant>;
 
     /// Moves the leases `who` holds on `paths` (every live one in the repository when `None`) to `expires_at`,
@@ -170,6 +172,7 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_hold: Option<Duration>,
+        audit: Option<&LockAudit>,
     ) -> Result<LeaseRenewal>;
 
     /// `NotLockHolder` if there is no live lock or `owner` may not release it.
@@ -180,7 +183,7 @@ pub trait MetadataStore: Send + Sync {
         owner: &UserId,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        self.release_lock_with_events(repo, path, &owner.into(), now, None)
+        self.release_lock_with_events(repo, path, &owner.into(), now, None, None)
             .await
     }
 
@@ -192,6 +195,7 @@ pub trait MetadataStore: Send + Sync {
         who: &Claimant,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
+        audit: Option<&LockAudit>,
     ) -> Result<()>;
 
     /// Removes a live lock whatever its owner and returns it; `None` if the path is not locked.
@@ -201,7 +205,7 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
         now: DateTime<Utc>,
     ) -> Result<Option<Lock>> {
-        self.force_release_lock_with_events(repo, path, now, None)
+        self.force_release_lock_with_events(repo, path, now, None, None)
             .await
     }
 
@@ -212,6 +216,7 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
+        audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>>;
 
     async fn get_lock(

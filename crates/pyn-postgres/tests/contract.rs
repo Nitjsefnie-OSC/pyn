@@ -153,7 +153,58 @@ async fn an_import_lands_with_its_audit_entries_or_not_at_all() {
         .await;
         let seen = copied.seen.lock().unwrap().clone();
         let wanted: &[&str] = match wrapped {
-            true => &["checkin", "checkin", "force_unlock", "policy_changed"],
+            true => &[
+                "checkout",
+                "checkin",
+                "checkin",
+                "force_unlock",
+                "policy_changed",
+            ],
+            false => &[],
+        };
+        assert_eq!(seen, wanted);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_lock_change_lands_with_its_audit_entry_or_not_at_all() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    for wrapped in [false, true] {
+        let store = Arc::new(
+            PgMetadataStore::connect_in_scratch_schema(&url)
+                .await
+                .unwrap(),
+        );
+        let copied = Arc::new(Copied {
+            log: store.clone(),
+            seen: Default::default(),
+        });
+        let audit: Arc<dyn AuditStore> = match wrapped {
+            true => copied.clone(),
+            false => store.clone(),
+        };
+        let alter = async |change: &'static str| {
+            sqlx::query(change).execute(store.pool()).await.unwrap();
+        };
+        pyn_core::contract::a_lock_change_lands_with_its_audit_entry_or_not_at_all(
+            store.clone(),
+            audit,
+            async || {
+                alter("ALTER TABLE audit_events ADD CONSTRAINT refused CHECK (action NOT IN ('checkout', 'release', 'force_unlock')) NOT VALID").await
+            },
+            async || alter("ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS refused").await,
+        )
+        .await;
+        let seen = copied.seen.lock().unwrap().clone();
+        let wanted: &[&str] = match wrapped {
+            true => &[
+                "checkout",
+                "checkout",
+                "release",
+                "checkout",
+                "force_unlock",
+            ],
             false => &[],
         };
         assert_eq!(seen, wanted);

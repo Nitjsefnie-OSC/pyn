@@ -57,11 +57,13 @@ impl MetadataStore for CountingStore {
         base: Option<crate::LockBase<'_>>,
         take_over: bool,
         events: Option<crate::LockEventBuilder<'_>>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<crate::LockGrant> {
         self.count();
         self.inner
             .acquire_lock_with_events(
                 repo, path, who, now, expires_at, max_locks, max_hold, base, take_over, events,
+                audit,
             )
             .await
     }
@@ -74,10 +76,11 @@ impl MetadataStore for CountingStore {
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_hold: Option<chrono::Duration>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<crate::LeaseRenewal> {
         self.count();
         self.inner
-            .renew_locks(repo, who, paths, now, expires_at, max_hold)
+            .renew_locks(repo, who, paths, now, expires_at, max_hold, audit)
             .await
     }
 
@@ -88,10 +91,11 @@ impl MetadataStore for CountingStore {
         who: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         events: Option<crate::LockEventBuilder<'_>>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<()> {
         self.count();
         self.inner
-            .release_lock_with_events(repo, path, who, now, events)
+            .release_lock_with_events(repo, path, who, now, events, audit)
             .await
     }
 
@@ -101,10 +105,11 @@ impl MetadataStore for CountingStore {
         path: &RepoPath,
         now: chrono::DateTime<Utc>,
         events: Option<crate::LockEventBuilder<'_>>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<Option<crate::Lock>> {
         self.count();
         self.inner
-            .force_release_lock_with_events(repo, path, now, events)
+            .force_release_lock_with_events(repo, path, now, events, audit)
             .await
     }
 

@@ -588,6 +588,51 @@ impl std::fmt::Debug for PushAudit {
     }
 }
 
+/// What a store did to a lock, for the audit entry written in the same transaction.
+#[derive(Debug, Clone, Copy)]
+pub enum LockAuditChange<'a> {
+    /// A lock replaced by its holder's other claimant.
+    Displaced(&'a crate::Lock),
+    Taken(&'a crate::Lock),
+    Renewed(&'a crate::Lock),
+    GaveUp(&'a RepoPath),
+    Forced(&'a crate::Lock),
+}
+
+type LockEntry = dyn Fn(LockAuditChange<'_>) -> NewAuditEvent + Send + Sync;
+
+/// The audit entries of lock changes, so a store that keeps the log with the repository writes them in the change's
+/// own transaction.
+#[derive(Clone)]
+pub struct LockAudit {
+    pub scope: AuditScope,
+    build: std::sync::Arc<LockEntry>,
+}
+
+impl LockAudit {
+    pub fn new(
+        scope: AuditScope,
+        build: impl Fn(LockAuditChange<'_>) -> NewAuditEvent + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            scope,
+            build: std::sync::Arc::new(build),
+        }
+    }
+
+    pub fn entry(&self, change: LockAuditChange<'_>) -> NewAuditEvent {
+        (self.build)(change)
+    }
+}
+
+impl std::fmt::Debug for LockAudit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LockAudit")
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
 /// An event's detail text and the times it names, which stay out of the text so clients format them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditDetail {

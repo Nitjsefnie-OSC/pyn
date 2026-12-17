@@ -89,6 +89,7 @@ async fn the_release_before_agent_tokens_may_run_beside_this_one() {
             None,
             false,
             None,
+            None,
         )
     };
     let earlier = |user: &UserId, at: chrono::DateTime<Utc>| {
@@ -129,4 +130,29 @@ async fn the_release_before_agent_tokens_may_run_beside_this_one() {
     let swept = store.release_orphaned_agent_locks(at, None).await.unwrap();
     assert_eq!(swept, 1);
     assert!(store.get_lock(&repo, &path, at).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn revoking_an_agent_token_lands_with_its_audit_entries_or_not_at_all() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let alter = async |change: &'static str| {
+        sqlx::query(change).execute(store.pool()).await.unwrap();
+    };
+    pyn_core::contract::revoking_an_agent_token_lands_with_its_audit_entries_or_not_at_all(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        async || {
+            alter("ALTER TABLE audit_events ADD CONSTRAINT refused CHECK (action <> 'release') NOT VALID").await
+        },
+        async || alter("ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS refused").await,
+    )
+    .await;
 }

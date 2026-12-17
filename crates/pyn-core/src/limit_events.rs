@@ -476,9 +476,22 @@ pub struct AgentRelease<'a> {
     pub owner_id: &'a AccountId,
 }
 
-/// Builds the event of each lock released with an agent token, inside the transaction that ends the token.
+/// What a lock released with an agent token leaves: its event and, for a store that keeps the audit log, the entry
+/// written in the same transaction.
+pub struct AgentReleased {
+    pub event: EventDraft,
+    pub audit: Option<crate::NewAuditEvent>,
+}
+
+impl From<EventDraft> for AgentReleased {
+    fn from(event: EventDraft) -> Self {
+        Self { event, audit: None }
+    }
+}
+
+/// Builds what each lock released with an agent token leaves, inside the transaction that ends the token.
 pub type AgentReleaseBuilder<'a> =
-    &'a (dyn Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync);
+    &'a (dyn Fn(AgentRelease<'_>) -> Result<AgentReleased> + Send + Sync);
 
 /// Builds the owner's changed limits into an event inside the store's transaction, from the stored result.
 pub type LimitsEvent<'a> = &'a (dyn Fn(&Limits) -> Result<EventDraft> + Send + Sync);

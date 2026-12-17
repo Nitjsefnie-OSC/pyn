@@ -77,7 +77,7 @@ struct World {
     clock: Arc<ManualClock>,
     access: Arc<AccessService>,
     repos: Arc<Repositories>,
-    audit: Arc<MemoryAuditStore>,
+    audit: Arc<dyn AuditStore>,
     hooks: Webhooks,
     game: RepoRecord,
     svc: Arc<RepoService>,
@@ -92,12 +92,20 @@ struct Callers {
 }
 
 async fn world(meta: Store, store: Access, hooks: Webhooks) -> World {
+    world_logging_to(meta, store, hooks, Arc::new(MemoryAuditStore::new())).await
+}
+
+async fn world_logging_to(
+    meta: Store,
+    store: Access,
+    hooks: Webhooks,
+    audit: Arc<dyn AuditStore>,
+) -> World {
     let clock = Arc::new(ManualClock::new(t0()));
     for name in ["alice", "bob", "root"] {
         store.ensure_user(&user(name), t0()).await.unwrap();
     }
     store.set_admin(&user("root"), true).await.unwrap();
-    let audit = Arc::new(MemoryAuditStore::new());
     let access = Arc::new(
         AccessService::new(
             store.clone(),
@@ -750,6 +758,42 @@ pub async fn an_ended_agent_token_releases_its_locks(meta: Store, access: Access
         assert_eq!(log[0].path.as_ref(), Some(&its), "{how}");
         assert_eq!(log[0].actor, user("alice"), "{how}");
     }
+}
+
+/// `refuse` makes the log refuse release entries and `mend` undoes that: revoking an agent token must then leave the
+/// token working and its lock held, and once mended release both with their entry.
+pub async fn revoking_an_agent_token_lands_with_its_audit_entries_or_not_at_all(
+    meta: Store,
+    access: Access,
+    hooks: Webhooks,
+    audit: Arc<dyn AuditStore>,
+    refuse: impl AsyncFn(),
+    mend: impl AsyncFn(),
+) {
+    let w = world_logging_to(meta, access, hooks, audit).await;
+    let its = path("Content/its.umap");
+    let (id, agent) = w.agent("worker").await;
+    w.svc.checkout(&its, &agent, None).await.unwrap();
+    let scope = AuditScope::Repo(w.game.id.clone());
+    let released = AuditQuery {
+        action: Some(AuditAction::Release),
+        limit: 20,
+        ..AuditQuery::default()
+    };
+    let alice = session("alice");
+
+    refuse().await;
+    w.access.revoke_token(&alice, &id).await.unwrap_err();
+    assert!(w.holder(&its).await.is_some());
+    assert!(w.audit.list(&scope, &released).await.unwrap().is_empty());
+    w.svc.checkout(&its, &agent, None).await.unwrap();
+    mend().await;
+
+    w.access.revoke_token(&alice, &id).await.unwrap();
+    assert_eq!(w.holder(&its).await, None);
+    let log = w.audit.list(&scope, &released).await.unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].path.as_ref(), Some(&its));
 }
 
 /// An administrator acting as the account takes over an agent's lock with the trace it leaves on the person's own.

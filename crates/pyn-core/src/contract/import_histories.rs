@@ -904,6 +904,57 @@ pub async fn an_import_lands_with_its_audit_entries_or_not_at_all(
     assert_eq!(last, wanted);
 }
 
+/// `refuse` makes the log refuse the entries of lock changes and `mend` undoes that: each change must then leave its lock
+/// as it was, and once mended each writes its entry with the change.
+pub async fn a_lock_change_lands_with_its_audit_entry_or_not_at_all(
+    meta: Store,
+    audit: Audit,
+    refuse: impl AsyncFn(),
+    mend: impl AsyncFn(),
+) {
+    let h = keeping_its_log(&harness(meta.clone()), RepoId::new("locked"), meta, audit);
+    let held = path("Content/held.umap");
+    let (bob, maya) = (super::user("bob"), super::user("maya"));
+    let before = trail(&h.svc).await;
+
+    refuse().await;
+    h.svc.checkout(&held, &bob, None).await.unwrap_err();
+    assert!(h.svc.locks().await.unwrap().is_empty());
+    assert_eq!(trail(&h.svc).await, before);
+    mend().await;
+
+    let lock = h.svc.checkout(&held, &bob, None).await.unwrap();
+    let entries = trail(&h.svc).await;
+    assert_eq!(entries.len(), before.len() + 1);
+    refuse().await;
+    h.clock.advance(chrono::Duration::minutes(5));
+    h.svc.renew(&[], &bob).await.unwrap_err();
+    h.svc.release(&held, &bob).await.unwrap_err();
+    h.svc.force_unlock(&held, &maya, "away").await.unwrap_err();
+    assert_eq!(h.svc.lock_of(&held).await.unwrap(), Some(lock));
+    assert_eq!(trail(&h.svc).await, entries);
+    mend().await;
+
+    h.svc.renew(&[], &bob).await.unwrap();
+    h.svc.release(&held, &bob).await.unwrap();
+    h.svc.checkout(&held, &bob, None).await.unwrap();
+    h.svc.force_unlock(&held, &maya, "away").await.unwrap();
+    assert!(h.svc.locks().await.unwrap().is_empty());
+    let actions: Vec<_> = trail(&h.svc).await[entries.len()..]
+        .iter()
+        .map(|e| e.0.clone())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "Known(Checkout)",
+            "Known(Release)",
+            "Known(Checkout)",
+            "Known(ForceUnlock)"
+        ]
+    );
+}
+
 /// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
 pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
     let apart = harness(meta.clone());
@@ -1383,6 +1434,10 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         (crate::AuditAction::ModeConverted, false),
         (crate::AuditAction::PolicyChanged, false),
     ] {
+        // A store that keeps the log writes the release's entry with it, which a wrapper cannot refuse.
+        if kept && std::ptr::addr_eq(Arc::as_ptr(&meta), Arc::as_ptr(&audit)) {
+            continue;
+        }
         *refused.lock().unwrap() = Some(action);
         assert_eq!(refusing.settle_removed_policies().await.unwrap(), 0);
         assert_eq!(held().await, kept, "{action:?}");

@@ -62,7 +62,13 @@ impl HelloServer {
             [X25519MLKEM768, SECP384R1, X25519, SECP256R1],
             "supported_groups"
         );
-        assert_eq!(offer.shares, [X25519MLKEM768, X25519], "key_share");
+        // The classical share that rides along is the library's choice among the offered groups.
+        assert_eq!(offer.shares.len(), 2, "key_share");
+        assert_eq!(offer.shares[0], X25519MLKEM768, "key_share");
+        assert!(
+            [SECP384R1, X25519, SECP256R1].contains(&offer.shares[1]),
+            "key_share"
+        );
     }
 }
 

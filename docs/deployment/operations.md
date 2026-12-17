@@ -230,6 +230,15 @@ log also records each path's change from the initial policy to it, by that file'
 that names each repository; commit a policy file there to set other rules. While copies of the older release still run,
 they keep enforcing the removed file.
 
+### Owner keys
+
+Repositories and locks are keyed to the account that owns them, so a rename moves them with it. The migration deletes
+lock rows whose owner has no account, and validates the repository key only when every repository has an owner account.
+Repositories are never deleted: if some name an owner with no account (for example the `default` owner of a very old
+database), the migration leaves the key `NOT VALID` (new rows are still checked) and logs a notice with the count. Find
+them with `SELECT id, owner FROM repositories WHERE owner NOT IN (SELECT id FROM users)`, give each an owner or remove it,
+then run `ALTER TABLE repositories VALIDATE CONSTRAINT repositories_owner_fk`.
+
 ### Upgrading to TLS 1.3 by default
 
 Releases after v0.4.0 require TLS 1.3 on the connections they open, and TLS to a database on another machine. Check these

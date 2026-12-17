@@ -2069,6 +2069,13 @@ impl PgMetadataStore {
             .await
             .map_err(db)?;
         let mut store = Self::from_pool(pool).await?;
+        // The contract tests name owners that have no account; owner_keys.rs puts the keys back.
+        for sql in [
+            "ALTER TABLE repositories DROP CONSTRAINT repositories_owner_fk",
+            "ALTER TABLE locks DROP CONSTRAINT locks_owner_fk",
+        ] {
+            sqlx::query(sql).execute(store.pool()).await.map_err(db)?;
+        }
         store.scratch_schema = Some(schema);
         store.scratch_url = Some(url.to_string());
         store.time = TimeSource::Caller;

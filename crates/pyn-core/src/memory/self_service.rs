@@ -438,7 +438,11 @@ impl AccessState {
             swap(&mut e.user);
         }
         self.two_factor.rename(user, new);
-        RenameOutcome::Renamed { account: id }
+        RenameOutcome::Renamed {
+            account: id,
+            repositories: Vec::new(),
+            owner_rows_moved: false,
+        }
     }
 
     pub(super) fn current_names(&self, authors: &[(UserId, DateTime<Utc>)]) -> Vec<Option<UserId>> {

@@ -533,6 +533,7 @@ impl PgMetadataStore {
                 .await
                 .map_err(db)?;
         }
+        let repositories = rename_owner_in(&mut tx, user, new, at).await?;
         sqlx::query(
             "INSERT INTO account_renames (account_id, old_name, new_name, held_from, at) VALUES ($1, $2, $3, $4, $5)",
         )
@@ -548,6 +549,8 @@ impl PgMetadataStore {
         tx.commit().await.map_err(db)?;
         Ok(RenameOutcome::Renamed {
             account: AccountId::new(account),
+            repositories: repositories.into_iter().map(RepoId::new).collect(),
+            owner_rows_moved: true,
         })
     }
 
@@ -594,16 +597,34 @@ impl PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let moved: Vec<(String, String)> = sqlx::query_as(
-            "UPDATE repositories SET owner = $2 WHERE owner = $1 RETURNING id, name",
-        )
+        let moved = rename_owner_in(&mut tx, old, new, now).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(moved)
+    }
+}
+
+/// Moves what names `old` as an owner to `new` in the caller's transaction; returns the moved repository ids.
+pub(crate) async fn rename_owner_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    old: &UserId,
+    new: &UserId,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>> {
+    // The foreign key has moved them already when the account row was renamed first.
+    sqlx::query("UPDATE repositories SET owner = $2 WHERE owner = $1")
         .bind(old.as_str())
         .bind(new.as_str())
-        .fetch_all(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db)?;
-        for (id, name) in &moved {
-            sqlx::query(
+    let moved: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, name FROM repositories WHERE owner = $1")
+            .bind(new.as_str())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+    for (id, name) in &moved {
+        sqlx::query(
                 "INSERT INTO repo_redirects (owner, name_lower, repo_id, created_at) VALUES ($1, lower($2), $3, $4)
                  ON CONFLICT (owner, name_lower) DO UPDATE SET repo_id = EXCLUDED.repo_id, created_at = EXCLUDED.created_at",
             )
@@ -611,11 +632,11 @@ impl PgMetadataStore {
             .bind(name)
             .bind(id)
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db)?;
-        }
-        for sql in [
+    }
+    for sql in [
             "UPDATE locks SET owner = $2 WHERE owner = $1",
             "UPDATE branches SET created_by = $2 WHERE created_by = $1",
             "UPDATE pull_requests SET author = $2 WHERE author = $1",
@@ -636,13 +657,11 @@ impl PgMetadataStore {
             sqlx::query(sql)
                 .bind(old.as_str())
                 .bind(new.as_str())
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(db)?;
         }
-        tx.commit().await.map_err(db)?;
-        Ok(moved.into_iter().map(|(id, _)| id).collect())
-    }
+    Ok(moved.into_iter().map(|(id, _)| id).collect())
 }
 
 fn preferences_from(row: &sqlx::postgres::PgRow) -> Result<Preferences> {

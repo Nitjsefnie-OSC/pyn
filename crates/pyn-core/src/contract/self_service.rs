@@ -250,15 +250,24 @@ pub async fn a_rename_moves_what_names_the_account_and_refuses_a_taken_name(stor
         "a refusal changes nothing"
     );
 
-    assert_eq!(
-        store
-            .rename_account(&user("alice"), &user("alicia"), at(10), &[])
-            .await
-            .unwrap(),
+    match store
+        .rename_account(&user("alice"), &user("alicia"), at(10), &[])
+        .await
+        .unwrap()
+    {
         RenameOutcome::Renamed {
-            account: id.clone()
+            account,
+            repositories,
+            ..
+        } => {
+            assert_eq!(account, id);
+            assert!(
+                repositories.is_empty(),
+                "an account that owns nothing moves no repository"
+            );
         }
-    );
+        other => panic!("{other:?}"),
+    }
     assert!(store.account(&user("alice")).await.unwrap().is_none());
     let moved = store.account(&user("alicia")).await.unwrap().unwrap();
     assert_eq!(moved.id, id, "the account id does not change");

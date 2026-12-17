@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::types::{AccountId, UserId};
+use crate::types::{AccountId, RepoId, UserId};
 
 /// One address an account holds; the primary is the one the server uses for the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +89,10 @@ pub fn private_commit_address(account: &AccountId, user: &UserId, public_url: &s
 pub enum RenameOutcome {
     Renamed {
         account: AccountId,
+        /// The repositories the store moved with the account; empty when the registry holds them apart.
+        repositories: Vec<RepoId>,
+        /// The store also moved the owner rows (repositories, redirects, locks), so the registry has nothing to rename.
+        owner_rows_moved: bool,
     },
     /// An account or organization already holds the new name.
     NameTaken,

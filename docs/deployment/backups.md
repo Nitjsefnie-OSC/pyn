@@ -107,8 +107,12 @@ scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
 
 It verifies `SHA256SUMS` and reads the dump and the archive to the end, then stops the server, restores the dump into a
 new database `pyn_restore` and the archive into `/data/.pyn-restore`, and only when both are complete swaps them in and
-starts the server. The previous database and objects are removed once the new server is healthy; a failure at any step,
-including an unhealthy start, puts them back and starts the server again if it was running. Until then the host needs
+starts the server. It then runs `pyn-server check-objects` in the container, because a repository deleted while the backup
+ran leaves a dump that names content the archive lacks. The previous database and objects are removed once the new server
+is healthy and the check passes (deleted content is then pruned with `prune-deleted-objects`); a failure at any step,
+including an unhealthy start, puts them back and starts the server again if it was running. If only the check fails, the
+restored server stays up, the previous data is kept as `pyn_previous` and `/data/.pyn-previous`, the script exits non-zero
+and says how to go back ([an interrupted restore](#an-interrupted-restore)). Until then the host needs
 room for two copies of both. It refuses to run while something else is connected to the database. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
 `POSTGRES_PASSWORD` (and the image tag lines the Compose file needs), run `docker compose up --detach --wait db`, then run
 the script. It starts the database and the server only, so on a new host finish with `docker compose up --detach --wait`
@@ -439,5 +443,6 @@ the next run then refuses and nothing is lost.
   then drop `pyn_restore`. If `/data/.pyn-previous` exists, it holds the previous objects: when `/data/.pyn-moved` also
   exists, delete everything else in `/data` except `.pyn-previous` and `.pyn-restore`; then move the contents of
   `.pyn-previous` back into `/data` and remove `.pyn-previous`, `.pyn-restore` and `.pyn-moved`. Run the restore again.
-- If the server had already started healthy on the restored data and only the cleanup was interrupted, keep what is in
+- If the server had already started healthy on the restored data and only the cleanup was interrupted, or the restore only
+  failed its object check and you accept the restored data, keep what is in
   use instead: drop `pyn_previous` and remove `/data/.pyn-previous` and `/data/.pyn-moved`.

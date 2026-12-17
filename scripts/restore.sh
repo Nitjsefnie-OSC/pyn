@@ -135,7 +135,20 @@ volume 'set -e; cd /data
 	rmdir .pyn-restore'
 
 "${compose[@]}" up --detach --wait server
+# The dump may name content the archive lacks (deleted while the backup ran). A failure keeps the previous data.
+server_cmd() { "${compose[@]}" exec -T server pyn-server "$@" </dev/null; }
+if ! server_cmd check-objects; then
+	done_ok=1
+	cat >&2 <<'MSG'
+the restored objects do not match the restored database; the previous database (pyn_previous) and objects (/data/.pyn-previous) are kept
+to go back, follow docs/deployment/backups.md, "An interrupted restore" (Compose); drop them only once the restored data is accepted
+MSG
+	exit 1
+fi
 done_ok=1
+# The archive still holds what was deleted shortly before the dump; the restored database records it.
+server_cmd prune-deleted-objects ||
+	echo "warning: deleted content may still be in the store; run pyn-server prune-deleted-objects again" >&2
 
 db dropdb --username pyn --if-exists --force pyn_previous ||
 	echo "warning: the previous database is still there as pyn_previous; drop it before the next restore" >&2

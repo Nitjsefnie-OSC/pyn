@@ -98,6 +98,14 @@ if scripts/restore.sh --yes "$backup"; then fail "a stale pyn_previous was not r
 sql postgres 'DROP DATABASE pyn_previous' >/dev/null
 expect_state current
 
+step "a failing object check keeps the previous data"
+restore_failing "check-objects"
+[ -n "$(sql postgres "SELECT 1 FROM pg_database WHERE datname = 'pyn_previous'")" ] || fail "pyn_previous was dropped"
+[ -n "$(in_server 'ls -d /data/.pyn-previous')" ] || fail "/data/.pyn-previous was removed"
+sql postgres 'DROP DATABASE pyn_previous' >/dev/null
+in_server 'rm -rf /data/.pyn-previous /data/.pyn-moved'
+mark current
+
 step "a clean restore"
 scripts/restore.sh --yes "$backup"
 expect_state backed-up

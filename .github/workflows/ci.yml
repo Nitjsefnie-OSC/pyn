@@ -28,14 +28,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           components: rustfmt
 
-      - name: Format, docs links, public boundary, oracle text, dev images and test modules
-        run: make fmt-check docs-check boundary-check oracle-text-check dev-image-test test-modules-check
+      - name: Format, docs links, public boundary, upgrade safety, oracle text, dev images and test modules
+        run: make fmt-check docs-check boundary-check upgrade-check oracle-text-check dev-image-test test-modules-check
 
   clippy:
     runs-on: ubuntu-24.04

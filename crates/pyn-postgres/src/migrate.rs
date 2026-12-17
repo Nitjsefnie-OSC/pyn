@@ -5,10 +5,42 @@ use sqlx::PgPool;
 
 use crate::db;
 
+/// Checksums of migrations edited after a release applied them (version, old SHA-384 hex); the row is rewritten, any other change is refused.
+const REPLACED: &[(i64, &str)] = &[(
+    112,
+    "615a9a07c221a4a3f1ecd2fa0f3b197937406dfa00b59e647fd250e4b32dc45083edf59a041cabd2a1eb9ebc065a34a6",
+)];
+
+async fn accept_replaced(pool: &PgPool, migrator: &sqlx::migrate::Migrator) -> Result<()> {
+    let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    if exists.is_none() {
+        return Ok(());
+    }
+    for (version, old) in REPLACED {
+        let Some(current) = migrator.iter().find(|m| m.version == *version) else {
+            continue;
+        };
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum = $1 WHERE version = $2 AND checksum = decode($3, 'hex')",
+        )
+        .bind(current.checksum.as_ref())
+        .bind(version)
+        .bind(old)
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
 /// Applies the pending migrations and returns the applied ones this build lacks. A known one's checksum must still match.
 pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
     let mut migrator = sqlx::migrate!("./migrations");
     migrator.set_ignore_missing(true);
+    accept_replaced(pool, &migrator).await?;
     migrator
         .run(pool)
         .await
@@ -77,5 +109,17 @@ mod tests {
             .unwrap();
         let error = run(store.pool()).await.unwrap_err().to_string();
         assert!(error.contains("migration 1 "), "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_replaced_checksum_of_migration_112_is_accepted() {
+        let store = newer_database().await;
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = decode($1, 'hex') WHERE version = 112")
+            .bind(REPLACED[0].1)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        run(store.pool()).await.unwrap();
     }
 }

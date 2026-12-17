@@ -6575,7 +6575,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
-    async fn a_version_2_revision_keeps_verifying_once_its_message_is_read_from_the_commit() {
+    async fn a_version_2_revision_keeps_verifying_with_its_own_message() {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = PgMetadataStore::connect_in_scratch_schema(&url)
             .await
@@ -6640,22 +6640,6 @@ mod tests {
             .await
             .unwrap();
         }
-        let migration = include_str!("../migrations/0112_revision_message_once.sql");
-        let update = &migration[migration.find("UPDATE revisions").unwrap()..];
-        sqlx::query(update).execute(&store.pool).await.unwrap();
-
-        let rows: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT path, message FROM revisions ORDER BY path")
-                .fetch_all(&store.pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            rows,
-            [
-                ("other".to_string(), Some("its own text".to_string())),
-                ("same".to_string(), None)
-            ]
-        );
         for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
             let revs = store.history(&repo, path, None).await.unwrap();
             assert_eq!(revs[0].legacy_message.as_deref(), Some(message));

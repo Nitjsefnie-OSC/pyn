@@ -7,7 +7,7 @@ LOG_DIR := $(RUN_DIR)/logs
 PID_FILE := $(PID_DIR)/pyn.pid
 LOG_FILE := $(LOG_DIR)/pyn.log
 
-.PHONY: dev demo docs-check boundary-check oracle-text-check dev-image-test test-modules-check helm-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke quickstart-smoke bench-transfer clean
+.PHONY: dev demo docs-check boundary-check upgrade-check oracle-text-check dev-image-test test-modules-check helm-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke quickstart-smoke bench-transfer clean
 
 help:
 	@echo "pyn — local dev commands"
@@ -119,6 +119,9 @@ clippy:
 lint: clippy
 	python3 scripts/check_docs.py
 	python3 scripts/check_public_boundary.py
+	python3 scripts/check_migrations.py
+	python3 scripts/check_api_break.py
+	cd scripts && python3 -m unittest test_check_migrations test_check_api_break
 	python3 scripts/check_oracle_text.py
 	python3 scripts/test_check_oracle_text.py
 	python3 scripts/test_dev_image.py
@@ -150,6 +153,11 @@ docs-check:
 
 boundary-check:
 	python3 scripts/check_public_boundary.py
+
+upgrade-check:
+	python3 scripts/check_migrations.py
+	python3 scripts/check_api_break.py
+	cd scripts && python3 -m unittest test_check_migrations test_check_api_break
 
 oracle-text-check:
 	python3 scripts/check_oracle_text.py

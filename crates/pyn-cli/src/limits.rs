@@ -246,7 +246,11 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         ]);
     }
     rows.push(vec![
-        bytes(u.stored_bytes.saturating_add(u.lfs_bytes)),
+        bytes(
+            u.stored_bytes
+                .saturating_add(u.lfs_bytes)
+                .saturating_add(u.failed_bytes),
+        ),
         size_cell(l.storage_bytes),
         "storage".into(),
     ]);
@@ -255,6 +259,13 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
             bytes(u.lfs_bytes),
             "-".into(),
             "  of which LFS".into(),
+        ]);
+    }
+    if u.failed_bytes > 0 {
+        rows.push(vec![
+            bytes(u.failed_bytes),
+            "-".into(),
+            "  of which failed uploads, kept until cleanup".into(),
         ]);
     }
     println!("{}", table::shown(&["USED", "LIMIT", "RESOURCE"], &rows));
@@ -272,6 +283,7 @@ fn repo_table(repos: &[api::RepoUsage]) -> String {
             vec![
                 bytes(r.stored_bytes),
                 bytes(r.lfs_bytes),
+                bytes(r.failed_bytes),
                 size_cell(r.storage_cap),
                 r.files.to_string(),
                 r.revisions.to_string(),
@@ -280,7 +292,15 @@ fn repo_table(repos: &[api::RepoUsage]) -> String {
         })
         .collect();
     table::shown(
-        &["STORED", "LFS", "CAP", "FILES", "REVISIONS", "REPOSITORY"],
+        &[
+            "STORED",
+            "LFS",
+            "FAILED",
+            "CAP",
+            "FILES",
+            "REVISIONS",
+            "REPOSITORY",
+        ],
         &rows,
     )
 }

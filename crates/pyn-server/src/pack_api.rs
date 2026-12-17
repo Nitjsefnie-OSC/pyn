@@ -167,8 +167,22 @@ async fn receive_push(
         commits: Vec::new(),
         trees: Vec::new(),
     };
-    let mut held = 0usize;
     let mut storing = Storing::new(repo);
+    let received = receive_frames(&mut storing, frames, &mut objects).await;
+    if received.is_err() {
+        let _ = storing.finish().await;
+    }
+    received?;
+    storing.finish().await?;
+    Ok(objects)
+}
+
+async fn receive_frames(
+    storing: &mut Storing,
+    frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
+    objects: &mut PushObjects,
+) -> Result<(), PynError> {
+    let mut held = 0usize;
     while let Some(frame) = frames.recv().await {
         let frame = frame.map_err(pack_error)?;
         match frame.kind {
@@ -193,8 +207,7 @@ async fn receive_push(
             }
         }
     }
-    storing.finish().await?;
-    Ok(objects)
+    Ok(())
 }
 
 /// The content frames of a pack being stored, several blobs and chunks at once so their writes overlap; an assembly
@@ -252,11 +265,17 @@ impl Storing {
         }
     }
 
+    /// Waits for every task in flight, so none is cut off mid-write; the first failure is returned.
     async fn finish(&mut self) -> Result<(), PynError> {
+        let mut first = Ok(());
         while !self.tasks.is_empty() {
-            self.next().await?;
+            if let Err(e) = self.next().await
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
         }
-        Ok(())
+        first
     }
 }
 
@@ -324,6 +343,18 @@ async fn receive_objects(
     frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
 ) -> Result<(), PynError> {
     let mut storing = Storing::new(repo);
+    let received = receive_content(&mut storing, frames).await;
+    if received.is_err() {
+        let _ = storing.finish().await;
+    }
+    received?;
+    storing.finish().await
+}
+
+async fn receive_content(
+    storing: &mut Storing,
+    frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
+) -> Result<(), PynError> {
     while let Some(frame) = frames.recv().await {
         let frame = frame.map_err(pack_error)?;
         match frame.kind {
@@ -336,7 +367,7 @@ async fn receive_objects(
             }
         }
     }
-    storing.finish().await
+    Ok(())
 }
 
 /// A `Write` that hands its bytes to the response body in pieces; a closed body is a broken pipe.

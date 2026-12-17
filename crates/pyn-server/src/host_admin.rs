@@ -4,17 +4,17 @@ use std::io::BufRead;
 use std::sync::Arc;
 
 use pyn_core::{
-    AccessService, AccessStore, AdminRecovery, Revoked, SecretKey, SystemClock, account,
-    rotate_keys,
+    AccessService, AccessStore, AdminRecovery, MetadataStore, Revoked, SecretKey, SystemClock,
+    UserId, account, rotate_keys,
 };
 use pyn_postgres::{PgMetadataStore, PoolSettings};
 
 use crate::events::WebhookLimitEvents;
 
-pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]";
+pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE";
 
 /// What `--help` prints: the server runs in the foreground and takes its settings from `PYN_*` variables.
-pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
+pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostCommand {
@@ -33,6 +33,66 @@ pub enum HostCommand {
     PruneBackupObjects(crate::backup_objects::PruneBackupArgs),
     PruneDeletedObjects,
     PruneOrphanedObjects(crate::backup_objects::OrphanArgs),
+    ReclaimFailedUploads {
+        scope: FailedScope,
+        older_than: chrono::Duration,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FailedScope {
+    Owner(String),
+    Repo(String, String),
+}
+
+/// `30m`, `12h`, `7d` or `45s`.
+fn parse_age(text: &str) -> anyhow::Result<chrono::Duration> {
+    let bad = || anyhow::anyhow!("--older-than takes an age such as 30m, 12h or 7d\n{USAGE}");
+    let (n, unit) = text.split_at(text.len().saturating_sub(1));
+    let n: i64 = n.parse().map_err(|_| bad())?;
+    let age = match unit {
+        "s" => chrono::Duration::try_seconds(n),
+        "m" => chrono::Duration::try_minutes(n),
+        "h" => chrono::Duration::try_hours(n),
+        "d" => chrono::Duration::try_days(n),
+        _ => None,
+    };
+    age.filter(|a| *a >= chrono::Duration::zero())
+        .ok_or_else(bad)
+}
+
+fn parse_reclaim(rest: &[String]) -> anyhow::Result<HostCommand> {
+    let (mut scope, mut older_than) = (None, None);
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("{name} needs a value\n{USAGE}"))
+        };
+        match arg.as_str() {
+            "--owner" if scope.is_none() => scope = Some(FailedScope::Owner(value("--owner")?)),
+            "--repo" if scope.is_none() => {
+                let v = value("--repo")?;
+                let (owner, name) = v
+                    .split_once('/')
+                    .filter(|(o, n)| !o.is_empty() && !n.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("--repo takes OWNER/NAME\n{USAGE}"))?;
+                scope = Some(FailedScope::Repo(owner.into(), name.into()));
+            }
+            "--older-than" => older_than = Some(parse_age(&value("--older-than")?)?),
+            other => anyhow::bail!("unexpected argument {other}\n{USAGE}"),
+        }
+    }
+    match (scope, older_than) {
+        (Some(scope), Some(older_than)) => {
+            Ok(HostCommand::ReclaimFailedUploads { scope, older_than })
+        }
+        _ => anyhow::bail!(
+            "reclaim-failed-uploads needs --owner or --repo, and --older-than\n{USAGE}"
+        ),
+    }
 }
 
 /// `None` when `args` (after the program name) name no host command, so the server starts normally.
@@ -96,6 +156,7 @@ pub fn parse(args: &[String]) -> anyhow::Result<Option<HostCommand>> {
             );
             Ok(Some(HostCommand::PruneDeletedObjects))
         }
+        Some("reclaim-failed-uploads") => Ok(Some(parse_reclaim(rest)?)),
         Some("check-objects") => Ok(Some(HostCommand::CheckObjects(
             crate::backup_objects::CheckArgs::parse(rest)?,
         ))),
@@ -197,6 +258,35 @@ pub async fn recover_admin(
     Ok((done, generated))
 }
 
+/// Clears the failed-upload counts of the scope recorded at least `older_than` ago; returns the bytes released.
+pub async fn reclaim_failed(
+    store: &PgMetadataStore,
+    scope: &FailedScope,
+    older_than: chrono::Duration,
+) -> anyhow::Result<u64> {
+    let repos = match scope {
+        FailedScope::Owner(owner) => store.list_repos(Some(&UserId::new(owner.as_str()))).await?,
+        FailedScope::Repo(owner, name) => vec![
+            store
+                .find_repo(&UserId::new(owner.as_str()), name)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no repository {owner}/{name}"))?,
+        ],
+    };
+    if repos.is_empty() {
+        anyhow::bail!("no repositories found");
+    }
+    let mut released = 0u64;
+    for repo in repos {
+        released = released.saturating_add(
+            store
+                .reclaim_failed_uploads(Some(&repo.id), older_than)
+                .await?,
+        );
+    }
+    Ok(released)
+}
+
 fn key_from_env(name: &str) -> anyhow::Result<Option<SecretKey>> {
     match std::env::var(name) {
         Ok(text) => Ok(Some(
@@ -214,6 +304,13 @@ pub async fn run(command: HostCommand) -> anyhow::Result<()> {
         HostCommand::RestoreObjects(args) => crate::backup_objects::restore(args).await?,
         HostCommand::CheckObjects(args) => crate::backup_objects::run_check(args).await?,
         HostCommand::PruneBackupObjects(args) => crate::backup_objects::prune_backup(args).await?,
+        HostCommand::ReclaimFailedUploads { scope, older_than } => {
+            let store = connect().await?;
+            let released = reclaim_failed(store.as_ref(), &scope, older_than).await?;
+            eprintln!(
+                "cleared {released} byte(s) of failed uploads from the usage counts; the bytes stay in the store until cleanup removes them"
+            );
+        }
         HostCommand::PruneDeletedObjects => crate::backup_objects::prune_live().await?,
         HostCommand::PruneOrphanedObjects(args) => {
             crate::backup_objects::prune_orphans(args).await?;
@@ -325,6 +422,44 @@ mod tests {
             &["recover-admin"][..],
             &["recover-admin", "a", "b"],
             &["recover-admin", "a", "--password"],
+        ] {
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reclaim_failed_uploads_takes_a_scope_and_an_age() {
+        assert_eq!(
+            parse(&args(&[
+                "reclaim-failed-uploads",
+                "--repo",
+                "a/b",
+                "--older-than",
+                "2d"
+            ]))
+            .unwrap(),
+            Some(HostCommand::ReclaimFailedUploads {
+                scope: FailedScope::Repo("a".into(), "b".into()),
+                older_than: chrono::Duration::days(2)
+            })
+        );
+        for bad in [
+            &["reclaim-failed-uploads", "--owner", "a"][..],
+            &["reclaim-failed-uploads", "--older-than", "1d"],
+            &[
+                "reclaim-failed-uploads",
+                "--repo",
+                "a",
+                "--older-than",
+                "1d",
+            ],
+            &[
+                "reclaim-failed-uploads",
+                "--owner",
+                "a",
+                "--older-than",
+                "1w",
+            ],
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?}");
         }

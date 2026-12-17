@@ -4479,6 +4479,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_bytes_are_reported_and_count_against_the_owner_cap_across_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resumable_upload_survives_a_new_service_over_the_same_store);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_leaves_the_parts);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; failed_uploads_count_against_the_caps_until_reclaimed);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; cancelled_and_lapsed_resumable_uploads_keep_their_bytes_counted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_append_holds_the_upload_until_it_ends_or_its_lease_lapses);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; open_resumable_uploads_are_limited_per_user_and_count_against_the_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_lfs_uploads_and_checkins_cannot_exceed_the_owner_cap);
@@ -5918,6 +5920,18 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::TusSession>> {
         self.inner.tus_take_expired(repo, now).await
+    }
+
+    async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> crate::Result<()> {
+        self.inner.record_failed_upload(repo, bytes).await
+    }
+
+    async fn reclaim_failed_uploads(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> crate::Result<u64> {
+        self.inner.reclaim_failed_uploads(repo, older_than).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> crate::Result<u64> {

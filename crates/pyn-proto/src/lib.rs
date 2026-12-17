@@ -3490,6 +3490,10 @@ pub struct Usage {
     pub stored_bytes: u64,
     /// Bytes of LFS objects. The storage limit applies to `stored_bytes` plus this.
     pub lfs_bytes: u64,
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup. The storage limit applies to
+    /// `stored_bytes`, `lfs_bytes` and this together.
+    #[serde(default)]
+    pub failed_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -3500,8 +3504,11 @@ pub struct RepoUsage {
     pub repo_id: String,
     /// Bytes of distinct revision content.
     pub stored_bytes: u64,
-    /// Bytes of LFS objects. The storage cap applies to `stored_bytes` plus this.
+    /// Bytes of LFS objects. The storage cap applies to `stored_bytes`, `lfs_bytes` and `failed_bytes` together.
     pub lfs_bytes: u64,
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup.
+    #[serde(default)]
+    pub failed_bytes: u64,
     /// Paths with a head revision.
     pub files: u64,
     pub revisions: u64,

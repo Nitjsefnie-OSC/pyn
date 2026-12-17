@@ -1361,6 +1361,18 @@ impl MetadataStore for BudgetGateStore {
         self.inner.tus_take_expired(repo, now).await
     }
 
+    async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> crate::Result<()> {
+        self.inner.record_failed_upload(repo, bytes).await
+    }
+
+    async fn reclaim_failed_uploads(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> crate::Result<u64> {
+        self.inner.reclaim_failed_uploads(repo, older_than).await
+    }
+
     async fn tus_held_bytes(&self, repo: &RepoId) -> crate::Result<u64> {
         self.inner.tus_held_bytes(repo).await
     }

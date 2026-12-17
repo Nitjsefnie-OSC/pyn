@@ -711,7 +711,8 @@ async fn append_revision(
             if let Some(max) = cap.max_bytes {
                 let total = owner_stored(tx, &cap.owner)
                     .await?
-                    .saturating_add(owner_lfs(tx, &cap.owner).await?);
+                    .saturating_add(owner_lfs(tx, &cap.owner).await?)
+                    .saturating_add(owner_failed(tx, &cap.owner).await?);
                 if total > max {
                     return Err(PynError::StorageLimitReached {
                         owner: cap.owner.to_string(),
@@ -723,7 +724,8 @@ async fn append_revision(
             if let Some(group) = &group {
                 let total = owners_stored(tx, &group.owners)
                     .await?
-                    .saturating_add(owners_lfs(tx, &group.owners).await?);
+                    .saturating_add(owners_lfs(tx, &group.owners).await?)
+                    .saturating_add(owners_failed(tx, &group.owners).await?);
                 if total > group.max_bytes {
                     return Err(group.refusal(total.saturating_sub(size)));
                 }
@@ -731,7 +733,8 @@ async fn append_revision(
             if let Some(max) = cap.repo_max_bytes {
                 let total = repo_stored(tx, repo)
                     .await?
-                    .saturating_add(repo_lfs(&mut **tx, repo).await?);
+                    .saturating_add(repo_lfs(&mut **tx, repo).await?)
+                    .saturating_add(repo_failed(&mut **tx, repo).await?);
                 if total > max {
                     return Err(PynError::RepoStorageLimitReached {
                         repository: cap.repository.clone(),
@@ -1215,7 +1218,8 @@ async fn check_storage(
     if let Some(max) = cap.max_bytes {
         let total = owner_stored(tx, &cap.owner)
             .await?
-            .saturating_add(owner_lfs(tx, &cap.owner).await?);
+            .saturating_add(owner_lfs(tx, &cap.owner).await?)
+            .saturating_add(owner_failed(tx, &cap.owner).await?);
         if total > max {
             return Err(PynError::StorageLimitReached {
                 owner: cap.owner.to_string(),
@@ -1227,7 +1231,8 @@ async fn check_storage(
     if let Some(group) = &group {
         let total = owners_stored(tx, &group.owners)
             .await?
-            .saturating_add(owners_lfs(tx, &group.owners).await?);
+            .saturating_add(owners_lfs(tx, &group.owners).await?)
+            .saturating_add(owners_failed(tx, &group.owners).await?);
         if total > group.max_bytes {
             return Err(group.refusal(total.saturating_sub(added)));
         }
@@ -1235,7 +1240,8 @@ async fn check_storage(
     if let Some(max) = cap.repo_max_bytes {
         let total = repo_stored(tx, repo)
             .await?
-            .saturating_add(repo_lfs(&mut **tx, repo).await?);
+            .saturating_add(repo_lfs(&mut **tx, repo).await?)
+            .saturating_add(repo_failed(&mut **tx, repo).await?);
         if total > max {
             return Err(PynError::RepoStorageLimitReached {
                 repository: cap.repository.clone(),
@@ -1245,6 +1251,48 @@ async fn check_storage(
         }
     }
     Ok(())
+}
+
+/// Bytes failed, lapsed or cancelled uploads of `owners` left for cleanup; they count with the LFS bytes.
+async fn owners_failed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owners: &[UserId],
+) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(f.bytes), 0)::bigint FROM failed_uploads f
+         JOIN repositories p ON p.id = f.repo WHERE p.owner = ANY($1)",
+    )
+    .bind(
+        owners
+            .iter()
+            .map(|o| o.as_str().to_string())
+            .collect::<Vec<_>>(),
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    stored(n, "failed upload bytes")
+}
+
+async fn owner_failed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: &UserId,
+) -> Result<u64> {
+    owners_failed(tx, std::slice::from_ref(owner)).await
+}
+
+async fn repo_failed<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    repo: &RepoId,
+) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(bytes), 0)::bigint FROM failed_uploads WHERE repo = $1",
+    )
+    .bind(repo.as_str())
+    .fetch_one(exec)
+    .await
+    .map_err(db)?;
+    stored(n, "failed upload bytes")
 }
 
 async fn repo_lfs<'e>(
@@ -4164,7 +4212,8 @@ impl MetadataStore for PgMetadataStore {
             if let Some(max) = cap.max_bytes {
                 let total = owner_stored(&mut tx, &cap.owner)
                     .await?
-                    .saturating_add(owner_lfs(&mut tx, &cap.owner).await?);
+                    .saturating_add(owner_lfs(&mut tx, &cap.owner).await?)
+                    .saturating_add(owner_failed(&mut tx, &cap.owner).await?);
                 if total > max {
                     return Err(PynError::StorageLimitReached {
                         owner: cap.owner.to_string(),
@@ -4176,7 +4225,8 @@ impl MetadataStore for PgMetadataStore {
             if let Some(group) = &group {
                 let total = owners_stored(&mut tx, &group.owners)
                     .await?
-                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?);
+                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?)
+                    .saturating_add(owners_failed(&mut tx, &group.owners).await?);
                 if total > group.max_bytes {
                     return Err(group.refusal(total.saturating_sub(object.size)));
                 }
@@ -4184,7 +4234,8 @@ impl MetadataStore for PgMetadataStore {
             if let Some(max) = cap.repo_max_bytes {
                 let total = repo_stored(&mut tx, repo)
                     .await?
-                    .saturating_add(repo_lfs(&mut *tx, repo).await?);
+                    .saturating_add(repo_lfs(&mut *tx, repo).await?)
+                    .saturating_add(repo_failed(&mut *tx, repo).await?);
                 if total > max {
                     return Err(PynError::RepoStorageLimitReached {
                         repository: cap.repository.clone(),
@@ -4273,6 +4324,27 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>> {
         self.tus_take_expired_rows(repo, now).await
+    }
+
+    async fn repo_failed_bytes(&self, repo: &RepoId) -> Result<u64> {
+        repo_failed(&self.pool, repo).await
+    }
+
+    async fn owner_failed_bytes(&self, owner: &UserId) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        owner_failed(&mut tx, owner).await
+    }
+
+    async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()> {
+        self.record_failed_row(repo, bytes).await
+    }
+
+    async fn reclaim_failed_uploads(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> Result<u64> {
+        self.reclaim_failed_rows(repo, older_than).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
@@ -4847,7 +4919,8 @@ impl MetadataStore for PgMetadataStore {
             Some(_) => Some(
                 owner_stored(&mut tx, &fork.owner)
                     .await?
-                    .saturating_add(owner_lfs(&mut tx, &fork.owner).await?),
+                    .saturating_add(owner_lfs(&mut tx, &fork.owner).await?)
+                    .saturating_add(owner_failed(&mut tx, &fork.owner).await?),
             ),
             None => None,
         };
@@ -4855,7 +4928,8 @@ impl MetadataStore for PgMetadataStore {
             Some(group) => Some(
                 owners_stored(&mut tx, &group.owners)
                     .await?
-                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?),
+                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?)
+                    .saturating_add(owners_failed(&mut tx, &group.owners).await?),
             ),
             None => None,
         };
@@ -5338,12 +5412,14 @@ impl MetadataStore for PgMetadataStore {
                 .map_err(db)?;
         let stored_bytes = owner_stored(&mut tx, owner).await?;
         let lfs_bytes = owner_lfs(&mut tx, owner).await?;
+        let failed_bytes = owner_failed(&mut tx, owner).await?;
         Ok(Usage {
             repositories: stored(repositories, "repositories")?,
             members: None,
             owned_orgs: None,
             stored_bytes,
             lfs_bytes,
+            failed_bytes,
         })
     }
 
@@ -5361,6 +5437,7 @@ impl MetadataStore for PgMetadataStore {
         Ok(RepoUsage {
             stored_bytes: stored(row.get::<i64, _>("bytes"), "bytes")?,
             lfs_bytes: repo_lfs(&self.pool, repo).await?,
+            failed_bytes: repo_failed(&self.pool, repo).await?,
             files: stored(row.get::<i64, _>("files"), "files")?,
             revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
         })
@@ -5373,6 +5450,7 @@ impl MetadataStore for PgMetadataStore {
                     (SELECT COALESCE(SUM(size), 0)::bigint FROM (
                          SELECT DISTINCT content, size FROM revisions WHERE repo = t.repo) d) AS bytes,
                     (SELECT COALESCE(SUM(size), 0)::bigint FROM lfs_objects WHERE repo = t.repo) AS lfs,
+                    (SELECT COALESCE(SUM(bytes), 0)::bigint FROM failed_uploads WHERE repo = t.repo) AS failed,
                     c.files, c.revisions
              FROM unnest($1::text[]) AS t(repo)
              CROSS JOIN LATERAL (SELECT count(DISTINCT path) AS files, count(*) AS revisions
@@ -5387,6 +5465,7 @@ impl MetadataStore for PgMetadataStore {
                 let used = RepoUsage {
                     stored_bytes: stored(row.get::<i64, _>("bytes"), "bytes")?,
                     lfs_bytes: stored(row.get::<i64, _>("lfs"), "lfs bytes")?,
+                    failed_bytes: stored(row.get::<i64, _>("failed"), "failed upload bytes")?,
                     files: stored(row.get::<i64, _>("files"), "files")?,
                     revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
                 };
@@ -5480,6 +5559,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM repo_objects WHERE repo = $1",
             "DELETE FROM lfs_objects WHERE repo = $1",
             "DELETE FROM tus_sessions WHERE repo = $1",
+            "DELETE FROM failed_uploads WHERE repo = $1",
             "DELETE FROM upload_reservations WHERE repo = $1",
             "DELETE FROM pull_requests WHERE repo = $1",
             "DELETE FROM pull_events WHERE repo = $1",

@@ -597,3 +597,114 @@ pub async fn open_resumable_uploads_are_limited_per_user_and_count_against_the_c
         .unwrap_err();
     assert!(matches!(err, PynError::UploadsBusy { .. }), "{err}");
 }
+
+struct Cut(Vec<u8>);
+
+impl tokio::io::AsyncRead for Cut {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.0.is_empty() {
+            return std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+        }
+        let n = self.0.len().min(buf.remaining());
+        buf.put_slice(&self.0[..n]);
+        self.0.drain(..n);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+pub async fn failed_uploads_count_against_the_caps_until_reclaimed(store: Store) {
+    let h = harness(store.clone());
+    store
+        .create_repo(repo_record("lfs", "alice", "lfs"))
+        .await
+        .unwrap();
+    let svc = owner_capped(&store, &h, "lfs", 20);
+    let alice = user("alice");
+
+    let cut = svc
+        .upload(Box::pin(Cut(vec![7; 5])), crate::Keying::Raw, None, 9)
+        .await;
+    assert!(cut.is_err());
+    let used = store.owner_usage(&alice).await.unwrap();
+    assert_eq!(
+        (used.stored_bytes, used.lfs_bytes, used.failed_bytes),
+        (0, 0, 5)
+    );
+    assert_eq!(store.repo_usage(svc.repo()).await.unwrap().failed_bytes, 5);
+    let seen = store.repo_usages(&[svc.repo().clone()]).await.unwrap();
+    assert_eq!(seen[svc.repo()].failed_bytes, 5);
+
+    let bad = svc
+        .lfs_upload(&alice, &oid(b"promised"), body(b"arrived!"), 8, None)
+        .await;
+    assert_eq!(bad.unwrap_err().code(), "digest_mismatch");
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 13);
+
+    let err = put_in(&svc, b"abcdefgh").await.unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            PynError::StorageLimitReached {
+                limit: 20,
+                used: 13,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let err = svc.upload_blob(vec![1; 8]).await.unwrap_err();
+    assert!(
+        matches!(&err, PynError::StorageLimitReached { .. }),
+        "{err}"
+    );
+
+    let other = store.owner_usage(&user("bob")).await.unwrap();
+    assert_eq!(other.failed_bytes, 0);
+    let released = store
+        .reclaim_failed_uploads(Some(svc.repo()), chrono::Duration::zero())
+        .await
+        .unwrap();
+    assert_eq!(released, 13);
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 0);
+    put_in(&svc, b"abcdefgh").await.unwrap();
+}
+
+pub async fn cancelled_and_lapsed_resumable_uploads_keep_their_bytes_counted(store: Store) {
+    let h = harness(store.clone());
+    store
+        .create_repo(repo_record("lfs", "alice", "lfs"))
+        .await
+        .unwrap();
+    let svc = service_in(&store, &h, "lfs");
+    let (a, b) = (b"0123456789abcdef", b"fedcba9876543210");
+    for bytes in [a, b] {
+        svc.lfs_tus_create(&user("alice"), &oid(bytes), 16, 1 << 20)
+            .await
+            .unwrap();
+        tus_append(&svc, bytes, 0, 6).await.unwrap();
+    }
+    let alice = user("alice");
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 0);
+
+    svc.lfs_tus_cancel(&alice, &oid(a)).await.unwrap();
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 6);
+    assert_eq!(store.tus_held_bytes(svc.repo()).await.unwrap(), 6);
+
+    h.clock.advance(chrono::Duration::hours(25));
+    assert_eq!(svc.sweep_lapsed_uploads().await.unwrap(), 1);
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 12);
+    assert_eq!(store.tus_held_bytes(svc.repo()).await.unwrap(), 0);
+    assert_eq!(
+        store
+            .reclaim_failed_uploads(None, chrono::Duration::hours(1))
+            .await
+            .unwrap(),
+        0,
+        "recent bytes stay counted"
+    );
+    assert_eq!(store.repo_usage(svc.repo()).await.unwrap().failed_bytes, 12);
+}

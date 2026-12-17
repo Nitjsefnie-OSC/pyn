@@ -99,6 +99,8 @@ pub struct Usage {
     pub stored_bytes: u64,
     /// Bytes of LFS objects; counted with `stored_bytes` against the storage cap.
     pub lfs_bytes: u64,
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; counted with `stored_bytes`.
+    pub failed_bytes: u64,
 }
 
 /// What one repository uses now.
@@ -108,6 +110,8 @@ pub struct RepoUsage {
     pub stored_bytes: u64,
     /// Bytes of LFS objects; counted with `stored_bytes` against the storage cap.
     pub lfs_bytes: u64,
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; counted with `stored_bytes`.
+    pub failed_bytes: u64,
     /// Paths with a head revision.
     pub files: u64,
     pub revisions: u64,

@@ -20,7 +20,11 @@ pub(super) fn ceilings(api: &Api, owner: &str, name: &str, exists: bool) -> Resu
     let report: api::OwnerUsage = api
         .send(api.get(route("/v1/owners/{owner}/usage", &[&owner])))?
         .json()?;
-    let held = |u: &api::Usage| u.stored_bytes.saturating_add(u.lfs_bytes);
+    let held = |u: &api::Usage| {
+        u.stored_bytes
+            .saturating_add(u.lfs_bytes)
+            .saturating_add(u.failed_bytes)
+    };
     let mut found = Vec::new();
     if let Some(limit) = report.limits.effective.storage_bytes {
         found.push(Ceiling {
@@ -47,7 +51,10 @@ pub(super) fn ceilings(api: &Api, owner: &str, name: &str, exists: bool) -> Resu
             found.push(Ceiling {
                 what: format!("the storage cap of {owner}/{name}"),
                 limit,
-                used: repo.stored_bytes.saturating_add(repo.lfs_bytes),
+                used: repo
+                    .stored_bytes
+                    .saturating_add(repo.lfs_bytes)
+                    .saturating_add(repo.failed_bytes),
             });
         }
     }

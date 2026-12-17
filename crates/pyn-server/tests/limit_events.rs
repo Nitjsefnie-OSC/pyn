@@ -651,7 +651,7 @@ async fn an_upload_refused_at_recording_queues_nothing_and_leaves_the_storage_by
         )
         .await
         .unwrap_err();
-    assert_storage_error(&err, "alice", 1, 0);
+    assert_storage_error(&err, "alice", 1, 2);
     assert_one_storage_event(&w, sub, 1).await;
 }
 

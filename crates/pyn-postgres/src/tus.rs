@@ -208,6 +208,7 @@ impl PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        fail(&mut tx, &have.repo, have.offset).await?;
         tx.commit().await.map_err(db)?;
         Ok(TusCancel::Removed(have))
     }
@@ -217,6 +218,7 @@ impl PgMetadataStore {
         repo: Option<&RepoId>,
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "DELETE FROM tus_sessions WHERE expires_at <= $1 AND (busy_until IS NULL OR busy_until <= $1)
                AND ($2::text IS NULL OR repo = $2)
@@ -224,10 +226,41 @@ impl PgMetadataStore {
         )))
         .bind(now)
         .bind(repo.map(RepoId::as_str))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
-        rows.iter().map(session).collect()
+        let taken = rows.iter().map(session).collect::<Result<Vec<_>>>()?;
+        for s in &taken {
+            fail(&mut tx, &s.repo, s.offset).await?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(taken)
+    }
+
+    pub(crate) async fn record_failed_row(&self, repo: &RepoId, bytes: u64) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        fail(&mut tx, repo, bytes).await?;
+        tx.commit().await.map_err(db)
+    }
+
+    pub(crate) async fn reclaim_failed_rows(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar(
+            "WITH gone AS (
+                 DELETE FROM failed_uploads
+                 WHERE created_at <= now() - make_interval(secs => $2) AND ($1::text IS NULL OR repo = $1)
+                 RETURNING bytes)
+             SELECT COALESCE(SUM(bytes), 0)::bigint FROM gone",
+        )
+        .bind(repo.map(RepoId::as_str))
+        .bind(older_than.num_milliseconds() as f64 / 1000.0)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(n, "failed upload bytes")
     }
 
     pub(crate) async fn tus_held(&self, repo: &RepoId) -> Result<u64> {
@@ -252,6 +285,22 @@ impl PgMetadataStore {
         .map_err(db)?;
         stored(n, "held bytes")
     }
+}
+
+/// Records `bytes` left behind in `repo`, at the database's time; nothing for a repository that is gone.
+async fn fail(tx: &mut Transaction<'_, Postgres>, repo: &RepoId, bytes: u64) -> Result<()> {
+    if bytes == 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO failed_uploads (repo, bytes) SELECT id, $2 FROM repositories WHERE id = $1",
+    )
+    .bind(repo.as_str())
+    .bind(column(bytes, "failed upload bytes")?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 async fn fetch(

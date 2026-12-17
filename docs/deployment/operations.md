@@ -119,6 +119,19 @@ stop_grace_period: 60s
 terminationGracePeriodSeconds: 60
 ```
 
+## Failed uploads
+
+Failed, lapsed and cancelled uploads count against an owner's storage limits until cleared
+([limits](../concepts/limits.md)). If an owner is locked out by them, run on the server host, against the database in
+`PYN_DATABASE_URL`:
+
+```sh
+pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE
+```
+
+`AGE` is `30m`, `12h`, `7d` or `45s`; only counts recorded at least that long ago are cleared. The bytes themselves
+stay in the object store until garbage collection removes them.
+
 ## Shipping logs
 
 The server writes logs to standard output and does not know where they go. For a collector, set `PYN_LOG_FORMAT=json`

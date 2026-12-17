@@ -774,8 +774,8 @@ impl Repositories {
             })
             .collect();
         repositories.sort_by(|(a, x), (b, y)| {
-            (y.stored_bytes + y.lfs_bytes, a.address())
-                .cmp(&(x.stored_bytes + x.lfs_bytes, b.address()))
+            (y.stored_bytes + y.lfs_bytes + y.failed_bytes, a.address())
+                .cmp(&(x.stored_bytes + x.lfs_bytes + x.failed_bytes, b.address()))
         });
         let resource_owner_usage = match &limits.resource_owner {
             Some(group) => Some(self.group_usage(&group.id).await?.0),
@@ -798,6 +798,7 @@ impl Repositories {
             total.repositories += used.repositories;
             total.stored_bytes += used.stored_bytes;
             total.lfs_bytes += used.lfs_bytes;
+            total.failed_bytes += used.failed_bytes;
             each.push((member, used));
         }
         Ok((total, each))

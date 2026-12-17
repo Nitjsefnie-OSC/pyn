@@ -32,6 +32,7 @@ pub(crate) fn usage_dto(u: pyn_core::Usage) -> api::Usage {
         owned_orgs: u.owned_orgs,
         stored_bytes: u.stored_bytes,
         lfs_bytes: u.lfs_bytes,
+        failed_bytes: u.failed_bytes,
     }
 }
 
@@ -140,6 +141,7 @@ fn repo_usage_dto(record: &pyn_core::RepoRecord, used: pyn_core::RepoUsage) -> a
         repo_id: record.id.to_string(),
         stored_bytes: used.stored_bytes,
         lfs_bytes: used.lfs_bytes,
+        failed_bytes: used.failed_bytes,
         files: used.files,
         revisions: used.revisions,
         storage_cap: record.storage_cap,

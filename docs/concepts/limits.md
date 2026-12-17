@@ -30,6 +30,18 @@ carry no recorded size and count as 0 bytes.
 LFS objects (see [Git LFS](lfs.md)) count too, per repository, next to revision content: the limit applies to
 `stored_bytes` plus `lfs_bytes`, and the usage reports show the two apart.
 
+A failed, lapsed or cancelled upload (a blob or chunk upload, an LFS upload or a resumable one) records the bytes it
+may have stored, per repository, at the database's time. Those `failed_bytes` count against the owner's, the
+[resource owner's](#resource-owners) and the repository's limit next to `stored_bytes` and `lfs_bytes`, so cutting
+uploads off and repeating cannot grow disk use past a limit: once failed bytes hold the space, a further upload that
+would pass the limit is refused. The usage reports show them apart ("failed uploads, kept until cleanup"), and
+cleanup lowers the count again when it reclaims the bytes. Only bytes an upload newly created in the store count, with
+one exception: an upload cut off before the store reports (a dropped connection) counts what it read. A host
+administrator can clear the counts of an owner or a repository with `pyn-server reclaim-failed-uploads (--owner NAME |
+--repo OWNER/NAME) --older-than AGE` (`30m`, `12h`, `7d`); the bytes stay in the store for garbage collection, so
+run it only after cleanup (see [operations](../deployment/operations.md#failed-uploads)). `pyn usage --repo` shows the
+count in its FAILED column.
+
 Uploads no revision names yet are not part of `storage_bytes`; see [unreferenced uploads](#unreferenced-uploads).
 
 ## Unreferenced uploads
@@ -259,8 +271,8 @@ not an owner gets `403 not_org_owner`. Only an administrator or a `manage_limits
 | Route | Returns |
 | --- | --- |
 | `GET /v1/owners/{owner}/limits` | `{owner_id, kind, effective, own, resource_owner}`: the limits in force, the owner's own and the [resource owner](#resource-owners) it shares a budget with (null if none); a null field is unlimited |
-| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes}, resource_owner_usage, repositories: [...]}` with each repository's usage, largest first, then by address |
-| `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, files, revisions, storage_cap}` |
+| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes, failed_bytes}, resource_owner_usage, repositories: [...]}` with each repository's usage, largest first, then by address |
+| `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap}` |
 
 ```bash
 pyn usage              # you
@@ -285,7 +297,7 @@ atomic step as the write, so concurrent writes cannot pass the cap together.
 | Route | Notes |
 | --- | --- |
 | `PUT /v1/repos/{owner}/{name}/storage-cap` | `{storage_bytes}`, a number or `null` to remove the cap; returns `{repository, repo_id, storage_bytes}`. `400 invalid_request`, `404 repo_not_found`, `403 not_namespace_owner` (also for a repository that does not exist, when the caller may not set it), `not_org_owner`, `server_admin_required` or `service_scope_required` |
-| `GET /v1/repos/{owner}/{name}/usage` | `{repository, repo_id, stored_bytes, lfs_bytes, files, revisions, storage_cap}`; readable by anyone who can read the repository |
+| `GET /v1/repos/{owner}/{name}/usage` | `{repository, repo_id, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap}`; readable by anyone who can read the repository |
 | `GET /v1/repos/{owner}/{name}/usage/breakdown` | `{repository, repo_id, stored_bytes, lfs_bytes, storage_cap, folders, largest_paths}`; repository admins only (`403 forbidden` otherwise) |
 
 The breakdown lists each top-level folder (`""` is the files at the repository root) with its distinct stored bytes and

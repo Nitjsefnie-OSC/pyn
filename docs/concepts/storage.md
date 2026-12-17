@@ -168,6 +168,10 @@ upload of the same bytes in the same repository had meanwhile recorded. The same
 cancelled or finished resumable LFS upload and for superseded avatars. What is still deleted inline is content already
 unreachable by design: a deleted repository's or owner's prefix and `prune-orphans`.
 
+Until then the bytes of a failed, lapsed or cancelled upload are recorded per repository and count against the storage
+limits as `failed_bytes` ([limits](limits.md)); reclaiming them lowers the count. They are recorded in the
+metadata store, so the count survives a restart and is the same for every server copy.
+
 A chunk manifest is create-only on every store: a second put under the same id keeps the first and succeeds, because the
 id is the hash of the content. Assembling content that is already stored from another set of chunks therefore never
 swaps the manifest under a published object. The filesystem store links the manifest into place without replacing it;

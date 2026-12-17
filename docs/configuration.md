@@ -104,7 +104,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 `pyn-server backup-objects`, `restore-objects`, `check-objects`, `prune-backup-objects`, `prune-deleted-objects` and `prune-orphaned-objects` copy the server's object store (the bucket named by `PYN_S3_*`, or `PYN_DATA_DIR`) to and from a backup copy and check it against the database in `PYN_DATABASE_URL`, or remove from either what that database records as deleted or has no record of at all, then exit. A backup copy in a second bucket is named by the `PYN_BACKUP_S3_*` variables below, which nothing else reads. See [a deployment on a bucket](deployment/backups.md#a-deployment-on-a-bucket).
 
-`pyn-server --help` and `pyn-server --version` print the usage and the version without starting anything, and an unknown argument is refused. `pyn-server recover-admin <username> [--password-stdin]`, `pyn-server rotate-secret-key` and `pyn-server revoke-all-sessions [--include-tokens]` are host-level recovery commands that work on the database in `PYN_DATABASE_URL` and exit; see [recovery](deployment/recovery.md#recovery).
+`pyn-server --help` and `pyn-server --version` print the usage and the version without starting anything, and an unknown argument is refused. `pyn-server recover-admin <username> [--password-stdin]`, `pyn-server rotate-secret-key` and `pyn-server revoke-all-sessions [--include-tokens]` (and `pyn-server reclaim-failed-uploads`, see [operations](deployment/operations.md#failed-uploads)) are host-level recovery commands that work on the database in `PYN_DATABASE_URL` and exit; see [recovery](deployment/recovery.md#recovery).
 
 `make test-live` runs the tests that need a database (`PYN_DATABASE_URL`); each uses its own temporary schema.
 

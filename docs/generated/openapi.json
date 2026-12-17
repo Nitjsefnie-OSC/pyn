@@ -29723,6 +29723,12 @@
           "storage_cap"
         ],
         "properties": {
+          "failed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup.",
+            "minimum": 0
+          },
           "files": {
             "type": "integer",
             "format": "int64",
@@ -29732,7 +29738,7 @@
           "lfs_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes of LFS objects. The storage cap applies to `stored_bytes` plus this.",
+            "description": "Bytes of LFS objects. The storage cap applies to `stored_bytes`, `lfs_bytes` and `failed_bytes` together.",
             "minimum": 0
           },
           "repo_id": {
@@ -32380,6 +32386,12 @@
           "lfs_bytes"
         ],
         "properties": {
+          "failed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup. The storage limit applies to\n`stored_bytes`, `lfs_bytes` and this together.",
+            "minimum": 0
+          },
           "lfs_bytes": {
             "type": "integer",
             "format": "int64",

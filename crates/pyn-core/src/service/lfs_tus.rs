@@ -197,10 +197,14 @@ impl RepoService {
             TusClaim::Offset { expected } => return Err(TusError::OffsetMismatch { expected }),
             TusClaim::TooLong => return Err(TusError::TooLong),
         }
+        let (reader, read) = super::uploads::Counted::wrap(Box::pin(Lenient(reader)));
         let stored = self
             .lfs
-            .put_stream_tracked(Box::pin(Lenient(reader)), Keying::Raw, Some(len))
+            .put_stream_tracked(reader, Keying::Raw, Some(len))
             .await;
+        if matches!(&stored, Ok(st) if st.created.is_empty()) {
+            read.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         let got = match &stored {
             Ok(st) => self.lfs_stored_size(&st.id).await,
             Err(_) => Ok(0),
@@ -213,15 +217,30 @@ impl RepoService {
                     .meta
                     .tus_commit(&self.repo, oid, lease, None, &[], expires)
                     .await;
+                self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
+                    .await;
                 return Err(e.into());
             }
         };
         let part = (got > 0).then_some((st.id, got));
+        let created = !st.created.is_empty();
         let committed = self
             .meta
             .tus_commit(&self.repo, oid, lease, part, &st.created, expires)
-            .await?;
+            .await;
+        let committed = match committed {
+            Ok(c) => c,
+            Err(e) => {
+                if created {
+                    self.note_failed_upload(got).await;
+                }
+                return Err(e.into());
+            }
+        };
         let Some(s) = committed else {
+            if created {
+                self.note_failed_upload(got).await;
+            }
             return Err(TusError::NotFound);
         };
         if s.offset != s.size {
@@ -233,9 +252,14 @@ impl RepoService {
         let status = TusStatus::of(&s);
         let pieces = s.parts.iter().map(|(id, n)| (*id, 0..*n)).collect();
         let joined = ChainReader::new(self.lfs.clone(), pieces);
+        let joined_read = std::sync::atomic::AtomicU64::new(s.size);
         let result = self
-            .lfs_upload(by, oid, Box::pin(joined), s.size, Some(max))
+            .lfs_store(by, oid, Box::pin(joined), s.size, Some(max), &joined_read)
             .await;
+        if result.is_err() {
+            self.note_failed_upload(joined_read.load(std::sync::atomic::Ordering::Relaxed))
+                .await;
+        }
         let (object, _) = result?;
         Ok(TusAppended {
             status,

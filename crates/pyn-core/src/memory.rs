@@ -123,6 +123,8 @@ struct State {
     upload_bytes: HashMap<RepoId, u64>,
     lfs: HashMap<(RepoId, String), LfsObject>,
     tus: HashMap<(RepoId, String), TusSession>,
+    /// Bytes failed uploads left for cleanup: repository, bytes, when.
+    failed: Vec<(RepoId, u64, DateTime<Utc>)>,
     /// Holds on the unreferenced-upload budget of in-flight uploads: repository, bytes, expiry.
     reservations: HashMap<i64, (RepoId, u64, DateTime<Utc>)>,
     next_reservation: i64,
@@ -152,6 +154,12 @@ impl State {
         }
     }
 
+    fn fail(&mut self, repo: &RepoId, bytes: u64) {
+        if bytes > 0 && self.repos.contains_key(repo) {
+            self.failed.push((repo.clone(), bytes, Utc::now()));
+        }
+    }
+
     fn stored_by(&self, owner: &UserId) -> u64 {
         self.sizes
             .iter()
@@ -163,7 +171,7 @@ impl State {
     fn group_used(&self, owners: &[UserId]) -> u64 {
         owners
             .iter()
-            .map(|o| self.stored_by(o) + self.lfs_by(o))
+            .map(|o| self.stored_by(o) + self.held_by(o))
             .sum()
     }
 
@@ -181,6 +189,31 @@ impl State {
             .filter(|((r, _), _)| self.repos.get(r).is_some_and(|rec| &rec.owner == owner))
             .map(|(_, o)| o.size)
             .sum()
+    }
+
+    fn failed_by(&self, owner: &UserId) -> u64 {
+        self.failed
+            .iter()
+            .filter(|(r, _, _)| self.repos.get(r).is_some_and(|rec| &rec.owner == owner))
+            .map(|(_, bytes, _)| bytes)
+            .sum()
+    }
+
+    fn failed_in(&self, repo: &RepoId) -> u64 {
+        self.failed
+            .iter()
+            .filter(|(r, _, _)| r == repo)
+            .map(|(_, bytes, _)| bytes)
+            .sum()
+    }
+
+    /// LFS and failed-upload bytes: what counts against a cap besides revision content.
+    fn held_by(&self, owner: &UserId) -> u64 {
+        self.lfs_by(owner) + self.failed_by(owner)
+    }
+
+    fn held_in(&self, repo: &RepoId) -> u64 {
+        self.lfs_in(repo) + self.failed_in(repo)
     }
 
     fn lfs_in(&self, repo: &RepoId) -> u64 {
@@ -1129,7 +1162,7 @@ impl State {
             && !st.sizes.contains_key(&size_key)
         {
             if let Some(max) = cap.max_bytes {
-                let used = st.stored_by(&cap.owner) + st.lfs_by(&cap.owner);
+                let used = st.stored_by(&cap.owner) + st.held_by(&cap.owner);
                 if used + revision.size > max {
                     return Err(PynError::StorageLimitReached {
                         owner: cap.owner.to_string(),
@@ -1145,7 +1178,7 @@ impl State {
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
-                let used = st.stored_in(repo) + st.lfs_in(repo);
+                let used = st.stored_in(repo) + st.held_in(repo);
                 if used + revision.size > max {
                     return Err(PynError::RepoStorageLimitReached {
                         repository: cap.repository.clone(),
@@ -2463,7 +2496,7 @@ impl MetadataStore for MemoryMetadataStore {
         }
         if let Some(cap) = &cap {
             if let Some(max) = cap.max_bytes {
-                let used = st.stored_by(&cap.owner) + st.lfs_by(&cap.owner);
+                let used = st.stored_by(&cap.owner) + st.held_by(&cap.owner);
                 if used.saturating_add(object.size) > max {
                     return Err(PynError::StorageLimitReached {
                         owner: cap.owner.to_string(),
@@ -2479,7 +2512,7 @@ impl MetadataStore for MemoryMetadataStore {
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
-                let used = st.stored_in(repo) + st.lfs_in(repo);
+                let used = st.stored_in(repo) + st.held_in(repo);
                 if used.saturating_add(object.size) > max {
                     return Err(PynError::RepoStorageLimitReached {
                         repository: cap.repository.clone(),
@@ -2596,10 +2629,13 @@ impl MetadataStore for MemoryMetadataStore {
             Some(s) if &s.owner == owner && s.busy_until.is_some_and(|b| b > now) => {
                 Ok(TusCancel::Busy)
             }
-            Some(s) if &s.owner == owner => Ok(st
-                .tus
-                .remove(&key)
-                .map_or(TusCancel::Missing, TusCancel::Removed)),
+            Some(s) if &s.owner == owner => {
+                let removed = st.tus.remove(&key);
+                if let Some(s) = &removed {
+                    st.fail(&s.repo, s.offset);
+                }
+                Ok(removed.map_or(TusCancel::Missing, TusCancel::Removed))
+            }
             _ => Ok(TusCancel::Missing),
         }
     }
@@ -2617,7 +2653,34 @@ impl MetadataStore for MemoryMetadataStore {
             .filter(|(_, s)| s.expires <= now && !s.busy_until.is_some_and(|b| b > now))
             .map(|(k, _)| k.clone())
             .collect();
-        Ok(keys.iter().filter_map(|k| st.tus.remove(k)).collect())
+        let taken: Vec<TusSession> = keys.iter().filter_map(|k| st.tus.remove(k)).collect();
+        for s in &taken {
+            st.fail(&s.repo, s.offset);
+        }
+        Ok(taken)
+    }
+
+    async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()> {
+        self.state.locked().fail(repo, bytes);
+        Ok(())
+    }
+
+    async fn reclaim_failed_uploads(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> Result<u64> {
+        let cutoff = Utc::now() - older_than;
+        let mut st = self.state.locked();
+        let mut released = 0;
+        st.failed.retain(|(r, bytes, at)| {
+            let gone = repo.is_none_or(|want| r == want) && *at <= cutoff;
+            if gone {
+                released += bytes;
+            }
+            !gone
+        });
+        Ok(released)
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
@@ -3123,7 +3186,7 @@ impl MetadataStore for MemoryMetadataStore {
                 .sum();
             let needed = stored + lfs;
             if let Some(limit) = limits.storage_bytes {
-                let used = st.stored_by(owner) + st.lfs_by(owner);
+                let used = st.stored_by(owner) + st.held_by(owner);
                 if used + needed > limit {
                     return Err(PynError::ForkStorageLimitReached {
                         owner: owner.to_string(),
@@ -3434,6 +3497,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.upload_bytes.remove(id);
         st.lfs.retain(|(r, _), _| r != id);
         st.tus.retain(|(r, _), _| r != id);
+        st.failed.retain(|(r, _, _)| r != id);
         st.reservations.retain(|_, (r, _, _)| r != id);
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
@@ -3454,6 +3518,7 @@ impl MetadataStore for MemoryMetadataStore {
             owned_orgs: None,
             stored_bytes: st.stored_by(owner),
             lfs_bytes: st.lfs_by(owner),
+            failed_bytes: st.failed_by(owner),
         })
     }
 
@@ -3513,6 +3578,7 @@ impl MetadataStore for MemoryMetadataStore {
                 .map(|(_, size)| size)
                 .sum(),
             lfs_bytes: st.lfs_in(repo),
+            failed_bytes: st.failed_in(repo),
             files: in_repo().count() as u64,
             revisions: in_repo().map(|(_, revs)| revs.len() as u64).sum(),
         })

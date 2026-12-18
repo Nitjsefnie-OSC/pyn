@@ -204,7 +204,7 @@ impl Rows {
 /// The first revision encoding that leaves its commit's message, author and time to the commit.
 const REVISION_V4: u32 = 4;
 
-async fn insert_revisions(
+pub(crate) async fn insert_revisions(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     rows: &[(&Revision, u64, u64)],

@@ -98,6 +98,7 @@ impl PgMetadataStore {
                     &repo_id,
                     stored(g.seq, "commit_no")?,
                     &draft.record,
+                    None,
                 )
                 .await?;
                 for (path, id) in &g.rows {

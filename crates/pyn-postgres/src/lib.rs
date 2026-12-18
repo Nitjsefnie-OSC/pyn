@@ -56,6 +56,7 @@ mod num;
 mod pools;
 mod profile;
 mod pulls;
+mod pushed;
 mod reviews;
 mod schemes;
 mod self_service;
@@ -834,7 +835,7 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
-    insert_commit(tx, repo, seq, &draft.record).await?;
+    insert_commit(tx, repo, seq, &draft.record, None).await?;
     for r in revisions {
         sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision) VALUES ($1, $2, $3, $4)",
@@ -866,11 +867,13 @@ async fn insert_commit(
     repo: &RepoId,
     seq: u64,
     c: &Commit,
+    kept: Option<&pushed::Kept>,
 ) -> Result<()> {
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
-                              committer_name, committer_email, committer_offset, created_at, message, signature, changeset, parents, raw, authored_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+                              committer_name, committer_email, committer_offset, created_at, message, signature, changeset, parents, raw, authored_at,
+                              file_count, exclusive_count, newest_at, policy_revision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
     )
     .bind(repo.as_str())
     .bind(column(seq, "sequence")?)
@@ -890,6 +893,10 @@ async fn insert_commit(
     .bind(c.parents.iter().map(ObjectId::to_hex).collect::<Vec<_>>())
     .bind(&c.raw)
     .bind(c.authored_at)
+    .bind(kept.and_then(|k| k.counts).map(|c| c.0))
+    .bind(kept.and_then(|k| k.counts).map(|c| c.1))
+    .bind(kept.and_then(|k| k.newest))
+    .bind(kept.and_then(|k| k.policy))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -3100,7 +3107,13 @@ impl MetadataStore for PgMetadataStore {
         let paths: Vec<String> = commits
             .iter()
             .filter(|_| !import)
-            .flat_map(|c| c.items.iter().map(|i| i.path.as_str().to_string()))
+            .flat_map(|c| {
+                let adopted = c.adopted.iter().map(|r| r.path.as_str().to_string());
+                c.items
+                    .iter()
+                    .map(|i| i.path.as_str().to_string())
+                    .chain(adopted)
+            })
             .collect();
         let on_line = commits.iter().filter(|c| !c.side);
         let first_parent = on_line
@@ -3121,6 +3134,8 @@ impl MetadataStore for PgMetadataStore {
         let mut made: HashMap<(ObjectId, RepoPath), Revision> = HashMap::new();
         let mut released = Vec::new();
         let mut stored = false;
+        let mut progress = pushed::Pushed::default();
+        let mut moved_to = None;
         if let Some(id) = last_known {
             sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
                 .bind(repo.as_str())
@@ -3174,31 +3189,14 @@ impl MetadataStore for PgMetadataStore {
                     _ => None,
                 };
                 let at = beside.as_mut().unwrap_or(&mut at_branch);
-                let mut revs = Vec::with_capacity(c.items.len());
-                for revision in c.items {
-                    let item = ChangesetItem {
-                        expected_head: at
-                            .get(revision.path.as_str())
-                            .and_then(|r| u64::try_from(*r).ok())
-                            .map(RevisionId),
-                        revision,
-                        lock_holder: None,
-                    };
-                    let commit = (seq, c.record.id);
-                    revs.push(
-                        append_revision(
-                            &mut tx,
-                            repo,
-                            item,
-                            self.bound_now(now),
-                            None,
-                            commit,
-                            (&*at, &HashSet::new()),
-                            &mut Vec::new(),
-                        )
-                        .await?,
-                    );
-                }
+                let revs = progress
+                    .revisions(&mut tx, repo, c.items, at, (seq, c.record.id))
+                    .await?;
+                let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
+                let priors: Vec<Option<i64>> = pointed
+                    .iter()
+                    .map(|r| at.get(r.path.as_str()).copied())
+                    .collect();
                 for r in &revs {
                     at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
                     made.insert((c.record.id, r.path.clone()), r.clone());
@@ -3209,15 +3207,27 @@ impl MetadataStore for PgMetadataStore {
                 for r in &adopted {
                     at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
                 }
-                let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
                 let draft = CommitDraft {
                     record: c.record,
                     trees: c.trees,
                 };
-                let on = (!c.side).then_some(branch);
-                store_commit(&mut tx, repo, seq, on, &draft, &pointed).await?;
+                progress
+                    .commit(&mut tx, repo, seq, &draft, (&pointed, &priors))
+                    .await?;
+                if !c.side {
+                    moved_to = Some(draft.record.id);
+                }
                 out.extend(revs);
             }
+        }
+        if let Some(id) = moved_to {
+            sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
+                .bind(repo.as_str())
+                .bind(branch)
+                .bind(id.to_hex())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
         }
         released
             .extend(release_spellings(&mut tx, repo, pusher, &covered, self.bound_now(now)).await?);

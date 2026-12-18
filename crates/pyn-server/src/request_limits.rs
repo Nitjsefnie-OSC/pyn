@@ -246,6 +246,8 @@ struct IdleBody {
     inner: Body,
     idle: Duration,
     timer: Pin<Box<Sleep>>,
+    /// The clock runs while the client is waited on, not while the server is busy with the frames it has.
+    waiting: bool,
 }
 
 impl HttpBody for IdleBody {
@@ -259,16 +261,22 @@ impl HttpBody for IdleBody {
         let this = self.get_mut();
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(frame) => {
-                this.timer.as_mut().reset(Instant::now() + this.idle);
+                this.waiting = false;
                 Poll::Ready(frame.map(|r| r.map_err(Into::into)))
             }
-            Poll::Pending => match this.timer.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "the upload stalled",
-                ))))),
-                Poll::Pending => Poll::Pending,
-            },
+            Poll::Pending => {
+                if !this.waiting {
+                    this.waiting = true;
+                    this.timer.as_mut().reset(Instant::now() + this.idle);
+                }
+                match this.timer.as_mut().poll(cx) {
+                    Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "the upload stalled",
+                    ))))),
+                    Poll::Pending => Poll::Pending,
+                }
+            }
         }
     }
 
@@ -285,7 +293,12 @@ fn idle_limited(request: Request, idle: Option<Duration>) -> Request {
     let Some(idle) = idle else { return request };
     let (parts, inner) = request.into_parts();
     let timer = Box::pin(tokio::time::sleep(idle));
-    let body = IdleBody { inner, idle, timer };
+    let body = IdleBody {
+        inner,
+        idle,
+        timer,
+        waiting: false,
+    };
     Request::from_parts(parts, Body::new(body))
 }
 
@@ -560,6 +573,36 @@ mod tests {
         )]);
         let request = Request::put("/v1/repos/o/n/objects")
             .body(Body::from_stream(steady))
+            .unwrap();
+        let res = app.oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn time_the_server_spends_on_a_body_is_not_a_stall() {
+        use futures_util::StreamExt;
+        async fn busy(body: Body) -> StatusCode {
+            let mut frames = body.into_data_stream();
+            frames.next().await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            match frames.collect::<Vec<_>>().await.iter().all(Result::is_ok) {
+                true => StatusCode::OK,
+                false => StatusCode::BAD_REQUEST,
+            }
+        }
+        let app = apply(
+            Router::new().route("/v1/repos/o/n/objects", put(busy)),
+            limits(5000, 2),
+        );
+        let chunks = futures_util::stream::once(async {
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"first"))
+        })
+        .chain(futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok(axum::body::Bytes::from_static(b"second"))
+        }));
+        let request = Request::put("/v1/repos/o/n/objects")
+            .body(Body::from_stream(chunks))
             .unwrap();
         let res = app.oneshot(request).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);

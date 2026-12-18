@@ -174,7 +174,7 @@ gh workflow run smoke.yml -f version=0.1.0
 
 ## Verifying a release
 
-The release workflow signs what it publishes with keyless build provenance attestations (Sigstore, tied to the workflow's identity; no keys or secrets): the multi-arch image `pyn-core:v<version>` and every `pyn-cli-` and `pyn-server-` archive.
+The release workflow signs what it publishes with keyless build provenance attestations (Sigstore, tied to the workflow's identity; no keys or secrets): the multi-arch image `pyn-core:v<version>` and every `pyn-cli-` and `pyn-server-` archive. The attestations live in GitHub's attestation store, not in the image registry, which holds only release images (`vX.Y.Z`) and one developer image per person (`<login>-dev`, not for use).
 
 ```bash
 gh attestation verify oci://ghcr.io/avalon-initiative/pyn-core:v<version> --repo avalon-initiative/pyn

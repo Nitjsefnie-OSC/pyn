@@ -33,6 +33,7 @@ FROM runtime-base AS server
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="pyn-core" \
+      org.opencontainers.image.description="Releases are tagged vX.Y.Z; tags ending -dev are developer builds, not for use" \
       org.opencontainers.image.source="https://github.com/avalon-initiative/pyn" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}" \

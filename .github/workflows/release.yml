@@ -302,7 +302,7 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
-          push-to-registry: true
+          push-to-registry: false
 
   # Runs beside `release` and is not a dependency of it: a failed smoke run never blocks the GitHub Release.
   smoke:

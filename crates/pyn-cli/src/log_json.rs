@@ -24,6 +24,7 @@ fn commit_entry(c: &api::Commit, published: bool) -> Value {
         "author": author(&c.author.name, c.author_current.as_deref()),
         "at": c.created_at,
         "summary": subject_and_body(&c.message).0,
+        "body": subject_and_body(&c.message).1,
         "published": published,
     })
 }
@@ -126,6 +127,7 @@ fn path_entries(
                     "author": r.commit.author.name,
                     "at": r.commit.created_at,
                     "summary": subject_and_body(&r.commit.message).0,
+                    "body": subject_and_body(&r.commit.message).1,
                     "published": r.published,
                     "deleted": r.deleted,
                     "restored_from": null,
@@ -151,6 +153,7 @@ fn path_entries(
                 "author": author(&r.author, r.author_current.as_deref()),
                 "at": r.created_at,
                 "summary": subject_and_body(r.message.as_deref().unwrap_or_default()).0,
+                "body": subject_and_body(r.message.as_deref().unwrap_or_default()).1,
                 "published": true,
                 "deleted": r.deleted,
                 "restored_from": r.restored_from,

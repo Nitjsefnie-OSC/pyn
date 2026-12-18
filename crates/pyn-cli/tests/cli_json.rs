@@ -192,6 +192,8 @@ fn log_lists_commits_and_path_revisions_newest_first() {
     assert_eq!(ids(&doc, "published"), [false, true, true, true]);
     let first = &doc["entries"][0];
     assert_eq!(first["summary"], "local edit");
+    assert_eq!(first["body"], "body\n");
+    assert_eq!(doc["entries"][1]["body"], "");
     assert_eq!(first["author"], "alice");
     assert!(first["at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(
@@ -206,6 +208,8 @@ fn log_lists_commits_and_path_revisions_newest_first() {
     assert_eq!(ids(&doc, "revision"), [Value::Null, 2.into(), 1.into()]);
     assert_eq!(ids(&doc, "published"), [false, true, true]);
     assert_eq!(doc["entries"][0]["commit"], first["commit"]);
+    assert_eq!(doc["entries"][0]["body"], "body\n");
+    assert_eq!(doc["entries"][1]["body"], "");
     assert_eq!(doc["entries"][1]["deleted"], false);
     let doc = json(&env.ok(
         &ws,
@@ -239,4 +243,21 @@ fn a_git_repository_refuses_branch_and_log_json() {
             "{args:?}"
         );
     }
+}
+
+#[test]
+fn log_body_keeps_every_paragraph_whole() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone(&env, "ws", &["--local-store"]);
+    let long = "x".repeat(20_000);
+    let message = format!("subject\n\nfirst paragraph\nsecond line\n\n{long}");
+    commit_local(&env, &ws, "Source/a.cpp", "two", &message);
+
+    let want = format!("first paragraph\nsecond line\n\n{long}\n");
+    let doc = json(&env.ok(&ws, "alice", &["log", "--json"]));
+    assert_eq!(doc["entries"][0]["summary"], "subject");
+    assert_eq!(doc["entries"][0]["body"], want.as_str());
+    let doc = json(&env.ok(&ws, "alice", &["log", "--json", "Source/a.cpp"]));
+    assert_eq!(doc["entries"][0]["body"], want.as_str());
 }

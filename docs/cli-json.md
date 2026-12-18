@@ -164,20 +164,21 @@ server pages follow.
 Without a path the entries are the branch's commits, not the per-path revisions of the table (like `log --commits`):
 
 ```json
-{"version": 1, "entries": [{"commit": "9a1e...", "author": "alice", "at": "2030-01-01T12:00:00Z", "summary": "Fix the door", "published": false}]}
+{"version": 1, "entries": [{"commit": "9a1e...", "author": "alice", "at": "2030-01-01T12:00:00Z", "summary": "Fix the door", "body": "", "published": false}]}
 ```
 
 With a path they are its revisions, newest first like the table:
 
 ```json
 {"version": 1, "entries": [{"revision": 2, "commit": "3f9c...", "author": "alice", "at": "2030-01-01T12:00:00Z",
- "summary": "Fix the door", "published": true, "deleted": false, "restored_from": null, "mode": "exclusive"}]}
+ "summary": "Fix the door", "body": "", "published": true, "deleted": false, "restored_from": null, "mode": "exclusive"}]}
 ```
 
 `commit` is the full commit id. `published` is false for an unpublished local commit (a workspace with a local store),
 which comes first; such a path entry has `revision` null, as its revision number is given on push. `author` is the
 author's account name now (after a rename, not the name as written). `at` is the commit's time. `summary` is the
-message's subject, its first paragraph on one line. `deleted` marks a revision that removes the path, and
+message's subject, its first paragraph on one line, and `body` the rest of the message in full (as git's `%b`, ending in a newline), paragraphs and line
+breaks kept, an empty string when there is none. `deleted` marks a revision that removes the path, and
 `restored_from` the revision a restore brought back, else null. `mode` is the path's mode (`shared` or `exclusive`)
 when the revision was made, null for an unpublished commit and for revisions that predate recording it; the table
 shows `revision` only for a path whose newest revision is exclusive ([hashes and revision

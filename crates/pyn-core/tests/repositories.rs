@@ -1184,3 +1184,56 @@ async fn pull_activity_shares_the_audit_order() {
     let meta = Arc::new(MemoryMetadataStore::new().with_audit_ids(&audit));
     pyn_core::contract::pull_activity_shares_the_audit_order(meta, audit).await;
 }
+
+#[tokio::test]
+async fn activity_finds_a_repository_stored_before_names_were_lowercase() {
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let w = world_on(meta.clone());
+    let alice = session("alice");
+    let made = w
+        .repos
+        .create(&alice, &user("alice"), "game", None, None)
+        .await
+        .unwrap();
+    let legacy = pyn_core::RepoRecord {
+        id: pyn_core::repo::generate_id().unwrap(),
+        name: "Legacy".into(),
+        ..made
+    };
+    pyn_core::MetadataStore::create_repo(&*meta, legacy.clone())
+        .await
+        .unwrap();
+    w.audit
+        .record(
+            &pyn_core::AuditScope::Repo(legacy.id.clone()),
+            pyn_core::NewAuditEvent {
+                at: pyn_core::Clock::now(&*w.clock),
+                actor: user("alice"),
+                acting_admin: None,
+                action: AuditAction::Checkout,
+                path: Some(RepoPath::new("Content/a.umap").unwrap()),
+                detail: String::new(),
+                times: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    let query = pyn_core::ActivityQuery {
+        owner: Some(user("alice")),
+        name: Some("legacy".into()),
+        limit: 10,
+        ..Default::default()
+    };
+    let found = w
+        .repos
+        .activity(
+            &Identity {
+                user: user("alice"),
+                credential: Credential::Unrestricted,
+            },
+            &query,
+        )
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+}

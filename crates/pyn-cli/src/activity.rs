@@ -83,7 +83,7 @@ pub fn activity(api: &Api, filter: Filter) -> Result<()> {
             query.push(("owner", owner.to_string()));
             query.push(("name", name.to_string()));
         }
-        None => query.extend(filter.owner.map(|o| ("owner", o))),
+        None => query.extend(filter.owner.map(|o| ("owner", address::stored_name(&o)))),
     }
     query.extend(filter.kind.map(|k| ("kind", k.as_str().to_string())));
     query.extend(filter.before.map(|b| ("before", b.to_string())));

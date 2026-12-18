@@ -152,7 +152,7 @@ pub use bundle::{BundleArgs, bundle};
 pub use cat_file::CatFileArgs;
 pub use check_attr::CheckAttrArgs;
 pub use clean::CleanArgs;
-pub use clone::{CloneOptions, clone};
+pub use clone::{CloneOptions, clone, default_dir};
 pub use commands::run;
 pub use commit::GitCommitArgs;
 pub(crate) use commit::append_trailer;

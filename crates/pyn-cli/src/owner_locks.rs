@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use clap::Args;
 use pyn_proto as api;
 
+use crate::address;
 use crate::client::Api;
 use crate::json_out;
 use crate::lock_view::LockView;
@@ -54,17 +55,18 @@ fn minutes(s: &str) -> Result<u32, String> {
 fn target(api: &Api, f: &Filters, repo: Option<&str>) -> Result<(String, Option<String>)> {
     let (repo_owner, name) = match repo {
         Some(r) => match r.split_once('/') {
-            Some((o, n)) => (Some(o.to_string()), Some(n.to_string())),
-            None => (None, Some(r.to_string())),
+            Some((o, n)) => (Some(o.to_string()), Some(address::stored_name(n))),
+            None => (None, Some(address::stored_name(r))),
         },
         None => (None, None),
     };
-    if let (Some(a), Some(b)) = (&f.owner, &repo_owner)
-        && !a.eq_ignore_ascii_case(b)
+    let typed_owner = f.owner.as_deref().map(address::stored_name);
+    if let (Some(a), Some(b)) = (&typed_owner, &repo_owner)
+        && a != b
     {
         bail!("--owner {a} and --repo {b}/... name different owners");
     }
-    let owner = match f.owner.clone().or(repo_owner) {
+    let owner = match typed_owner.or(repo_owner) {
         Some(o) => o,
         None => match api.repo.as_deref().and_then(|r| r.split_once('/')) {
             Some((o, _)) => o.to_string(),

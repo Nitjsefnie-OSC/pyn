@@ -107,9 +107,112 @@ fn an_address_may_spell_a_space_encoded() {
         let ws = env.dir(dir);
         env.ok(&home, "alice", &["clone", &source, ws.to_str().unwrap()]);
         let config = std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap();
-        assert!(config.contains(typed), "the workspace keeps it: {config}");
+        assert!(
+            config.contains("test-studio/my-game"),
+            "the workspace keeps the stored form: {config}"
+        );
         env.ok(&ws, "alice", &["fetch"]);
         env.ok(&ws, "alice", &["locks"]);
         env.ok(&ws, "alice", &["member", "list"]);
     }
+}
+
+#[test]
+fn a_typed_name_finds_the_repository_in_queries_and_bodies() {
+    let env = start_with_accounts(&["alice"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "Test Studio"]);
+    env.ok(&home, "alice", &["repo", "create", "test-studio/my-game"]);
+    let typed = "Test%20Studio/my%20game";
+    let ws = env.dir("ws");
+    env.ok(&home, "alice", &["clone", typed, ws.to_str().unwrap()]);
+    std::fs::write(ws.join("hero.png"), "a").unwrap();
+    env.ok(&ws, "alice", &["add", "hero.png"]);
+    env.ok(&ws, "alice", &["commit", "-m", "start"]);
+    env.ok(&ws, "alice", &["lock", "hero.png"]);
+
+    assert!(
+        env.ok(&ws, "alice", &["locks", "--all", "--repo", typed])
+            .contains("hero.png")
+    );
+    assert!(
+        env.ok(&ws, "alice", &["activity", "--repo", typed])
+            .contains("my-game")
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &["token", "create", "one", "--permissions", "contents:read"],
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &[
+            "token",
+            "create",
+            "two",
+            "--repos",
+            typed,
+            "--permissions",
+            "contents:read",
+        ],
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &[
+            "unlock", "--force", "--all", "--repo", typed, "--reason", "done", "--yes",
+        ],
+    );
+    assert!(!env.ok(&ws, "alice", &["locks"]).contains("hero.png"));
+}
+
+#[test]
+fn a_clone_folder_is_named_from_what_was_typed() {
+    let env = start_with_accounts(&["alice"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "Test Studio"]);
+    env.ok(&home, "alice", &["repo", "create", "test-studio/my-game"]);
+    for (typed, folder) in [
+        ("Test%20Studio/My%20Game", "My%20Game"),
+        ("Test Studio/My Game", "My Game"),
+        ("test-studio/MY-GAME/", "MY-GAME"),
+    ] {
+        env.ok(&home, "alice", &["clone", typed]);
+        assert!(home.join(folder).join(".pyn").is_dir(), "{typed}");
+    }
+}
+
+#[test]
+fn owners_typed_in_a_command_reach_their_stored_form() {
+    let env = start_with_accounts(&["alice"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "Test Studio"]);
+    env.ok(
+        &home,
+        "alice",
+        &["repo", "create", "Test%20Studio/New Game"],
+    );
+    let list = |owner: &str| env.ok(&home, "alice", &["repo", "list", "--owner", owner]);
+    assert!(list("Test%20Studio").contains("test-studio/new-game"));
+    env.ok(
+        &home,
+        "alice",
+        &["repo", "create", "side", "--visibility", "public"],
+    );
+    env.ok(
+        &home,
+        "alice",
+        &[
+            "repo",
+            "fork",
+            "alice/side",
+            "--owner",
+            "TEST%20STUDIO",
+            "--name",
+            "My Copy",
+        ],
+    );
+    assert!(list("Test Studio").contains("test-studio/my-copy"));
+    env.ok(&home, "alice", &["activity", "--owner", "Test%20Studio"]);
 }

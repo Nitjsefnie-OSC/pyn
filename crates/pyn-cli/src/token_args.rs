@@ -106,6 +106,11 @@ pub fn access(
     perms: &[api::TokenPermission],
     current_repo: Result<&str, &str>,
 ) -> Result<(api::RepositoryAccess, Option<String>)> {
+    let owner = owner.as_deref().map(crate::address::stored_name);
+    let repos: Vec<String> = repos
+        .iter()
+        .map(|r| crate::address::stored_repo(r))
+        .collect();
     let has_repository = perms.iter().any(|p| is_repository(&p.resource));
     let mode = match mode {
         Some(m) => m,
@@ -213,7 +218,11 @@ pub fn agent_request(
             repos: Vec::new(),
         }
     } else {
-        let mut repos = c.repos.clone();
+        let mut repos: Vec<String> = c
+            .repos
+            .iter()
+            .map(|r| crate::address::stored_repo(r))
+            .collect();
         if repos.is_empty() {
             repos.push(
                 current_repo
@@ -345,6 +354,39 @@ mod tests {
         c.permissions = vec!["org_members:read".into()];
         assert!(agent_request(&c, Ok("a/x")).is_err());
         assert!(agent_request(&choice(), Err("none")).is_err());
+    }
+
+    #[test]
+    fn typed_repositories_and_owners_are_sent_in_their_stored_form() {
+        let mut c = choice();
+        c.repos = vec!["Alice/My%20Game".into(), " Studio /Tools".into()];
+        let req = agent_request(&c, Err("none")).unwrap();
+        assert_eq!(
+            req.repository_access.repos,
+            ["alice/my-game", "studio/tools"]
+        );
+        let repo = [p("contents:read").unwrap()];
+        let (a, owner) = access(
+            Some("selected"),
+            vec!["alice/game".into()],
+            Some("Alice".into()),
+            &repo,
+            Err("x"),
+        )
+        .unwrap();
+        assert_eq!(
+            (a.repos, owner.as_deref()),
+            (vec!["alice/game".into()], Some("alice"))
+        );
+        let (_, owner) = access(
+            Some("all"),
+            vec![],
+            Some("Test%20Studio".into()),
+            &repo,
+            Err("x"),
+        )
+        .unwrap();
+        assert_eq!(owner.as_deref(), Some("test-studio"));
     }
 
     fn p(t: &str) -> Result<api::TokenPermission> {

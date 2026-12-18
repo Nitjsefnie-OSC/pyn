@@ -294,6 +294,11 @@ async fn activity_filters_and_pages() {
         ["alice/open checkin", "alice/open member_added"]
     );
     assert_eq!(
+        seen(&page(&w.app, &w.alice, "?owner=Alice&name=%20OPEN").await),
+        ["alice/open checkin", "alice/open member_added"],
+        "a typed name finds the repository"
+    );
+    assert_eq!(
         seen(&page(&w.app, &w.alice, "?kind=lock").await),
         ["alice/game checkout"]
     );

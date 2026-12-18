@@ -126,7 +126,7 @@ impl Settings {
             "user" => self.user = Some(value),
             "repo" => {
                 crate::address::split_repo(&value)?;
-                self.repo = Some(value);
+                self.repo = Some(crate::address::stored_repo(&value));
             }
             "local_store" => {
                 if value != "true" && value != "false" {

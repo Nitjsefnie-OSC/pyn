@@ -169,6 +169,26 @@ async fn world() -> World {
     World { app, alice, bob }
 }
 
+#[tokio::test]
+async fn a_token_body_takes_owners_and_names_as_typed() {
+    let w = world().await;
+    let r = create(
+        &w.app,
+        &w.alice,
+        body("ACME", "selected", &["Acme/ Tools"], WRITE),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let info = r.json::<api::CreatedToken>().info;
+    assert_eq!(info.owner, "acme");
+    assert_eq!(info.repository_access.repos, ["acme/tools"]);
+}
+
 const WRITE: &[(&str, &str)] = &[("contents", "write"), ("locks", "write")];
 
 #[tokio::test]

@@ -29,11 +29,28 @@ pub fn normalize_server(text: &str) -> Result<String> {
     }
 }
 
-/// Splits `owner/name`, refusing anything else.
-pub fn split_repo(text: &str) -> Result<(&str, &str)> {
-    match text.split_once('/') {
+/// The stored form of a typed name: `%20` reads as a space, then as the server does (see `normalize_name` in `pyn-core`).
+pub fn stored_name(text: &str) -> String {
+    text.replace("%20", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase()
+}
+
+/// The stored form of a typed `owner/name` (or a bare name): each part as `stored_name`.
+pub fn stored_repo(text: &str) -> String {
+    text.split('/')
+        .map(stored_name)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Splits a typed `owner/name` into its stored form, refusing anything else.
+pub fn split_repo(text: &str) -> Result<(String, String)> {
+    match stored_repo(text).split_once('/') {
         Some((owner, name)) if !owner.is_empty() && !name.is_empty() && !name.contains('/') => {
-            Ok((owner, name))
+            Ok((owner.to_string(), name.to_string()))
         }
         _ => bail!("{text:?} is not a repository name; use owner/name"),
     }
@@ -56,7 +73,7 @@ pub fn parse_source(text: &str) -> Result<Source> {
         split_repo(text)?;
         return Ok(Source {
             server: None,
-            repo: text.to_string(),
+            repo: stored_repo(text),
         });
     };
     if !matches!(scheme, "http" | "https") {
@@ -69,7 +86,7 @@ pub fn parse_source(text: &str) -> Result<Source> {
     let (server, repo) = segments.split_at(segments.len() - 2);
     Ok(Source {
         server: Some(format!("{scheme}://{}", server.join("/"))),
-        repo: repo.join("/"),
+        repo: stored_repo(&repo.join("/")),
     })
 }
 
@@ -119,6 +136,37 @@ fn is_local_repository(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stored_name_is_the_one_the_server_stores() {
+        for typed in [
+            "",
+            " ",
+            "Game",
+            "MY GAME",
+            "  a\tb\n c ",
+            "My%20Game",
+            "%20x%20",
+            "Ünï Cödé",
+            "A_B.c-D",
+            "a  b",
+            "ÀB",
+            "x%2520y",
+            "\u{a0}x\u{2003}y",
+        ] {
+            let spaced = typed.replace("%20", " ");
+            assert_eq!(
+                stored_name(typed),
+                pyn_core::repo::normalize_name(&spaced),
+                "{typed:?}"
+            );
+            assert_eq!(
+                stored_name(typed),
+                pyn_core::account::normalize_name(&spaced),
+                "{typed:?}"
+            );
+        }
+    }
 
     #[test]
     fn server_addresses_are_normalised_or_refused() {

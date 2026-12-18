@@ -70,8 +70,7 @@ pub fn check_signature(commit: &Commit) -> SignatureCheck {
     };
     let key = PublicKey::new(sig.public_key().clone(), "");
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-    // ssh-key no longer enforces an RSA floor, and the rsa crate's own is 1024 bits.
-    if (key.key_data().rsa()).is_some_and(|r| r.key_size() < ssh::MIN_RSA_BITS) {
+    if ssh::refusal(&key, false).is_some() {
         return failed(UnverifiedReason::BadSignature, Some(fingerprint));
     }
     match key.verify(GIT_NAMESPACE, &payload, &sig) {
@@ -102,5 +101,32 @@ pub fn signature_header(algorithm: Algorithm) -> &'static str {
     match algorithm {
         Algorithm::Sha1 => "gpgsig",
         Algorithm::Sha256 => "gpgsig-sha256",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssh_key::Mpint;
+    use ssh_key::public::RsaPublicKey;
+
+    fn rsa_of(bits: usize) -> PublicKey {
+        let mut n = vec![0xff; bits.div_ceil(8)];
+        n[0] >>= n.len() * 8 - bits;
+        let e = Mpint::from_bytes(&[1, 0, 1]).unwrap();
+        PublicKey::from(RsaPublicKey::new(e, Mpint::from_bytes(&n).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn a_key_registered_under_the_old_floor_still_verifies() {
+        for bits in [2041, 2044, 2047] {
+            let key = rsa_of(bits);
+            assert!(ssh::refusal(&key, true).is_some(), "{bits} at registration");
+            assert!(ssh::refusal(&key, false).is_none(), "{bits} when verifying");
+        }
+        assert!(ssh::refusal(&rsa_of(2048), true).is_none());
+        for bits in [1024, 2040] {
+            assert!(ssh::refusal(&rsa_of(bits), false).is_some(), "{bits}");
+        }
     }
 }

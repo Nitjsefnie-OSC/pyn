@@ -1355,7 +1355,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "`--exclusive` writes the starter policy, and this repository already has a .pyn/pyn.toml",
         );
     }
-    check_storage(&git, &rw, &api, (owner, name), existing.is_some());
+    check_storage(&git, &rw, &api, (&owner, &name), existing.is_some());
     let tags = git.repo.refs().list("refs/tags/")?.len();
     let ids = if rw.from == TARGET {
         "Object ids stay as they are (SHA-256)".to_string()
@@ -1411,18 +1411,18 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         };
         let made: api::RepoInfo = api
             .send(api.request(Method::POST, "/v1/repos").json(&body))
-            .map_err(|e| crate::explain_create_refusal(e, owner))?
+            .map_err(|e| crate::explain_create_refusal(e, &owner))?
             .json()?;
         if let Err(e) = honoured(&made, &default) {
-            discard_if_empty(&api, owner, name);
+            discard_if_empty(&api, &owner, &name);
             return Err(e.context("nothing was converted"));
         }
     }
     let change = existing.is_some() && repo_default.as_ref() != Some(&default);
     let previous = repo_default.filter(|_| change);
-    if change && let Err(e) = set_default(&api, owner, name, &default) {
+    if change && let Err(e) = set_default(&api, &owner, &name, &default) {
         if let Some(previous) = &previous {
-            let _ = set_default(&api, owner, name, previous);
+            let _ = set_default(&api, &owner, &name, previous);
         }
         return Err(e.context("nothing was converted"));
     }
@@ -1494,11 +1494,11 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             let temps = temporary_branches(&touched.borrow(), &taken);
             let removed = remove_temporaries(api, &temps);
             if existing.is_none() {
-                discard_if_empty(api, owner, name);
+                discard_if_empty(api, &owner, &name);
             } else if let Some(previous) = &previous
                 && is_empty(api)
             {
-                let _ = set_default(api, owner, name, previous);
+                let _ = set_default(api, &owner, &name, previous);
             }
             let created = existing.is_none();
             let restart = report_leftovers(api, &base, &repo, created, &removed);

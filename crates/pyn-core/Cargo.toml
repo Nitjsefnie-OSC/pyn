@@ -32,6 +32,11 @@ pyn-webauthn = { version = "0.4.7", path = "../pyn-webauthn" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 sha1 = "0.11.0"
 sha2 = "0.11.0"
+ed25519-dalek = { version = "3.0.0", default-features = false }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p521 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+rsa = { version = "0.10.0", default-features = false }
 ssh-key = { version = "0.7.0", features = ["ed25519", "p256", "p384", "p521", "rsa"] }
 thiserror = "2.0.21"
 tokio = { version = "1.53.2", features = ["io-util", "rt", "sync", "time"] }

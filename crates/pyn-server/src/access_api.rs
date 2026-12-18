@@ -192,13 +192,15 @@ pub(crate) async fn create_token(
     let owner = req
         .owner
         .as_deref()
-        .map_or_else(|| who.user.clone(), UserId::new);
+        .map_or_else(|| who.user.clone(), crate::owner_path::typed_owner);
     let mut repos: Vec<RepoId> = Vec::new();
     for address in &req.repository_access.repos {
         let (repo_owner, name) = address.split_once('/').ok_or_else(|| {
             PynError::InvalidRequest(format!("{address:?} is not an owner/name repository"))
         })?;
-        let (open, _) = open_visible(&s, Some(&who), repo_owner, name).await?;
+        let owner = crate::owner_path::typed_owner(repo_owner);
+        let name = pyn_core::repo::normalize_name(name);
+        let (open, _) = open_visible(&s, Some(&who), owner.as_str(), &name).await?;
         repos.push(open.record.id);
     }
     let request = NewToken {

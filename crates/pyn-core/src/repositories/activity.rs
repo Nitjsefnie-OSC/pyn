@@ -64,7 +64,12 @@ impl Repositories {
         };
         let candidates: Vec<_> = candidates
             .into_iter()
-            .filter(|r| query.name.as_ref().is_none_or(|n| *n == r.name))
+            .filter(|r| {
+                query
+                    .name
+                    .as_ref()
+                    .is_none_or(|n| n.eq_ignore_ascii_case(&r.name))
+            })
             .filter(|r| match &who.credential {
                 Credential::Token(t) => t.covers(&r.id, &r.owner),
                 _ => true,

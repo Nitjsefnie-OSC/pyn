@@ -106,7 +106,7 @@ pub(crate) async fn my_activity(
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let query = ActivityQuery {
         owner: q.owner.map(crate::owner_path::typed_owner),
-        name: q.name,
+        name: q.name.map(|n| pyn_core::repo::normalize_name(&n)),
         kind: q.kind.map(|k| k.parse()).transpose()?,
         before: q.before,
         limit: limit + 1,

@@ -28,7 +28,8 @@ part of a key. Inside a repository, content stays addressed by hash:
 | --- | --- |
 | `<owner>/<repo>/chunks/<hash>` | File content: whole objects up to 1 MiB and the chunks of larger ones, and repository icons |
 | `<owner>/<repo>/manifests/<hash>` | The chunk manifest of a larger file, under the file's blob id |
-| `<owner>/<repo>/lfs/<hash>` | [Git LFS](lfs.md) objects (and the parts of resumable uploads), with their manifests at `<hash>.cm` |
+| `<owner>/<repo>/lfs/<hash>` | [Git LFS](lfs.md) objects, with their manifests at `<hash>.cm` |
+| `<owner>/<repo>/uploads/<id>/<hash>` | The parts of one unfinished [resumable upload](lfs.md#the-tus-transfer-adapter), under a random id the server draws; never content, never shared between uploads, removed when the upload finishes, is cancelled or lapses |
 | `<owner>/avatars/<hash>` | The owner's avatars |
 | `.pyn-layout` | The [layout marker](#layout-marker), at the root |
 | `.pyn-hash` | The [hash record](#hash-record), at the root |
@@ -164,11 +165,38 @@ a future garbage collection works from.
 
 An upload that fails or is dropped after storing bytes deletes nothing: the bytes stay in the store, unrecorded, and
 garbage collection (#207) reclaims them after a grace period. Deleting inline could remove a chunk or blob that a second
-upload of the same bytes in the same repository had meanwhile recorded. The same holds for the pieces of a lapsed,
-cancelled or finished resumable LFS upload and for superseded avatars. What is still deleted inline is content already
-unreachable by design: a deleted repository's or owner's prefix and `prune-orphans`.
+upload of the same bytes in the same repository had meanwhile recorded. The same holds for superseded avatars and for
+the pieces of a resumable LFS upload that was open before the upgrade that gave uploads their own folder. What is
+still deleted inline is content already unreachable by design: a deleted repository's or owner's prefix,
+`prune-orphans`, and the folder of a finished, cancelled or lapsed resumable upload, which no other upload or commit
+can name (see [upload folders](#upload-folders)).
 
-Until then the bytes of a failed, lapsed or cancelled upload are recorded per repository and count against the storage
+### Upload folders
+
+Each resumable upload keeps its parts under `<owner>/<repo>/uploads/<id>/`, where the id is 128 random bits the server
+draws when the upload opens. The id is recorded on the upload's session, never taken from a client, and the parts
+are never recorded as content. The whole folder is removed once the upload finishes (after the object is joined and
+verified), is cancelled or lapses, and removing the repository removes it with the rest of its prefix.
+
+The removal runs after the transaction that ended the session has committed and never fails the request. The same
+transaction records the folder, with its size, as pending removal, so a server that stops in between, or a removal the
+store refused, is finished by the sweep of lapsed uploads (ten minutes). Each pending row carries a time before which
+the sweep leaves it alone: a finished upload's folder is held for ten minutes, and the server joining it renews that
+every two minutes while it works, so a long join of a large file is never cut from under it, while a stopped server's
+row simply runs out. A removal the store refused is held for ten minutes before the next try, so one that keeps
+failing never blocks the others. Opening an upload does not remove other uploads' folders; only the background sweep
+does. Removing a folder leaves the shared `uploads/` directory alone, so it cannot race another upload creating its
+own. A cancelled or lapsed upload counts toward the storage limits until its folder is gone; a finished one counts
+as the object it became.
+
+An upload open before the upgrade keeps its parts among the LFS objects and finishes as before; what a cancelled or
+lapsed one of those leaves counts as `failed_bytes` until it is reclaimed.
+
+`migrate-objects` and the backup and restore commands skip these folders, and `check-objects` never names them: an
+unfinished upload is not content. `prune-orphaned-objects` lists and removes the upload folders of existing
+repositories that no open upload and no pending removal owns.
+
+Until then the bytes of a failed upload (and of a lapsed or cancelled resumable one opened before the upgrade) are recorded per repository and count against the storage
 limits as `failed_bytes` ([limits](limits.md)); reclaiming them lowers the count. They are recorded in the
 metadata store, so the count survives a restart and is the same for every server copy.
 

@@ -23,8 +23,8 @@ mod verify;
 pub use lfs::is_lfs_oid;
 pub(crate) use lfs::{LFS_POINTER_MAX_BYTES, lfs_pointer_oid};
 pub use lfs_tus::{
-    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
-    TusError, TusStatus,
+    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
+    TUS_SESSION_TTL_HOURS, TusAppended, TusError, TusStatus,
 };
 pub use uploads::DEFAULT_UNREFERENCED_UPLOAD_BYTES;
 
@@ -374,6 +374,9 @@ pub struct RepoService {
     objects: Arc<dyn ObjectStore>,
     /// Git LFS objects of this repository.
     lfs: Arc<dyn ObjectStore>,
+    /// The backend and this repository's place in it, for the folders of resumable uploads.
+    backend: Arc<dyn ObjectBackend>,
+    scope: RepoScope,
     audit: Arc<dyn AuditStore>,
     clock: Arc<dyn Clock>,
     config: ServiceConfig,
@@ -401,6 +404,7 @@ impl RepoService {
         let rules = Arc::new(rules);
         let scope = RepoScope::new(context.owner_id.clone(), repo.clone());
         let lfs = objects.store(&Space::repo(&scope, Area::Lfs));
+        let backend = objects.clone();
         let objects = objects.store(&Space::repo(&scope, Area::Content));
         Self {
             repo,
@@ -418,6 +422,8 @@ impl RepoService {
             meta,
             objects,
             lfs,
+            backend,
+            scope,
             audit,
             clock: context.clock,
             config,

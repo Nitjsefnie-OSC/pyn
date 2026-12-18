@@ -29,6 +29,7 @@ const AVATARS: &str = "avatars";
 const CHUNKS: &str = "chunks";
 const MANIFESTS: &str = "manifests";
 const LFS: &str = "lfs";
+const UPLOADS: &str = "uploads";
 
 /// A repository's place in the store: its owner's account id and its repository id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -43,11 +44,41 @@ impl RepoScope {
     }
 }
 
-/// What a repository keeps apart: file content (chunks and manifests) and Git LFS objects.
+/// The name of one resumable upload's folder: 128 random bits the server draws, never a client's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UploadId([u8; 16]);
+
+impl UploadId {
+    pub fn random() -> Result<Self> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|e| PynError::Storage(format!("no randomness: {e}")))?;
+        Ok(Self(bytes))
+    }
+
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let bytes: [u8; 16] = hex::decode(text).ok()?.try_into().ok()?;
+        Some(Self(bytes))
+    }
+}
+
+impl std::fmt::Display for UploadId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+/// What a repository keeps apart: file content (chunks and manifests), Git LFS objects, and the parts of one
+/// unfinished resumable upload, which are never content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Area {
     Content,
     Lfs,
+    Upload(UploadId),
 }
 
 /// One key space inside the store.
@@ -88,6 +119,14 @@ impl Space {
         }
     }
 
+    /// The prefix a removal of the space takes: its own folder for one upload, else the whole `root`.
+    pub fn folder(&self) -> String {
+        match self {
+            Self::Repo(_, Area::Upload(id)) => format!("{}{UPLOADS}/{id}/", self.root()),
+            _ => self.root(),
+        }
+    }
+
     /// The directory and file name `key` has in this space; `None` for a manifest in a space that keeps none.
     pub fn locate(&self, key: &StoredKey) -> Option<Location> {
         let root = self.root();
@@ -97,6 +136,18 @@ impl Space {
             (Self::Repo(_, Area::Content), StoredKind::Manifest) => (MANIFESTS, hex),
             (Self::Repo(_, Area::Lfs), StoredKind::Object) => (LFS, hex),
             (Self::Repo(_, Area::Lfs), StoredKind::Manifest) => (LFS, format!("{hex}.cm")),
+            (Self::Repo(_, Area::Upload(id)), StoredKind::Object) => {
+                return Some(Location {
+                    dir: format!("{root}{UPLOADS}/{id}"),
+                    name: hex,
+                });
+            }
+            (Self::Repo(_, Area::Upload(id)), StoredKind::Manifest) => {
+                return Some(Location {
+                    dir: format!("{root}{UPLOADS}/{id}"),
+                    name: format!("{hex}.cm"),
+                });
+            }
             (Self::Avatars(_), StoredKind::Object) => {
                 return Some(Location {
                     dir: root.trim_end_matches('/').to_string(),
@@ -123,6 +174,11 @@ impl Space {
         }
         let scope = RepoScope::new(owner, RepoId::new(unsegment(second)?));
         let kind = *parts.get(2)?;
+        if kind == UPLOADS {
+            let id = UploadId::from_hex(parts.get(3)?)?;
+            let key = StoredKey::from_name(&join_shard(parts.get(4..)?)?)?;
+            return Some((Self::Repo(scope, Area::Upload(id)), key));
+        }
         let name = join_shard(parts.get(3..)?)?;
         let key = StoredKey::from_name(&name)?;
         let (area, key) = match (kind, key.kind) {
@@ -439,6 +495,34 @@ mod tests {
                 assert_eq!(Space::parse(&sharded), Some((space.clone(), key)), "{hex}");
             }
         }
+    }
+
+    #[test]
+    fn an_upload_folder_is_its_own_space_and_parses_back() {
+        let id = UploadId::from_hex(&"0f".repeat(16)).unwrap();
+        let space = Space::repo(&scope(), Area::Upload(id));
+        let hex = self::id().to_hex();
+        let at = space.locate(&key(StoredKind::Object)).unwrap();
+        assert_eq!(
+            at.flat(),
+            format!("u0123/r4567/uploads/{}/{hex}", "0f".repeat(16))
+        );
+        assert_eq!(
+            space.folder(),
+            format!("u0123/r4567/uploads/{}/", "0f".repeat(16))
+        );
+        assert_eq!(
+            Space::parse(&at.flat()),
+            Some((space.clone(), key(StoredKind::Object)))
+        );
+        let (shard, rest) = at.name.split_at(2);
+        let sharded = format!("{}/{shard}/{rest}", at.dir);
+        assert_eq!(
+            Space::parse(&sharded),
+            Some((space, key(StoredKind::Object)))
+        );
+        assert_eq!(Space::parse("u0123/r4567/uploads/nothex/ab"), None);
+        assert_eq!(Space::parse(&format!("u0123/r4567/uploads/{hex}")), None);
     }
 
     #[test]

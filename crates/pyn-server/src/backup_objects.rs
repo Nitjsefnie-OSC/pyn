@@ -11,7 +11,7 @@ use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 use pyn_core::{
     AccessStore, AccountId, Area, ChunkedBackend, MetadataStore, ObjectBackend, ObjectId, RepoId,
-    RepoScope, Space, UserId,
+    RepoScope, Space, UploadId, UserId,
 };
 use pyn_fs::FsObjectStore;
 use pyn_s3::{S3ObjectStore, S3Settings};
@@ -469,6 +469,7 @@ fn describe(space: &Space) -> String {
             let kind = match area {
                 pyn_core::Area::Content => "content",
                 pyn_core::Area::Lfs => "lfs",
+                pyn_core::Area::Upload(_) => "upload",
             };
             format!("{}/{} {kind}", scope.owner, scope.repo)
         }
@@ -636,6 +637,8 @@ impl OrphanArgs {
 pub struct Held {
     repos: BTreeSet<RepoScope>,
     avatars: HashSet<(AccountId, ObjectId)>,
+    /// Upload folders, which belong to a repository's open or just ended uploads.
+    uploads: BTreeSet<(RepoScope, UploadId)>,
 }
 
 /// Lists the store. Read the database only afterwards, so nothing created in between looks orphaned.
@@ -649,7 +652,10 @@ pub async fn held(store: &dyn ObjectBackend) -> anyhow::Result<Held> {
             .map_err(|e| anyhow::anyhow!("listing the store: {e}"))?;
         for (space, key) in page.keys {
             match space {
-                Space::Repo(scope, _) => {
+                Space::Repo(scope, area) => {
+                    if let Area::Upload(id) = area {
+                        held.uploads.insert((scope.clone(), id));
+                    }
                     held.repos.insert(scope);
                 }
                 Space::Avatars(owner) => {
@@ -669,6 +675,8 @@ pub async fn held(store: &dyn ObjectBackend) -> anyhow::Result<Held> {
 pub struct Known {
     pub repos: HashSet<RepoId>,
     pub accounts: HashSet<AccountId>,
+    /// Upload folders an open session or a pending removal owns.
+    pub uploads: HashSet<(RepoId, UploadId)>,
 }
 
 /// What no row of the database accounts for.
@@ -678,6 +686,8 @@ pub struct Orphans {
     pub matched: usize,
     /// Prefixes of repositories and owners that do not exist.
     pub prefixes: BTreeSet<Space>,
+    /// Upload folders of existing repositories that no session owns.
+    pub uploads: BTreeSet<Space>,
 }
 
 impl Orphans {
@@ -687,7 +697,12 @@ impl Orphans {
     }
 
     pub fn lines(&self) -> Vec<String> {
-        self.prefixes.iter().map(Space::root).collect()
+        let uploads = self.uploads.iter().map(Space::folder);
+        self.prefixes
+            .iter()
+            .map(Space::root)
+            .chain(uploads)
+            .collect()
     }
 }
 
@@ -701,6 +716,12 @@ pub fn orphans(held: &Held, known: &Known, recorded: &Deleted) -> anyhow::Result
             out.matched += 1;
         } else if !recorded.repos.contains(&scope.repo) {
             out.prefixes.insert(Space::repo(scope, Area::Content));
+        }
+    }
+    for (scope, id) in &held.uploads {
+        if known.repos.contains(&scope.repo) && !known.uploads.contains(&(scope.repo.clone(), *id))
+        {
+            out.uploads.insert(Space::repo(scope, Area::Upload(*id)));
         }
     }
     for (owner, _) in &held.avatars {
@@ -720,8 +741,8 @@ pub fn orphans(held: &Held, known: &Known, recorded: &Deleted) -> anyhow::Result
 }
 
 pub async fn remove_orphans(store: &dyn ObjectBackend, orphans: &Orphans) -> anyhow::Result<()> {
-    for space in &orphans.prefixes {
-        let root = space.root();
+    for space in orphans.prefixes.iter().chain(&orphans.uploads) {
+        let root = space.folder();
         store
             .delete_root(space)
             .await
@@ -745,6 +766,7 @@ pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
     let known = Known {
         repos: repos.into_iter().collect(),
         accounts: accounts.into_iter().collect(),
+        uploads: meta.tus_owned_uploads().await?.into_iter().collect(),
     };
     // A copy keeps recently deleted content for the dumps that name them.
     let recorded = match args.copy {
@@ -757,9 +779,10 @@ pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
         println!("{line}");
     }
     println!(
-        "prefixes: {} the database knows, {} it does not",
+        "prefixes: {} the database knows, {} it does not, {} unowned upload folders",
         found.matched,
-        found.prefixes.len()
+        found.prefixes.len(),
+        found.uploads.len()
     );
     eprintln!(
         "after restoring an older database, content that newer dumps name looks orphaned: remove nothing while newer dumps are kept"
@@ -1162,6 +1185,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_upload_folder_no_session_owns_is_an_orphan() {
+        let store = MemoryObjectStore::new();
+        let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("kept"));
+        let (owned, stray) = (UploadId::random().unwrap(), UploadId::random().unwrap());
+        for (n, id) in [owned, stray].into_iter().enumerate() {
+            let folder = Space::repo(&scope, Area::Upload(id));
+            store
+                .store(&folder)
+                .put_chunk(vec![u8::try_from(n).unwrap()])
+                .await
+                .unwrap();
+        }
+        let held = held(&store).await.unwrap();
+        let known = Known {
+            repos: [RepoId::new("kept")].into(),
+            uploads: [(RepoId::new("kept"), owned)].into(),
+            ..Known::default()
+        };
+        let found = orphans(&held, &known, &Deleted::default()).unwrap();
+        assert!(found.prefixes.is_empty());
+        assert_eq!(
+            found.uploads,
+            [Space::repo(&scope, Area::Upload(stray))].into()
+        );
+        assert!(!found.takes_most());
+        remove_orphans(&store, &found).await.unwrap();
+        let left = held_after(&store).await;
+        assert_eq!(left, vec![Space::repo(&scope, Area::Upload(owned))]);
+    }
+
+    async fn held_after(store: &MemoryObjectStore) -> Vec<Space> {
+        store
+            .list_all(None, 100)
+            .await
+            .unwrap()
+            .keys
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect()
+    }
+
+    #[tokio::test]
     async fn only_what_no_row_accounts_for_is_an_orphan() {
         let store = MemoryObjectStore::new();
         let avatars = |owner: &str| Space::Avatars(AccountId::new(owner));
@@ -1184,6 +1249,7 @@ mod tests {
         let known = Known {
             repos: [RepoId::new("kept")].into(),
             accounts: [AccountId::new("u1")].into(),
+            ..Known::default()
         };
         let found = orphans(&held, &known, &Deleted::default()).unwrap();
         assert_eq!(found.prefixes, [space("u1", "gone"), avatars("u2")].into());

@@ -157,13 +157,29 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
 const REMOVAL_BATCH: usize = 500;
 
 impl Repositories {
-    /// Drops the resumable LFS uploads that lapsed; the pieces they stored are left for garbage collection. Returns how many.
+    /// Drops the resumable LFS uploads that lapsed and removes the folders of ended ones. Returns how many lapsed.
     pub async fn sweep_tus_sessions(&self) -> Result<usize> {
-        Ok(self
-            .meta
-            .tus_take_expired(None, self.clock.now())
-            .await?
-            .len())
+        let taken = self.meta.tus_take_expired(None, self.clock.now()).await?;
+        for (repo, id) in self.meta.tus_removals_due(None).await? {
+            self.remove_upload_folder(&repo, id).await;
+        }
+        Ok(taken.len())
+    }
+
+    /// Removes one upload folder and its pending record; a failure is logged and tried again by the next sweep.
+    async fn remove_upload_folder(&self, repo: &crate::RepoId, id: crate::UploadId) {
+        let done = async {
+            if let Some(record) = self.meta.get_repo(repo).await? {
+                let space = Space::repo(&self.scope_of(&record).await?, Area::Upload(id));
+                self.objects.delete_root(&space).await?;
+            }
+            self.meta.tus_removal_done(repo, &id).await
+        };
+        if let Err(e) = done.await {
+            let hold = Duration::seconds(crate::TUS_REMOVAL_HOLD_SECS);
+            let _ = self.meta.tus_removal_hold(repo, &id, hold).await;
+            tracing::warn!(%repo, upload = %id, error = %e, "could not remove an upload folder; it will be retried");
+        }
     }
 
     /// Retries the queued object removals; nothing belonging to a repository or account that exists is removed,

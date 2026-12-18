@@ -1,15 +1,16 @@
 //! Resumable LFS upload sessions.
 
 use chrono::{DateTime, Utc};
-use pyn_core::{ObjectId, PynError, RepoId, Result, TusCancel, TusClaim, TusSession, UserId};
+use pyn_core::{
+    ObjectId, PynError, RepoId, Result, TusCancel, TusClaim, TusSession, UploadId, UserId,
+};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
 
 use crate::num::{column, stored};
 use crate::{PgMetadataStore, db, object_id};
 
-const COLUMNS: &str =
-    "repo, oid, owner, size, received, part_ids, part_sizes, created, expires_at, busy_until";
+const COLUMNS: &str = "repo, oid, owner, size, received, part_ids, part_sizes, created, expires_at, busy_until, upload";
 
 fn session(row: &PgRow) -> Result<TusSession> {
     let ids: Vec<String> = row.get("part_ids");
@@ -32,6 +33,9 @@ fn session(row: &PgRow) -> Result<TusSession> {
             .collect::<Result<_>>()?,
         expires: row.get("expires_at"),
         busy_until: row.get("busy_until"),
+        upload: row
+            .get::<Option<String>, _>("upload")
+            .and_then(|u| UploadId::from_hex(&u)),
     })
 }
 
@@ -82,13 +86,14 @@ impl PgMetadataStore {
             });
         }
         sqlx::query(
-            "INSERT INTO tus_sessions (repo, oid, owner, size, expires_at) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO tus_sessions (repo, oid, owner, size, expires_at, upload) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(new.repo.as_str())
         .bind(&new.oid)
         .bind(new.owner.as_str())
         .bind(column(new.size, "size")?)
         .bind(new.expires)
+        .bind(new.upload.map(|u| u.to_hex()))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -180,6 +185,7 @@ impl PgMetadataStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+            ended(&mut tx, &s, false).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(Some(s))
@@ -208,7 +214,7 @@ impl PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        fail(&mut tx, &have.repo, have.offset).await?;
+        ended(&mut tx, &have, true).await?;
         tx.commit().await.map_err(db)?;
         Ok(TusCancel::Removed(have))
     }
@@ -231,7 +237,7 @@ impl PgMetadataStore {
         .map_err(db)?;
         let taken = rows.iter().map(session).collect::<Result<Vec<_>>>()?;
         for s in &taken {
-            fail(&mut tx, &s.repo, s.offset).await?;
+            ended(&mut tx, s, true).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(taken)
@@ -263,9 +269,91 @@ impl PgMetadataStore {
         stored(n, "failed upload bytes")
     }
 
+    pub(crate) async fn tus_removals_due_rows(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> Result<Vec<(RepoId, UploadId)>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT repo, upload FROM tus_removals
+             WHERE not_before <= now() AND ($1::text IS NULL OR repo = $1)
+             ORDER BY not_before LIMIT 500",
+        )
+        .bind(repo.map(RepoId::as_str))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(r, u)| Some((RepoId::new(r), UploadId::from_hex(&u)?)))
+            .collect())
+    }
+
+    pub(crate) async fn tus_removal_hold_row(
+        &self,
+        repo: &RepoId,
+        upload: &UploadId,
+        hold: chrono::Duration,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE tus_removals SET not_before = now() + make_interval(secs => $3)
+             WHERE repo = $1 AND upload = $2",
+        )
+        .bind(repo.as_str())
+        .bind(upload.to_hex())
+        .bind(hold.num_milliseconds() as f64 / 1000.0)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    pub(crate) async fn tus_removal_pending_row(
+        &self,
+        repo: &RepoId,
+        upload: &UploadId,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM tus_removals WHERE repo = $1 AND upload = $2)",
+        )
+        .bind(repo.as_str())
+        .bind(upload.to_hex())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    pub(crate) async fn tus_removal_done_row(
+        &self,
+        repo: &RepoId,
+        upload: &UploadId,
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM tus_removals WHERE repo = $1 AND upload = $2")
+            .bind(repo.as_str())
+            .bind(upload.to_hex())
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    pub(crate) async fn tus_owned_upload_rows(&self) -> Result<Vec<(RepoId, UploadId)>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT repo, upload FROM tus_sessions WHERE upload IS NOT NULL
+             UNION SELECT repo, upload FROM tus_removals",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(r, u)| Some((RepoId::new(r), UploadId::from_hex(&u)?)))
+            .collect())
+    }
+
     pub(crate) async fn tus_held(&self, repo: &RepoId) -> Result<u64> {
         let n: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(received), 0)::bigint FROM tus_sessions WHERE repo = $1",
+            "SELECT (COALESCE((SELECT SUM(received) FROM tus_sessions WHERE repo = $1), 0)
+                  + COALESCE((SELECT SUM(size) FROM tus_removals WHERE repo = $1 AND NOT finished), 0))::bigint",
         )
         .bind(repo.as_str())
         .fetch_one(&self.pool)
@@ -276,14 +364,46 @@ impl PgMetadataStore {
 
     pub(crate) async fn tus_held_by_owner(&self, owner: &UserId) -> Result<u64> {
         let n: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(t.received), 0)::bigint FROM tus_sessions t
-             JOIN repositories p ON p.id = t.repo WHERE p.owner = $1",
+            "SELECT (COALESCE((SELECT SUM(t.received) FROM tus_sessions t
+                                JOIN repositories p ON p.id = t.repo WHERE p.owner = $1), 0)
+                  + COALESCE((SELECT SUM(t.size) FROM tus_removals t
+                                JOIN repositories p ON p.id = t.repo WHERE p.owner = $1 AND NOT t.finished), 0))::bigint",
         )
         .bind(owner.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
         stored(n, "held bytes")
+    }
+}
+
+/// Records what an ended session leaves: its folder to remove, or for one without a folder (and only when it was
+/// abandoned) its bytes as failed. A finished upload's folder is held back while its join reads it.
+async fn ended(tx: &mut Transaction<'_, Postgres>, s: &TusSession, abandoned: bool) -> Result<()> {
+    match s.upload {
+        Some(id) => {
+            let hold = if abandoned {
+                0
+            } else {
+                pyn_core::TUS_REMOVAL_HOLD_SECS
+            };
+            sqlx::query(
+                "INSERT INTO tus_removals (repo, upload, size, finished, not_before)
+                 VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(s.repo.as_str())
+            .bind(id.to_hex())
+            .bind(column(s.offset, "size")?)
+            .bind(!abandoned)
+            .bind(hold as f64)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+            Ok(())
+        }
+        None if abandoned => fail(tx, &s.repo, s.offset).await,
+        None => Ok(()),
     }
 }
 

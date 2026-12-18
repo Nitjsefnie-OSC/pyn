@@ -14,7 +14,7 @@ use crate::holder::{Claimant, Holder};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
 use crate::merge::{MergeWrite, MergeWritten};
-use crate::object_space::Area;
+use crate::object_space::{Area, UploadId};
 use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate};
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -774,6 +774,28 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>>;
 
+    /// Upload folders of sessions that ended (finished, cancelled or lapsed) and are not yet removed, whose time to be
+    /// taken has come, earliest first and at most 500; only `repo`'s when given. The time is the database's.
+    /// A finished upload's folder is held back while its join runs; the rest are due at once.
+    async fn tus_removals_due(&self, repo: Option<&RepoId>) -> Result<Vec<(RepoId, UploadId)>>;
+
+    /// Moves the time a pending removal may be taken to `hold` from now (the database's time); nothing if it is gone.
+    async fn tus_removal_hold(
+        &self,
+        repo: &RepoId,
+        upload: &UploadId,
+        hold: chrono::Duration,
+    ) -> Result<()>;
+
+    /// Whether a removal of the folder is pending, so someone else owns taking it away.
+    async fn tus_removal_pending(&self, repo: &RepoId, upload: &UploadId) -> Result<bool>;
+
+    /// Forgets the pending removal of an upload folder once it is removed.
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &UploadId) -> Result<()>;
+
+    /// Every upload folder a session or a pending removal still owns, in any repository.
+    async fn tus_owned_uploads(&self) -> Result<Vec<(RepoId, UploadId)>>;
+
     /// Records `bytes` that a failed upload into `repo` stored and left for cleanup. They count against the owner's,
     /// the resource owner's and the repository's storage until reclaimed. The time is the database's.
     async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()>;
@@ -786,10 +808,10 @@ pub trait MetadataStore: Send + Sync {
         older_than: chrono::Duration,
     ) -> Result<u64>;
 
-    /// Bytes stored by the open uploads of `repo`.
+    /// Bytes stored by the open uploads of `repo`, and by the folders of cancelled or lapsed ones not yet removed.
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64>;
 
-    /// Bytes stored by the open uploads of every repository `owner` owns.
+    /// `tus_held_bytes` for every repository `owner` owns.
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> Result<u64>;
 
     /// Whether `repo` has recorded the object `id` in `area`: an upload for content, an LFS object for LFS.

@@ -178,8 +178,8 @@ pub use object::{
 };
 pub use object_space::{
     Area, FLAT_LAYOUT_REFUSAL, HASH_BODY, HASH_RECORD, LAYOUT_BODY, LAYOUT_MARKER, Layout,
-    Location, MappedBackend, ObjectBackend, RepoScope, Space, SpacePage, ensure_layout, layout_of,
-    require_layout,
+    Location, MappedBackend, ObjectBackend, RepoScope, Space, SpacePage, UploadId, ensure_layout,
+    layout_of, require_layout,
 };
 pub use oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, ExternalCreate, ExternalIdentity,
@@ -227,8 +227,9 @@ pub use service::{
     FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines, Folders,
     LINES_MAX, LockLimit, LockView, POLICY_UPGRADE_ACTOR, PathChange, PolicyPreview, PushObjects,
     Pushed, Recorded, RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
-    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, Taking,
-    TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET, is_lfs_oid,
+    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
+    TUS_SESSION_TTL_HOURS, Taking, TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET,
+    is_lfs_oid,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{

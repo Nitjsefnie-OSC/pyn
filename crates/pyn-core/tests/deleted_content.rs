@@ -301,7 +301,7 @@ async fn content_stored_after_a_repository_deletion_goes_with_the_second_pass() 
 }
 
 #[tokio::test]
-async fn cancelled_and_mismatched_uploads_delete_nothing_inline() {
+async fn a_cancelled_upload_removes_its_own_folder_and_a_mismatched_one_adds_nothing() {
     let w = world();
     let alice = w.user("alice").await;
     w.repos
@@ -336,7 +336,7 @@ async fn cancelled_and_mismatched_uploads_delete_nothing_inline() {
         )
         .await;
     assert!(wrong.is_err());
-    assert_eq!(w.keys(|_| true).await, 1);
+    assert_eq!(w.keys(|_| true).await, 0);
 }
 
 #[tokio::test]

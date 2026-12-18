@@ -9,7 +9,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use pyn_core::chunking::Manifest;
 use pyn_core::{
-    KeyHasher, Keying, ObjectBackend, ObjectId, ObjectStore, Space, StoredKey, StoredKind,
+    Area, KeyHasher, Keying, ObjectBackend, ObjectId, ObjectStore, Space, StoredKey, StoredKind,
 };
 use pyn_fs::FsObjectStore;
 use tokio::io::AsyncReadExt;
@@ -500,6 +500,7 @@ pub async fn migrate(
         let (objects, held): (Vec<_>, Vec<_>) = page
             .keys
             .into_iter()
+            .filter(|(space, _)| !matches!(space, Space::Repo(_, Area::Upload(_))))
             .partition(|(_, k)| k.kind == StoredKind::Object);
         manifests.extend(held);
         process(&src, &dst, objects, opts, &mut failed, &mut report).await;

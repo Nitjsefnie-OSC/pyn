@@ -114,6 +114,7 @@ pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PAT
 - Progress lines (counts and bytes, never credentials) go to standard error. The summary goes to standard output:
   `copied` (or `would copy`), `skipped`, `verified` with `--verify`, `kept` when any, and `failed`, followed by the failing keys (the first
   20, then a count). The exit status is 0 when nothing failed and 1 otherwise, including a failure to reach either store.
+- The folders of open resumable uploads are not copied: an upload that is open during a move starts again on the new store.
 - The command never deletes from either side. Run again after any failure: what is already in the destination is skipped,
   so a run can be interrupted and resumed, and a run right after a clean one copies nothing. An object that exists in the
   destination with different content is reported, not overwritten; remove it there by hand and run again. A chunk manifest

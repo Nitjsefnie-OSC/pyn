@@ -208,8 +208,15 @@ impl ObjectBackend for MemoryObjectStore {
     }
 
     async fn delete_root(&self, space: &Space) -> Result<()> {
-        let root = space.root();
-        self.spaces.locked().retain(|s, _| s.root() != root);
+        let folder = space.folder();
+        self.spaces.locked().retain(|s, store| {
+            let gone = s.folder().starts_with(&folder);
+            if gone {
+                store.objects.locked().clear();
+                store.manifests.locked().clear();
+            }
+            !gone
+        });
         Ok(())
     }
 

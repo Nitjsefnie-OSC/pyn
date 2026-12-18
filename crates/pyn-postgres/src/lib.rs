@@ -4449,6 +4449,38 @@ impl MetadataStore for PgMetadataStore {
         self.reclaim_failed_rows(repo, older_than).await
     }
 
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> Result<Vec<(RepoId, pyn_core::UploadId)>> {
+        self.tus_removals_due_rows(repo).await
+    }
+
+    async fn tus_removal_hold(
+        &self,
+        repo: &RepoId,
+        upload: &pyn_core::UploadId,
+        hold: chrono::Duration,
+    ) -> Result<()> {
+        self.tus_removal_hold_row(repo, upload, hold).await
+    }
+
+    async fn tus_removal_pending(
+        &self,
+        repo: &RepoId,
+        upload: &pyn_core::UploadId,
+    ) -> Result<bool> {
+        self.tus_removal_pending_row(repo, upload).await
+    }
+
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &pyn_core::UploadId) -> Result<()> {
+        self.tus_removal_done_row(repo, upload).await
+    }
+
+    async fn tus_owned_uploads(&self) -> Result<Vec<(RepoId, pyn_core::UploadId)>> {
+        self.tus_owned_upload_rows().await
+    }
+
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
         self.tus_held(repo).await
     }
@@ -4464,6 +4496,7 @@ impl MetadataStore for PgMetadataStore {
         id: &ObjectId,
     ) -> Result<bool> {
         let sql = match area {
+            pyn_core::Area::Upload(_) => return Ok(false),
             pyn_core::Area::Content => {
                 "SELECT EXISTS (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = $2)"
             }

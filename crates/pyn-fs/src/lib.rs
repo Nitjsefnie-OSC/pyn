@@ -426,8 +426,9 @@ impl FsSpaceStore {
 
     /// The directory under the root to walk for this space's keys, and the first-level names that belong to it.
     fn walk_target(&self) -> (String, Option<&'static [&'static str]>) {
-        let dir = self.space.root().trim_end_matches('/').to_string();
+        let dir = self.space.folder().trim_end_matches('/').to_string();
         match &self.space {
+            Space::Repo(_, Area::Upload(_)) => (dir, None),
             Space::Repo(_, Area::Content) => (dir, Some(&["chunks", "manifests"])),
             Space::Repo(_, Area::Lfs) => (dir, Some(&["lfs"])),
             Space::Avatars(_) => (dir, None),
@@ -565,7 +566,7 @@ impl ObjectStore for FsSpaceStore {
                 .map_err(storage)?
                 .map_err(storage)?
         };
-        let root = self.space.root();
+        let root = self.space.folder();
         let keys = walked
             .paths
             .iter()
@@ -664,13 +665,15 @@ impl ObjectBackend for FsObjectStore {
     }
 
     async fn delete_root(&self, space: &Space) -> Result<()> {
-        let dir = self.root.join(space.root().trim_end_matches('/'));
+        let dir = self.root.join(space.folder().trim_end_matches('/'));
         match tokio::fs::remove_dir_all(&dir).await {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(storage(e)),
         }
-        if let Some(owner) = dir.parent() {
+        if !matches!(space, Space::Repo(_, Area::Upload(_)))
+            && let Some(owner) = dir.parent()
+        {
             let _ = tokio::fs::remove_dir(owner).await;
         }
         Ok(())

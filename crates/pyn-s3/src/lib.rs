@@ -383,7 +383,7 @@ impl ObjectStore for S3SpaceStore {
 
     async fn list_keys(&self, after: Option<&str>, limit: usize) -> Result<KeyPage> {
         let limit = limit.clamp(1, 1000);
-        let prefix = format!("{}{}", self.inner.prefix, self.space.root());
+        let prefix = format!("{}{}", self.inner.prefix, self.space.folder());
         let mut token = after.map(str::to_owned);
         let mut keys = Vec::new();
         loop {
@@ -547,7 +547,7 @@ impl ObjectBackend for S3ObjectStore {
 
     async fn delete_root(&self, space: &Space) -> Result<()> {
         use futures_util::TryStreamExt as _;
-        let prefix = format!("{}{}", self.inner.prefix, space.root());
+        let prefix = format!("{}{}", self.inner.prefix, space.folder());
         loop {
             let (names, _) = self.inner.client.list(&prefix, None, 1000).await?;
             if names.is_empty() {

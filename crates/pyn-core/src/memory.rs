@@ -127,6 +127,7 @@ struct State {
     upload_bytes: HashMap<RepoId, u64>,
     lfs: HashMap<(RepoId, String), LfsObject>,
     tus: HashMap<(RepoId, String), TusSession>,
+    tus_removals: Vec<TusRemoval>,
     /// Bytes failed uploads left for cleanup: repository, bytes, when.
     failed: Vec<(RepoId, u64, DateTime<Utc>)>,
     /// Holds on the unreferenced-upload budget of in-flight uploads: repository, bytes, expiry.
@@ -150,6 +151,16 @@ struct BranchPick {
     records: HashSet<ObjectId>,
 }
 
+/// The folder of an ended upload session, not yet removed.
+#[derive(Clone)]
+struct TusRemoval {
+    repo: RepoId,
+    upload: crate::UploadId,
+    not_before: DateTime<Utc>,
+    size: u64,
+    finished: bool,
+}
+
 impl State {
     fn ensure_not_deleted(&self, repo: &RepoId) -> Result<()> {
         match self.deleted.contains(repo) {
@@ -162,6 +173,29 @@ impl State {
         if bytes > 0 && self.repos.contains_key(repo) {
             self.failed.push((repo.clone(), bytes, Utc::now()));
         }
+    }
+
+    /// What an ended session leaves: its folder to remove, or for one without a folder, its bytes as failed.
+    fn end_session(&mut self, s: &TusSession) {
+        match s.upload {
+            Some(id) => self.queue_removal(s, id, false),
+            None => self.fail(&s.repo, s.offset),
+        }
+    }
+
+    fn queue_removal(&mut self, s: &TusSession, upload: crate::UploadId, finished: bool) {
+        let hold = if finished {
+            chrono::Duration::seconds(crate::TUS_REMOVAL_HOLD_SECS)
+        } else {
+            chrono::Duration::zero()
+        };
+        self.tus_removals.push(TusRemoval {
+            repo: s.repo.clone(),
+            upload,
+            not_before: Utc::now() + hold,
+            size: s.offset,
+            finished,
+        });
     }
 
     fn stored_by(&self, owner: &UserId) -> u64 {
@@ -2678,7 +2712,13 @@ impl MetadataStore for MemoryMetadataStore {
         s.expires = expires;
         s.busy_until = None;
         if s.offset == s.size {
-            return Ok(st.tus.remove(&key));
+            let done = st.tus.remove(&key);
+            if let Some(d) = &done
+                && let Some(id) = d.upload
+            {
+                st.queue_removal(d, id, true);
+            }
+            return Ok(done);
         }
         Ok(Some(s.clone()))
     }
@@ -2699,7 +2739,7 @@ impl MetadataStore for MemoryMetadataStore {
             Some(s) if &s.owner == owner => {
                 let removed = st.tus.remove(&key);
                 if let Some(s) = &removed {
-                    st.fail(&s.repo, s.offset);
+                    st.end_session(s);
                 }
                 Ok(removed.map_or(TusCancel::Missing, TusCancel::Removed))
             }
@@ -2722,9 +2762,68 @@ impl MetadataStore for MemoryMetadataStore {
             .collect();
         let taken: Vec<TusSession> = keys.iter().filter_map(|k| st.tus.remove(k)).collect();
         for s in &taken {
-            st.fail(&s.repo, s.offset);
+            st.end_session(s);
         }
         Ok(taken)
+    }
+
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> Result<Vec<(RepoId, crate::UploadId)>> {
+        let now = Utc::now();
+        let st = self.state.locked();
+        let mut due: Vec<_> = st
+            .tus_removals
+            .iter()
+            .filter(|r| repo.is_none_or(|want| &r.repo == want) && r.not_before <= now)
+            .collect();
+        due.sort_by_key(|r| r.not_before);
+        Ok(due
+            .into_iter()
+            .take(500)
+            .map(|r| (r.repo.clone(), r.upload))
+            .collect())
+    }
+
+    async fn tus_removal_hold(
+        &self,
+        repo: &RepoId,
+        upload: &crate::UploadId,
+        hold: chrono::Duration,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        for r in &mut st.tus_removals {
+            if &r.repo == repo && &r.upload == upload {
+                r.not_before = Utc::now() + hold;
+            }
+        }
+        Ok(())
+    }
+
+    async fn tus_removal_pending(&self, repo: &RepoId, upload: &crate::UploadId) -> Result<bool> {
+        let st = self.state.locked();
+        Ok(st
+            .tus_removals
+            .iter()
+            .any(|r| &r.repo == repo && &r.upload == upload))
+    }
+
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> Result<()> {
+        let mut st = self.state.locked();
+        st.tus_removals
+            .retain(|r| !(&r.repo == repo && &r.upload == upload));
+        Ok(())
+    }
+
+    async fn tus_owned_uploads(&self) -> Result<Vec<(RepoId, crate::UploadId)>> {
+        let st = self.state.locked();
+        let open = st
+            .tus
+            .values()
+            .filter_map(|s| Some((s.repo.clone(), s.upload?)));
+        let ended = st.tus_removals.iter().map(|r| (r.repo.clone(), r.upload));
+        Ok(open.chain(ended).collect())
     }
 
     async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()> {
@@ -2752,22 +2851,37 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
         let st = self.state.locked();
-        Ok(st
+        let open: u64 = st
             .tus
             .values()
             .filter(|s| &s.repo == repo)
             .map(|s| s.offset)
-            .sum())
+            .sum();
+        let waiting: u64 = st
+            .tus_removals
+            .iter()
+            .filter(|r| &r.repo == repo && !r.finished)
+            .map(|r| r.size)
+            .sum();
+        Ok(open + waiting)
     }
 
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> Result<u64> {
         let st = self.state.locked();
-        Ok(st
+        let owned = |repo: &RepoId| st.repos.get(repo).is_some_and(|r| &r.owner == owner);
+        let open: u64 = st
             .tus
             .values()
-            .filter(|s| st.repos.get(&s.repo).is_some_and(|r| &r.owner == owner))
+            .filter(|s| owned(&s.repo))
             .map(|s| s.offset)
-            .sum())
+            .sum();
+        let waiting: u64 = st
+            .tus_removals
+            .iter()
+            .filter(|r| owned(&r.repo) && !r.finished)
+            .map(|r| r.size)
+            .sum();
+        Ok(open + waiting)
     }
 
     async fn object_is_recorded(
@@ -2778,6 +2892,7 @@ impl MetadataStore for MemoryMetadataStore {
     ) -> Result<bool> {
         let st = self.state.locked();
         Ok(match area {
+            crate::Area::Upload(_) => false,
             crate::Area::Content => st.uploads.contains_key(&(repo.clone(), *id)),
             crate::Area::Lfs => st
                 .lfs

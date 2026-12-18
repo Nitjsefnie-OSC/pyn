@@ -192,6 +192,8 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
    (`docker compose pull server` when `PYN_IMAGE` is the only image set).
 3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
 
+A resumable upload that is open during the upgrade may have to start again.
+
 ### Forwarded addresses
 
 From v0.4.0 the server believes `X-Forwarded-For` only from the addresses in `PYN_TRUSTED_PROXY_ADDRESSES`, and the

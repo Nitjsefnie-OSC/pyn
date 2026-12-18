@@ -192,20 +192,20 @@ There is one upload per oid and repository.
 | `POST` with `Upload-Length` | `201` with `Location` (the same URL), `Upload-Offset: 0` and `Upload-Expires`; the open upload when one exists with that length. `413` past 16 GiB or a [storage cap](limits.md#per-repository-storage-cap), `422` without `Upload-Length` or with another length than the open upload |
 | `HEAD` | `200` with `Upload-Offset`, `Upload-Length`, `Upload-Expires`; `404` when none is open (never started, finished, expired or terminated) |
 | `PATCH` with `Content-Type: application/offset+octet-stream`, `Upload-Offset`, `Content-Length` | `204` with the new `Upload-Offset`. `409` when the offset is not the upload's (or another request is appending), `413` when the body runs past `Upload-Length`, `415` for another content type, `404` for an upload that is not open or is another user's |
-| `DELETE` | `204`; the parts it stored stay until garbage collection |
+| `DELETE` | `204`; the parts it stored are removed |
 
 - The body of a `PATCH` is kept as it arrives. When the connection breaks, the bytes received so far count and `HEAD` reports the
   new offset, so a client sends the rest from there.
 - The last byte completes the upload: the server joins the parts and stores the object as `PUT` does, checking the length and the
   sha256 against the `oid` and the storage caps. A mismatch is `422` (`digest_mismatch`, `length_mismatch`) on that `PATCH`, stores
-  no object and closes the upload (the parts stay until garbage collection), so the client starts over. The batch's `verify` action applies as for `basic`.
+  no object and closes the upload (its parts are removed), so the client starts over. The batch's `verify` action applies as for `basic`.
 - An upload expires 24 hours after its last request; `HEAD` and the next `PATCH` then answer `404`. The server sweeps lapsed uploads
-  every ten minutes (and on each `POST`), leaving the parts they stored for garbage collection.
+  every ten minutes (and on each `POST`) and removes the parts they stored.
 - A user may hold 32 open uploads (`429`, `uploads_busy`); a `PATCH` takes the same per-user upload slot as a `PUT`.
 - Upload sessions (oid, length, offset, owner, expiry, part list) are recorded in the metadata store, so they survive a restart
   and work with more than one server process. An append holds its upload for at most an hour; after a crash another request can
-  take over once that lease lapses. The parts are stored as chunks in the repository's `lfs/` prefix of the object store (see
-  [layout](storage.md#layout) and [chunked transfer](storage.md#chunked-transfer)).
+  take over once that lease lapses. The parts are stored as chunks in a folder of the upload's own under the repository's
+  `uploads/` prefix of the object store, removed when the upload ends (see [upload folders](storage.md#upload-folders)).
 - The bytes an open upload has stored count against the [storage caps](limits.md#per-repository-storage-cap) when a new upload is
   admitted (a `POST`, a batch, a `PUT`), next to revisions and finished LFS objects. Usage reports still show finished objects only.
   The tus `checksum` extension is not implemented; the sha256 `oid` is checked on completion.

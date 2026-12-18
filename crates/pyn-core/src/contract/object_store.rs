@@ -392,6 +392,47 @@ pub async fn backend_keeps_spaces_apart(backend: Backend) {
     assert_eq!(keys_of(&in_a_lfs).await.len(), 1);
 }
 
+pub async fn backend_keeps_an_upload_folder_apart_and_removes_it_alone(backend: Backend) {
+    let repo = scope("u1", "r1");
+    let (one, two) = (
+        crate::UploadId::random().unwrap(),
+        crate::UploadId::random().unwrap(),
+    );
+    let (a, b) = (
+        Space::repo(&repo, Area::Upload(one)),
+        Space::repo(&repo, Area::Upload(two)),
+    );
+    let content = backend.store(&Space::repo(&repo, Area::Content));
+    let lfs = backend.store(&Space::repo(&repo, Area::Lfs));
+    let (in_a, in_b) = (backend.store(&a), backend.store(&b));
+    let kept = content.put_chunk(b"content".to_vec()).await.unwrap();
+    let held = lfs.put_chunk(b"lfs".to_vec()).await.unwrap();
+    let part = in_a.put_chunk(b"part".to_vec()).await.unwrap();
+    assert_eq!(in_b.put_chunk(b"part".to_vec()).await.unwrap(), part);
+    in_b.put_chunk(b"more".to_vec()).await.unwrap();
+    assert_eq!(keys_of(&in_a).await.len(), 1);
+    assert_eq!(keys_of(&in_b).await.len(), 2);
+    assert_eq!(keys_of(&content).await.len(), 1, "parts are not content");
+    assert_eq!(keys_of(&lfs).await.len(), 1, "parts are not LFS objects");
+    let listed = backend.list_all(None, 1000).await.unwrap().keys;
+    assert_eq!(listed.len(), 5);
+    assert!(listed.contains(&(a.clone(), StoredKey::object(part))));
+
+    backend.delete_root(&a).await.unwrap();
+    assert!(!in_a.exists(&part).await.unwrap());
+    assert!(in_b.exists(&part).await.unwrap(), "the other upload's copy");
+    assert!(content.exists(&kept).await.unwrap());
+    assert!(lfs.exists(&held).await.unwrap());
+    backend.delete_root(&a).await.unwrap();
+
+    backend.delete_repo(&repo).await.unwrap();
+    assert!(
+        !in_b.exists(&part).await.unwrap(),
+        "the repository takes its uploads"
+    );
+    assert!(backend.list_all(None, 1000).await.unwrap().keys.is_empty());
+}
+
 pub async fn backend_lists_every_space_key_once_across_pages(backend: Backend) {
     let mut expected = std::collections::HashSet::new();
     let spaces = [
@@ -722,6 +763,7 @@ macro_rules! object_store_contract_tests {
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_serves_chunked_objects_through_chunked_store);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_lists_every_key_once_across_pages);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_keeps_spaces_apart);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_keeps_an_upload_folder_apart_and_removes_it_alone);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_lists_every_space_key_once_across_pages);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_copies_keys_between_spaces);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_deletes_a_repository_by_prefix);

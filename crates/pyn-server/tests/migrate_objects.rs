@@ -213,6 +213,34 @@ async fn a_populated_store_is_copied_then_a_second_run_copies_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_upload_is_not_content_and_is_not_copied() {
+    let (src, s3) = (tempfile::tempdir().unwrap(), Server::start());
+    let (backend, _, _) = populated(src.path()).await;
+    let folder = space(
+        "u1",
+        "game",
+        Area::Upload(pyn_core::UploadId::random().unwrap()),
+    );
+    backend
+        .store(&folder)
+        .put_chunk(noise(900, 7))
+        .await
+        .unwrap();
+
+    let copy = run(
+        &["--from-data-dir", src.path().to_str().unwrap(), "--to-s3"],
+        &s3_env(&s3),
+    );
+    assert!(copy.status.success(), "{}", err(&copy));
+    assert!(stored_files(&s3) > 12);
+    assert!(
+        !files_below(&bucket_dir(&s3))
+            .iter()
+            .any(|p| p.to_string_lossy().contains("/uploads/")),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dry_run_reports_counts_and_writes_nothing() {
     let (src, s3) = (tempfile::tempdir().unwrap(), Server::start());
     populated(src.path()).await;

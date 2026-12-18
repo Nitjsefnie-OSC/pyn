@@ -30,12 +30,13 @@ carry no recorded size and count as 0 bytes.
 LFS objects (see [Git LFS](lfs.md)) count too, per repository, next to revision content: the limit applies to
 `stored_bytes` plus `lfs_bytes`, and the usage reports show the two apart.
 
-A failed, lapsed or cancelled upload (a blob or chunk upload, an LFS upload or a resumable one) records the bytes it
-may have stored, per repository, at the database's time. Those `failed_bytes` count against the owner's, the
+A failed upload (a blob or chunk upload or an LFS upload), and a lapsed or cancelled resumable one opened before
+uploads had folders of their own, records the bytes it may have stored, per repository, at the database's time. Those `failed_bytes` count against the owner's, the
 [resource owner's](#resource-owners) and the repository's limit next to `stored_bytes` and `lfs_bytes`, so cutting
 uploads off and repeating cannot grow disk use past a limit: once failed bytes hold the space, a further upload that
 would pass the limit is refused. The usage reports show them apart ("failed uploads, kept until cleanup"), and
-cleanup lowers the count again when it reclaims the bytes. Only bytes an upload newly created in the store count, with
+cleanup lowers the count again when it reclaims the bytes. A resumable upload opened since keeps its parts in a folder
+of its own that is removed when it ends; until it is gone its bytes count, and they are not `failed_bytes`. Only bytes an upload newly created in the store count, with
 one exception: an upload cut off before the store reports (a dropped connection) counts what it read. A host
 administrator can clear the counts of an owner or a repository with `pyn-server reclaim-failed-uploads (--owner NAME |
 --repo OWNER/NAME) --older-than AGE` (`30m`, `12h`, `7d`); the bytes stay in the store for garbage collection, so

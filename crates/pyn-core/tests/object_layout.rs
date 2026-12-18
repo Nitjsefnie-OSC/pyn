@@ -589,7 +589,7 @@ async fn deleting_a_repository_completes_when_the_request_is_dropped() {
 }
 
 #[tokio::test]
-async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts() {
+async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_removes_the_parts() {
     let w = world();
     let alice = UserId::new("alice");
     let bytes = b"0123456789abcdef".to_vec();
@@ -609,7 +609,7 @@ async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts()
             .unwrap();
         parts.push(rec);
     }
-    let lfs_keys = |w: &World| {
+    let part_keys = |w: &World| {
         let backend = w.backend.clone();
         async move {
             backend
@@ -618,14 +618,122 @@ async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts()
                 .unwrap()
                 .keys
                 .iter()
-                .filter(|(s, _)| matches!(s, Space::Repo(_, Area::Lfs)))
+                .filter(|(s, _)| matches!(s, Space::Repo(_, Area::Upload(_))))
                 .count()
         }
     };
-    assert_eq!(lfs_keys(&w).await, 2);
+    assert_eq!(part_keys(&w).await, 2);
     w.clock.advance(chrono::Duration::hours(25));
     assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 2);
-    assert_eq!(lfs_keys(&w).await, 2);
+    assert_eq!(part_keys(&w).await, 0);
+}
+
+/// A backend whose first folder removal fails.
+struct FailsOnce(Arc<dyn ObjectBackend>, std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl ObjectBackend for FailsOnce {
+    fn store(&self, space: &Space) -> Arc<dyn pyn_core::ObjectStore> {
+        self.0.store(space)
+    }
+    async fn list_all(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> pyn_core::Result<pyn_core::SpacePage> {
+        self.0.list_all(after, limit).await
+    }
+    async fn copy_keys(
+        &self,
+        from: &Space,
+        to: &Space,
+        keys: &[pyn_core::StoredKey],
+    ) -> pyn_core::Result<()> {
+        self.0.copy_keys(from, to, keys).await
+    }
+    async fn delete_root(&self, space: &Space) -> pyn_core::Result<()> {
+        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(pyn_core::PynError::Storage("unreachable".into()));
+        }
+        self.0.delete_root(space).await
+    }
+    async fn read_marker(&self) -> pyn_core::Result<Option<Vec<u8>>> {
+        self.0.read_marker().await
+    }
+    async fn write_marker(&self, body: &[u8]) -> pyn_core::Result<()> {
+        self.0.write_marker(body).await
+    }
+    async fn read_hash_record(&self) -> pyn_core::Result<Option<Vec<u8>>> {
+        self.0.read_hash_record().await
+    }
+    async fn write_hash_record(&self, body: &[u8]) -> pyn_core::Result<()> {
+        self.0.write_hash_record(body).await
+    }
+    async fn holds_objects(&self) -> pyn_core::Result<bool> {
+        self.0.holds_objects().await
+    }
+}
+
+#[tokio::test]
+async fn the_sweep_removes_the_folder_of_a_finished_upload_a_stopped_server_left() {
+    let w = world();
+    let backend: Arc<dyn ObjectBackend> = Arc::new(FailsOnce(w.backend.clone(), true.into()));
+    let repos = Repositories::new(
+        w.meta.clone(),
+        backend,
+        w.audit.clone(),
+        w.access.clone(),
+        w.clock.clone(),
+        Rules::from_toml("[meta]\ndefault = \"shared\"\n").unwrap(),
+    );
+    let alice = UserId::new("alice");
+    let bytes = b"0123456789abcdef".to_vec();
+    let oid = hex::encode(Sha256::digest(&bytes));
+    let rec = w.public_repo("alice", "game").await;
+    let open = repos.open("alice", "game").await.unwrap();
+    open.service
+        .lfs_tus_create(&alice, &oid, 16, 1 << 20)
+        .await
+        .unwrap();
+    for (from, to) in [(0usize, 6usize), (6, 16)] {
+        let reader = Box::pin(std::io::Cursor::new(bytes[from..to].to_vec()));
+        open.service
+            .lfs_tus_append(
+                &alice,
+                &oid,
+                from as u64,
+                reader,
+                (to - from) as u64,
+                1 << 20,
+            )
+            .await
+            .unwrap();
+    }
+    let part_keys = || async {
+        w.backend
+            .list_all(None, 100)
+            .await
+            .unwrap()
+            .keys
+            .iter()
+            .filter(|(s, _)| matches!(s, Space::Repo(_, Area::Upload(_))))
+            .count()
+    };
+    assert_eq!(part_keys().await, 2, "the folder could not be removed");
+
+    repos.sweep_tus_sessions().await.unwrap();
+    assert_eq!(part_keys().await, 2, "a join may still be reading it");
+    let pending = w.meta.tus_owned_uploads().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    use pyn_core::MetadataStore as _;
+    w.meta
+        .tus_removal_hold(&pending[0].0, &pending[0].1, chrono::Duration::zero())
+        .await
+        .unwrap();
+    repos.sweep_tus_sessions().await.unwrap();
+    assert_eq!(part_keys().await, 0);
+    assert!(w.meta.tus_owned_uploads().await.unwrap().is_empty());
+    let _ = rec;
 }
 
 async fn avatar(w: &World, name: &str) -> (Space, ObjectId) {

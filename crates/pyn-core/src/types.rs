@@ -575,6 +575,8 @@ pub struct TusSession {
     pub expires: DateTime<Utc>,
     /// While set and in the future, an append holds the session.
     pub busy_until: Option<DateTime<Utc>>,
+    /// The folder the parts are kept in; `None` for a session opened before folders, whose parts sit among the LFS objects.
+    pub upload: Option<crate::UploadId>,
 }
 
 /// The result of claiming a session for one append.

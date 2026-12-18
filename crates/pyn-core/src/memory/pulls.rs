@@ -140,6 +140,7 @@ impl PullStore for MemoryMetadataStore {
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         if let Some(n) = data.open_twin(&new.base, &new.head, 0) {
             return Err(PynError::PullRequestExists(n));
@@ -227,6 +228,7 @@ impl PullStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<PullRequest> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         let p = data.find(number)?;
         if p.state != PullState::Open {
@@ -259,6 +261,7 @@ impl PullStore for MemoryMetadataStore {
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         let (state, base, head) = {
             let p = data.find(number)?;
@@ -332,6 +335,7 @@ impl PullStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<PullEvent> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?.updated_at = now;
         Ok(data.push_event(
@@ -393,6 +397,7 @@ impl PullStore for MemoryMetadataStore {
 
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if let Some(d) = st.pulls.get_mut(repo) {
             for p in &mut d.pulls {
                 if p.base == from {

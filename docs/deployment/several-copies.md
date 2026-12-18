@@ -37,7 +37,7 @@ PostgreSQL. The example is DigitalOcean Spaces; another provider changes only th
 
    ```
    PYN_INSTANCES=2
-   PYN_DATABASE_URL=postgres://...
+   PYN_DATABASE_URL=postgres://...?sslmode=verify-full&sslrootcert=/path/ca.crt
    PYN_S3_ENDPOINT=https://nyc3.digitaloceanspaces.com
    PYN_S3_REGION=nyc3
    PYN_S3_BUCKET=my-pyn-space

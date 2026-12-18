@@ -364,6 +364,7 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
     }
     let vars: Vec<(String, String)> = vec![
         ("PYN_DATABASE_URL".into(), db),
+        ("PYN_DATABASE_ALLOW_UNVERIFIED".into(), "true".into()),
         ("PYN_DATA_DIR".into(), dir.path().to_str().unwrap().into()),
     ];
     let ok = run(&["check-objects"], &vars);

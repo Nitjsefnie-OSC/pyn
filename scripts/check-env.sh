@@ -72,6 +72,7 @@ KNOWN_NAMES="
   PYN_CREATE_DATABASE
   PYN_DATABASE_ALLOW_PLAINTEXT
   PYN_DATABASE_ALLOW_TLS12
+  PYN_DATABASE_ALLOW_UNVERIFIED
   PYN_DATABASE_URL
   PYN_DATA_DIR
   PYN_DB_ACQUIRE_TIMEOUT_SECS
@@ -325,8 +326,66 @@ check_database_tls() {
 }
 
 is_loopback_host() {
-  case $1 in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "::1" | "[::1]") return 0 ;; esac
-  [[ $1 =~ ^127(\.[0-9]{1,3}){3}$ ]]
+  local h=${1#[}
+  h=${h%]}
+  case $h in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]. | ::1 | 0:0:0:0:0:0:0:1) return 0 ;; esac
+  [[ ${h#::ffff:} =~ ^127(\.[0-9]{1,3}){3}$ ]]
+}
+
+url_decode() { # %XX escapes only
+  local v=${1//\\/\\\\}
+  printf '%b' "${v//%/\\x}"
+}
+
+# Whether the server would not verify the certificate of the database at URL, with the PG* settings in ENV: the rule of
+# unverified_remote in crates/pyn-postgres/src/tls.rs, checked against crates/pyn-server/tests/fixtures/database_urls.txt
+db_unverified() { # db_unverified URL ENV
+  local env=$2 rest=${1#*://} query="" pair val mode host addr socket=0
+  mode=$(get_env "$env" PGSSLMODE)
+  host=$(get_env "$env" PGHOST)
+  addr=$(get_env "$env" PGHOSTADDR)
+  case $rest in *\?*) query=${rest#*\?} ;; esac
+  rest=${rest%%[/?]*}
+  rest=${rest##*@}
+  case $rest in \[*) rest=${rest%%]*} ;; *) rest=$(url_decode "${rest%%:*}") ;; esac
+  case $rest in "") ;; /*) socket=1 ;; *) host=$rest ;; esac
+  while [ -n "$query" ]; do
+    pair=${query%%&*}
+    case $query in *\&*) query=${query#*&} ;; *) query="" ;; esac
+    val=$(url_decode "${pair#*=}")
+    case ${pair%%=*} in
+      sslmode | ssl-mode) mode=$val ;;
+      hostaddr) addr=$val ;;
+      host) case $val in /*) socket=1 ;; *) host=$val ;; esac ;;
+    esac
+  done
+  case $host in /*) socket=1 ;; esac
+  [ "$socket" -eq 0 ] || return 1
+  ! is_loopback_host "${addr:-${host:-localhost}}" || return 1
+  case $(printf '%s' "$mode" | tr 'A-Z' 'a-z') in
+    verify-ca | verify-full | disable) return 1 ;;
+    # Where clear text is allowed, these may fall back to it, so the server does not ask for a certificate
+    "" | prefer | allow) [ "$(get_env "$env" PYN_DATABASE_ALLOW_PLAINTEXT)" != true ] ;;
+  esac
+}
+
+# Releases after 0.4.7 refuse a database on another machine whose certificate is not verified, without the opt-out
+check_database_verified() {
+  local ver url
+  ver=$(get_env "$env" PYN_SERVER_VERSION)
+  ver=${ver#v}
+  ver_lt 0.4.7 "${ver%%-*}" || return 0
+  # A value of its own in the Compose file, as in the shipped ones, wins over .env; one that names the variable reads it
+  if [ -f "$compose" ] && grep -qE "^[^#]*PYN_DATABASE_URL[\"']?[[:space:]]*[:=][[:space:]]*[^[:space:]#]" "$compose" \
+    && ! grep -qE '^[^#]*\$\{?PYN_DATABASE_URL' "$compose"; then return 0; fi
+  url=$(get_env "$env" PYN_DATABASE_URL)
+  [ -n "$url" ] && db_unverified "$url" "$env" || return 0
+  if [ "$(get_env "$env" PYN_DATABASE_ALLOW_UNVERIFIED)" = true ]; then
+    warn "PYN_DATABASE_URL is on another machine and its certificate is not verified, so the peer is not authenticated"
+  else
+    problem "PYN_DATABASE_URL is on another machine and its certificate would not be verified, so the server would not start: use sslmode=verify-full with sslrootcert, or set PYN_DATABASE_ALLOW_UNVERIFIED=true (docs/configuration.md#database-connection)"
+  fi
+  return 0
 }
 
 http_host() { # the host of an http:// URL; fails for any other
@@ -642,6 +701,7 @@ main() {
     check_caddy
     check_proxies
     check_database_tls
+    [ "$shape" = web ] || check_database_verified
     [ "$shape" = web ] || check_object_store_tls
     [ "$shape" = web ] || check_smtp_tls
     check_unknown

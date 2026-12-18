@@ -3761,7 +3761,7 @@ impl AccessService {
             (false, email) => email,
         };
         if let Some(Invitation::Server(r)) = &invite {
-            self.check_server_grant_fits(r)?;
+            self.check_server_grant_fits(r).await?;
         }
         let used = match &invite {
             Some(Invitation::Repo(r)) => Some(self.store.use_invite(&r.id, &user, now).await?),
@@ -3802,15 +3802,17 @@ impl AccessService {
         match invite {
             Some(Invitation::Repo(invite)) => {
                 let detail = format!("{user} registered as {}", invite.role);
-                self.grant_role(&invite.repo, &user, invite.role, &user, detail.clone())
+                let skipped = self
+                    .grant_new_account(&invite.repo, &user, invite.role, (&user).into(), detail)
                     .await?;
-                self.record(
-                    &invite.repo,
-                    (&user).into(),
-                    AuditAction::MemberAdded,
-                    detail,
-                )
-                .await?;
+                if let Some(note) = skipped {
+                    self.record_server(
+                        (&user).into(),
+                        AuditAction::ServerInvitationUsed,
+                        format!("{user} registered with invitation {}{note}", invite.id),
+                    )
+                    .await?;
+                }
             }
             Some(Invitation::Server(invite)) => {
                 self.accept_server_invitation(&invite, &user).await?
@@ -4193,10 +4195,17 @@ impl AccessService {
         }
         self.store.set_password_hash(&user, &hash).await?;
         let detail = format!("{user} added as {role}");
-        self.grant_role(repo, &user, role, &actor.user, detail.clone())
+        let skipped = self
+            .grant_new_account(repo, &user, role, actor.into(), detail)
             .await?;
-        self.record(repo, actor.into(), AuditAction::MemberAdded, detail)
+        if let Some(note) = skipped {
+            self.record_server(
+                actor.into(),
+                AuditAction::AccountAddedByAdmin,
+                format!("{user} added{note}"),
+            )
             .await?;
+        }
         Ok(user)
     }
 

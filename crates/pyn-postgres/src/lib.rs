@@ -949,7 +949,26 @@ async fn next_commit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &Repo
     stored(n, "commit number")
 }
 
+/// Like `hold_repo` but never waits: false when the repository is being or was deleted. For callers already
+/// holding row locks, which a waiting delete would deadlock with.
+pub(crate) async fn try_hold_repo(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+) -> Result<bool> {
+    let got: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))
+            AND NOT EXISTS (SELECT 1 FROM deleted_repositories WHERE id = $2)",
+    )
+    .bind(format!("repo-live:{repo}"))
+    .bind(repo.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(got)
+}
+
 /// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
+/// Every repository write takes it first, before any row lock, as the delete does.
 pub(crate) async fn hold_repo(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
@@ -2243,6 +2262,7 @@ impl MetadataStore for PgMetadataStore {
         let owner = who.account().as_str();
         for _ in 0..3 {
             let mut tx = self.pool.begin().await.map_err(db)?;
+            hold_repo(&mut tx, repo).await?;
             if let Some(base) = base {
                 lock_base_holds(&mut tx, repo, path, base).await?;
             }
@@ -2379,6 +2399,7 @@ impl MetadataStore for PgMetadataStore {
         audit: Option<&LockAudit>,
     ) -> Result<LeaseRenewal> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let lease = self.lease_now(&mut tx, now).await?;
         let expires_at = lease + (expires_at - now);
         let rows = match paths {
@@ -2510,6 +2531,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         // A concurrent claim re-checks the condition after the first commits, so exactly one returns the row.
         let row = sqlx::query(
             "UPDATE locks SET expiry_warned_for = expires_at
@@ -2545,6 +2567,7 @@ impl MetadataStore for PgMetadataStore {
         audit: Option<&LockAudit>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         // A person's release covers their agents' locks (`Claimant::may_release`); an agent's only its own.
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND owner = $3 AND ($5::text IS NULL OR agent = $5)
@@ -2616,6 +2639,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND expires_at <= COALESCE($3, now())
              RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
@@ -2645,6 +2669,7 @@ impl MetadataStore for PgMetadataStore {
         audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND expires_at > COALESCE($3, now())
                  AND ($4::timestamptz IS NULL OR acquired_at = $4)
@@ -2801,6 +2826,7 @@ impl MetadataStore for PgMetadataStore {
             return Ok(Vec::new());
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let seq = next_commit(&mut tx, repo).await?;
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, &first.revision.author, now).await?;
@@ -2894,6 +2920,7 @@ impl MetadataStore for PgMetadataStore {
             return Ok(PushWritten::default());
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let mut seq = next_commit(&mut tx, repo).await?;
         let import = guard.import();
         if import
@@ -3299,6 +3326,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let seq = next_commit(&mut tx, repo).await?;
         let head: Option<Option<String>> = sqlx::query_scalar(
             "SELECT head FROM branches WHERE repo = $1 AND name = $2 FOR UPDATE",
@@ -3429,6 +3457,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         // The repository's writes are serialized on this row, as `next_commit` does.
         sqlx::query("SELECT last FROM repo_commits WHERE repo = $1 FOR UPDATE")
             .bind(repo.as_str())
@@ -3611,6 +3640,7 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         // A default change checks every branch, so none appears while it runs.
         hold_commits(&mut tx, repo).await?;
         let inserted = sqlx::query(
@@ -3650,6 +3680,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let row: Option<(Option<String>, bool)> = sqlx::query_as(
             "SELECT head, is_default FROM branches WHERE repo = $1 AND name = $2 FOR UPDATE",
         )
@@ -3735,6 +3766,8 @@ impl MetadataStore for PgMetadataStore {
         if !known {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let inserted = sqlx::query(
             "INSERT INTO repo_tags (repo, name, commit_id, message, created_at, created_by)
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -3745,28 +3778,34 @@ impl MetadataStore for PgMetadataStore {
         .bind(message)
         .bind(now)
         .bind(by.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await;
         match inserted {
-            Ok(_) => Ok(Tag {
-                name: name.to_string(),
-                commit: *at,
-                message: message.map(str::to_string),
-                created_at: now,
-                created_by: by.clone(),
-            }),
+            Ok(_) => {
+                tx.commit().await.map_err(db)?;
+                Ok(Tag {
+                    name: name.to_string(),
+                    commit: *at,
+                    message: message.map(str::to_string),
+                    created_at: now,
+                    created_by: by.clone(),
+                })
+            }
             Err(e) if is_unique_violation(&e) => Err(PynError::TagExists(name.to_string())),
             Err(e) => Err(db(e)),
         }
     }
 
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let done = sqlx::query("DELETE FROM repo_tags WHERE repo = $1 AND name = $2")
             .bind(repo.as_str())
             .bind(name)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         if done.rows_affected() == 0 {
             return Err(PynError::TagNotFound(name.to_string()));
         }
@@ -3781,6 +3820,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let names: Vec<(String, bool)> =
             sqlx::query_as("SELECT name, is_default FROM branches WHERE repo = $1 FOR UPDATE")
                 .bind(repo.as_str())
@@ -4176,16 +4216,18 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         sqlx::query(
             "INSERT INTO applied_policies (repo, revision) VALUES ($1, $2)
              ON CONFLICT (repo) DO UPDATE SET revision = GREATEST(applied_policies.revision, EXCLUDED.revision)",
         )
         .bind(repo.as_str())
         .bind(i64::try_from(revision.0).map_err(|_| PynError::Storage("revision too large".into()))?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 
     async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>> {
@@ -5462,6 +5504,7 @@ impl MetadataStore for PgMetadataStore {
         let icon = update.icon.as_ref().and_then(Option::as_ref);
         let restriction = update.restriction.as_ref().and_then(Option::as_ref);
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, id).await?;
         // Taken before the repository row, in the order a commit takes them.
         if update.default_branch.is_some() {
             hold_commits(&mut tx, id).await?;

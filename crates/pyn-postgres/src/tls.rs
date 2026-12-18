@@ -24,6 +24,7 @@ const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
 pub struct DatabaseTls {
     pub allow_tls12: bool,
     pub allow_plaintext: bool,
+    pub allow_unverified: bool,
 }
 
 fn storage(message: impl Into<String>) -> PynError {
@@ -64,13 +65,16 @@ fn remote(url: &str) -> Option<Remote> {
     (!pyn_tls::is_loopback_host(&address)).then_some(Remote { options, address })
 }
 
-/// The part of the rules that needs no network: `sslmode=disable` to another machine needs the opt-out.
+/// The part of the rules that needs no network: another machine needs TLS and a verified certificate, each with an opt-out.
 pub fn check_url(url: &str, tls: DatabaseTls) -> std::result::Result<(), String> {
     match remote(url) {
         Some(r)
             if !tls.allow_plaintext && matches!(r.options.get_ssl_mode(), PgSslMode::Disable) =>
         {
             Err("the database is on another machine and sslmode=disable turns TLS off; remove it, or set PYN_DATABASE_ALLOW_PLAINTEXT=true to connect without TLS".into())
+        }
+        Some(_) if !tls.allow_unverified && unverified_remote(url, tls) => {
+            Err("the database is on another machine and its TLS certificate would not be verified, so the peer is not authenticated; use sslmode=verify-full (with sslrootcert for a private authority) in PYN_DATABASE_URL, or set PYN_DATABASE_ALLOW_UNVERIFIED=true to keep the encrypted but unauthenticated connection".into())
         }
         _ => Ok(()),
     }
@@ -292,6 +296,32 @@ mod tests {
             "postgres://u:p@db/pyn?sslmode=require",
             plain
         ));
+    }
+
+    #[test]
+    fn an_unverified_remote_needs_the_opt_out() {
+        let strict = DatabaseTls::default();
+        for url in [
+            "postgres://u:hunter2@db/pyn",
+            "postgres://u:hunter2@db/pyn?sslmode=require",
+        ] {
+            let err = check_url(url, strict).unwrap_err();
+            assert!(err.contains("PYN_DATABASE_ALLOW_UNVERIFIED"), "{err}");
+            assert!(err.contains("sslmode=verify-full"), "{err}");
+            assert!(!err.contains("hunter2"));
+            let allowed = DatabaseTls {
+                allow_unverified: true,
+                ..strict
+            };
+            assert!(check_url(url, allowed).is_ok());
+        }
+        for url in [
+            "postgres://u:p@db/pyn?sslmode=verify-full&sslrootcert=/ca.crt",
+            "postgres://u:p@localhost/pyn?sslmode=require",
+            "postgres:///pyn?host=/var/run/postgresql",
+        ] {
+            assert!(check_url(url, strict).is_ok(), "{url}");
+        }
     }
 
     #[tokio::test]

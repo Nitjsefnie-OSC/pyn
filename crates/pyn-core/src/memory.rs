@@ -91,6 +91,8 @@ pub use objects::{MemoryObjectStore, MemorySpaceStore};
 mod pulls;
 mod reviews;
 mod self_service;
+#[cfg(test)]
+mod tests;
 mod two_factor;
 mod watches;
 use watches::WatchRegistry;
@@ -1512,6 +1514,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<LockGrant> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.agent_works(repo, who, now)?;
         if let Some(base) = base {
             let actual = st.pointer_on(repo, base.branch, path)?;
@@ -1605,6 +1608,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<LeaseRenewal> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let held = |l: &Lock| who.holds(l) && live(l, now);
         let targets: Vec<Lock> = match paths {
             Some(paths) => {
@@ -1695,6 +1699,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         let Some(lock) = st
             .locks
@@ -1725,6 +1730,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         match st.locks.get(&key) {
             Some(l) if live(l, now) && who.may_release(l) => {
@@ -1759,6 +1765,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         let Some(lapsed) = st.locks.get(&key).filter(|l| !live(l, now)) else {
             return Ok(None);
@@ -1794,6 +1801,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         let taken = |l: &&Lock| acquired.is_none_or(|a| l.acquired_at == a);
         if let Some(l) = st.locks.get(&key).filter(|l| live(l, now)).filter(taken) {
@@ -1873,6 +1881,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(Vec::new());
         };
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let held = st.repo_locks(repo);
         st.ensure_default_branch(repo, author, now);
         let head = st.branch(repo, branch)?.head;
@@ -1916,6 +1925,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(PushWritten::default());
         }
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.agent_works(repo, guard.writer(), now)?;
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
@@ -1976,6 +1986,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let head = st.branch(repo, branch)?.head;
         if head != Some(merge.expected_head) {
             return Err(PynError::MergeStale(branch.to_string()));
@@ -2059,6 +2070,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.commit_record(repo, to).is_none() {
             return Err(PynError::CommitNotFound(to.to_string()));
         }
@@ -2143,6 +2155,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.commit_record(repo, at).is_none() {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
@@ -2179,6 +2192,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let current = st.branch(repo, name)?;
         if current.default {
             return Err(PynError::InvalidRequest(
@@ -2213,6 +2227,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.branch(repo, from)?.default {
             return Err(PynError::InvalidRequest(
                 "the default branch cannot be renamed".into(),
@@ -2265,6 +2280,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Tag> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.commit_record(repo, at).is_none() {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
@@ -2285,6 +2301,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let all = st.tags.entry(repo.clone()).or_default();
         let before = all.len();
         all.retain(|t| t.name != name);
@@ -2518,6 +2535,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let slot = st.applied_policies.entry(repo.clone()).or_insert(revision);
         *slot = (*slot).max(revision);
         Ok(())
@@ -3603,6 +3621,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: &[EventDraft],
     ) -> Result<RepoRecord> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(id)?;
         let mut repo = st
             .repos
             .get(id)
@@ -3773,6 +3792,8 @@ impl MetadataStore for MemoryMetadataStore {
 
 #[derive(Default)]
 struct AccessState {
+    /// Repositories whose access records were dropped: nothing new is written for them.
+    gone: HashSet<RepoId>,
     /// Queued removals with when each was last attempted.
     removals: Vec<(QueuedRemoval, Option<DateTime<Utc>>)>,
     accounts: BTreeMap<UserId, AccountRecord>,
@@ -3909,12 +3930,28 @@ pub struct MemoryAccessStore {
     outbox: Outbox,
     /// The store whose agent locks end with their tokens, always locked after `state`.
     locks: Option<Arc<MemoryMetadataStore>>,
+    /// Always locked last, after `state` and the outbox.
     watches: Arc<Mutex<WatchRegistry>>,
+}
+
+impl AccessState {
+    fn ensure_live(&self, repo: &RepoId) -> Result<()> {
+        match self.gone.contains(repo) {
+            true => Err(PynError::RepoNotFound(repo.to_string())),
+            false => Ok(()),
+        }
+    }
 }
 
 impl MemoryAccessStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Marks `repo` deleted and keeps its roles, as a deletion between the read of a role and its removal looks.
+    #[cfg(test)]
+    pub(crate) fn mark_deleted(&self, repo: &RepoId) {
+        self.state.locked().gone.insert(repo.clone());
     }
 
     /// Queues the events of account and organization changes in `hooks`, under the lock that makes the change.
@@ -3967,11 +4004,15 @@ impl AccessStore for MemoryAccessStore {
         level: WatchLevel,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        let st = self.state.locked();
+        st.ensure_live(repo)?;
         self.watches.locked().set(repo, user, level, now);
         Ok(())
     }
 
     async fn clear_watch(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
+        let st = self.state.locked();
+        st.ensure_live(repo)?;
         Ok(self.watches.locked().clear(repo, user))
     }
 
@@ -4195,6 +4236,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let key = (repo.clone(), user.clone());
         if let Some(build) = events {
             self.outbox.queue(
@@ -4215,6 +4257,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let key = (repo.clone(), user.clone());
         if st.roles.get(&key) != Some(&expected) {
             return Ok(false);
@@ -4237,6 +4280,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         if member_of.is_some_and(|org| !st.org_roles.contains_key(&(org.clone(), user.clone()))) {
             return Ok(RoleReplace::NotMember);
         }
@@ -4287,11 +4331,13 @@ impl AccessStore for MemoryAccessStore {
 
     async fn add_star(&self, repo: &RepoId, user: &UserId, now: DateTime<Utc>) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         Ok(st.stars.insert((repo.clone(), user.clone()), now).is_none())
     }
 
     async fn remove_star(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         Ok(st.stars.remove(&(repo.clone(), user.clone())).is_some())
     }
 
@@ -4318,8 +4364,9 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_repo_access(&self, repo: &RepoId) -> Result<()> {
-        self.watches.locked().drop_repo(repo);
         let mut st = self.state.locked();
+        st.gone.insert(repo.clone());
+        self.watches.locked().drop_repo(repo);
         st.stars.retain(|(r, _), _| r != repo);
         st.roles.retain(|(r, _), _| r != repo);
         st.team_roles.retain(|(r, _, _), _| r != repo);
@@ -4347,6 +4394,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let definitions = st
             .definitions
             .entry(repo.clone())
@@ -4957,6 +5005,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
             return Err(PynError::Storage(format!("no team {slug} in {org}")));
         }
@@ -4979,6 +5028,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let key = (repo.clone(), org.clone(), slug.to_string());
         if let (Some(build), Some(old)) = (events, st.team_roles.get(&key).copied()) {
             self.outbox
@@ -5053,6 +5103,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         if let Some(build) = events {
             let before = st.base_roles.get(repo).map(|(_, r)| *r);
             self.outbox
@@ -6228,6 +6279,7 @@ impl AccessStore for MemoryAccessStore {
 
     async fn create_invite(&self, invite: InviteRecord, cap: Option<u64>) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(&invite.repo)?;
         let held = st
             .invites
             .values()

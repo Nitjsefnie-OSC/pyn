@@ -28,7 +28,7 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
 
    ```bash
    kubectl create namespace pyn
-   kubectl -n pyn create secret generic pyn-database --from-literal=url='postgres://pyn:<password>@db.example.com:5432/pyn?sslmode=require'
+   kubectl -n pyn create secret generic pyn-database --from-literal=url='postgres://pyn:<password>@db.example.com:5432/pyn?sslmode=verify-full'
    kubectl -n pyn create secret generic pyn-secret-key --from-literal=secret-key="$(openssl rand -hex 32)"
    kubectl -n pyn create secret generic pyn-s3 --from-literal=access-key-id='<key id>' --from-literal=secret-access-key='<secret>'
    ```
@@ -84,7 +84,7 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
 
    With one copy no Secret is needed: the token is in its log.
 
-`sslmode=require` in the URL above encrypts without checking the database's certificate; use `sslmode=verify-full` for a database outside a network you control ([below](#external-postgresql-and-the-bucket)).
+`sslmode=verify-full` in the URL above checks the database's certificate and name; a certificate from a private authority also needs that authority's root, as [below](#external-postgresql-and-the-bucket) describes. The server refuses a database on another machine whose certificate would not be verified, unless `server.env.PYN_DATABASE_ALLOW_UNVERIFIED: "true"` accepts it on a network you control.
 
 A server that cannot reach PostgreSQL or the bucket does not become ready, and the start-up probe gives it five minutes by default (`server.probes.startup`). The reason is in `kubectl logs`; the bucket is checked with a marker object at start ([several copies on a bucket](several-copies.md#several-copies-on-a-bucket)).
 
@@ -92,7 +92,7 @@ A server that cannot reach PostgreSQL or the bucket does not become ready, and t
 
 | Setting | Value |
 | --- | --- |
-| `database.url` | Secret name and key holding the connection URL, read as `PYN_DATABASE_URL`. The database must exist, or add `server.env.PYN_CREATE_DATABASE: "true"`. A database outside the pod needs TLS 1.3 ([database connection](../configuration.md#database-connection)); for one without TLS add `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`. To verify the database, put `sslmode=verify-full` in the URL; a private authority's certificate can be given with `--set-file server.env.PGSSLROOTCERT=ca.crt` |
+| `database.url` | Secret name and key holding the connection URL, read as `PYN_DATABASE_URL`. The database must exist, or add `server.env.PYN_CREATE_DATABASE: "true"`. A database outside the pod needs TLS 1.3 ([database connection](../configuration.md#database-connection)); for one without TLS add `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`. The certificate must be verified: put `sslmode=verify-full` in the URL, and give a private authority's certificate with `--set-file server.env.PGSSLROOTCERT=ca.crt`; or accept an unverified one on a network you control with `server.env.PYN_DATABASE_ALLOW_UNVERIFIED: "true"` |
 | `objectStore.s3.endpoint`, `region`, `bucket`, `pathStyle`, `prefix` | Plain values for `PYN_S3_*`; `pathStyle: true` for RustFS, MinIO and servers that cannot resolve `<bucket>.<host>`. The defaults are placeholders: set the endpoint and the bucket. The endpoint must be `https://`; for one without TLS add `server.env.PYN_S3_ALLOW_PLAINTEXT: "true"`. For a private authority's certificate, mount it with `server.extraVolumes` and `server.extraVolumeMounts` and set `server.env.SSL_CERT_FILE` ([object store](../configuration.md#s3-compatible-object-store)) |
 | `objectStore.s3.accessKeyId`, `secretAccessKey` | Secret names and keys of the credentials |
 | `objectStore.type: filesystem` | Mounts `objectStore.filesystem.existingClaim` at `/data` instead of a bucket. One copy, or a `ReadWriteMany` claim; two slots need a bucket or such a claim |

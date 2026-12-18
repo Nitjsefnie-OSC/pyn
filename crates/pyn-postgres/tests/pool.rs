@@ -1,7 +1,15 @@
 use std::time::{Duration, Instant};
 
 use pyn_core::{MetadataStore, PynError, RepoId};
-use pyn_postgres::{PgMetadataStore, PoolSettings};
+use pyn_postgres::{DatabaseTls, PgMetadataStore, PoolSettings};
+
+/// The test database may be on another machine; these tests are about the pool, not certificate checks.
+fn lenient() -> DatabaseTls {
+    DatabaseTls {
+        allow_unverified: true,
+        ..DatabaseTls::default()
+    }
+}
 
 fn url() -> String {
     std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set")
@@ -18,7 +26,7 @@ async fn the_serving_pool_bounds_statements_and_refuses_when_no_connection_frees
             acquire_timeout: Duration::from_millis(300),
             statement_timeout: Some(Duration::from_millis(200)),
             background_connections: 0,
-            tls: Default::default(),
+            tls: lenient(),
         },
     )
     .await
@@ -62,7 +70,7 @@ async fn no_statement_timeout_leaves_statements_unbounded() {
         PoolSettings {
             statement_timeout: None,
             background_connections: 0,
-            tls: Default::default(),
+            tls: lenient(),
             ..PoolSettings::default()
         },
     )
@@ -82,7 +90,7 @@ async fn background_work_has_connections_of_its_own() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(300),
         background_connections: 1,
-        tls: Default::default(),
+        tls: lenient(),
         ..PoolSettings::default()
     };
     let store = PgMetadataStore::connect_with(&url(), false, settings)

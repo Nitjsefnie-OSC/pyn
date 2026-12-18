@@ -36,7 +36,7 @@ use crate::agents::Ended;
 use crate::newer_values::known;
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::schemes;
-use crate::{PgMetadataStore, db};
+use crate::{PgMetadataStore, db, hold_repo};
 
 /// Whether `key` (`session:<id hash>` or `token:<id>`) is a working credential of `user`. The row lock holds off
 /// an end or a revoke until the transaction commits.
@@ -729,6 +729,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let before: Option<String> = sqlx::query_scalar(
             "SELECT role FROM memberships WHERE repo = $1 AND user_id = $2 FOR UPDATE",
         )
@@ -761,6 +762,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         if let Some(org) = member_of
             && !hold_membership(&mut tx, org, user).await?
         {
@@ -799,6 +801,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let removed =
             sqlx::query("DELETE FROM memberships WHERE repo = $1 AND user_id = $2 AND role = $3")
                 .bind(repo.as_str())
@@ -960,6 +963,8 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn add_star(&self, repo: &RepoId, user: &UserId, now: DateTime<Utc>) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let done = sqlx::query(
             "INSERT INTO repo_stars (repo, user_id, created_at) VALUES ($1, $2, $3)
              ON CONFLICT (repo, user_id) DO NOTHING",
@@ -967,19 +972,23 @@ impl AccessStore for PgMetadataStore {
         .bind(repo.as_str())
         .bind(user.as_str())
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() == 1)
     }
 
     async fn remove_star(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let done = sqlx::query("DELETE FROM repo_stars WHERE repo = $1 AND user_id = $2")
             .bind(repo.as_str())
             .bind(user.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -1025,6 +1034,8 @@ impl AccessStore for PgMetadataStore {
         level: WatchLevel,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         sqlx::query(
             "INSERT INTO repo_watches (repo, user_id, level, updated_at) VALUES ($1, $2, $3, $4)
              ON CONFLICT (repo, user_id) DO UPDATE SET level = $3, updated_at = $4",
@@ -1033,19 +1044,22 @@ impl AccessStore for PgMetadataStore {
         .bind(user.as_str())
         .bind(level.as_str())
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 
     async fn clear_watch(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let done = sqlx::query("DELETE FROM repo_watches WHERE repo = $1 AND user_id = $2")
             .bind(repo.as_str())
             .bind(user.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -1164,6 +1178,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         // A role with no row grants its default; the row is rolled back if the comparison fails.
         sqlx::query(
             "INSERT INTO role_permissions (repo, role, permissions) VALUES ($1, $2, $3)
@@ -1372,6 +1387,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let old: Option<String> =
             sqlx::query_scalar("SELECT role FROM repo_base_roles WHERE repo = $1 FOR UPDATE")
                 .bind(repo.as_str())
@@ -1847,6 +1863,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn create_invite(&self, invite: InviteRecord, cap: Option<u64>) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, &invite.repo).await?;
         if let Some(cap) = cap {
             // Serializes one creator's invitations, so two requests cannot both take the last place.
             sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
@@ -3440,6 +3457,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let old: Option<String> = sqlx::query_scalar(
             "SELECT role FROM team_repo_roles WHERE repo = $1 AND org = $2 AND team = $3 FOR UPDATE",
         )
@@ -3473,6 +3491,7 @@ impl AccessStore for PgMetadataStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let old: Option<String> = sqlx::query_scalar(
             "DELETE FROM team_repo_roles WHERE repo = $1 AND org = $2 AND team = $3 RETURNING role",
         )

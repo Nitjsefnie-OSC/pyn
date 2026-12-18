@@ -88,6 +88,70 @@ run
 expect "database TLS: the opt-out in .env passes" ok_rc
 expect "database TLS: with a warning" has "$out" "without verified TLS"
 
+# A database URL on another machine whose certificate is not verified needs the opt-out, where the Compose file leaves the URL to .env
+reset
+newdir dbverify docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "PYN_DATABASE_URL=postgres://u:p@db.example.com:5432/pyn?sslmode=require"
+run --no-server
+expect "database verify: the shipped Compose file sets the URL itself, so .env is not read" ok_rc
+expect "database verify: and nothing is said" lacks "$out" "PYN_DATABASE_URL"
+sed -i.bak '/PYN_DATABASE_URL/d' "$d/docker-compose.yml"
+run --no-server
+expect "database verify: an unverified remote URL is a problem" bad_rc
+expect "database verify: the opt-out is named" has "$out" "PYN_DATABASE_ALLOW_UNVERIFIED=true"
+printf 'PYN_DATABASE_ALLOW_UNVERIFIED=true\n' >>"$d/.env"
+run --no-server
+expect "database verify: the opt-out passes" ok_rc
+expect "database verify: with a warning" has "$out" "certificate is not verified"
+sed -i.bak 's/^PYN_DATABASE_ALLOW_UNVERIFIED=.*//; s/sslmode=require/sslmode=verify-full/' "$d/.env"
+run --no-server
+expect "database verify: a verifying URL passes" ok_rc
+sed -i.bak 's#@db.example.com:5432#@127.0.0.1:5432#; s/sslmode=verify-full/sslmode=require/' "$d/.env"
+run --no-server
+expect "database verify: a loopback URL passes" ok_rc
+# With plaintext allowed, no sslmode, prefer and allow may fall back to clear text, as the server reads them
+sed -i.bak 's#@127.0.0.1:5432#@db.example.com:5432#' "$d/.env"
+printf 'PYN_DATABASE_ALLOW_PLAINTEXT=true\n' >>"$d/.env"
+run --no-server
+expect "database verify: require stays a problem with plaintext allowed" bad_rc
+for mode in "" "?sslmode=prefer" "?sslmode=allow"; do
+  sed -i.bak "s#^PYN_DATABASE_URL=.*#PYN_DATABASE_URL=postgres://u:p@db.example.com:5432/pyn$mode#" "$d/.env"
+  run --no-server
+  expect "database verify: '$mode' passes with plaintext allowed" ok_rc
+  expect "database verify: '$mode' without a warning" lacks "$out" "certificate"
+done
+sed -i.bak '/^PYN_DATABASE_ALLOW_PLAINTEXT=/d' "$d/.env"
+run --no-server
+expect "database verify: allow without plaintext allowed is a problem" bad_rc
+
+# A Compose file that passes the URL on reads it from .env; only a value of its own makes the one in .env irrelevant
+unverified="PYN_DATABASE_URL=postgres://u:p@db.example.com:5432/pyn"
+for line in 'PYN_DATABASE_URL: ${PYN_DATABASE_URL}' 'PYN_DATABASE_URL: ${PYN_DATABASE_URL:?set it}' 'PYN_DATABASE_URL: "$PYN_DATABASE_URL"' 'PYN_DATABASE_URL:' '# PYN_DATABASE_URL: postgres://u:p@localhost/pyn'; do
+  newdir dbpass docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "$unverified"
+  L=$line awk '/PYN_DATABASE_URL:/ { print "      " ENVIRON["L"]; next } { print }' "$deploy/docker-compose.yml" >"$d/docker-compose.yml"
+  run --no-server
+  expect "database verify: '$line' in the Compose file reads .env" bad_rc
+  expect "database verify: and names the setting" has "$out" "PYN_DATABASE_ALLOW_UNVERIFIED=true"
+done
+newdir dbfixed docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "$unverified"
+sed -i.bak 's#PYN_DATABASE_URL: .*#PYN_DATABASE_URL: postgres://u:p@elsewhere/pyn?sslmode=verify-full#' "$d/docker-compose.yml"
+run --no-server
+expect "database verify: a fixed value in the Compose file makes .env irrelevant" ok_rc
+newdir dbold docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.4.7 "$unverified"
+sed -i.bak '/PYN_DATABASE_URL/d' "$d/docker-compose.yml"
+run --no-server
+expect "database verify: v0.4.7 does not have the rule" ok_rc
+
+# The same table of URLs as the server's own test
+while read -r answer settings url; do
+  [ "$answer" != "#" ] || continue
+  newdir dbtable docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "PYN_DATABASE_URL=$url"
+  sed -i.bak '/PYN_DATABASE_URL/d' "$d/docker-compose.yml"
+  printf '%s\n' "$settings" | tr ',' '\n' | sed '/^-$/d' >>"$d/.env"
+  run --no-server
+  if [ "$answer" = ok ]; then want=ok_rc; else want=bad_rc; fi
+  expect "database URL table: $settings $url is $answer" "$want"
+done <"$src/crates/pyn-server/tests/fixtures/database_urls.txt"
+
 # Plain http object storage on another machine needs the opt-out
 for prefix in PYN_S3 PYN_BACKUP_S3; do
   reset

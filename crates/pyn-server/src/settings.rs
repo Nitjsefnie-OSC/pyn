@@ -291,11 +291,12 @@ fn check_database_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// How far the database connection may fall short of TLS 1.3.
+/// How far the database connection may fall short of TLS 1.3, TLS and a verified certificate.
 pub fn database_tls() -> Result<pyn_postgres::DatabaseTls, String> {
     Ok(pyn_postgres::DatabaseTls {
         allow_tls12: strict_flag("PYN_DATABASE_ALLOW_TLS12", false)?,
         allow_plaintext: strict_flag("PYN_DATABASE_ALLOW_PLAINTEXT", false)?,
+        allow_unverified: strict_flag("PYN_DATABASE_ALLOW_UNVERIFIED", false)?,
     })
 }
 

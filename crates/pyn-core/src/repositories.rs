@@ -289,13 +289,15 @@ impl Repositories {
             let Some(record) = self.meta.get_repo(&repo).await? else {
                 continue;
             };
-            if self
+            match self
                 .service_for(&record)
                 .await?
                 .expire_lock(&lock.path)
-                .await?
+                .await
             {
-                removed += 1;
+                Ok(true) => removed += 1,
+                Ok(false) | Err(PynError::RepoNotFound(_)) => {}
+                Err(e) => return Err(e),
             }
         }
         let orphaned = self.access.release_orphaned_agent_locks().await?;
@@ -316,13 +318,15 @@ impl Repositories {
             let Some(record) = self.meta.get_repo(&repo).await? else {
                 continue;
             };
-            if self
+            match self
                 .service_for(&record)
                 .await?
                 .warn_expiring(&lock.path, self.expiring_lead)
-                .await?
+                .await
             {
-                warned += 1;
+                Ok(true) => warned += 1,
+                Ok(false) | Err(PynError::RepoNotFound(_)) => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(warned)

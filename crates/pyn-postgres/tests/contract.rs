@@ -248,3 +248,46 @@ async fn a_lock_change_lands_with_its_audit_entry_or_not_at_all() {
         assert_eq!(seen, wanted);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn writes_racing_a_delete_leave_no_row_of_the_repository() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    for _ in 0..8 {
+        let store = Arc::new(
+            PgMetadataStore::connect_in_scratch_schema(&url)
+                .await
+                .unwrap(),
+        );
+        pyn_core::contract::writes_racing_a_delete_leave_nothing_behind(store.clone()).await;
+        for table in [
+            "locks",
+            "revisions",
+            "path_keys",
+            "repo_commits",
+            "commits",
+            "commit_pointers",
+            "branches",
+            "applied_policies",
+            "repo_tags",
+            "trees",
+            "repo_objects",
+            "failed_uploads",
+            "pull_requests",
+            "pull_events",
+            "pull_reviews",
+            "pull_thread_comments",
+            "pull_threads",
+            "pull_review_requests",
+            "pull_review_rules",
+        ] {
+            let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE repo = 'game'"
+            )))
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(left, 0, "{table} keeps rows of a deleted repository");
+        }
+    }
+}

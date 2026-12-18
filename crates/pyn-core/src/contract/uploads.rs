@@ -662,6 +662,71 @@ pub async fn a_deleted_repository_takes_no_new_records(store: Store) {
     assert_eq!(store.tus_session(&repo, &lfs.oid).await.unwrap(), None);
 }
 
+pub async fn a_deleted_repository_takes_no_lock_or_policy_record(store: Store) {
+    let h = harness(store.clone());
+    store
+        .create_repo(super::repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
+    let lock = h
+        .svc
+        .lock_path(&path("Content/a"), &who("alice"))
+        .await
+        .unwrap_err();
+    let policy = store
+        .set_applied_policy(&RepoId::new("game"), crate::RevisionId(1))
+        .await
+        .unwrap_err();
+    for err in [lock, policy] {
+        assert!(matches!(err, PynError::RepoNotFound(_)), "{err}");
+    }
+}
+
+pub async fn writes_racing_a_delete_leave_nothing_behind(store: Store) {
+    let h = harness(store.clone());
+    let repo = RepoId::new("game");
+    store
+        .create_repo(super::repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..5 {
+        let svc = h.svc.clone();
+        let content = blob(&h, &format!("body {i}")).await;
+        tasks.push(tokio::spawn(async move {
+            svc.lock_path(&path(&format!("Content/{i}")), &who("alice"))
+                .await?;
+            svc.checkin(
+                &who("alice"),
+                &path(&format!("Source/{i}")),
+                content,
+                None,
+                "x".into(),
+            )
+            .await
+            .map(|_| ())
+        }));
+    }
+    let deleter = {
+        let (store, repo) = (store.clone(), repo.clone());
+        tokio::spawn(async move { store.delete_repo(&repo).await })
+    };
+    for task in tasks {
+        let _ = task.await.unwrap();
+    }
+    assert!(deleter.await.unwrap().unwrap());
+    assert!(store.get_repo(&repo).await.unwrap().is_none());
+    assert!(
+        store
+            .list_locks(&repo, Utc::now())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.list_branches(&repo).await.unwrap().is_empty());
+}
+
 pub async fn a_policy_file_over_the_size_bound_is_refused(store: Store) {
     let h = harness(store);
     let policy = path(".pyn/pyn.toml");

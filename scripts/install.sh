@@ -377,7 +377,11 @@ set_env() { # set_env FILE KEY VALUE: replaces the active line, else the first c
   rm -f "$t"
 }
 
-get_env() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n1 || true; }
+get_env() { # last active KEY=value, outer quotes and trailing blanks dropped
+  local v
+  v=$(sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n1 | tr -d '\r' | sed "s/[[:space:]]*\$//; s/^\"\(.*\)\"\$/\1/; s/^'\(.*\)'\$/\1/" || true)
+  printf '%s' "$v"
+}
 
 unset_env() { # unset_env FILE KEY: drops the active line
   local t="$1.tmp"
@@ -1199,6 +1203,62 @@ create_local_database() { # prints the database URL
   echo "postgres://pyn:$pg_pw@127.0.0.1:5432/pyn"
 }
 
+is_loopback_host() {
+  local h=${1#[}
+  h=${h%]}
+  case $h in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]. | ::1 | 0:0:0:0:0:0:0:1) return 0 ;; esac
+  [[ ${h#::ffff:} =~ ^127(\.[0-9]{1,3}){3}$ ]]
+}
+
+url_decode() { # %XX escapes only
+  local v=${1//\\/\\\\}
+  printf '%b' "${v//%/\\x}"
+}
+
+# Whether the server would not verify the certificate of the database at URL, with the PG* settings in ENV: the rule of
+# unverified_remote in crates/pyn-postgres/src/tls.rs, checked against crates/pyn-server/tests/fixtures/database_urls.txt
+db_unverified() { # db_unverified URL ENV
+  local env=$2 rest=${1#*://} query="" pair val mode host addr socket=0
+  mode=$(get_env "$env" PGSSLMODE)
+  host=$(get_env "$env" PGHOST)
+  addr=$(get_env "$env" PGHOSTADDR)
+  case $rest in *\?*) query=${rest#*\?} ;; esac
+  rest=${rest%%[/?]*}
+  rest=${rest##*@}
+  case $rest in \[*) rest=${rest%%]*} ;; *) rest=$(url_decode "${rest%%:*}") ;; esac
+  case $rest in "") ;; /*) socket=1 ;; *) host=$rest ;; esac
+  while [ -n "$query" ]; do
+    pair=${query%%&*}
+    case $query in *\&*) query=${query#*&} ;; *) query="" ;; esac
+    val=$(url_decode "${pair#*=}")
+    case ${pair%%=*} in
+      sslmode | ssl-mode) mode=$val ;;
+      hostaddr) addr=$val ;;
+      host) case $val in /*) socket=1 ;; *) host=$val ;; esac ;;
+    esac
+  done
+  case $host in /*) socket=1 ;; esac
+  [ "$socket" -eq 0 ] || return 1
+  ! is_loopback_host "${addr:-${host:-localhost}}" || return 1
+  case $(printf '%s' "$mode" | tr 'A-Z' 'a-z') in
+    verify-ca | verify-full | disable) return 1 ;;
+    # Where clear text is allowed, these may fall back to it, so the server does not ask for a certificate
+    "" | prefer | allow) [ "$(get_env "$env" PYN_DATABASE_ALLOW_PLAINTEXT)" != true ] ;;
+  esac
+}
+
+# Releases after 0.4.7 refuse a database on another machine whose certificate is not verified, so say so before installing
+check_database_verified() { # check_database_verified TAG: the release that will run
+  local env_in="" ver=${1#v} url from="PYN_DATABASE_URL in $native_env"
+  [ -n "$ver" ] && ver_lt 0.4.7 "${ver%%-*}" || return 0
+  [ "$reuse" = fresh ] || env_in=$root$native_env
+  url=$(get_env "$env_in" PYN_DATABASE_URL)
+  if [ -z "$url" ]; then url=$database_url from=--database-url; fi
+  [ -n "$url" ] && db_unverified "$url" "$env_in" || return 0
+  [ "$(get_env "$env_in" PYN_DATABASE_ALLOW_UNVERIFIED)" != true ] || return 0
+  die "the database of $from is on another machine and its certificate would not be verified, so pyn-server $1 would refuse to start: use sslmode=verify-full (with sslrootcert for a private authority), or set PYN_DATABASE_ALLOW_UNVERIFIED=true in $native_env; pyn-server was not installed"
+}
+
 native_flow() {
   local env_real="$root$native_env" unit="$unit_dir/pyn.service" old="" src="" first_run=1 need_bin=1 addr port
   [ "$(id -u)" -eq 0 ] || die "the native install needs root: re-run with sudo"
@@ -1212,6 +1272,7 @@ native_flow() {
     tag=$old
     say "keeping pyn-server $old"
   fi
+  if [ "$need_bin" -eq 1 ]; then check_database_verified "$tag"; else check_database_verified "$old"; fi
   [ "$need_bin" -eq 0 ] || src=$(fetch_verified server)
 
   if ! id pyn >/dev/null 2>&1; then

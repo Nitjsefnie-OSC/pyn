@@ -11,7 +11,7 @@ use pyn_core::{Actor, ObjectId, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, UNIQUE_VIOLATION, db, object_id};
+use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo, object_id};
 use crate::num::{column, key, row_limit, stored};
 
 macro_rules! pull_select {
@@ -208,6 +208,7 @@ impl PullStore for PgMetadataStore {
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 696))")
             .bind(repo.as_str())
             .execute(&mut *tx)
@@ -319,6 +320,7 @@ impl PullStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<PullRequest> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let p = Self::locked_pull(&mut tx, repo, number).await?;
         if p.state != PullState::Open {
             return Err(PynError::PullRequestNotOpen {
@@ -355,6 +357,7 @@ impl PullStore for PgMetadataStore {
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let p = Self::locked_pull(&mut tx, repo, number).await?;
         let refuse = || PynError::PullRequestNotOpen {
             number,
@@ -458,6 +461,7 @@ impl PullStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<PullEvent> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         Self::locked_pull(&mut tx, repo, number).await?;
         sqlx::query("UPDATE pull_requests SET updated_at = $3 WHERE repo = $1 AND number = $2")
             .bind(repo.as_str())
@@ -524,6 +528,8 @@ impl PullStore for PgMetadataStore {
     }
 
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         for column in [
             "UPDATE pull_requests SET base = $3 WHERE repo = $1 AND base = $2",
             "UPDATE pull_requests SET head = $3 WHERE repo = $1 AND head = $2",
@@ -532,10 +538,10 @@ impl PullStore for PgMetadataStore {
                 .bind(repo.as_str())
                 .bind(from)
                 .bind(to)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(db)?;
         }
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 }

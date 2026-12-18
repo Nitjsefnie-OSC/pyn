@@ -106,7 +106,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 `pyn-server --help` and `pyn-server --version` print the usage and the version without starting anything, and an unknown argument is refused. `pyn-server recover-admin <username> [--password-stdin]`, `pyn-server rotate-secret-key` and `pyn-server revoke-all-sessions [--include-tokens]` (and `pyn-server reclaim-failed-uploads`, see [operations](deployment/operations.md#failed-uploads)) are host-level recovery commands that work on the database in `PYN_DATABASE_URL` and exit; see [recovery](deployment/recovery.md#recovery).
 
-`make test-live` runs the tests that need a database (`PYN_DATABASE_URL`); each uses its own temporary schema.
+`make test-live` runs the tests that need a database (`PYN_DATABASE_URL`); each uses its own temporary schema. It sets `PYN_DATABASE_ALLOW_UNVERIFIED=true`, so a test database on another machine needs no certificate check; running those tests with `cargo test` directly needs it set too.
 
 `make e2e` runs the end-to-end suites (`crates/pyn-cli/tests/e2e.rs` and `e2e_second.rs`): it spawns the real `pyn-server` (in-memory store) and drives the real `pyn` binary through init, clone, locks, policy changes, add and commit, a plain git repository, branches and merge, `verify`, policy preview and `local_store` commits pushed and pulled between clones, on temporary folders. It is part of `make test` too, and needs `git` on the path only as an oracle.
 
@@ -141,10 +141,11 @@ A database on this machine (`localhost`, a loopback address or a local socket) i
 other host, a container name included, is another machine:
 
 - TLS is required. A URL with no `sslmode`, `prefer` or `allow` is treated as `sslmode=require`; `disable` is refused.
-- `require` encrypts but does not check the certificate. Add `sslmode=verify-full` (with `sslrootcert=` for a private
-  authority) to also verify who answers; `verify-ca` and `verify-full` are used as written. Below `verify-ca` the server
-  logs one warning at start, because an on-path attacker could then pose as the database. Use `sslmode=verify-full` for
-  any database outside a network you control.
+- The certificate must be verified: use `sslmode=verify-full` (with `sslrootcert=` for a private authority);
+  `verify-ca` and `verify-full` are used as written. `require`, `prefer`, `allow` and no `sslmode` encrypt but do not
+  check who answers, so an on-path attacker could pose as the database: the server, and the backup, restore and
+  migration commands, refuse to start on them. `PYN_DATABASE_ALLOW_UNVERIFIED=true` allows it for a database on a
+  network you control (one warning at start); `sslmode=disable` is a different case, see the next item.
 - `PYN_DATABASE_ALLOW_PLAINTEXT=true` removes the requirement: `sslmode` then means what PostgreSQL says it means,
   so `prefer` uses TLS when offered and clear text when not.
 - TLS 1.3 is required unless `PYN_DATABASE_ALLOW_TLS12=true`. The database library cannot set a minimum version, so the
@@ -152,6 +153,7 @@ other host, a container name included, is another machine:
   database or pooler that stops offering TLS 1.3 while the server runs is not noticed until the next start. The check
   appears in the database's log as a connection that closed without signing in. To enforce the minimum on every
   connection, set `ssl_min_protocol_version = 'TLSv1.3'` on the database.
+- `PYN_DATABASE_ALLOW_UNVERIFIED` takes `true` or `false` (default). A local socket or loopback address never needs it.
 - The database bundled with the Compose files is already set up this way ([database TLS](deployment/compose.md#database-tls)).
 
 ## Plain HTTP from the CLI

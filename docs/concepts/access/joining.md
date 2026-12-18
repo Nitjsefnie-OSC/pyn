@@ -137,6 +137,11 @@ role is set and logged in the repository's log as `member_added`, an organizatio
 limit) and logged in the organization's log as `org_member_added`. Creating, revoking and using an invitation are server-log entries
 `server_invitation_created`, `server_invitation_revoked` and `server_invitation_used` (never the code).
 
+A code for an organization that is already at its member limit is refused (`member_limit_reached`) and stays unused. A repository
+or organization deleted after the code was made does not stop the person: the account is created without that role, and the
+`server_invitation_used` entry says which role was skipped. The same holds for a repository invitation, or a `POST
+.../users`, whose repository is deleted at that very moment; the latter is logged as `account_added_by_admin`.
+
 An administrator can also add an account directly, with `POST /v1/admin/users` and `{username, password}` (`201`, the account as `GET /v1/admin/users` lists it;
 `400 invalid_request` for a bad name or a password under 10 characters, `409 user_exists`). The account is active and has no
 role anywhere. The password is **one-time**: the account is marked as needing a new one, `POST /v1/session` and `GET /v1/session` answer

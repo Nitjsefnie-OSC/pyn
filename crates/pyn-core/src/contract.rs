@@ -97,6 +97,8 @@ mod lease;
 pub use lease::*;
 mod namespace_locks;
 pub use namespace_locks::*;
+mod deleted_writes;
+pub use deleted_writes::*;
 mod uploads;
 pub use uploads::*;
 mod lfs;
@@ -4491,6 +4493,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_object_is_recorded_once_and_read_back_by_its_oid);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_records_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_new_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_lock_or_policy_record);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; writes_racing_a_delete_leave_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_does_not_hash_to_its_oid_is_refused_and_kept_nowhere);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_of_another_length_than_declared_is_refused);
@@ -7043,13 +7047,14 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
         "forgetting a repository keeps its teams"
     );
 
+    let tools = RepoId::new("tools");
     store
-        .set_team_role(&game, &acme, "ops", Role::Reader)
+        .set_team_role(&tools, &acme, "ops", Role::Reader)
         .await
         .unwrap();
     assert!(store.delete_org(&acme).await.unwrap());
     assert!(store.teams(&acme).await.unwrap().is_empty());
-    assert!(store.team_grants(&game).await.unwrap().is_empty());
+    assert!(store.team_grants(&tools).await.unwrap().is_empty());
 }
 
 pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin(store: Access) {

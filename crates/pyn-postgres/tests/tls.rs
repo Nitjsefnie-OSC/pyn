@@ -10,6 +10,14 @@ use pyn_postgres::DatabaseTls;
 use pyn_postgres::PgMetadataStore;
 use pyn_testkit::tls::{Before, HelloServer, ProtocolVersion, Speaks, TlsServer};
 
+/// These tests are about TLS versions and plain text, not certificate checks.
+fn lenient() -> DatabaseTls {
+    DatabaseTls {
+        allow_unverified: true,
+        ..DatabaseTls::default()
+    }
+}
+
 #[tokio::test]
 async fn the_client_offers_the_hybrid_group_first() {
     let server = HelloServer::start(Before::PostgresSslRequest);
@@ -27,13 +35,13 @@ async fn the_client_offers_the_hybrid_group_first() {
 async fn a_database_elsewhere_needs_tls_1_3_unless_allowed() {
     let database = TlsServer::start(Speaks::Tls12Only, Before::PostgresSslRequest);
     let url = format!("postgres://pyn@0.0.0.0:{}/pyn", database.port);
-    let refused = connect(&url, DatabaseTls::default()).await;
+    let refused = connect(&url, lenient()).await;
     assert!(refused.contains("PYN_DATABASE_ALLOW_TLS12"), "{refused}");
     assert_eq!(database.negotiated(), None);
 
     let allowed = DatabaseTls {
         allow_tls12: true,
-        ..DatabaseTls::default()
+        ..lenient()
     };
     // sqlx's own handshake follows; this peer is no database, so the connection still fails afterwards.
     let past = connect(&url, allowed).await;
@@ -44,7 +52,7 @@ async fn a_database_elsewhere_needs_tls_1_3_unless_allowed() {
 
     let database = TlsServer::start(Speaks::Tls13, Before::PostgresSslRequest);
     let url = format!("postgres://pyn@0.0.0.0:{}/pyn", database.port);
-    let past = connect(&url, DatabaseTls::default()).await;
+    let past = connect(&url, lenient()).await;
     assert!(!past.contains("PYN_DATABASE_"), "{past}");
     assert_eq!(database.negotiated(), Some(ProtocolVersion::TLSv1_3));
 }
@@ -69,7 +77,7 @@ async fn a_database_elsewhere_without_tls_needs_the_opt_out() {
         }
     });
     let url = format!("postgres://pyn@0.0.0.0:{port}/pyn");
-    let refused = connect(&url, DatabaseTls::default()).await;
+    let refused = connect(&url, lenient()).await;
     assert!(
         refused.contains("PYN_DATABASE_ALLOW_PLAINTEXT"),
         "{refused}"
@@ -80,7 +88,7 @@ async fn a_database_elsewhere_without_tls_needs_the_opt_out() {
     );
 
     let disabled = format!("{url}?sslmode=disable");
-    let refused = connect(&disabled, DatabaseTls::default()).await;
+    let refused = connect(&disabled, lenient()).await;
     assert!(
         refused.contains("PYN_DATABASE_ALLOW_PLAINTEXT"),
         "{refused}"
@@ -88,7 +96,7 @@ async fn a_database_elsewhere_without_tls_needs_the_opt_out() {
 
     let opted_out = DatabaseTls {
         allow_plaintext: true,
-        ..DatabaseTls::default()
+        ..lenient()
     };
     let past = connect(&disabled, opted_out).await;
     assert!(!past.contains("PYN_DATABASE_"), "{past}");

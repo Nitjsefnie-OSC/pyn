@@ -134,6 +134,7 @@ impl ReviewStore for MemoryMetadataStore {
         events: Option<crate::pull::PullEventBuilder<'_>>,
     ) -> Result<(Review, Vec<ReviewThread>)> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
         let id = data.reviews.next();
@@ -209,6 +210,7 @@ impl ReviewStore for MemoryMetadataStore {
         dismissal: Dismissal,
     ) -> Result<Review> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let review = data
@@ -248,6 +250,7 @@ impl ReviewStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
         data.find(number)?.updated_at = now;
@@ -264,6 +267,7 @@ impl ReviewStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<ThreadComment> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         data.reviews.thread(number, thread)?;
@@ -292,6 +296,7 @@ impl ReviewStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let t = data.reviews.thread(number, thread)?;
@@ -320,6 +325,7 @@ impl ReviewStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<ReviewRequest>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
         for reviewer in reviewers {
@@ -356,6 +362,7 @@ impl ReviewStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<ReviewRequest>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let before = data.reviews.requests.len();
@@ -390,6 +397,7 @@ impl ReviewStore for MemoryMetadataStore {
 
     async fn set_review_rule(&self, repo: &RepoId, rule: ReviewRule) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.pulls.entry(repo.clone()).or_default().reviews.rule = rule;
         Ok(())
     }

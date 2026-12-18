@@ -270,7 +270,7 @@ expect "no terminal and no --yes does not install, and does not hang" bad_rc
 expect "asks for --yes" has "$err" "pass --yes"
 
 case_start t5 systemctl
-run_install --shape server --method native --yes --database-url postgres://u:p@h:5432/d
+run_install --shape server --method native --yes --database-url postgres://u:p@h:5432/d?sslmode=verify-full
 expect "native without systemd stops" bad_rc
 expect "native without systemd says so" has "$err" "systemd"
 
@@ -481,11 +481,69 @@ expect "default native URL uses :7878" has "$envp" "PYN_PUBLIC_URL=http://10.0.0
 dbpw=$(sed -n 's/^PYN_DATABASE_URL=postgres:\/\/pyn:\([0-9a-f]*\)@.*/\1/p' "$envp")
 expect "native secrets are not printed" bash -c '! grep -qF -e "$1" "$2" "$3"' _ "$dbpw" "$c/out" "$c/err"
 
-nat n2 --database-url postgres://u:p@db.example.com:5432/pyn
-expect "external database URL is used" has "$c/root/etc/pyn/pyn.env" "PYN_DATABASE_URL=postgres://u:p@db.example.com:5432/pyn"
+nat n2 --database-url "postgres://u:p@db.example.com:5432/pyn?sslmode=verify-full"
+expect "external database URL is used" has "$c/root/etc/pyn/pyn.env" "PYN_DATABASE_URL=postgres://u:p@db.example.com:5432/pyn?sslmode=verify-full"
 expect "external database creates no role" bash -c '[ ! -f "$0" ]' "$c/log.sql"
 nat n3 --database-url mysql://x
 expect "a non-postgres URL is rejected" bad_rc
+new_release=(FAKE_PG_ACTIVE=1 FAKE_LATEST_V1=1)
+natv() { # natv NAME flags...: nat with v1.0.0, a release after 0.4.7, as the latest
+  local n=$1; shift
+  case_start "$n"; extra_env=("${new_release[@]}")
+  run_install --yes --shape server --method native "$@"
+}
+not_installed() { [ ! -e "$c/root/usr/local/bin/pyn-server" ] && [ ! -f "$c/root/etc/systemd/system/pyn.service" ]; }
+natv n3a --database-url postgres://u:p@db.example.com:5432/pyn
+expect "a remote database with no verified certificate is refused" bad_rc
+expect "and the setting and the fix are named" has "$err" "PYN_DATABASE_ALLOW_UNVERIFIED"
+expect "and the flag is named" has "$err" "--database-url"
+expect "and nothing was installed" not_installed
+expect "and no env file was written" bash -c '[ ! -f "$0" ]' "$c/root/etc/pyn/pyn.env"
+nat n3a2 --database-url postgres://u:p@db.example.com:5432/pyn
+expect "a release up to v0.4.7 takes a remote database with no verified certificate" ok_rc
+run_install --yes --shape server --method native --reuse refresh --version v0.1.2-alpha
+expect "and so does a re-run of it" ok_rc
+extra_env=("${new_release[@]}")
+run_install --yes --shape server --method native --reuse use
+expect "and using the installed release as it is, whatever the latest one is" ok_rc
+cp "$c/root/usr/local/bin/pyn-server" "$c/before"
+run_install --yes --shape server --method native --reuse refresh --database-url postgres://u:p@127.0.0.1/pyn
+expect "an upgrade is refused for the URL in the env file, which wins over the flag" bad_rc
+expect "and the env file is named" has "$err" "PYN_DATABASE_URL in /etc/pyn/pyn.env"
+expect "and the installed release stays" cmp "$c/before" "$c/root/usr/local/bin/pyn-server"
+natv n3b --database-url postgres://u:p@127.0.0.1:5432/pyn
+expect "a loopback database needs no certificate check" ok_rc
+with_env() { # with_env NAME LINE...: a case whose /srv/pyn.env exists with these lines
+  case_start "$1"; shift
+  extra_env=("${new_release[@]}")
+  mkdir -p "$c/root/srv"
+  printf '%s\n' "$@" >"$c/root/srv/pyn.env"
+  chmod 600 "$c/root/srv/pyn.env"
+}
+with_env n3c PYN_DATABASE_ALLOW_UNVERIFIED=true
+run_install --yes --shape server --method native --env-file /srv/pyn.env --database-url "postgres://u:p@db.example.com:5432/pyn?sslmode=require"
+expect "the opt-out in the env file lets an unverified database through" ok_rc
+with_env n3d 'PYN_DATABASE_URL="postgres://u:p@db.example.com/pyn?sslmode=verify-full"'
+run_install --yes --shape server --method native --env-file /srv/pyn.env --database-url postgres://u:p@db.example.com/other
+expect "a verified URL in the env file wins over an unverified flag" ok_rc
+expect "and stays" has "$c/root/srv/pyn.env" "/pyn?sslmode=verify-full"
+with_env n3e PGSSLMODE=verify-full
+run_install --yes --shape server --method native --env-file /srv/pyn.env --database-url postgres://u:p@db.example.com/pyn
+expect "PGSSLMODE in the env file verifies a URL that names no mode" ok_rc
+
+# The rule itself, against the table the server's own test reads
+urls=$src/crates/pyn-server/tests/fixtures/database_urls.txt
+for f in get_env is_loopback_host url_decode db_unverified; do
+  eval "$(sed -n "/^$f() {/,/^}/p" "$src/scripts/install.sh")"
+done
+while read -r answer settings url; do
+  [ "$answer" != "#" ] || continue
+  printf '%s\n' "$settings" | tr ',' '\n' >"$work/db.env"
+  got=ok
+  if db_unverified "$url" "$work/db.env"; then got=unverified; fi
+  expect "database URL table: $settings $url is $answer" test "$got" = "$answer"
+done <"$urls"
+
 case_start n4 psql
 extra_env=(); run_install --yes --shape server --method native
 expect "missing PostgreSQL is installed with --yes" has "$c/log" "apt-get install -y -qq postgresql"
@@ -511,7 +569,7 @@ expect "native re-run does not print the setup token" lacks "$c/out" "TOKEN-ABC-
 
 # Checksums and platforms
 case_start s1; extra_env=(FAKE_PG_ACTIVE=1)
-run_install --yes --shape server --method native --version v0.1.0-alpha --database-url postgres://u:p@h/d
+run_install --yes --shape server --method native --version v0.1.0-alpha --database-url postgres://u:p@h/d?sslmode=verify-full
 expect "checksum mismatch aborts" bad_rc
 expect "mismatch is named" has "$c/err" "checksum mismatch"
 expect "mismatch installs no binary" bash -c '[ ! -e "$0" ]' "$c/root/usr/local/bin/pyn-server"
@@ -520,7 +578,7 @@ expect "mismatch creates no user" lacks "$c/log" "useradd"
 
 plat() { # plat NAME UNAME_S UNAME_M
   case_start "$1"; extra_env=(FAKE_PG_ACTIVE=1 "FAKE_UNAME_S=$2" "FAKE_UNAME_M=$3")
-  run_install --yes --shape server --method native --database-url postgres://u:p@h/d
+  run_install --yes --shape server --method native --database-url postgres://u:p@h/d?sslmode=verify-full
 }
 plat a1 Linux x86_64
 expect "x86_64 maps to linux-x86_64" has "$c/log" "pyn-server-v0.1.2-alpha-linux-x86_64.tar.gz"
@@ -779,7 +837,7 @@ case_start y2; extra_env=(FAKE_PG_ACTIVE=1)
 run_install --yes --shape server --method native --env-file /srv/new.env
 expect "native: a path that does not exist yet is created there" test "$(mode_of "$c/root/srv/new.env")" = 600
 expect "native: and referenced by the unit" has "$c/root/etc/systemd/system/pyn.service" "EnvironmentFile=/srv/new.env"
-run_install --yes --shape server --method native --env-file /srv/other.env --database-url postgres://u:p@h/d
+run_install --yes --shape server --method native --env-file /srv/other.env --database-url postgres://u:p@h/d?sslmode=verify-full
 expect "native: a changed env path rewrites the unit" has "$c/root/etc/systemd/system/pyn.service" "EnvironmentFile=/srv/other.env"
 expect "native: the old unit is backed up" baks "$c/root/etc/systemd/system/pyn.service"
 case_start y3; extra_env=(FAKE_PG_ACTIVE=1)
@@ -1021,12 +1079,12 @@ run_install --yes --shape full --dir "$c/pyn"
 expect "a failing pull fails the install" bad_rc
 expect "and reports the status" has "$c/err" "exit status: 3"
 case_start n_q7; extra_env=(FAKE_PG_ACTIVE=1 FAKE_SYSTEMCTL_FAIL=1)
-run_install --yes --shape server --method native --database-url postgres://u:p@h/d
+run_install --yes --shape server --method native --database-url postgres://u:p@h/d?sslmode=verify-full
 expect "a failing systemctl fails the install" bad_rc
 expect "its captured output is shown" has "$c/err" "boom: unit failed"
 expect "its status is shown" has "$c/err" "exit status: 5"
 case_start n_q8; extra_env=(FAKE_PG_ACTIVE=1 FAKE_CURL_NOISE=1)
-run_install --yes --shape server --method native --database-url postgres://u:p@h/d
+run_install --yes --shape server --method native --database-url postgres://u:p@h/d?sslmode=verify-full
 expect "a native install with noisy curl succeeds" ok_rc
 expect "a native install prints no raw curl output" bash -c '! grep -q NOISE "$0" "$1"' "$c/out" "$c/err"
 case_start n_p1; extra_env=(); tty_file="$c/answers"; piped=1
@@ -1152,7 +1210,7 @@ case_start s_e3; run_install --dir "$c/pyn" --yes --shape full --caddy
 expect "--caddy without a site fails unattended and names --site" has "$c/err" "--site"
 case_start s_e4; run_install --dir "$c/pyn" --yes --shape server --site pyn.example.com
 expect "--site with a server-only install fails" bad_rc
-case_start s_e5; run_install --yes --shape full --method native --caddy --site pyn.example.com --database-url postgres://u:p@h:5432/d
+case_start s_e5; run_install --yes --shape full --method native --caddy --site pyn.example.com --database-url postgres://u:p@h:5432/d?sslmode=verify-full
 expect "--caddy with a native install fails" bad_rc
 case_start s_e6; run_install --dir "$c/pyn" --yes --shape full --no-caddy --site pyn.example.com
 expect "--no-caddy with --site fails" bad_rc

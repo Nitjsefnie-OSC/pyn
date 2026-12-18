@@ -439,13 +439,18 @@ impl AccessService {
         let mut dropped = Vec::new();
         if let Some(registry) = &self.registry {
             for repo in registry.list_repos(Some(org)).await? {
-                if let Some(role) = self.store.role_of(&repo.id, user).await?
-                    && self
-                        .store
-                        .remove_role_with_events(&repo.id, user, role, None)
-                        .await?
+                let Some(role) = self.store.role_of(&repo.id, user).await? else {
+                    continue;
+                };
+                match self
+                    .store
+                    .remove_role_with_events(&repo.id, user, role, None)
+                    .await
                 {
-                    dropped.push(repo);
+                    Ok(true) => dropped.push(repo),
+                    // A repository deleted meanwhile took its roles with it.
+                    Ok(false) | Err(PynError::RepoNotFound(_)) => {}
+                    Err(e) => return Err(e),
                 }
             }
         }
@@ -497,5 +502,47 @@ impl AccessService {
             Some(record) => self.is_org(&record.owner).await,
             None => Ok(false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::{MemoryAccessStore, MemoryMetadataStore};
+    use crate::{Role, SystemClock};
+
+    #[tokio::test]
+    async fn a_repository_deleted_while_late_roles_are_dropped_is_skipped() {
+        let (acme, bob) = (UserId::new("acme"), UserId::new("bob"));
+        let store = Arc::new(MemoryAccessStore::new());
+        let meta = Arc::new(MemoryMetadataStore::new());
+        for name in ["game", "tools"] {
+            let record = RepoRecord {
+                id: RepoId::new(name),
+                owner: acme.clone(),
+                name: name.into(),
+                visibility: crate::Visibility::Private,
+                settings: Default::default(),
+                storage_cap: None,
+                object_format: Default::default(),
+                initial_policy: None,
+                import_policy: None,
+                created_at: chrono::Utc::now(),
+                about: Default::default(),
+                fork_of: None,
+                restriction: None,
+            };
+            store
+                .set_role(&record.id, &bob, Role::Reader)
+                .await
+                .unwrap();
+            meta.create_repo(record).await.unwrap();
+        }
+        store.mark_deleted(&RepoId::new("game"));
+        let events = Arc::new(crate::MemoryLimitEvents::new());
+        let access = AccessService::new(store, Arc::new(SystemClock), events).with_registry(meta);
+        let dropped = access.drop_late_roles(&acme, &bob).await.unwrap();
+        let names: Vec<_> = dropped.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["tools"]);
     }
 }

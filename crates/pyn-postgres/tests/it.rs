@@ -20,6 +20,7 @@ mod bootstrap;
 mod contract;
 mod database_time;
 mod default_branch;
+mod deleted_repository;
 mod fork_source;
 mod import_lock;
 mod large_push;

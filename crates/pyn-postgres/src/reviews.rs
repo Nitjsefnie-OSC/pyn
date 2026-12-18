@@ -11,7 +11,7 @@ use pyn_core::{PynError, RepoId, RepoPath, Result, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, db, object_id};
+use super::{PgMetadataStore, db, hold_repo, object_id};
 use crate::num::{column, column_i32, key, stored};
 
 const REVIEW_COLUMNS: &str = "id, number, reviewer, state, body, commit_id, submitted_at, dismissed_by, dismissed_at, dismissed_message";
@@ -266,6 +266,7 @@ impl ReviewStore for PgMetadataStore {
         events: Option<pyn_core::pull::PullEventBuilder<'_>>,
     ) -> Result<(Review, Vec<ReviewThread>)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let pull = locked_open(&mut tx, repo, number).await?;
         let row = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO pull_reviews (repo, number, reviewer, state, body, commit_id, submitted_at)
@@ -354,6 +355,7 @@ impl ReviewStore for PgMetadataStore {
         dismissal: Dismissal,
     ) -> Result<Review> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         Self::locked_pull(&mut tx, repo, number).await?;
         let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {REVIEW_COLUMNS} FROM pull_reviews WHERE repo = $1 AND number = $2 AND id = $3 FOR UPDATE"
@@ -412,6 +414,7 @@ impl ReviewStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         locked_open(&mut tx, repo, number).await?;
         let thread = insert_thread(&mut tx, repo, number, author, thread, None, now).await?;
         touch(&mut tx, repo, number, now).await?;
@@ -429,6 +432,7 @@ impl ReviewStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<ThreadComment> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         Self::locked_pull(&mut tx, repo, number).await?;
         let found: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM pull_threads WHERE repo = $1 AND number = $2 AND id = $3",
@@ -467,6 +471,8 @@ impl ReviewStore for PgMetadataStore {
         by: Option<&UserId>,
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let updated = sqlx::query(
             "UPDATE pull_threads SET resolved_by = $4, resolved_at = $5
              WHERE repo = $1 AND number = $2 AND id = $3",
@@ -476,9 +482,10 @@ impl ReviewStore for PgMetadataStore {
         .bind(key(thread))
         .bind(by.map(UserId::as_str))
         .bind(by.map(|_| now))
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         if updated.rows_affected() == 0 {
             return Err(PynError::ReviewThreadNotFound(thread));
         }
@@ -501,6 +508,7 @@ impl ReviewStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<ReviewRequest>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         locked_open(&mut tx, repo, number).await?;
         for reviewer in reviewers {
             let added = sqlx::query(
@@ -544,6 +552,7 @@ impl ReviewStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<ReviewRequest>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         Self::locked_pull(&mut tx, repo, number).await?;
         let removed = sqlx::query(
             "DELETE FROM pull_review_requests WHERE repo = $1 AND number = $2 AND reviewer = $3",
@@ -600,6 +609,8 @@ impl ReviewStore for PgMetadataStore {
     }
 
     async fn set_review_rule(&self, repo: &RepoId, rule: ReviewRule) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         sqlx::query(
             "INSERT INTO pull_review_rules (repo, required_approvals, dismiss_stale_approvals, block_on_requested_changes)
              VALUES ($1, $2, $3, $4)
@@ -610,9 +621,9 @@ impl ReviewStore for PgMetadataStore {
         .bind(column_i32(rule.required_approvals, "required approvals")?)
         .bind(rule.dismiss_stale_approvals)
         .bind(rule.block_on_requested_changes)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 }

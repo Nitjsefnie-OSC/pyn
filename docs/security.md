@@ -161,10 +161,10 @@ classical. For PostgreSQL the version is checked when the server starts, not on 
 | Server release check (GitHub) | Never |
 | Server check of the certificate at `PYN_PUBLIC_URL` | Not checked unless the address is `https://` |
 | Server to the SMTP relay, STARTTLS or implicit TLS | TLS mode `none` to this machine; another machine only with `PYN_SMTP_ALLOW_PLAINTEXT` |
-| Server to PostgreSQL | A local socket or loopback as `sslmode` says; another machine only with `PYN_DATABASE_ALLOW_PLAINTEXT` |
+| Server to PostgreSQL | A local socket or loopback as `sslmode` says; another machine only with `sslmode=verify-full` (or `verify-ca`), or `PYN_DATABASE_ALLOW_UNVERIFIED` for an unverified certificate and `PYN_DATABASE_ALLOW_PLAINTEXT` for no TLS |
 
 For PostgreSQL, `sslmode` values below `verify-ca` encrypt without verifying the database's certificate, and `require` is
-what a database on another machine gets when the URL names no stricter mode; the server logs a warning at start in that case. The Compose files' bundled database serves
+what a database on another machine gets when the URL names no stricter mode; the server refuses to start in that case unless `PYN_DATABASE_ALLOW_UNVERIFIED=true`, which logs a warning at start instead. The Compose files' bundled database serves
 TLS 1.3, refuses unencrypted TCP, and the server verifies its certificate and name ([database TLS](deployment/compose.md#database-tls)).
 
 **Not covered by the above:**

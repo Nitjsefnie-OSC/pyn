@@ -56,13 +56,19 @@ impl AccessService {
         Ok(record)
     }
 
-    /// Refuses an organization-owner grant a new account could not take under the server default, before the
-    /// account is created or the code is used. A new account owns nothing, so only a default of 0 refuses.
-    pub(super) fn check_server_grant_fits(&self, invitation: &ServerInvitation) -> Result<()> {
-        if let Some(InvitationGrant::Organization {
-            role: OrgRole::Owner,
-            ..
-        }) = &invitation.grant
+    /// Refuses an organization grant a new account could not take, before the account is created or the code is used:
+    /// a full organization, or an owner role under a server default of 0 (a new account owns nothing).
+    pub(super) async fn check_server_grant_fits(
+        &self,
+        invitation: &ServerInvitation,
+    ) -> Result<()> {
+        let Some(InvitationGrant::Organization { org, role }) = &invitation.grant else {
+            return Ok(());
+        };
+        if !self.is_org(org).await? {
+            return Ok(());
+        }
+        if *role == OrgRole::Owner
             && let Some(limit @ 0) = self.config.default_limits.owned_orgs
         {
             return Err(PynError::OwnedOrgLimitReached {
@@ -70,47 +76,107 @@ impl AccessService {
                 limit,
             });
         }
+        if let Some(limit) = self.effective_limits(org).await?.members
+            && self.member_count(org).await? >= limit
+        {
+            let full = Err(PynError::MemberLimitReached {
+                org: org.to_string(),
+                limit,
+                pending: 0,
+            });
+            return self.limit_result(org, full, self.clock.now()).await;
+        }
         Ok(())
     }
 
-    /// Records the use and applies the invitation's role to the account it just created.
+    /// Gives the account an invitation just created its role, and records the use with any role it could not get.
     pub(super) async fn accept_server_invitation(
         &self,
         invitation: &ServerInvitation,
         user: &UserId,
     ) -> Result<()> {
-        self.record_server(
-            user.into(),
-            AuditAction::ServerInvitationUsed,
-            format!("{user} registered with invitation {}", invitation.id),
-        )
-        .await?;
-        match &invitation.grant {
+        let skipped = match &invitation.grant {
             Some(InvitationGrant::Repository { repo, role }) => {
                 let detail = format!("{user} registered as {role}");
-                self.grant_role(repo, user, *role, user, detail.clone())
-                    .await?;
-                self.record(repo, user.into(), AuditAction::MemberAdded, detail)
+                self.grant_new_account(repo, user, *role, user.into(), detail)
                     .await
             }
             Some(InvitationGrant::Organization { org, role }) => {
-                let max_members = self.effective_limits(org).await?.members;
-                let max_owned = self.owned_org_cap(user).await?;
-                let result = self
-                    .store
-                    .add_org_member_capped(org, user, *role, max_members, max_owned)
-                    .await;
-                self.limit_result(org, result, self.clock.now()).await?;
-                self.record(
-                    AuditScope::Org(org.clone()),
-                    user.into(),
-                    AuditAction::OrgMemberAdded,
-                    format!("{user} joined as {role} by server invitation"),
-                )
-                .await
+                self.join_new_account(org, user, *role).await
             }
-            None => Ok(()),
+            None => Ok(None),
+        };
+        let note = skipped.as_ref().ok().cloned().flatten().unwrap_or_default();
+        self.record_server(
+            user.into(),
+            AuditAction::ServerInvitationUsed,
+            format!("{user} registered with invitation {}{note}", invitation.id),
+        )
+        .await?;
+        skipped.map(|_| ())
+    }
+
+    /// Gives an account that was just created its role in `repo` and logs it there. The account cannot be taken back,
+    /// so a repository deleted meanwhile is not an error: the answer is the note of what was skipped.
+    pub(super) async fn grant_new_account(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        role: Role,
+        actor: Actor<'_>,
+        detail: String,
+    ) -> Result<Option<String>> {
+        match self
+            .grant_role(repo, user, role, actor.user, detail.clone())
+            .await
+        {
+            Err(PynError::RepoNotFound(_)) => {
+                return Ok(Some(format!(
+                    "; role {role} in repository {repo} skipped: the repository is deleted"
+                )));
+            }
+            other => other?,
         }
+        self.record(repo, actor, AuditAction::MemberAdded, detail)
+            .await?;
+        Ok(None)
+    }
+
+    /// `grant_new_account` for an organization, which may be deleted or full by now.
+    async fn join_new_account(
+        &self,
+        org: &UserId,
+        user: &UserId,
+        role: OrgRole,
+    ) -> Result<Option<String>> {
+        let skipped = |why| {
+            Ok(Some(format!(
+                "; role {role} in organization {org} skipped: the organization is {why}"
+            )))
+        };
+        if !self.is_org(org).await? {
+            return skipped("deleted");
+        }
+        let max_members = self.effective_limits(org).await?.members;
+        let max_owned = self.owned_org_cap(user).await?;
+        let result = self
+            .store
+            .add_org_member_capped(org, user, role, max_members, max_owned)
+            .await;
+        match self.limit_result(org, result, self.clock.now()).await {
+            Ok(_) => {}
+            Err(PynError::MemberLimitReached { .. }) => return skipped("full"),
+            Err(_) if !self.is_org(org).await? => return skipped("deleted"),
+            Err(e) => return Err(e),
+        }
+        self.record(
+            AuditScope::Org(org.clone()),
+            user.into(),
+            AuditAction::OrgMemberAdded,
+            format!("{user} joined as {role} by server invitation"),
+        )
+        .await?;
+        Ok(None)
     }
 
     /// Creates a one-time invitation to the server. The code is returned once and not stored. Server administrators only.

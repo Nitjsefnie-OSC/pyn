@@ -734,3 +734,234 @@ async fn an_owner_grant_past_the_owned_organization_limit_leaves_registration_un
         .await
         .unwrap();
 }
+
+/// Runs a step the moment the event of a new account is drafted: after the code is used, before the role is given.
+struct AtAccountCreated {
+    inner: pyn_core::MemoryLimitEvents,
+    store: Arc<MemoryAccessStore>,
+    gone: RepoId,
+}
+
+#[async_trait]
+impl pyn_core::LimitEvents for AtAccountCreated {
+    async fn record(
+        &self,
+        event: pyn_core::LimitReached,
+        now: chrono::DateTime<Utc>,
+    ) -> pyn_core::Result<()> {
+        self.inner.record(event, now).await
+    }
+
+    fn draft(
+        &self,
+        event: pyn_core::DomainEvent,
+        now: chrono::DateTime<Utc>,
+    ) -> pyn_core::Result<pyn_core::EventDraft> {
+        if matches!(event, pyn_core::DomainEvent::AccountCreated { .. }) {
+            let mut delete = self.store.delete_repo_access(&self.gone);
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(delete.as_mut().poll(&mut context).is_ready());
+        }
+        self.inner.draft(event, now)
+    }
+}
+
+/// `invite_only`, with the repository `game` deleted while an account is being created.
+fn deleting_game() -> World {
+    let mut w = invite_only();
+    let events = AtAccountCreated {
+        inner: pyn_core::MemoryLimitEvents::new(),
+        store: w.store.clone(),
+        gone: RepoId::new("game"),
+    };
+    w.svc = AccessService::new(w.store.clone(), w.clock.clone(), Arc::new(events))
+        .with_config(AccessConfig {
+            registration: RegistrationMode::InviteOnly,
+            require_email_verification: false,
+            ..AccessConfig::default()
+        })
+        .with_audit(w.audit.clone());
+    w
+}
+
+async fn last_server_event(w: &World) -> (AuditAction, String) {
+    let events = w
+        .audit
+        .list(
+            &AuditScope::Server,
+            &AuditQuery {
+                limit: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    (
+        events[0].action.known().unwrap(),
+        events[0].detail.to_string(),
+    )
+}
+
+fn repo_grant(repo: &RepoId) -> NewServerInvitation {
+    NewServerInvitation {
+        grant: Some(InvitationGrant::Repository {
+            repo: repo.clone(),
+            role: Role::Writer,
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_to_a_deleted_repository_registers_without_its_role() {
+    let game = RepoId::new("game");
+    let alice = UserId::new("alice");
+    // Deleted before the code is used, and between the check and the grant.
+    for (w, before) in [(invite_only(), true), (deleting_game(), false)] {
+        let root = admin(&w).await;
+        let made = w
+            .svc
+            .create_server_invitation(&root, repo_grant(&game))
+            .await
+            .unwrap();
+        if before {
+            w.store.delete_repo_access(&game).await.unwrap();
+        }
+        let up = w
+            .svc
+            .register(Registration::new("alice", PASSWORD).invite(&made.code))
+            .await
+            .unwrap();
+        assert_eq!(up.status, AccountStatus::Active);
+        assert_eq!(w.store.role_of(&game, &alice).await.unwrap(), None);
+        let (action, detail) = last_server_event(&w).await;
+        assert_eq!(action, AuditAction::ServerInvitationUsed);
+        assert!(
+            detail.contains("role writer in repository game skipped"),
+            "{detail}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repository_deleted_while_its_invitation_is_used_leaves_the_account() {
+    let w = deleting_game();
+    let game = RepoId::new("game");
+    let root = admin(&w).await;
+    w.store
+        .set_role(&game, &root.user, Role::Admin)
+        .await
+        .unwrap();
+    let (_, code) = w
+        .svc
+        .create_invite(&root, &game, Role::Writer, Duration::hours(5))
+        .await
+        .unwrap();
+    w.svc
+        .register(Registration::new("alice", PASSWORD).invite(&code))
+        .await
+        .unwrap();
+    let alice = UserId::new("alice");
+    assert!(w.store.user_exists(&alice).await.unwrap());
+    assert_eq!(w.store.role_of(&game, &alice).await.unwrap(), None);
+    let (action, detail) = last_server_event(&w).await;
+    assert_eq!(action, AuditAction::ServerInvitationUsed);
+    assert!(
+        detail.contains("role writer in repository game skipped"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
+async fn a_repository_deleted_while_a_person_is_added_to_it_leaves_the_account() {
+    let w = deleting_game();
+    let game = RepoId::new("game");
+    let root = admin(&w).await;
+    w.store
+        .set_role(&game, &root.user, Role::Admin)
+        .await
+        .unwrap();
+    let alice = w
+        .svc
+        .add_user(&root, &game, "alice", PASSWORD, Role::Writer)
+        .await
+        .unwrap();
+    assert!(w.store.user_exists(&alice).await.unwrap());
+    let (action, detail) = last_server_event(&w).await;
+    assert_eq!(action, AuditAction::AccountAddedByAdmin);
+    assert!(
+        detail.contains("role writer in repository game skipped"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_to_a_deleted_organization_registers_without_its_role() {
+    let w = invite_only();
+    let root = admin(&w).await;
+    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
+    let grant = InvitationGrant::Organization {
+        org: org.clone(),
+        role: OrgRole::Member,
+    };
+    let made = w
+        .svc
+        .create_server_invitation(
+            &root,
+            NewServerInvitation {
+                grant: Some(grant),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    w.svc.delete_org(&root, &org).await.unwrap();
+    w.svc
+        .register(Registration::new("bob", PASSWORD).invite(&made.code))
+        .await
+        .unwrap();
+    let role = w.store.org_role(&org, &UserId::new("bob")).await.unwrap();
+    assert_eq!(role, None);
+    let (action, detail) = last_server_event(&w).await;
+    assert_eq!(action, AuditAction::ServerInvitationUsed);
+    assert!(
+        detail.contains("role member in organization studio skipped"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_to_a_full_organization_is_refused_before_the_code_is_used() {
+    let w = world_with(RegistrationMode::InviteOnly, |c| {
+        c.default_limits.members = Some(1);
+    });
+    let root = admin(&w).await;
+    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
+    let grant = InvitationGrant::Organization {
+        org,
+        role: OrgRole::Member,
+    };
+    let made = w
+        .svc
+        .create_server_invitation(
+            &root,
+            NewServerInvitation {
+                grant: Some(grant),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let err = w
+        .svc
+        .register(Registration::new("bob", PASSWORD).invite(&made.code))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::MemberLimitReached { limit: 1, .. }),
+        "{err}"
+    );
+    assert!(!w.store.user_exists(&UserId::new("bob")).await.unwrap());
+    let listed = w.svc.list_server_invitations(&root).await.unwrap();
+    assert_eq!(listed[0].used_at, None);
+}

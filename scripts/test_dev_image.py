@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from dev_image import contributor_of, plan_prune, tag_for  # noqa: E402
+from dev_image import children_of, contributor_of, mine, plan_prune, tag_for  # noqa: E402
 
 
 def version(ident: int, *tags: str) -> dict:
@@ -37,27 +37,41 @@ class Names(unittest.TestCase):
         self.assertRaises(ValueError, contributor_of, "[]")
 
     def test_tag(self):
-        self.assertEqual(tag_for("Ann", "a1b2c3d" + "0" * 33), "ann-dev-a1b2c3d")
-        self.assertRaises(ValueError, tag_for, "ann", "main")
+        self.assertEqual(tag_for("Ann"), "ann-dev")
 
 
 class Prune(unittest.TestCase):
-    def test_keeps_the_newest_two(self):
-        versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003")), [11])
+    def test_old_untagged_version_goes_new_stays(self):
+        versions = [version(11), version(12, "ann-dev")]
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev", {11})), [11])
 
-    def test_keeps_current_even_when_oldest(self):
-        versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12])
+    def test_same_image_rebuilt_is_kept(self):
+        self.assertEqual(plan_prune([version(12, "ann-dev")], "ann", "ann-dev", {12}), [])
+
+    def test_legacy_hash_tags_go(self):
+        versions = [version(11, "ann-dev-0000001"), version(12, "ann-dev")]
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev", set())), [11])
 
     def test_never_touches_others(self):
         others = [
-            version(20, "bob-dev-0000001"),
-            version(21, "ann-bee-dev-0000001"),
-            version(22, "ann-dev-0000001", "bob-dev-0000001"),
+            version(20, "bob-dev"),
+            version(21, "ann-bee-dev"),
+            version(22, "ann-dev", "bob-dev"),
+            version(23, "ann-dev-0000001", "v1.0.0"),
         ]
-        mine = [version(i, f"ann-dev-00000{i}") for i in (23, 24, 25)]
-        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23])
+        versions = PROTECTED + others + [version(24, "ann-dev")]
+        self.assertEqual(plan_prune(versions, "ann", "ann-dev", set()), [])
+
+    def test_mine_excludes_release_and_untagged(self):
+        self.assertEqual(ids(mine(PROTECTED + [version(30, "ann-dev")], "ann")), [30])
+
+
+class Children(unittest.TestCase):
+    def test_untagged_children_only(self):
+        versions = [dict(version(31), name="sha256:aa"), dict(version(32), name="sha256:bb"),
+                    dict(version(33, "v1.0.0"), name="sha256:cc"), dict(version(34), name="sha256:dd")]
+        index = {"manifests": [{"digest": "sha256:aa"}, {"digest": "sha256:cc"}, {"digest": "sha256:bb"}]}
+        self.assertEqual(ids(children_of(index, versions)), [31, 32])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 name: Dev image
 
-# Publishes pyn-core:<contributor>-dev-<short hash> on demand, replacing the contributor's older dev images,
-# keeping two. Nothing is deployed. See docs/ci.md.
+# Publishes pyn-core:<contributor>-dev on demand, one image per contributor: each build moves the tag and deletes the
+# previous image with its untagged children. Nothing is deployed. See docs/ci.md.
 on:
   workflow_dispatch:
 
@@ -10,7 +10,7 @@ permissions: {}
 env:
   IMAGE: ghcr.io/avalon-initiative/pyn-core
 
-# One group per contributor: builds on two branches never prune each other's image mid-run.
+# One group per contributor: builds on two branches never replace each other's image mid-run.
 concurrency:
   group: dev-image-${{ github.repository }}-${{ github.actor }}
   cancel-in-progress: false
@@ -35,7 +35,7 @@ jobs:
         run: |
           sha=$(git rev-parse HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          SHA="$sha" python3 scripts/dev_image.py meta >> "$GITHUB_OUTPUT"
+          python3 scripts/dev_image.py meta >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -45,19 +45,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Rebuilding an existing tag would leave its old package version untagged, where pruning never reaches it.
-      - name: Look for the image
-        id: existing
+      - name: Note the current image
+        id: old
         env:
-          TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          fi
+          GH_TOKEN: ${{ github.token }}
+          LOGIN: ${{ github.actor }}
+        run: python3 scripts/dev_image.py snapshot >> "$GITHUB_OUTPUT"
 
       # No provenance or SBOM, so that one image is one package version.
       - name: Build and push
-        if: ${{ steps.existing.outputs.found != 'true' }}
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -71,19 +68,21 @@ jobs:
             VERSION=${{ steps.meta.outputs.tag }}
             REVISION=${{ steps.meta.outputs.sha }}
 
-      - name: Keep the newest two dev images per contributor
+      - name: Delete the previous dev image
         env:
           GH_TOKEN: ${{ github.token }}
           LOGIN: ${{ github.actor }}
           TAG: ${{ steps.meta.outputs.tag }}
+          OLD: ${{ steps.old.outputs.old }}
         run: python3 scripts/dev_image.py prune
 
       - name: Summary
         env:
           TAG: ${{ steps.meta.outputs.tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           {
-            echo "Image: \`$IMAGE:$TAG\`"
+            echo "Image: \`$IMAGE:$TAG@$DIGEST\`"
             echo
-            echo "Nothing was deployed. To deploy it, update the versions file in the release repository."
+            echo "Nothing was deployed. To deploy it, pin the image with its digest in the versions file in the release repository, so the cluster rolls."
           } >> "$GITHUB_STEP_SUMMARY"

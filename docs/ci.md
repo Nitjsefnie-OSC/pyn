@@ -57,13 +57,13 @@ Run them after changing a backup or restore script. Pull requests do not run the
 
 ## Dev images
 
-[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev-<hash>` (linux/amd64 only), for example `ann-dev-a1b2c3d`. The contributor is whoever started the run, in lowercase; the hash is the first 7 characters of the commit built.
+[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev` (linux/amd64 only), for example `ann-dev`. The contributor is the GitHub login of whoever started the run, in lowercase; there is no name input, and the tag is overwritten by each build.
 
-It runs only by hand, on any branch (Actions, "Dev image", "Run workflow", or `gh workflow run dev-image.yml --ref <branch>`). Opening or pushing to a pull request builds nothing. A commit already published under the same tag is not rebuilt.
+It runs only by hand, on any branch (Actions, "Dev image", "Run workflow", or `gh workflow run dev-image.yml --ref <branch>`). Opening or pushing to a pull request builds nothing.
 
-Each contributor keeps two dev images: after a successful build and push, anything older than the new one and the one before it is deleted. A failed build deletes nothing, and closing or merging a pull request deletes nothing. One contributor's runs go one at a time, across branches; if several are waiting, GitHub runs only the latest of them. Only package versions whose every tag is a dev tag are ever deleted, so release images, `latest` and untagged versions are untouched. A dev image never moves `latest` or a version tag, and carries no provenance attestation. The naming and deletion rules are in [`scripts/dev_image.py`](https://github.com/avalon-initiative/pyn/blob/main/scripts/dev_image.py) (`make dev-image-test`).
+Each contributor has exactly one dev image: after a successful build and push, the image that held the tag before, and any older `<contributor>-dev-<hash>` image, is deleted together with the untagged platform images and attestations its index lists, so nothing is left orphaned. A dev that runs a deleted image keeps it cached on the nodes until the next deploy. A failed build deletes nothing, and closing or merging a pull request deletes nothing. One contributor's runs go one at a time, across branches; if several are waiting, GitHub runs only the latest of them. Only package versions whose every tag is a dev tag are ever deleted, so release images, `latest` and untagged versions are untouched. A dev image never moves `latest` or a version tag, and carries no provenance attestation. The naming and deletion rules are in [`scripts/dev_image.py`](https://github.com/avalon-initiative/pyn/blob/main/scripts/dev_image.py) (`make dev-image-test`).
 
-Nothing is deployed. The run summary names the image; deploying it means updating the versions file in the release repository.
+Nothing is deployed. The run summary names the image with its digest (`<contributor>-dev@sha256:<digest>`); deploying it means pinning that reference in the versions file in the release repository, so the tag moving is seen as a change and Argo rolls the pods.
 
 ## Moving the pin
 

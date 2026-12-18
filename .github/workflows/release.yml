@@ -234,6 +234,8 @@ jobs:
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
 
       - name: Export the digest
         run: |

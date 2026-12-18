@@ -77,6 +77,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 These pages stay in the repository and are not published on the documentation site.
 
 - [Architecture: the crates, the trait seams, the two homes, a lock and a push end to end](architecture.md)
+- [How work is planned: epics, issues, milestones, the roadmap and who does what](planning.md)
 - [Releasing: from `make release` to the published image and binaries](releasing.md)
 - [Adding a hash algorithm: where SHA-256 is assumed and the steps to add another](hash-algorithms.md)
 - [CI and the pinned git: how the oracle git version is built, cached and moved](ci.md)

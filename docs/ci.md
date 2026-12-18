@@ -57,7 +57,7 @@ Run them after changing a backup or restore script. Pull requests do not run the
 
 ## Dev images
 
-[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev` (linux/amd64 only), for example `ann-dev`. The contributor is the GitHub login of whoever started the run, in lowercase; there is no name input, and the tag is overwritten by each build.
+[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev` (linux/amd64 only), for example `ann-dev`. The contributor is the GitHub login of whoever started the run, in lowercase; there is no name input, and the tag is overwritten by each build. Every dev image is described on its registry page as "Development image for <login>. Not for hosting; use a vX.Y.Z release." (an image label and a manifest annotation set by the dev-image workflow).
 
 It runs only by hand, on any branch (Actions, "Dev image", "Run workflow", or `gh workflow run dev-image.yml --ref <branch>`). Opening or pushing to a pull request builds nothing.
 

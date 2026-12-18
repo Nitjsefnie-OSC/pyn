@@ -699,7 +699,12 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   first). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
   to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
-  to the server. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
+  to the server. An exclusive file that an earlier local commit changed needs the lock even if a later commit, such as a
+  merge that took the server's side, leaves it as the server has it: every pushed commit's change becomes a revision, and so
+  does the merge's choice. The refusal names such a file and the way to push without that change and without its lock:
+  `pyn reset --soft origin/<branch>`, then `pyn commit`, which makes one commit of the local ones and keeps every file as it
+  is. When the local commits also merge or build on another server branch, that would drop the merge from the history, so
+  only the lock is named. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
 - A local commit never records an exclusive file's changes made on an older revision than the local branch has. After
   `pyn update` moves the branch to the server's tip, a copy it skipped for its changes is still an edit of the revision it
@@ -710,13 +715,30 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   [a copy edited on an older revision](#working-in-a-workspace)). A deletion staged on an older revision counts the same.
   Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
   are the person's resolution. Without local commits `pyn commit <path>` sends the revision to the server, which refuses a stale one.
-- `pyn push` refuses a local commit that already holds such a change (one made by an older pyn): an exclusive path the
-  unpublished commits change while the workspace still records the copy at an older revision than the server's commit
-  they build on is named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
+- Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
+  from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
+  a repository share. The record is kept by path and content, not in the commit, so commit ids do not change and it
+  follows the content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
+  raises it. A commit, or an amend, of a path that a commit the server lacks already changed keeps that commit's record,
+  or none; what a merge took from a commit the server has is no local change, so an edit after it is one of the revision the
+  merge brought. A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records,
+  for a conflict the person resolved, the server's revision if one side was the server's; in a conflict between two local
+  commits the result keeps the record of the commit below, or none. A successful push forgets what it
+  sent, except content that another local commit the server lacks, on any branch, still has. A damaged file stops
+  `pyn commit` before it changes anything and names the file; deleting it makes the commits made before then count as
+  edits of an unknown revision.
+- `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
+  file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
+  paths are named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
   `pyn reset HEAD~1`, then commit the file again to keep the changes as the next revision, or take the server's with
-  `pyn checkout -- <path>`. The check reads the workspace's record, so it
-  covers only pushes of the workspace's branch, and a commit that deleted the path, or a later `pyn update` that recorded
-  the path at the server's revision, leaves nothing to compare.
+  `pyn checkout -- <path>`. A deletion is checked the same way. `pyn lock` on a path whose local commit is stale
+  takes the lock but warns that the commit is based on an older revision; the lock does not make it current and the push
+  is still refused.
+- A file in the workspace that pyn does not track, unless a local commit the server lacks already changed that path
+  (say, by deleting it), over a path the server has as exclusive with other content (`pyn update`
+  skips it), is an edit of an unknown version. `pyn commit` refuses it, exit `128`, with the same way out, and a lock alone
+  does not make it current. `pyn lock --keep-mine <path>` takes the lock at the head and keeps the file as the next revision;
+  `pyn lock --take-theirs <path>` writes the head and keeps the file as `<path>.mine`.
 - `pyn status` adds `added|modified|deleted in a local commit` to the paths the unpublished commits changed, and a
   closing line with the number of local commits the server lacks.
 - `pyn update` brings the server's tip and its history into the store but leaves the local branch and the files that
@@ -737,7 +759,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   The replaced commit stays in the store unreferenced. It is refused with exit `128`, changing nothing, when the tip is
   published (published commits are immutable: make a new commit, or `pyn revert`), when the branch has no commit, while a
   merge or rebase is in progress, and in a workspace without the local store (where `--amend` with paths is a usage error,
-  `129`). An amend
+  `129`). An amend keeps the record of the revision an exclusive path was edited from, and so does a commit that changes a
+  path again. An amend
   that would leave the commit changing nothing exits `1` (`pyn reset --soft HEAD~1` drops the commit instead).
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
 - `pyn status` shows `local` as the revision of a file only a local commit has added.
@@ -888,7 +911,8 @@ histories diverged, a merge commit as in git (`pyn pull --rebase` replays the lo
 them is unpublished. Details, output and the refusals are in
 [commits](commits.md#fetch-pull-and-push-with-a-local-store). Deletions and policy-file commits are pushed like any other
 commit. A merge commit is pushed too: a descendant exclusive pointer is adopted without a lock, a shared
-file is merged by content, and an exclusive path both sides changed needs the person's lock (see
+file is merged by content, and an exclusive path both sides changed needs the person's lock, whichever side the
+merge takes, because the local commit that changed it is pushed too (see
 [merge commits in a push](commits.md#merge-commits-in-a-push)).
 
 ### Limits on what a server may send

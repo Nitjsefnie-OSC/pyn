@@ -162,6 +162,20 @@ fn refs_lock(ws: &Workspace) -> PathBuf {
     refs_lock_dir(ws).join("refs.lock")
 }
 
+/// Runs `run` holding the lock of the files that every work tree of the repository reads and writes in `state`.
+pub fn shared_state<T>(ws: &Workspace, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let dir = refs_lock_dir(ws);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let who = || "another pyn command".to_string();
+    let _held = lock(
+        &dir.join("shared.lock"),
+        (Kind::Alone, LONG_WAIT),
+        system,
+        who,
+    )?;
+    run()
+}
+
 /// Takes the workspace's lock until the process ends, or refuses and names the command that has it.
 pub fn take(ws: &Workspace) -> Result<()> {
     take_within(ws, WAIT).context("nothing was changed")

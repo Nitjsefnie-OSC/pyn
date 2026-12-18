@@ -116,8 +116,9 @@ one); that form is deprecated and kept only for older clients.
 
 The base check sees only what the client states. A commit recorded in a local store names its parent, and a push is
 accepted when that parent is the head. If the content was edited from an older revision and committed on top of the head,
-the server sees a change based on the head and cannot tell. The CLI therefore refuses such a commit, and refuses to push
-one an older CLI made, until the person keeps one side
+the server sees a change based on the head and cannot tell. The CLI therefore refuses such a commit, records for every
+exclusive path a local commit changes the revision it was edited from, and refuses to push one that is older than the
+server's head, or has no record because an older CLI made it, until the person keeps one side
 ([local commits](workspace.md#local-commits)).
 
 ## Exclusive is not large-file storage

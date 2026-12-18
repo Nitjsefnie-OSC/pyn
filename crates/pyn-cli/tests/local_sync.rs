@@ -1541,17 +1541,13 @@ fn an_exclusive_conflict_is_resolved_by_choosing_a_side_under_the_lock() {
     );
     assert_eq!(read(&ws, "Content/m.umap"), "map by bob");
     env.ok(&ws, "alice", &["add", "Content/m.umap"]);
-    let err = env.fails(&ws, "alice", &["commit"]);
-    assert!(err.contains("pyn lock Content/m.umap"), "{err}");
-    assert_eq!(
-        parents(&ws, "main").len(),
-        1,
-        "nothing was committed without the lock"
-    );
-
-    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    // The server's own content concludes the merge with no lock.
     env.ok(&ws, "alice", &["commit"]);
     assert_eq!(parents(&ws, "main").len(), 2);
+    // Her earlier commit of the map is pushed too, and that needs the lock.
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(err.contains("lock required"), "{err}");
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(
         read(&clone_with(&env, "third", &[]), "Content/m.umap"),

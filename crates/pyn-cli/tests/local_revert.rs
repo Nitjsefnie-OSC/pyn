@@ -260,7 +260,8 @@ fn an_exclusive_path_only_the_reverted_commit_changed_is_taken() {
 }
 
 #[test]
-fn an_exclusive_path_both_sides_changed_is_a_conflict_that_needs_the_lock() {
+fn an_exclusive_path_both_sides_changed_is_a_conflict_that_takes_the_servers_side_without_the_lock()
+{
     let (env, ws) = with_exclusive();
     commit_local(&env, &ws, "Content/m.umap", "map two", "map two");
     env.ok(&ws, "alice", &["unlock", "Content/m.umap"]);
@@ -277,9 +278,7 @@ fn an_exclusive_path_both_sides_changed_is_a_conflict_that_needs_the_lock() {
     );
     assert_eq!(read(&ws, "Content/m.umap"), "map");
     env.ok(&ws, "alice", &["add", "Content/m.umap"]);
-    let err = env.fails(&ws, "alice", &["revert", "--continue"]);
-    assert!(err.contains("pyn lock Content/m.umap"), "{err}");
-    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    // The content is the server's own, so concluding needs no lock.
     env.ok(&ws, "alice", &["revert", "--continue"]);
     assert_eq!(
         subjects(&ws, "origin/main..main").lines().next(),

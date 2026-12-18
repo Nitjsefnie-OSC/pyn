@@ -296,6 +296,52 @@ pub async fn a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its
     verified(&h).await;
 }
 
+/// Bob's edit of e is pushed with the merge that takes alice's e instead; a branch made from that edit carries it too.
+pub async fn a_branch_from_a_dropped_exclusive_edit_merges_later_without_a_conflict_or_lock(
+    store: Store,
+) {
+    let h = harness(store);
+    let e = path("Content/e.umap");
+    let (files, base) = seeded(&h).await;
+    let (theirs, s1) = server_moved(&h, &files, &base).await;
+    let mine = blob(&h, "e mine").await;
+    let mut ours = files.clone();
+    set(&mut ours, "Content/e.umap", mine);
+    let c1 = build(&ours, Some(base.id), "local e", 3);
+    let takes = build_merge(&theirs, vec![c1.id, s1.id], "take theirs", 4);
+
+    let err = push(&h, "bob", &[&c1, &takes]).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    h.svc
+        .checkout(&e, &user("bob"), Some(RevisionId(2)))
+        .await
+        .unwrap();
+    let pushed = push(&h, "bob", &[&c1, &takes]).await.unwrap();
+    let made: Vec<_> = pushed
+        .revisions
+        .iter()
+        .map(|r| (r.id.0, r.base.map(|b| b.0), r.content))
+        .collect();
+    let taken = theirs["Content/e.umap"].1;
+    assert_eq!(made, [(3, Some(1), mine), (4, Some(3), taken)]);
+    assert!(h.svc.locks().await.unwrap().is_empty());
+
+    // topic starts at the dropped edit and changes only text.
+    let a = blob(&h, "a on topic\n").await;
+    let mut on_topic = ours.clone();
+    set(&mut on_topic, "Source/a.cpp", a);
+    let text = build(&on_topic, Some(c1.id), "text on topic", 5);
+    let mut merged = theirs.clone();
+    set(&mut merged, "Source/a.cpp", a);
+    let merge = build_merge(&merged, vec![takes.id, text.id], "merge topic", 6);
+    let pushed = push(&h, "bob", &[&text, &merge]).await.unwrap();
+    assert!(pushed.revisions.iter().all(|r| r.path != e));
+    assert_eq!(head(&h).await, Some(merge.id));
+    let at_head = h.svc.revision_on("main", &e).await.unwrap().unwrap();
+    assert_eq!((at_head.id, at_head.content), (RevisionId(4), taken));
+    verified(&h).await;
+}
+
 pub async fn the_other_branch_adopts_a_resolution_by_a_pushed_merge_without_a_lock(store: Store) {
     let h = harness(store);
     let e = path("Content/e.umap");

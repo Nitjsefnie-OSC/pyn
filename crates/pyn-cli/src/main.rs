@@ -3835,6 +3835,16 @@ fn run(cli: Cli) -> Result<()> {
                     (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
                     (None, None) => (server_head(&backend, &path)?, false),
                 };
+                // A file of the path that pyn does not track is an edit of an unknown version: the lock is taken
+                // at the head, and which side to keep is asked afterwards.
+                let untracked = ws.as_ref().is_some_and(|w| w.has(&path))
+                    && !explicit
+                    && !committed
+                    && known.is_none();
+                let base = match untracked {
+                    true => server_head(&backend, &path)?,
+                    false => base,
+                };
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
                         take_over,
@@ -3877,6 +3887,17 @@ fn run(cli: Cli) -> Result<()> {
                             None => (Err(e), None),
                         }
                     }
+                    Ok(lock) if untracked => {
+                        let head = server_head_revision(&backend, &path)?.filter(|r| !r.deleted);
+                        let differs = match (&ws, &head) {
+                            (Some(w), Some(head)) => {
+                                let (_, bytes) = localfile::read(&w.abs(&path))?;
+                                crate::workspace::hash_of(&bytes) != head.content
+                            }
+                            _ => false,
+                        };
+                        (Ok(lock), head.filter(|_| differs))
+                    }
                     taken => (taken, None),
                 };
                 let l = taken
@@ -3904,6 +3925,23 @@ fn run(cli: Cli) -> Result<()> {
                         )
                     })
                     .collect::<Vec<_>>();
+                if let (Some(w), true) = (&ws, committed)
+                    && let Some(b) = edit_base::committed_behind(&backend, w, &path)
+                        .ok()
+                        .flatten()
+                {
+                    said.push(format!(
+                        "warning: your local commit of {path} was edited on {}, and the server is at revision {}; \
+                         the lock does not change that, and push refuses the commit: undo it with `pyn reset HEAD~1`, \
+                         then commit the file again to keep your changes as the next revision, or `pyn checkout -- {path}` \
+                         to take the server's",
+                        b.base.map_or_else(
+                            || "an unrecorded revision".to_string(),
+                            |r| format!("revision {r}")
+                        ),
+                        b.head
+                    ));
+                }
                 let mut announced = false;
                 if let (Some(w), Some(head)) = (&ws, &forwarded) {
                     // The copy may have been edited since it was looked at.

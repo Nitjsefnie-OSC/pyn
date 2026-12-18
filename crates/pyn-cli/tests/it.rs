@@ -313,6 +313,7 @@ mod stash_leftovers;
 mod status;
 mod status_short;
 mod switch_refusal_status;
+mod taking_theirs;
 mod teams;
 mod tls;
 mod tokens;

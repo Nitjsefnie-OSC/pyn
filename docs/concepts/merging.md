@@ -181,13 +181,19 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
   into a virtual one. Unrelated histories are not refused, and a deletion against an edit can be resolved either way.
 - A permission change on one side and an edit on the other both count, as in git, also in a rebase, a cherry-pick and a pull.
 - An **exclusive** file both sides changed is a conflict, also while you hold its lock; take a side
-  (`pyn checkout --ours|--theirs -- <path>`), stage it and conclude with `pyn commit`, which needs the lock.
+  (`pyn checkout --ours|--theirs -- <path>`), stage it and conclude with `pyn commit`. The person's own version, or
+  new content, needs the lock to conclude. Taking the file as the server's tip has it needs none when the other version is
+  from a local commit; push then asks for the lock, because that commit and the merge each make a revision, and names
+  [the way to leave the change out](workspace.md#local-commits). When both versions are the server's, as in a merge of
+  another server branch, either choice needs the lock to conclude.
 - Uncommitted changes to files the merge leaves alone are kept; a merge that would overwrite others is refused.
 
 The server judges the merge when it is pushed, with the rules above:
 
 - A merge commit is pushed like any commit ([merge commits in a push](commits.md#merge-commits-in-a-push)): the descendant
-  pointer of an exclusive path is adopted without a lock, a diverged one needs a new revision under the pusher's live lease.
+  pointer of an exclusive path is adopted without a lock, a diverged one needs a new revision under the pusher's live lease,
+  also when the merge takes the version the branch's head has. An exclusive change in another commit of the push needs the
+  lock and makes its revision too, also when the merge drops it.
 - A fast-forward `pyn merge` (or a `pyn rebase` with nothing to replay) made onto commits the server already has is published by the server's own fast-forward
   (`POST .../merge` with `fast_forward: only` and `expect_target`), so it needs no lock beyond what that merge needs. This
   is so only for a push of exactly what one or more such fast-forwards in a row made: to the branch the local one followed

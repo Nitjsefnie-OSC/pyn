@@ -881,7 +881,8 @@ fn replay(
         }
         if cmd.melds() {
             std::fs::create_dir_all(meld_dir(ws))?;
-            let head = repo.commit(&run.tip)?;
+            let head_id = run.tip;
+            let head = repo.commit(&head_id)?;
             let text = meld::add(
                 &meld_dir(ws),
                 &String::from_utf8_lossy(&head.message),
@@ -919,6 +920,14 @@ fn replay(
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 let action = format!("{} ({})", run.op.action(), cmd.word());
                 run.step(run.tip, logged(&action, &record.message));
+                crate::edit_base::adopt_replayed(
+                    backend,
+                    ws,
+                    store,
+                    branch,
+                    &run.tip,
+                    (head_id, &[head_id, id]),
+                )?;
                 parent_tree = tree;
                 if !more_melds(&run) {
                     meld::clear(&meld_dir(ws));
@@ -963,9 +972,10 @@ fn replay(
                 Some(commit.tree),
             )?,
         };
+        let under = run.tip;
         let record = Commit {
             tree,
-            parents: vec![run.tip],
+            parents: vec![under],
             author: replayed_author(store, run.op, who, commit.author)?,
             committer: who.clone(),
             extra_headers: restores,
@@ -979,6 +989,7 @@ fn replay(
             false => run.op.action().to_string(),
         };
         run.step(run.tip, logged(&action, &record.message));
+        crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip, (under, &[id]))?;
         parent_tree = tree;
         if run.op.announces() {
             print_pick(branch, &run.tip, &record.message);
@@ -1429,6 +1440,40 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
     autostash::ended(ws, finish_op(backend, ws, message))
 }
 
+/// The staged paths that are as the server's tip of the branch has them and need no lock to conclude `op`: push goes
+/// through, or names a way. The server refuses a merge that only chooses between two of its own versions without the
+/// lock, so in a merge a local commit must have changed the path.
+fn concludes_unlocked(
+    store: &LocalStore,
+    branch: &str,
+    index: &Index,
+    op: &LocalOp,
+    heads: &[ObjectId],
+) -> Result<BTreeSet<String>> {
+    let Some(published) = store.published(branch)? else {
+        return Ok(BTreeSet::new());
+    };
+    let head = flat(store, Some(published))?;
+    let mut same: BTreeSet<String> = index
+        .entries
+        .iter()
+        .filter(|(path, staged)| match head.get(path.as_bytes()) {
+            Some(entry) => {
+                !staged.deleted
+                    && staged.hash == entry.id.to_hex()
+                    && file_mode(staged.file_mode) == entry.mode
+            }
+            None => staged.deleted,
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    if op.op == Op::Merge && !same.is_empty() {
+        let changed = crate::edit_base::changed_locally(store, heads)?;
+        same.retain(|path| changed.contains(path));
+    }
+    Ok(same)
+}
+
 fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
@@ -1439,10 +1484,12 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
     if matches!(op.op, Op::Rebase | Op::Rewrite) {
         refuse_unstaged(ws, op.op.command())?;
     }
+    let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
+    let unlocked = concludes_unlocked(&store, &state.branch, &index, &op, &[orig, theirs])?;
     let exclusive: Vec<&String> = op
         .sides
         .iter()
-        .filter(|(p, s)| s.exclusive && state.paths.contains_key(*p))
+        .filter(|(p, s)| s.exclusive && state.paths.contains_key(*p) && !unlocked.contains(*p))
         .map(|(p, _)| p)
         .collect();
     if !exclusive.is_empty() {
@@ -1459,22 +1506,28 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             );
         }
     }
-    let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
-    if let Some(at) = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?
-    {
+    let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
+    if let Some(at) = at {
         crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
             state.paths.get(p).is_some_and(|t| t.conflict.is_some())
         })?;
     }
     let mut files = flat_tree(&store, &id_of(&op.result_tree)?)?;
+    let mut resolved = BTreeMap::new();
     for (path, staged) in &index.entries {
         if staged.deleted {
             files.remove(path.as_bytes());
+            if state.paths.get(path).is_some_and(|t| t.conflict.is_some()) {
+                resolved.insert(path.clone(), None);
+            }
             continue;
         }
         let bytes = std::fs::read(staging::content_path(ws, &staged.hash))
             .with_context(|| format!("reading the staged content of {path}"))?;
         let id = store.repo().objects().write(Kind::Blob, &bytes)?;
+        if state.paths.get(path).is_some_and(|t| t.conflict.is_some()) {
+            resolved.insert(path.clone(), Some(id.to_hex()));
+        }
         files.insert(
             path.clone().into_bytes(),
             Entry {
@@ -1483,6 +1536,14 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             },
         );
     }
+    let sides = match op.op {
+        Op::Merge => (orig, Some(theirs)),
+        _ => (
+            id_of(op.tip.as_deref().context("the rebase has no tip")?)?,
+            None,
+        ),
+    };
+    crate::edit_base::record_choices(backend, ws, &store, sides, at, &resolved)?;
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
     let repo = store.repo();
@@ -1603,6 +1664,14 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                     print_pick(&state.branch, &run.tip, &record.message);
                 }
             }
+            crate::edit_base::adopt_replayed(
+                backend,
+                ws,
+                &store,
+                &state.branch,
+                &run.tip,
+                (tip, &[tip, current]),
+            )?;
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);
             start.halt = cmd == Cmd::Edit;

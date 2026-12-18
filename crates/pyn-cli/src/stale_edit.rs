@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
 use crate::staging::Index;
-use crate::workspace::Workspace;
+use crate::workspace::{FileState, Workspace};
 
 /// The revision the local edit builds on and the head the lock was taken at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,13 +63,13 @@ fn save_all(ws: &Workspace, files: BTreeMap<String, Pending>) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// The marked paths whose copy is still recorded at the revision the edit builds on; an update or resolve that moved
-/// the copy on drops the mark.
+/// The marked paths whose copy is still recorded at the revision the edit builds on (0 for an untracked file); an update
+/// or resolve that moved the copy on drops the mark.
 pub fn pending(ws: &Workspace) -> Result<BTreeMap<String, Pending>> {
     let state = ws.load_state()?;
     Ok(load_all(ws)?
         .into_iter()
-        .filter(|(p, m)| state.get(p).is_some_and(|k| k.revision == m.base))
+        .filter(|(p, m)| state.get(p).map_or(0, |k| k.revision) == m.base)
         .collect())
 }
 
@@ -84,6 +84,13 @@ fn clear(ws: &Workspace, path: &str) -> Result<()> {
     let mut all = pending(ws)?;
     all.remove(path);
     save_all(ws, all)
+}
+
+fn built_on(base: u64) -> String {
+    match base {
+        0 => "your copy is not based on a revision of the server".to_string(),
+        base => format!("your changes are on revision {base}"),
+    }
 }
 
 /// What a marked path still needs, for the hints that name it.
@@ -112,8 +119,8 @@ pub fn lines<'a>(
         .filter_map(|p| all.get(p).map(|m| (p, m)))
         .map(|(p, m)| {
             format!(
-                "\n  {p}: your changes are on revision {}, the server is at revision {}; run {}",
-                m.base,
+                "\n  {p}: {}, the server is at revision {}; run {}",
+                built_on(m.base),
                 m.head,
                 how_to_resolve(p)
             )
@@ -126,9 +133,13 @@ pub fn lines<'a>(
 pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) -> Result<()> {
     crate::workspace_lock::take_for_locked(ws)?;
     let mut state = ws.load_state()?;
-    let known = state
-        .get_mut(&head.path)
-        .with_context(|| format!("{} is not tracked in this workspace", head.path))?;
+    let known = state.entry(head.path.clone()).or_insert_with(|| FileState {
+        revision: head.id,
+        hash: head.content.clone(),
+        legacy: false,
+        mode: "exclusive".into(),
+        file_mode: head.file_mode,
+    });
     known.revision = head.id;
     known.hash = head.content.clone();
     known.legacy = false;
@@ -184,11 +195,11 @@ pub fn ask(
 ) -> Result<Option<Side>> {
     writeln!(
         out,
-        "{path}: your changes are on revision {}, the server is at revision {}.\n  \
+        "{path}: {}, the server is at revision {}.\n  \
          m  keep mine as the next revision\n  \
          t  take theirs (revision {}) and keep mine as {}\n  \
          l  decide later (commit and push refuse the file until then)",
-        pending.base,
+        built_on(pending.base),
         pending.head,
         pending.head,
         aside_name(path)

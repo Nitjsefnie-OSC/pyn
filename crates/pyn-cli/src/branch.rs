@@ -11,12 +11,15 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::client::Api;
+use crate::incoming::Seen;
 use crate::local_store::LocalStore;
 use crate::localfile;
 use crate::snapshot::{self, short};
+use crate::spelling::Names;
 use crate::staging::Index;
 use crate::sync::{self, mode_name};
-use crate::workspace::{FileState, Workspace, set_read_only};
+use crate::taken::Fate;
+use crate::workspace::{FileState, Workspace};
 
 /// The default branch a repository starts with, and the one a workspace that records no branch is on.
 pub const DEFAULT_BRANCH: &str = "main";
@@ -982,11 +985,11 @@ pub(crate) fn named_commit(ws: &Workspace, spec: &str) -> Result<String> {
 /// What each path needs, and the paths whose local changes are in the way with why.
 pub(crate) type Plan = (BTreeMap<String, Step>, Vec<(String, &'static str)>);
 
-/// What switching does to one path.
+/// What switching does to one path; a file that is replaced or removed must still be what the plan saw.
 pub(crate) enum Step {
-    Fetch(api::SnapshotEntry),
+    Fetch(api::SnapshotEntry, Seen),
     Adopt(api::SnapshotEntry),
-    Remove,
+    Remove(Seen),
 }
 
 pub(crate) fn state_of(entry: &api::SnapshotEntry) -> FileState {
@@ -1011,17 +1014,24 @@ pub(crate) fn removals_first(
 ) -> impl Iterator<Item = (String, Step)> {
     let (removals, rest): (Vec<_>, Vec<_>) = steps
         .into_iter()
-        .partition(|(_, step)| matches!(step, Step::Remove));
+        .partition(|(_, step)| matches!(step, Step::Remove(_)));
     removals.into_iter().chain(rest)
 }
 
-/// What each path needs for the workspace to match `snapshot`, and the paths whose local changes are in the way.
+/// Why a file of a revision the branch does not have stops a switch or merge.
+pub(crate) const TAKEN: &str =
+    "a revision your branch does not have would be replaced by one that does not build on it";
+
+/// What each path needs for the workspace to match `snapshot`, and the paths whose local changes are in the way. Files in
+/// `fates` are not at the commit that is left: a carried one needs nothing.
 pub(crate) fn plan(
     ws: &Workspace,
     state: &BTreeMap<String, FileState>,
     index: &Index,
     snapshot: &[api::SnapshotEntry],
+    fates: &BTreeMap<String, Fate>,
 ) -> Result<Plan> {
+    let carried = |p: &str| fates.get(p) == Some(&Fate::Carried);
     let wanted: BTreeMap<&str, &api::SnapshotEntry> =
         snapshot.iter().map(|e| (e.path.as_str(), e)).collect();
     let paths: BTreeSet<&str> = state
@@ -1032,24 +1042,32 @@ pub(crate) fn plan(
     let gone: BTreeSet<&str> = state
         .keys()
         .map(String::as_str)
-        .filter(|p| !wanted.contains_key(p))
+        .filter(|p| !wanted.contains_key(p) && !carried(p))
         .collect();
     ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)
         .map_err(declined_in_the_way)?;
-    ws.check_collisions(wanted.keys().copied())?;
+    let stay = paths.iter().copied().filter(|p| carried(p));
+    ws.check_collisions(wanted.keys().copied().chain(stay))?;
+    let names = Names::of(ws, state, index)?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
-    for path in paths {
+    for path in paths.into_iter().filter(|p| !carried(p)) {
         let (known, want) = (state.get(path), wanted.get(path).copied());
-        let target = ws.abs(path);
-        let on_disk = ws.has(path);
-        let modified = match known {
-            Some(k) if on_disk => {
-                let (file_mode, bytes) = localfile::read(&target)?;
-                k.changed(file_mode, &bytes)
+        // A new file that is only staged, under this name in another case.
+        let staged = names
+            .other(ws, path)
+            .filter(|n| want.is_some() && !state.contains_key(*n));
+        let seen = match staged {
+            Some(other) => {
+                conflicts.push((other.to_string(), "staged changes would be lost"));
+                Seen::at(ws, path)?
             }
-            Some(_) => true,
-            None => false,
+            None => names.seen(ws, path)?,
         };
+        let on_disk = seen.exists();
+        let modified = known.is_some() && !(on_disk && seen.recorded(ws, path, known)?);
+        if fates.get(path) == Some(&Fate::InTheWay) && !modified {
+            conflicts.push((path.to_string(), TAKEN));
+        }
         match (known, want) {
             (Some(k), Some(w)) if same_content(k, w) => {
                 steps.insert(path.to_string(), Step::Adopt(w.clone()));
@@ -1058,44 +1076,57 @@ pub(crate) fn plan(
                 if modified {
                     conflicts.push((path.to_string(), "local changes would be overwritten"));
                 }
-                steps.insert(path.to_string(), Step::Fetch(w.clone()));
+                steps.insert(path.to_string(), Step::Fetch(w.clone(), seen));
             }
             (Some(_), None) => {
                 if modified && on_disk {
                     conflicts.push((path.to_string(), "local changes would be lost"));
                 }
-                steps.insert(path.to_string(), Step::Remove);
+                steps.insert(path.to_string(), Step::Remove(seen));
             }
             (None, Some(w)) if on_disk => {
-                let (file_mode, bytes) = localfile::read(&target)?;
-                let same = crate::workspace::hash_of(&bytes) == w.content
-                    && !localfile::mode_differs(w.file_mode, file_mode);
-                if same {
+                let staged = index.entries.get(path);
+                let staged_same = staged.is_none_or(|s| !s.deleted && s.hash == w.content);
+                if seen.is(w.file_mode, &w.content) && staged_same {
                     steps.insert(path.to_string(), Step::Adopt(w.clone()));
                 } else {
                     conflicts.push((path.to_string(), "an untracked file would be overwritten"));
-                    steps.insert(path.to_string(), Step::Fetch(w.clone()));
+                    steps.insert(path.to_string(), Step::Fetch(w.clone(), seen));
                 }
             }
             (None, Some(w)) => {
-                steps.insert(path.to_string(), Step::Fetch(w.clone()));
+                steps.insert(path.to_string(), Step::Fetch(w.clone(), seen));
             }
             (None, None) => {}
         }
     }
     let written = steps
         .iter()
-        .filter(|(_, s)| matches!(s, Step::Fetch(_)))
+        .filter(|(_, s)| matches!(s, Step::Fetch(..)))
         .map(|(p, _)| p.as_str());
     ws.check_replacing(std::iter::empty(), written, &gone)
         .map_err(declined_in_the_way)?;
     for path in index.entries.keys() {
-        let moves = matches!(steps.get(path), Some(Step::Fetch(_) | Step::Remove));
+        let moves = matches!(steps.get(path), Some(Step::Fetch(..) | Step::Remove(_)));
         if moves && !conflicts.iter().any(|(p, _)| p == path) {
             conflicts.push((path.clone(), "staged changes would be lost"));
         }
     }
     Ok((steps, conflicts))
+}
+
+/// Gives folders the case they have in the target of `steps`, before the steps are taken.
+pub(crate) fn respell_folders(
+    ws: &Workspace,
+    (state, index): (&BTreeMap<String, FileState>, &Index),
+    steps: &BTreeMap<String, Step>,
+) -> Result<()> {
+    let (removed, written): (Vec<_>, Vec<_>) =
+        (steps.iter()).partition(|(_, step)| matches!(step, Step::Remove(_)));
+    let removed = removed.into_iter().map(|(p, _)| p.as_str()).collect();
+    let written = written.into_iter().map(|(p, _)| p.as_str());
+    Names::of(ws, state, index)?.respell_folders(ws, &removed, written);
+    Ok(())
 }
 
 /// A file or folder in the way ends a switch with 1, as in git.
@@ -1127,7 +1158,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     };
     let mut state = ws.load_state()?;
     let mut index = Index::load(ws)?;
-    let (steps, conflicts) = plan(ws, &state, &index, &snap)?;
+    let (steps, conflicts) = plan(ws, &state, &index, &snap, &BTreeMap::new())?;
     if !conflicts.is_empty() && !force {
         let mut message = String::from("local changes would be overwritten by the switch:\n");
         for (path, why) in &conflicts {
@@ -1144,6 +1175,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     let mut staged = stage(ws, &steps, &|path, revision, to| {
         backend.download(path, Some(revision), to)
     })?;
+    respell_folders(ws, (&state, &index), &steps)?;
     let failed = apply_all(ws, &mut state, steps, &mut |path, w| {
         let (file, found) = staged.take(path)?;
         sync::place_file(ws, &file_entry(w, &locks), &file, found, &me)
@@ -1171,7 +1203,7 @@ pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
             entry.base_revision = Some(w.revision);
             true
         }
-        Some(Step::Fetch(_) | Step::Remove) => false,
+        Some(Step::Fetch(..) | Step::Remove(_)) => false,
         None => true,
     });
 }
@@ -1186,8 +1218,8 @@ pub(crate) fn apply_all(
     let mut failed = Vec::new();
     for (path, step) in removals_first(steps) {
         let wanted = match &step {
-            Step::Adopt(w) | Step::Fetch(w) => Some(state_of(w)),
-            Step::Remove => None,
+            Step::Adopt(w) | Step::Fetch(w, _) => Some(state_of(w)),
+            Step::Remove(_) => None,
         };
         if let Err(e) = apply_step(ws, state, (path.clone(), step), fetch) {
             match wanted {
@@ -1210,14 +1242,13 @@ pub(crate) fn apply_step(
         Step::Adopt(w) => {
             state.insert(path, state_of(&w));
         }
-        Step::Remove => {
-            let target = ws.dest(&path)?;
-            set_read_only(&target, false)?;
-            let _ = std::fs::remove_file(&target);
+        Step::Remove(seen) => {
+            crate::incoming::remove(ws, &path, &seen)?;
             remove_empty_parents(ws, &path);
             state.remove(&path);
         }
-        Step::Fetch(w) => {
+        Step::Fetch(w, seen) => {
+            seen.check(ws, &path)?;
             let fetched = fetch(&path, &w)?;
             state.insert(path, fetched);
         }
@@ -1261,7 +1292,7 @@ pub(crate) fn stage(
         files: BTreeMap::new(),
     };
     for (n, (path, step)) in steps.iter().enumerate() {
-        if let Step::Fetch(w) = step {
+        if let Step::Fetch(w, _) = step {
             std::fs::create_dir_all(&staged.dir)
                 .with_context(|| format!("creating {}", staged.dir.display()))?;
             let file = staged.dir.join(n.to_string());
@@ -1437,7 +1468,8 @@ pub(crate) fn restore_paths(
             sync::place_blob(backend, ws, entry, content, &me)?;
             continue;
         }
-        sync::fetch(backend, ws, entry, *revision, &me)?;
+        let seen = Seen::at(ws, &entry.path)?;
+        sync::fetch(backend, ws, entry, (*revision, &seen), &me)?;
     }
     Ok(())
 }
@@ -1495,7 +1527,8 @@ pub fn restore_revision(
             confirm_discard(why, &[path.to_string()])?;
         }
         // The record keeps the revision the copy builds on, so the content reads as a change.
-        sync::fetch(backend, ws, &entry, revision, &me)?;
+        let seen = Seen::at(ws, path)?;
+        sync::fetch(backend, ws, &entry, (revision, &seen), &me)?;
     }
     if staged {
         let bytes = backend.content(path, revision, None)?;
@@ -1587,7 +1620,7 @@ mod tests {
             revision: 1,
             file_mode: api::FileMode::Regular,
         };
-        (path.into(), Step::Fetch(entry))
+        (path.into(), Step::Fetch(entry, Seen::NOTHING))
     }
 
     #[test]

@@ -121,6 +121,8 @@ pub(crate) struct Saved<'a> {
     /// The abbreviated id and subject of `head`.
     pub at: &'a str,
     pub message: Option<&'a str>,
+    /// Headers of the stash commit itself.
+    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Writes the commits git makes of a stash: the work tree on top of `HEAD`, the index and any untracked files. Returns
@@ -130,30 +132,35 @@ pub(crate) fn write_commits(
     saved: &Saved<'_>,
     (author, committer): (Signature, Signature),
 ) -> Result<(ObjectId, String)> {
-    let commit = |tree, parents, message: String| -> Result<ObjectId> {
+    let commit = |tree, parents, message: String, extra_headers| -> Result<ObjectId> {
         let record = Commit {
             tree,
             parents,
             author: author.clone(),
             committer: committer.clone(),
-            extra_headers: Vec::new(),
+            extra_headers,
             message: message.into_bytes(),
         };
         let body = record.encode(repo.algorithm())?;
         Ok(repo.objects().write(ObjectKind::Commit, &body)?)
     };
     let base = format!("{}: {}", saved.branch, saved.at);
-    let index = commit(saved.index, vec![saved.head], format!("index on {base}\n"))?;
+    let index = format!("index on {base}\n");
+    let index = commit(saved.index, vec![saved.head], index, Vec::new())?;
     let mut parents = vec![saved.head, index];
     if let Some(tree) = saved.untracked {
         let message = format!("untracked files on {base}\n");
-        parents.push(commit(tree, Vec::new(), message)?);
+        parents.push(commit(tree, Vec::new(), message, Vec::new())?);
     }
     let message = match saved.message {
         Some(m) => format!("On {}: {m}", saved.branch),
         None => format!("WIP on {base}"),
     };
-    Ok((commit(saved.work, parents, message.clone())?, message))
+    let headers = saved.headers.clone();
+    Ok((
+        commit(saved.work, parents, message.clone(), headers)?,
+        message,
+    ))
 }
 
 /// Takes the stash `found` off the list, unless another command has changed the list since it was found.

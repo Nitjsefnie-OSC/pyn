@@ -709,7 +709,7 @@ fn populate(
         } else {
             pyn_gitwork::check_paths(files.keys().map(Vec::as_slice))?;
             linked.check_collisions(files.keys())?;
-            bring_to(backend, &linked, store, &tip)?;
+            bring_to(backend, &linked, store, (None, &tip))?;
         }
         let own = tree_store(&linked)?;
         let attached = matches!(start, Start::Branch { .. });

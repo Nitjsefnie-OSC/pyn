@@ -181,7 +181,6 @@ fn join(
 ) -> Result<Joined> {
     let mut judge = Judge::new(backend, theirs);
     judge.preset(modes.clone());
-    judge.never_keep();
     store.join_judged(backend, &mut judge, (base, ours, theirs), labels)
 }
 
@@ -303,12 +302,12 @@ fn undo_on_failure(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
-    back: Option<ObjectId>,
+    (from, back): (Option<ObjectId>, Option<ObjectId>),
     moved: Result<()>,
 ) -> Result<()> {
     let Err(e) = moved else { return Ok(()) };
     let Some(back) = back else { return Err(e) };
-    match local_switch::bring_to(backend, ws, store, &back) {
+    match local_switch::bring_to(backend, ws, store, (from, &back)) {
         Ok(()) => Err(e),
         Err(undo) => Err(e.context(format!("the files could not be put back either: {undo:#}"))),
     }
@@ -367,11 +366,11 @@ pub fn run(
         if aside {
             autostash::put_aside(backend, ws, &store)?;
         }
-        local_switch::bring_to(backend, ws, &store, &theirs)?;
+        local_switch::bring_to(backend, ws, &store, (ours, &theirs))?;
         let earlier = forwarded::standing(&store, &here);
         let why = format!("merge {spec}: Fast-forward");
         let moved = store.move_branch((&here, "merging"), was, &theirs, Reason::new(&theirs, &why));
-        undo_on_failure(backend, ws, &store, ours, moved)?;
+        undo_on_failure(backend, ws, &store, (Some(theirs), ours), moved)?;
         if let Some(ours) = ours {
             forwarded::note(&store, &here, (&ours, &theirs), earlier)?;
         }
@@ -473,10 +472,10 @@ pub fn run(
         (&author(&store, &who)?, &who),
         clean_message(&[message]),
     )?;
-    local_switch::bring_to(backend, ws, &store, &tip)?;
+    local_switch::bring_to(backend, ws, &store, (Some(ours), &tip))?;
     let why = format!("merge {spec}: Merge made by the 'ort' strategy.");
     let moved = store.move_branch((&here, "merging"), was, &tip, Reason::new(&tip, &why));
-    undo_on_failure(backend, ws, &store, Some(ours), moved)?;
+    undo_on_failure(backend, ws, &store, (Some(tip), Some(ours)), moved)?;
     println!("Merge made by the 'ort' strategy.");
     print_paths(&before, &joined.files);
     hint();

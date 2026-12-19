@@ -67,7 +67,8 @@ An edit to an exclusive file needs its lock, wherever the edit sits. In a worksp
 
 - A stash that would take in an exclusive file you changed without holding its lock is refused, and names the file. Lock it
   (`pyn lock <path>`), or stash the other files by name.
-- After a stash the exclusive file is as it was committed, and you still hold the lock.
+- After a stash the exclusive file is as it was committed, or as the [newer revision](workspace.md#working-in-a-workspace)
+  your lock brought in, and you still hold the lock. The stash records the version the edit was made on.
 - `pop`, `apply` and `branch` refuse to put back an exclusive file whose lock you no longer hold, also when it lapsed or
   somebody else has it. Nothing changes and the entry stays; lock the file and run the command again.
 - When somebody published a newer revision in between, an exclusive file is a conflict, never merged or replaced.

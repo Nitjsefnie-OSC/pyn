@@ -136,12 +136,20 @@ fn update_brings_in_newer_files_but_never_overwrites_local_edits() {
         "{status}"
     );
 
-    let out = env.ok(&ws, "alice", &["update"]);
-    assert!(out.contains("updated 3 file(s)"), "{out}");
+    let err = env.fails(&ws, "alice", &["update"]);
     assert!(
-        out.contains("skipped Source/b.cpp") && out.contains("local changes"),
-        "{out}"
+        err.contains("Source/b.cpp") && !err.contains("Source/a.cpp"),
+        "{err}"
     );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
+        "a one",
+        "nothing changed"
+    );
+    assert!(!ws.join("Source/new.cpp").exists());
+    std::fs::write(ws.join("Source/b.cpp"), "b one").unwrap();
+    let out = env.ok(&ws, "alice", &["update"]);
+    assert!(out.contains("updated 4 file(s)"), "{out}");
     assert_eq!(
         std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
         "a two"
@@ -149,11 +157,6 @@ fn update_brings_in_newer_files_but_never_overwrites_local_edits() {
     assert_eq!(
         std::fs::read_to_string(ws.join("Source/new.cpp")).unwrap(),
         "brand new"
-    );
-    assert_eq!(
-        std::fs::read_to_string(ws.join("Source/b.cpp")).unwrap(),
-        "b local edit",
-        "local edits survive"
     );
     assert_eq!(
         std::fs::read_to_string(ws.join("Content/m.umap")).unwrap(),

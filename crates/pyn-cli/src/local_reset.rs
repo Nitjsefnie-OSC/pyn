@@ -13,6 +13,7 @@ use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
 use crate::local_sync::api_mode;
 use crate::snapshot::{self, Base, short};
+use crate::spelling::Names;
 use crate::staging::{self, Index};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 use crate::{branch, localfile, merging, sync};
@@ -342,6 +343,15 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         let file = ws.dest(path)?;
         set_read_only(&file, false)?;
         std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+    }
+    if kind == Kind::Hard {
+        let (removed, written): (Vec<_>, Vec<_>) =
+            (paths.iter()).partition(|(p, (old, _))| old.is_none() && !let_go.contains(*p));
+        Names::of(ws, &state, &Index::default())?.respell_folders(
+            ws,
+            &removed.iter().map(|(p, _)| p.as_str()).collect(),
+            written.iter().map(|(p, _)| p.as_str()),
+        );
     }
     let mut order: Vec<_> = paths.into_iter().collect();
     order.sort_by_key(|(_, (old, _))| old.is_some());

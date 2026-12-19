@@ -428,10 +428,16 @@ impl LocalStore {
 
     /// The local commits the server's tip does not have, and the paths whose content they changed in all.
     pub fn unpublished(&self, branch: &str) -> Result<Unpublished> {
+        match self.tip(branch)? {
+            Some(tip) => self.unpublished_at(branch, tip),
+            None => Ok(Unpublished::default()),
+        }
+    }
+
+    /// [`Self::unpublished`] with the branch at `tip`.
+    pub(crate) fn unpublished_at(&self, branch: &str, tip: ObjectId) -> Result<Unpublished> {
         let repo = self.repo();
-        let (Some(tip), published) = (self.tip(branch)?, self.compared_to(branch)?) else {
-            return Ok(Unpublished::default());
-        };
+        let published = self.compared_to(branch)?;
         if Some(tip) == published {
             return Ok(Unpublished::default());
         }

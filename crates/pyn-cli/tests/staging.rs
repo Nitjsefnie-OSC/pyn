@@ -345,8 +345,8 @@ fn update_leaves_a_staged_file_alone() {
     env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
 
     env.seed("bob", "Source/a.cpp", "bob", Some(1));
-    let out = env.ok(&ws, "alice", &["update"]);
-    assert!(out.contains("Source/a.cpp: staged"), "{out}");
+    let err = env.fails(&ws, "alice", &["update"]);
+    assert!(err.contains("Source/a.cpp"), "{err}");
     assert_eq!(
         std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
         "two"
@@ -475,11 +475,16 @@ fn update_removes_a_file_the_server_deleted_unless_it_has_local_changes() {
     env.ok(&ws, "alice", &["commit", "-am", "drop both"]);
 
     write(&other, "Source/b.cpp", "bob edit");
-    let out = env.ok(&other, "bob", &["update"]);
-    assert!(out.contains("removed 1"), "{out}");
-    assert!(out.contains("Source/b.cpp: local changes"), "{out}");
-    assert!(!other.join("Source/a.cpp").exists());
+    let err = env.fails(&other, "bob", &["update"]);
+    assert!(
+        err.contains("Source/b.cpp") && !err.contains("Source/a.cpp"),
+        "{err}"
+    );
+    assert!(other.join("Source/a.cpp").exists());
     assert!(other.join("Source/b.cpp").exists());
+    std::fs::write(other.join("Source/b.cpp"), "one").unwrap();
+    let out = env.ok(&other, "bob", &["update"]);
+    assert!(out.contains("removed 2"), "{out}");
 }
 
 #[test]

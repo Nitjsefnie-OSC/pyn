@@ -49,9 +49,11 @@ mod freeze;
 mod git_home;
 mod git_log_options;
 mod http_transport;
+mod incoming;
 mod init_pyn;
 mod json_out;
 mod limits;
+mod lines;
 mod local_blame;
 mod local_branch_merge;
 mod local_branches;
@@ -105,6 +107,7 @@ mod sanitize;
 mod server_tags;
 mod short_status;
 mod snapshot;
+mod spelling;
 mod staging;
 mod stale_edit;
 mod standalone;
@@ -113,6 +116,7 @@ mod status_color;
 mod stranded;
 mod sync;
 mod table;
+mod taken;
 mod time;
 mod token_args;
 mod transfer;
@@ -2983,7 +2987,11 @@ fn run(cli: Cli) -> Result<()> {
     }
 
     if let Some(w) = &ws
-        && let Command::Workspaces(Workspaces::Update { .. }) = &cli.command
+        && let Command::Workspaces(Workspaces::Update {
+            paths, revision, ..
+        }) = &cli.command
+        // Files of a commit that is named need no branch of the server.
+        && (paths.is_empty() || revision.is_none())
     {
         branch::require_published(w, "update")?;
     }
@@ -3856,10 +3864,11 @@ fn run(cli: Cli) -> Result<()> {
                     && !explicit
                     && !committed
                     && known.is_none();
-                let base = match untracked {
+                let mut base = match untracked {
                     true => server_head(&backend, &path)?,
                     false => base,
                 };
+                let history = base.history.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
                         take_over,
@@ -3895,7 +3904,7 @@ fn run(cli: Cli) -> Result<()> {
                             Some(head) => {
                                 let base = LockBase {
                                     commit: Some(head.commit.clone()),
-                                    revision: None,
+                                    ..Default::default()
                                 };
                                 (take(base), Some(head))
                             }
@@ -4015,6 +4024,10 @@ fn run(cli: Cli) -> Result<()> {
                             }
                         };
                     }
+                    // A history from before the head was made does not have it.
+                    let history = history.filter(|all| all.iter().any(|r| r.id == head.id));
+                    let received = history.map(|all| (path.as_str(), all));
+                    let _ = lines::learn(&backend, w, received, None);
                 } else if let Some(w) = &ws {
                     sync::after_lock(w, &path)?;
                 }
@@ -4518,7 +4531,21 @@ fn run(cli: Cli) -> Result<()> {
                 && !merging::in_progress(w)
                 && branch::require_published(w, "restore").is_ok()
             {
-                sync::update(&backend, w, &[path], None)?;
+                // The revision is restored on the server by now; a copy with changes of its own stays.
+                match sync::update(&backend, w, std::slice::from_ref(&path), None) {
+                    Err(e) if e.is::<local_sync::Rejected>() => {
+                        let tracked = w.load_state()?.contains_key(&path);
+                        let staged = staging::Index::load(w)?.entries.contains_key(&path);
+                        eprintln!(
+                            "warning: the revision was restored on the server, but the workspace's {path} has changes of \
+                             its own and was left as it is; to get the restored one, {}, then run `pyn update {path}`",
+                            incoming::Held::of(tracked, staged)
+                                .way_out()
+                                .replace("<path>", &path)
+                        );
+                    }
+                    other => other?,
+                }
             }
         }
         Command::Locking(Locking::Unlock {
@@ -6583,6 +6610,8 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
 struct LockBase {
     commit: Option<String>,
     revision: Option<u64>,
+    /// The history of the path on the branch, when finding the commit read it whole.
+    history: Option<Vec<api::Revision>>,
 }
 
 impl LockBase {
@@ -6593,19 +6622,21 @@ impl LockBase {
         let Some(rev) = revision.filter(|&r| r != 0) else {
             return Ok(Self::default());
         };
-        let found = match backend.path_revision(path, rev) {
+        let (found, history) = match backend.path_revision(path, rev) {
             Ok(found) => found,
-            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => None,
+            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => (None, None),
             Err(e) => return Err(e),
         };
         Ok(match found {
             Some(r) => Self {
                 commit: Some(r.commit),
                 revision: None,
+                history,
             },
             None => Self {
                 commit: None,
                 revision: Some(rev),
+                history,
             },
         })
     }
@@ -6636,12 +6667,17 @@ fn local_base(
     {
         heads.push(id);
     }
-    if !store.reach(heads)?.contains(&server) {
+    // The commit may have been made on a revision that a lock brought in, which the branch does not have yet.
+    let ahead = match known {
+        Some(rev) => lines::Lines::new(backend, ws, Some(&store)).came_after(path, rev, &server)?,
+        None => false,
+    };
+    if ahead || !store.reach(heads)?.contains(&server) {
         return Ok((LockBase::at_revision(backend, path, known)?, true));
     }
     let base = LockBase {
         commit: Some(server.to_hex()),
-        revision: None,
+        ..Default::default()
     };
     Ok((base, true))
 }
@@ -6651,7 +6687,7 @@ fn local_base(
 fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
     Ok(LockBase {
         commit: server_head_revision(backend, path)?.map(|r| r.commit),
-        revision: None,
+        ..Default::default()
     })
 }
 

@@ -213,7 +213,7 @@ fn find_older(
             out.unknown.get_or_insert_with(|| path.clone());
         }
         // The same revision means that only local commits lie between them, and the file is an edit of those.
-        if then.revision == 0 || then.revision >= now.revision {
+        if then.revision == 0 || then.revision == now.revision {
             continue;
         }
         let pending = Pending {
@@ -243,6 +243,20 @@ fn find_older(
         }
     }
     Ok(())
+}
+
+/// Which of `files` a commit before `tip` on its line had as given.
+pub(crate) fn had_before(
+    store: &LocalStore,
+    tip: &ObjectId,
+    files: &BTreeMap<String, (String, api::FileMode)>,
+) -> Result<BTreeSet<String>> {
+    if files.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let (_, past) = look_back(store, tip, files)?;
+    let same = past.into_iter().filter(|(_, p)| p.same.is_some());
+    Ok(same.map(|(path, _)| path).collect())
 }
 
 /// The first parents from `tip` as far as needed, and what they say of the files in `disk`.

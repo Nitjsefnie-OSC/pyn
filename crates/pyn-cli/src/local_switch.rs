@@ -12,12 +12,14 @@ use crate::backend::Backend;
 use crate::branch::{self, BranchArgs, Step};
 use crate::client::Api;
 use crate::git_home::Exits;
+use crate::incoming::Seen;
 use crate::local_branches::{DETACHED, HEADS, same_branch};
-use crate::local_store::{LocalStore, parse_id};
+use crate::local_store::{LocalStore, file_mode, parse_id};
 use crate::local_sync::{Declined, Rejected};
 use crate::snapshot::short;
 use crate::staging::Index;
 use crate::sync;
+use crate::taken::{self, Fate, Taken};
 use crate::workspace::{FileState, Workspace, set_read_only};
 use crate::{local_sync, local_tags, localfile, merging};
 
@@ -428,7 +430,7 @@ pub(crate) fn find_target(
 }
 
 /// The newest commits in `known` that `tip` builds on: one, unless it joins lines of the server that are apart.
-fn newest_known(
+pub(crate) fn newest_known(
     store: &LocalStore,
     tip: &ObjectId,
     known: &HashSet<ObjectId>,
@@ -475,7 +477,7 @@ pub(crate) fn entries_checked(
         true => HashSet::new(),
         false => store.on_server()?,
     };
-    let mut server: BTreeMap<String, api::SnapshotEntry> = BTreeMap::new();
+    let mut server: BTreeMap<String, Vec<api::SnapshotEntry>> = BTreeMap::new();
     let bases = match known.is_empty() {
         true => Vec::new(),
         false => newest_known(store, tip, &known)?,
@@ -485,13 +487,7 @@ pub(crate) fn entries_checked(
         let listed = backend.snapshot(Some(&base.to_hex()));
         failed |= listed.is_err();
         for e in listed.map(|(_, entries)| entries).unwrap_or_default() {
-            match server.get_mut(&e.path) {
-                Some(other) if other.revision >= e.revision => {}
-                Some(other) => *other = e,
-                None => {
-                    server.insert(e.path.clone(), e);
-                }
-            }
+            server.entry(e.path.clone()).or_default().push(e);
         }
     }
     let tree = store.tree_of(Some(*tip))?;
@@ -509,16 +505,24 @@ pub(crate) fn entries_checked(
             .and_then(|b| crate::policy::Policy::parse(&String::from_utf8_lossy(&b))),
         None => Some(crate::policy::Policy::none()),
     };
+    let mut made_on = crate::edit_base::MadeOn::new(store);
     let mut out = Vec::new();
     for (path, entry) in files {
         let path = String::from_utf8_lossy(&path).into_owned();
         let content = entry.id.to_hex();
-        let known = server.get(&path);
+        // Of several lines of the server the one that has this content counts.
+        let known = (server.get(&path).into_iter().flatten())
+            .max_by_key(|e| (e.content == content, e.revision));
         let (revision, mode) = match (known, &policy) {
             (Some(s), _) if s.content == content => (s.revision, s.mode),
             (_, Some(p)) => (known.map_or(0, |s| s.revision), p.mode_for(&path)),
             (Some(s), None) => (s.revision, s.mode),
             (None, None) => (0, api::Mode::Shared),
+        };
+        let edited = mode == api::Mode::Exclusive && known.is_none_or(|s| s.content != content);
+        let revision = match edited && !store.standalone() {
+            true => made_on.of(&path, &content)?.unwrap_or(revision),
+            false => revision,
         };
         out.push(api::SnapshotEntry {
             path,
@@ -557,6 +561,7 @@ pub(crate) fn go(
         crate::work_trees::refuse_switch(ws, name)?;
     }
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
+    let here = store.tip(&branch::name(Some(ws)))?;
     let left = match branch::name(Some(ws)) == DETACHED {
         true => store.tip(DETACHED)?,
         false => None,
@@ -564,7 +569,11 @@ pub(crate) fn go(
     let snap = entries_at(backend, store, tip)?;
     let mut state = ws.load_state()?;
     let mut index = Index::load(ws)?;
-    let (steps, conflicts) = branch::plan(ws, &state, &index, &snap)?;
+    let fates = match force {
+        true => BTreeMap::new(),
+        false => fates(backend, ws, store, (&state, &index), (here, tip, &snap))?,
+    };
+    let (steps, conflicts) = branch::plan(ws, &state, &index, &snap, &fates)?;
     if !conflicts.is_empty() && !force {
         let mut message = String::from("local changes would be overwritten by the switch:\n");
         for (path, why) in &conflicts {
@@ -573,6 +582,7 @@ pub(crate) fn go(
         message.push_str(
             "commit or stash them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
+        message.push_str(&newer_hint((ws, store), here, &conflicts)?);
         return Err(Declined(message).into());
     }
     bring_content(backend, store, &steps)?;
@@ -589,6 +599,7 @@ pub(crate) fn go(
         .unwrap_or_default();
     let me = backend.whoami().unwrap_or_default();
     branch::carry_staged(&mut index, &steps);
+    branch::respell_folders(ws, (&state, &index), &steps)?;
     let failed = branch::apply_all(ws, &mut state, steps, &mut |path, w| {
         place(backend, ws, (path, w), (&locks, &me))
     });
@@ -735,18 +746,75 @@ fn warn_left_behind(store: &LocalStore, old: &ObjectId) -> Result<()> {
     Ok(())
 }
 
-/// Brings the working tree and its records to the commit `tip`, keeping local changes the move does not touch; refuses,
-/// changing nothing, when it would overwrite any.
+/// What becomes, on the way from the commit `from` to `tip`, of the files whose record is not what `from` has: an
+/// edited one stays where both have the same file, as in git, and an exclusive one that is newer than `from` also where
+/// `tip` has an older version.
+fn fates(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    (state, index): (&BTreeMap<String, FileState>, &Index),
+    (from, tip, snap): (Option<ObjectId>, &ObjectId, &[api::SnapshotEntry]),
+) -> Result<BTreeMap<String, Fate>> {
+    let mut out = BTreeMap::new();
+    let Some(from) = from.filter(|_| !store.standalone()) else {
+        return Ok(out);
+    };
+    let own = crate::local_merge::flat(store, Some(from))?;
+    let there: BTreeMap<&str, &api::SnapshotEntry> =
+        snap.iter().map(|e| (e.path.as_str(), e)).collect();
+    let taken = Taken::find((backend, ws), store, state, (from, &own), &[*tip], false)?;
+    for (path, known) in state {
+        let entry = own.get(path.as_bytes());
+        if known.legacy || taken::is_at(known, entry) {
+            continue;
+        }
+        let want = there.get(path.as_str());
+        let wanted = want.map(|e| e.content.as_str());
+        let same = entry.map(|e| (e.id.to_hex(), e.mode))
+            == want.map(|w| (w.content.clone(), file_mode(w.file_mode)));
+        if let Some(fate) = taken.fate(path, wanted) {
+            out.insert(path.clone(), fate);
+        } else if wanted != Some(known.hash.as_str())
+            && same
+            && (index.entries.contains_key(path)
+                || !Seen::at(ws, path)?.recorded(ws, path, Some(known))?)
+        {
+            out.insert(path.clone(), Fate::Carried);
+        }
+    }
+    Ok(out)
+}
+
+/// The way out for files of a newer revision than the commit `at` that are in the way.
+fn newer_hint(
+    (ws, store): (&Workspace, &LocalStore),
+    at: Option<ObjectId>,
+    conflicts: &[(String, &'static str)],
+) -> Result<String> {
+    let newer: Vec<String> = (conflicts.iter())
+        .filter(|(_, why)| *why == branch::TAKEN)
+        .map(|(path, _)| path.clone())
+        .collect();
+    match at.filter(|_| !newer.is_empty()) {
+        Some(at) => Ok(format!("\n{}", taken::put_back(ws, store, at, &newer)?)),
+        None => Ok(String::new()),
+    }
+}
+
+/// Brings the working tree and its records from the commit `from` to `tip`, keeping local changes the move does not
+/// touch; refuses, changing nothing, when it would overwrite any.
 pub(crate) fn bring_to(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
-    tip: &ObjectId,
+    (from, tip): (Option<ObjectId>, &ObjectId),
 ) -> Result<()> {
     let snap = entries_at(backend, store, tip)?;
     let mut state = ws.load_state()?;
     let mut index = Index::load(ws)?;
-    let (mut steps, conflicts) = branch::plan(ws, &state, &index, &snap)?;
+    let fates = fates(backend, ws, store, (&state, &index), (from, tip, &snap))?;
+    let (mut steps, conflicts) = branch::plan(ws, &state, &index, &snap, &fates)?;
     if !conflicts.is_empty() {
         let list: Vec<String> = conflicts
             .iter()
@@ -754,14 +822,15 @@ pub(crate) fn bring_to(
             .collect();
         return Err(Rejected(format!(
             "error: your local changes to the following files would be overwritten by merge:\n{}\n\
-             commit or stash them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed",
-            list.join("\n")
+             commit or stash them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed{}",
+            list.join("\n"),
+            newer_hint((ws, store), from, &conflicts)?
         ))
         .into());
     }
     // Content the server has no revision of yet still builds on the revision the copy was at.
     for (path, step) in &mut steps {
-        if let (Step::Adopt(w) | Step::Fetch(w), Some(known)) = (step, state.get(path))
+        if let (Step::Adopt(w) | Step::Fetch(w, _), Some(known)) = (step, state.get(path))
             && w.revision == 0
         {
             w.revision = known.revision;
@@ -775,6 +844,7 @@ pub(crate) fn bring_to(
     branch::carry_staged(&mut index, &steps);
     bring_content(backend, store, &steps)?;
     // As in git a failure leaves the records, so what was written shows as changes to the commit HEAD stays on.
+    branch::respell_folders(ws, (&state, &index), &steps)?;
     for step in branch::removals_first(steps) {
         branch::apply_step(ws, &mut state, step, &mut |path, w| {
             place(backend, ws, (path, w), (&locks, &me))
@@ -791,7 +861,7 @@ fn bring_content(
     steps: &BTreeMap<String, Step>,
 ) -> Result<()> {
     for step in steps.values() {
-        if let Step::Fetch(w) = step
+        if let Step::Fetch(w, _) = step
             && !store.repo().objects().has_entry(&parse_id(&w.content)?)
         {
             backend.blob(&w.content, None).with_context(|| {
@@ -860,11 +930,14 @@ pub(crate) fn create_and_go(
     let snap = entries_at(backend, store, &at)?;
     let state = ws.load_state()?;
     let index = Index::load(ws)?;
-    let (_, conflicts) = branch::plan(ws, &state, &index, &snap)?;
+    let here = store.tip(&branch::name(Some(ws)))?;
+    let fates = fates(backend, ws, store, (&state, &index), (here, &at, &snap))?;
+    let (_, conflicts) = branch::plan(ws, &state, &index, &snap, &fates)?;
     if !conflicts.is_empty() && !force {
-        return Err(Declined(
-            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed".into(),
-        )
+        return Err(Declined(format!(
+            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed{}",
+            newer_hint((ws, store), here, &conflicts)?
+        ))
         .into());
     }
     let new = &create_at(store, new, &at, start.unwrap_or("HEAD"), tracks)?;

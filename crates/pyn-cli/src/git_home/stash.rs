@@ -446,6 +446,7 @@ fn create(
         branch: &branch,
         at: &format!("{} {}", git.repo.abbreviate(&head)?, subject(git, &head)?),
         message: args.message.as_deref(),
+        headers: Vec::new(),
     };
     let by = (identity(git, "author")?, identity(git, "committer")?);
     let (commit, message) = write_commits(&git.repo, &saved, by)?;

@@ -139,13 +139,13 @@ fn status_and_update_at_a_commit_move_the_workspace_both_ways() {
     assert_eq!(out.trim(), "On branch main\neverything is up to date");
 
     std::fs::write(ws.join("Source/a.txt"), "mine").unwrap();
-    let out = env.ok(&ws, "alice", &["update", "--revision", "HEAD"]);
-    assert!(out.contains("skipped Source/a.txt: local changes"), "{out}");
+    let err = env.fails(&ws, "alice", &["update", "--revision", "HEAD"]);
+    assert!(err.contains("Source/a.txt"), "{err}");
     assert_eq!(
         std::fs::read_to_string(ws.join("Source/a.txt")).unwrap(),
         "mine"
     );
-    assert!(ws.join("Source/b.txt").is_file());
+    assert!(!ws.join("Source/b.txt").exists());
 }
 
 #[test]

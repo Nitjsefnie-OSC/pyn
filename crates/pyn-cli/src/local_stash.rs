@@ -18,11 +18,12 @@ use crate::git_home::{
 };
 use crate::local_merge::{flat, write_trees};
 use crate::local_refs::Reason;
-use crate::local_store::{ALGORITHM, Files, LocalStore, file_mode};
+use crate::local_store::{ALGORITHM, Files, LocalStore, file_mode, parse_id};
 use crate::local_sync::{Judge, Step, api_mode, merge_modes};
 use crate::lockcheck::Locks;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
+use crate::taken;
 use crate::workspace::{FileState, Workspace, set_read_only};
 use crate::{branch, local_switch, local_view, localfile, merging};
 
@@ -121,7 +122,11 @@ pub(crate) struct Stashes<'a> {
 /// What the workspace holds next to its last commit, read once.
 struct Local {
     head: ObjectId,
+    /// The last commit's files, but those that are here at a newer revision as that revision has them: changes to them
+    /// are made on it.
     committed: Files,
+    /// The newer ones among them.
+    newer: State,
     /// The files as they are staged.
     staged: Files,
     /// The tracked files whose copy on disk is not the staged one; none for a deleted file.
@@ -240,8 +245,20 @@ impl Stashes<'_> {
         let Some(head) = self.store.tip(&here)? else {
             return Err(fails("You do not have the initial commit yet"));
         };
-        let committed = flat(self.store, Some(head))?;
+        let mut committed = flat(self.store, Some(head))?;
         let (index, state) = (Index::load(self.ws)?, self.ws.load_state()?);
+        let at = (head, &committed);
+        let mut lines = crate::lines::Lines::new(self.backend, self.ws, Some(self.store));
+        let newer = taken::newer(
+            (self.backend, &mut lines),
+            self.store,
+            &state,
+            at,
+            |_, _| true,
+        )?;
+        for (path, known) in &newer {
+            committed.insert(path.clone().into_bytes(), taken::entry_of(known)?);
+        }
         let staged = self.staged_files(&committed, &index)?;
         let mut disk = BTreeMap::new();
         let (mut behind, mut elsewhere) = (BTreeSet::new(), BTreeMap::new());
@@ -292,6 +309,7 @@ impl Stashes<'_> {
         Ok(Local {
             head,
             committed,
+            newer,
             staged,
             disk,
             behind,
@@ -529,6 +547,7 @@ impl Stashes<'_> {
             branch,
             at: &format!("{} {subject}", short(&local.head.to_hex())),
             message: choice.message,
+            headers: base_headers(&local.newer),
         };
         let by = identity(self.store)?;
         let (id, message) = stash_list::write_commits(self.store.repo(), &saved, by)?;
@@ -617,7 +636,6 @@ impl Stashes<'_> {
                 .map(|p| (name(p), !exclusive(&name(p))))
                 .collect(),
         );
-        judge.never_keep();
         Ok(judge)
     }
 
@@ -817,7 +835,19 @@ impl Stashes<'_> {
         let of = |n: usize| -> Result<Files> { flat(self.store, stash.parents.get(n).copied()) };
         stash_list::stash_parent(stash, 1)?;
         let work = (self.store.repo()).flatten(Some(&stash.tree), &Pathspec::default())?;
-        Ok((of(0)?, of(1)?, work, of(2)?))
+        Ok((self.base(stash)?, of(1)?, work, of(2)?))
+    }
+
+    /// The files a stash's changes were made on.
+    fn base(&self, stash: &Commit) -> Result<Files> {
+        let mut files = flat(self.store, stash.parents.first().copied())?;
+        for (name, value) in &stash.extra_headers {
+            if name == BASE_HEADER {
+                let (path, entry) = parse_base(value)?;
+                files.insert(path, entry);
+            }
+        }
+        Ok(files)
     }
 
     /// The paths putting a stash back would write.
@@ -1140,7 +1170,7 @@ impl Stashes<'_> {
         let found = stash_list::locate(repo, args.named()?)?;
         let stash = repo.commit(&found.id)?;
         let config = crate::git_home::effective_store(&self.store.config_file())?;
-        let base = repo.commit(&stash_list::stash_parent(&stash, 0)?)?.tree;
+        let base = write_trees(self.store, &self.base(&stash)?)?;
         let (mut old, mut new) = (diff::Tree::new(), diff::Tree::new());
         if !args.only_untracked() {
             old = local_view::tree_of(self.store, Some(base))?;
@@ -1154,6 +1184,38 @@ impl Stashes<'_> {
         }
         args.print(self.backend, &config, (&old, &new))
     }
+}
+
+/// The header of a stash commit that names a file its changes were made on and that its first parent has another
+/// version of: `<mode> <blob> <path>`.
+const BASE_HEADER: &[u8] = b"pyn-base";
+
+fn base_headers(newer: &State) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let line = |(path, known): (&String, &FileState)| {
+        let mode = match known.file_mode {
+            api::FileMode::Regular => "100644",
+            api::FileMode::Executable => "100755",
+            api::FileMode::Symlink => "120000",
+        };
+        let value = format!("{mode} {} {path}", known.hash);
+        (BASE_HEADER.to_vec(), value.into_bytes())
+    };
+    newer.iter().map(line).collect()
+}
+
+fn parse_base(value: &[u8]) -> Result<(Vec<u8>, Entry)> {
+    let mut parts = value.splitn(3, |b| *b == b' ');
+    let found = (|| {
+        let mode = match parts.next()? {
+            b"100644" => FileMode::Regular,
+            b"100755" => FileMode::Executable,
+            b"120000" => FileMode::Symlink,
+            _ => return None,
+        };
+        let id = parse_id(std::str::from_utf8(parts.next()?).ok()?).ok()?;
+        Some((parts.next()?.to_vec(), Entry { mode, id }))
+    })();
+    found.context("the stash names a file it was made on in a way this pyn does not know")
 }
 
 /// A stash on no list of `edited` over the commit `tip`, with its new files staged.
@@ -1173,6 +1235,7 @@ pub(crate) fn from_files(store: &LocalStore, tip: ObjectId, edited: &Files) -> R
         branch: "(no branch)",
         at: short(&at),
         message: None,
+        headers: Vec::new(),
     };
     Ok(stash_list::write_commits(store.repo(), &saved, identity(store)?)?.0)
 }

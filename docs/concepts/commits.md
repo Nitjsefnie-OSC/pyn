@@ -485,13 +485,14 @@ says there is nothing to push).
   ancestor (several of them are refused), and each path is merged like the server merges: a side that alone changed it wins, a
   shared file both sides changed is merged line by line, and a file both sides changed that cannot be merged that way, a mode
   change on both sides, or a deletion against an edit is a conflict. An exclusive path both sides changed has no automatic pick:
-  the pull stops unless the person holds its lock, in which case their version is kept (`Kept your version of <path>`) and the
-  server accepts it at push as the new revision. Such a lock is one taken on the server's current revision, which a local
-  version based on an older one cannot get ([local commits](workspace.md#local-commits)). Any other conflict stops the pull **in progress**, as `pyn merge` does on a
+  the pull stops unless the person holds its lock and made their version on the newest revision, in which case it is kept
+  (`Kept your version of <path>`) and the server accepts it at push as the new revision. The lock alone does not make a
+  version win that was made on an older one ([local commits](workspace.md#local-commits)). Any other conflict stops the pull **in progress**, as `pyn merge` does on a
   server ([conflicts in a pull](#conflicts-in-a-pull)). The files the merge changes are written, and `update` brings the rest.
   `pyn pull --rebase` replays the local commits one by one onto the fetched tip with the same per-file rules, stopping at
   the first commit that conflicts; a local merge commit cannot be replayed and is refused. A pull also refuses to
-  run over uncommitted changes to a file the incoming commits change, and with staged changes. `--rebase=false` and
+  run over uncommitted changes to a file the incoming commits change, over an untracked file where one of theirs goes, and with
+  staged changes; it checks all files before it writes the first, and moves the branch after the last. `--rebase=false` and
   `--no-rebase` mean merge; `--abort`, `--continue` and `--skip` conclude a pull in progress; other options are usage errors.
 - `pyn push` first uploads every blob the unpublished commits added or changed through the chunked object routes (not the ones
   a merge took from the fetched side), then sends the commits and the trees they need in one `POST .../push`, merge commits
@@ -542,7 +543,13 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   dropped. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
 - **Abort.** `pyn pull --abort` (or `pyn merge --abort`) puts the files the pull touched back to the local tip, forgets the
   record and leaves the branch, the local commits and the store as they were; a change in the working tree to any other file is
-  never touched. A new file at a path the stopped operation removed makes `--abort` refuse and change nothing.
+  never touched. A file that was [newer than the branch](workspace.md#working-in-a-workspace) goes back to that revision, and
+  one that `pyn lock` brought in since then stays. A new file at a path the stopped operation removed makes `--abort` refuse and change nothing.
+  An edit made after the merge to a file it brought in cleanly or added, staged or not, also makes `--abort` of a merge refuse,
+  name the files and change nothing (git refuses an unstaged edit and drops a staged one; PYN refuses both, as nothing is
+  recoverable afterwards). A file that holds what the merge wrote, or what it had before, is no edit, staged or not. Conclude the
+  merge with `pyn commit`, which leaves an unstaged edit in the working tree as git does, or put the files back, and abort
+  again; a conflicted file is reset as in git.
 
 ### Cherry-pick
 
@@ -670,7 +677,7 @@ The CLI follows git where it has an equivalent; the differences are listed below
 - `pyn status --revision <commit>` compares the workspace with that commit instead of the newest: `behind (<commit> has rM)` for a
   file whose revision there is newer, `ahead (<commit> has rM)` or `ahead (not in <commit>)` for one that is newer than, or missing from, it.
 - `pyn update --revision <commit>` brings the workspace to that commit, older or newer: files are fetched at the commit's
-  revision and files it does not have are removed. A file with local changes is never touched and is reported as skipped.
+  revision and files it does not have are removed. Local changes are treated as by a plain `pyn update` ([workspace](workspace.md#working-in-a-workspace)).
 - `pyn commit` takes `-m`, `-F`, `-a`, `-u` (stage untracked files too) and, so scripts written for `git commit` run unchanged, `-q`/`--quiet` (no summary; errors and
   warnings still print), `-n`/`--no-verify`, `--verify`, `-v`/`--verbose`, `--status`, `--no-status` and `--no-edit`, the last six
   accepted and ignored because pyn runs no hooks and shows no diff or status template. Without `-m` or `-F` it opens the editor ([workspace](workspace.md#staging)). `--author=<Name <email>>` and `--date=<date>` (git's formats) are

@@ -1,6 +1,6 @@
 //! The backend for a repository hosted on a pyn server, over its HTTP API.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::route::route;
@@ -52,9 +52,15 @@ impl PynServer {
         Some((store, store.repo().resolve(id).ok()?))
     }
 
-    /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it.
-    pub fn path_revision(&self, path: &str, id: u64) -> Result<Option<api::Revision>> {
+    /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it. With it what
+    /// was read, when that is the whole history.
+    pub fn path_revision(
+        &self,
+        path: &str,
+        id: u64,
+    ) -> Result<(Option<api::Revision>, Option<Vec<api::Revision>>)> {
         let api = &self.api;
+        let mut read = Vec::new();
         let mut pager = Pager::new("history");
         loop {
             let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
@@ -65,11 +71,10 @@ impl PynServer {
             from_commits(&mut page.revisions, &page.commits);
             let reached = page.revisions.last().is_some_and(|r| r.id >= id);
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
-            if let Some(found) = page.revisions.into_iter().find(|r| r.id == id) {
-                return Ok(Some(found));
-            }
+            read.extend(page.revisions);
             if reached || !more {
-                return Ok(None);
+                let found = read.iter().find(|r| r.id == id).cloned();
+                return Ok((found, (!more).then_some(read)));
             }
         }
     }
@@ -488,6 +493,94 @@ pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<ap
     }
 }
 
+/// The histories of `paths` as [`path_history_at`] gives them, without those the server does not give. Several are asked
+/// for at once, unless that would take more requests than one for each.
+pub fn path_histories_at(
+    api: &Api,
+    paths: &[&str],
+    at: Option<&str>,
+) -> BTreeMap<String, Vec<api::Revision>> {
+    let mut out = BTreeMap::new();
+    for group in filter_groups(paths) {
+        if let [_, _, ..] = group[..]
+            && let Some(mut all) = filtered_histories_at(api, &group, at)
+        {
+            out.append(&mut all);
+            continue;
+        }
+        for path in group {
+            if let Ok(all) = path_history_at(api, path, at) {
+                out.insert(path.to_string(), all);
+            }
+        }
+    }
+    out
+}
+
+/// `paths` in groups whose names fit in one address; a name that no filter can hold is alone.
+fn filter_groups<'a>(paths: &[&'a str]) -> Vec<Vec<&'a str>> {
+    const LONGEST: usize = 4000;
+    let (mut out, mut group, mut size) = (Vec::new(), Vec::new(), 0);
+    for path in paths {
+        if path.contains('\\') {
+            out.push(vec![*path]);
+            continue;
+        }
+        size += path.len();
+        if size > LONGEST && !group.is_empty() {
+            out.push(std::mem::take(&mut group));
+            size = path.len();
+        }
+        group.push(*path);
+    }
+    if !group.is_empty() {
+        out.push(group);
+    }
+    out
+}
+
+/// A glob that matches each of `paths` and, as a name without a folder matches anywhere, at most a few others.
+fn filter_of(paths: &[&str]) -> String {
+    let literal = |path: &&str| -> String {
+        path.chars()
+            .map(|c| match c {
+                '*' | '?' | '[' | ']' | '{' | '}' | ',' => format!("[{c}]"),
+                c => c.to_string(),
+            })
+            .collect()
+    };
+    format!(
+        "{{{}}}",
+        paths.iter().map(literal).collect::<Vec<_>>().join(",")
+    )
+}
+
+fn filtered_histories_at(
+    api: &Api,
+    paths: &[&str],
+    at: Option<&str>,
+) -> Option<BTreeMap<String, Vec<api::Revision>>> {
+    let filter = filter_of(paths);
+    let mut out: BTreeMap<String, Vec<api::Revision>> =
+        paths.iter().map(|p| (p.to_string(), Vec::new())).collect();
+    let mut pager = Pager::scan("history");
+    for _ in paths {
+        let mut page = repo_history_page(api, Some(&filter), 200, pager.cursor(), at).ok()?;
+        from_commits(&mut page.revisions, &page.commits);
+        let more = pager.advance(page.revisions.len(), page.next_cursor).ok()?;
+        for r in page.revisions {
+            if let Some(all) = out.get_mut(&r.path) {
+                all.push(r);
+            }
+        }
+        if !more {
+            out.values_mut().for_each(|all| all.sort_by_key(|r| r.id));
+            return Some(out);
+        }
+    }
+    None
+}
+
 /// One page of the newest-first revisions the history `at` contains, from the cursor `before` on.
 pub fn repo_history_page(
     api: &Api,
@@ -649,7 +742,11 @@ mod tests {
             "next_cursor": null, "ref": {"kind": "branch", "name": "main", "commit": "c2"},
         });
         let (api, canned) = api_with(vec![page.to_string()]);
-        let found = PynServer::new(api).path_revision("a", 2).unwrap().unwrap();
+        let found = PynServer::new(api)
+            .path_revision("a", 2)
+            .unwrap()
+            .0
+            .unwrap();
         assert_eq!(found.message.as_deref(), Some("subject of c2"));
         assert_eq!(canned.seen.lock().unwrap().len(), 1);
     }

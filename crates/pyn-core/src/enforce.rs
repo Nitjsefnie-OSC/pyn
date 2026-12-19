@@ -113,6 +113,7 @@ pub struct WriteGuard {
 #[derive(Debug, Clone)]
 struct Import {
     policy: Option<Arc<Rules>>,
+    applied: Option<RevisionId>,
 }
 
 impl WriteGuard {
@@ -155,10 +156,14 @@ impl WriteGuard {
         self
     }
 
-    /// Marks a push judged as the import into a repository with no commits, which applies `policy`; the store checks
-    /// that there still are none.
-    pub(crate) fn importing(mut self, policy: Option<Arc<Rules>>) -> Self {
-        self.import = Some(Import { policy });
+    /// Marks a push judged as the import into a repository with no commits, which applies `policy`, the policy file's
+    /// revision `applied`; the store checks that there still are none.
+    pub(crate) fn importing(
+        mut self,
+        policy: Option<Arc<Rules>>,
+        applied: Option<RevisionId>,
+    ) -> Self {
+        self.import = Some(Import { policy, applied });
         self
     }
 
@@ -175,6 +180,11 @@ impl WriteGuard {
     /// Whether the write is an import, which needs no lock for a path it edits: a repository with no commits holds none.
     pub fn import(&self) -> bool {
         self.import.is_some()
+    }
+
+    /// The policy revision an import applies, which the store marks as applied with the push.
+    pub fn applies(&self) -> Option<RevisionId> {
+        self.import.as_ref().and_then(|i| i.applied)
     }
 
     /// Whether the policy an import applies makes `path` shared, so the store releases a lock on it.

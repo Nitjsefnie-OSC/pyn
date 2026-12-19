@@ -135,6 +135,8 @@ mod paging;
 pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
+mod mode_changes;
+pub use mode_changes::*;
 mod batch;
 mod member_roles;
 pub use member_roles::*;
@@ -4190,6 +4192,19 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_cut_short_repeats_cleanly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_copies_applying_a_policy_change_at_once_apply_it_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_release_never_frees_a_newer_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_random_walk_over_changes_of_mode_keeps_every_version_and_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_fiftieth_change_of_mode_costs_what_the_first_did);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; policies_pushed_together_take_effect_at_one_moment);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_merged_between_two_policies_counts_as_in_three_pushes);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_taken_under_a_policy_never_applied_goes_with_the_next);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_after_a_removed_one_starts_from_the_rules_without_a_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_stopped_after_its_push_owes_no_policy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_change_left_by_a_stopped_server_is_logged_under_its_author);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_many_policies_applies_one_change);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_and_a_conversion_cost_the_same_calls_for_any_number_of_files);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_itself);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_takes_the_side_that_changed_an_exclusive_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_cut_short_and_overtaken_by_another_change_settles_in_the_last_mode);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renames_into_and_out_of_exclusive_paths_respect_locks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_in_the_same_push_applies_to_the_rest_of_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; concurrent_pushes_land_one_at_a_time);
@@ -5312,6 +5327,9 @@ struct HookedMeta {
     before_fork: Mutex<Option<Hook>>,
     before_create: Mutex<Option<Hook>>,
     before_acquire: Mutex<Option<Hook>>,
+    after_push: Mutex<Option<Hook>>,
+    /// Every read of the sizes of contents fails, which a conversion needs.
+    sizes_fail: std::sync::atomic::AtomicBool,
 }
 
 impl HookedMeta {
@@ -5329,6 +5347,8 @@ impl HookedMeta {
             before_fork: Mutex::new(None),
             before_create: Mutex::new(None),
             before_acquire: Mutex::new(None),
+            after_push: Mutex::new(None),
+            sizes_fail: Default::default(),
         })
     }
 
@@ -5378,6 +5398,10 @@ impl HookedMeta {
 
     fn on_create(&self, hook: Hook) {
         *self.before_create.lock().unwrap() = Some(hook);
+    }
+
+    fn on_pushed(&self, hook: Hook) {
+        *self.after_push.lock().unwrap() = Some(hook);
     }
 
     fn on_acquire(&self, hook: Hook) {
@@ -5486,9 +5510,15 @@ impl MetadataStore for HookedMeta {
         events: Option<crate::LockEventBuilder<'_>>,
         guard: &crate::WriteGuard,
     ) -> crate::Result<crate::PushWritten> {
-        self.inner
+        let written = self
+            .inner
             .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
-            .await
+            .await;
+        let hook = self.after_push.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+        written
     }
 
     async fn acquire_lock(
@@ -5810,6 +5840,15 @@ impl MetadataStore for HookedMeta {
         self.inner.is_ancestor(repo, ancestor, descendant).await
     }
 
+    async fn ancestors_among(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+        descendant: &ObjectId,
+    ) -> crate::Result<std::collections::HashSet<ObjectId>> {
+        self.inner.ancestors_among(repo, commits, descendant).await
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,
@@ -5872,6 +5911,9 @@ impl MetadataStore for HookedMeta {
         repo: &RepoId,
         contents: &[ObjectId],
     ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        if self.sizes_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PynError::Storage("the store is away".into()));
+        }
         self.inner.content_sizes(repo, contents).await
     }
 

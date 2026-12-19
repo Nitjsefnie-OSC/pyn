@@ -1546,6 +1546,24 @@ async fn policy_at(
     }
 }
 
+/// Records policy `revision` as applied; an older one never replaces a newer.
+async fn mark_applied(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    revision: RevisionId,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO applied_policies (repo, revision) VALUES ($1, $2)
+         ON CONFLICT (repo) DO UPDATE SET revision = GREATEST(applied_policies.revision, EXCLUDED.revision)",
+    )
+    .bind(repo.as_str())
+    .bind(i64::try_from(revision.0).map_err(|_| PynError::Storage("revision too large".into()))?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 /// The review rule and, for pull request `pull`, its review counts, as a write's guard compares them.
 async fn review_stamp(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -3053,6 +3071,9 @@ impl MetadataStore for PgMetadataStore {
                 Ok(())
             }
         };
+        if let Some(applied) = guard.applies() {
+            mark_applied(&mut tx, repo, applied).await?;
+        }
         let mut last_use = BTreeMap::new();
         for (i, c) in commits.iter().enumerate() {
             for item in c
@@ -4106,6 +4127,31 @@ impl MetadataStore for PgMetadataStore {
         .map_err(db)
     }
 
+    async fn ancestors_among(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+        descendant: &ObjectId,
+    ) -> Result<HashSet<ObjectId>> {
+        let wanted: Vec<String> = commits.iter().map(ObjectId::to_hex).collect();
+        let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "{ANCESTORS} SELECT id FROM anc WHERE id = ANY($3) LIMIT $4"
+        )))
+        .bind(descendant.to_hex())
+        .bind(repo.as_str())
+        .bind(&wanted)
+        .bind(row_limit(wanted.len()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let found: HashSet<String> = found.into_iter().collect();
+        Ok(commits
+            .iter()
+            .filter(|c| found.contains(&c.to_hex()))
+            .copied()
+            .collect())
+    }
+
     async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         policy_at(&mut conn, repo, commit).await
@@ -4218,15 +4264,7 @@ impl MetadataStore for PgMetadataStore {
     async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        sqlx::query(
-            "INSERT INTO applied_policies (repo, revision) VALUES ($1, $2)
-             ON CONFLICT (repo) DO UPDATE SET revision = GREATEST(applied_policies.revision, EXCLUDED.revision)",
-        )
-        .bind(repo.as_str())
-        .bind(i64::try_from(revision.0).map_err(|_| PynError::Storage("revision too large".into()))?)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        mark_applied(&mut tx, repo, revision).await?;
         tx.commit().await.map_err(db)
     }
 

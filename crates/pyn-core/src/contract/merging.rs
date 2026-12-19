@@ -91,6 +91,18 @@ pub async fn merge_bases_are_the_lowest_common_ancestors(store: Store) {
     crossed.sort_by_key(ObjectId::to_hex);
     assert_eq!(bases(m1, m2).await, crossed);
     assert_eq!(bases(m1, x1).await, vec![x1]);
+
+    let all = [c0, x1, y1, m1, m2];
+    for (tip, known) in [
+        (c0, vec![c0]),
+        (x1, vec![c0, x1]),
+        (m1, vec![c0, x1, y1, m1]),
+    ] {
+        let found = h.store.ancestors_among(&repo, &all, &tip).await.unwrap();
+        assert_eq!(found, known.into_iter().collect());
+    }
+    let none = h.store.ancestors_among(&repo, &[], &m1).await.unwrap();
+    assert!(none.is_empty());
 }
 
 pub async fn a_merge_fast_forwards_or_is_up_to_date_without_a_new_commit(store: Store) {

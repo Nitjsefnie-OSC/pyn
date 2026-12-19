@@ -1,12 +1,13 @@
 //! Merge commits in a push: each path's pointer is judged as the server's own merge judges it (docs/concepts/merging.md),
 //! with the merged content taken from the pushed tree.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
+use super::merging::{Held, Settled, is_shared, settle_exclusive};
 use super::pending::Pending;
 use crate::access::Principal;
 use crate::commit_record::TreeChange;
@@ -20,8 +21,9 @@ type Version = Option<(ObjectId, FileMode)>;
 #[derive(Clone)]
 enum Pointer {
     Existing(Box<Revision>),
-    /// A revision this push creates; `roots` are the existing revisions it follows.
+    /// A revision this push creates in `commit`; `roots` are the existing revisions it follows.
     New {
+        commit: ObjectId,
         version: Version,
         roots: Vec<Revision>,
     },
@@ -34,6 +36,18 @@ impl Pointer {
             Self::New { version, .. } => *version,
         }
     }
+
+    fn commit(&self) -> ObjectId {
+        match self {
+            Self::Existing(r) => r.commit,
+            Self::New { commit, .. } => *commit,
+        }
+    }
+
+    /// Whether it is new on this side: the start of the push had no live file at the path.
+    fn added(&self) -> bool {
+        matches!(self, Self::New { roots, .. } if roots.iter().all(|r| r.deleted))
+    }
 }
 
 fn version_of(r: &Revision) -> Version {
@@ -43,13 +57,26 @@ fn version_of(r: &Revision) -> Version {
 /// What the pushed commits so far leave of the branch's pointers, and the commits their history contains.
 pub(super) struct Chain {
     start: Option<ObjectId>,
+    /// The stored and side commits the pushed line leads to.
     tips: Vec<ObjectId>,
+    /// The pushed commits of the line itself.
+    line: HashSet<ObjectId>,
+    /// The default branch's head, for a push to it.
+    default: Option<ObjectId>,
     ours: HashMap<RepoPath, Pointer>,
     snapshots: HashMap<ObjectId, Arc<Snapshot>>,
     /// The commits whose snapshots stay loaded: the ones every merge compares against.
     keep: Vec<ObjectId>,
-    /// Whether a commit is in the history of `tips`; reset when `tips` grows.
-    known: HashMap<ObjectId, bool>,
+}
+
+/// Which versions the other side of a merge, or the default branch, already has.
+struct Known {
+    /// Commits of the pushed line's versions in the merged commit's history.
+    ours: HashSet<ObjectId>,
+    /// Commits of the merged commit's versions in the pushed line's history.
+    theirs: HashSet<ObjectId>,
+    /// Commits of either in the default branch's history.
+    default: HashSet<ObjectId>,
 }
 
 type Snapshot = BTreeMap<RepoPath, Revision>;
@@ -70,17 +97,17 @@ enum Verdict {
 
 impl Chain {
     /// `head` is the branch before the push; its history predates the push's policy commits.
-    pub(super) fn new(start: Option<ObjectId>, head: Option<ObjectId>) -> Self {
-        let mut tips: Vec<ObjectId> = start.into_iter().collect();
-        tips.extend(head.filter(|h| Some(*h) != start));
-        let keep = tips.clone();
+    pub(super) fn new(start: Option<ObjectId>, head: Option<ObjectId>, on_default: bool) -> Self {
+        let mut keep: Vec<ObjectId> = start.into_iter().collect();
+        keep.extend(head.filter(|h| Some(*h) != start));
         Self {
             start,
-            tips,
+            tips: start.into_iter().collect(),
+            line: HashSet::new(),
+            default: head.filter(|_| on_default),
             keep,
             ours: HashMap::new(),
             snapshots: HashMap::new(),
-            known: HashMap::new(),
         }
     }
 }
@@ -122,14 +149,21 @@ impl RepoService {
         &self,
         pending: &Pending,
         chain: &mut Chain,
+        commit: ObjectId,
         items: &[NewRevision],
     ) -> Result<()> {
+        chain.line.insert(commit);
         for item in items {
             let roots = self.roots_of(pending, chain, &item.path).await?;
             let version = (!item.deleted).then_some((item.content, item.file_mode));
-            chain
-                .ours
-                .insert(item.path.clone(), Pointer::New { version, roots });
+            chain.ours.insert(
+                item.path.clone(),
+                Pointer::New {
+                    commit,
+                    version,
+                    roots,
+                },
+            );
         }
         Ok(())
     }
@@ -153,22 +187,72 @@ impl RepoService {
         Ok(snap)
     }
 
-    async fn known_to_tips(
+    async fn known_in_push(
+        &self,
+        pending: &Pending,
+        chain: &Chain,
+        second: &ObjectId,
+        met: &[(&Pointer, &Revision)],
+    ) -> Result<Known> {
+        let ours = met.iter().map(|(o, _)| o.commit()).collect();
+        let theirs = met.iter().map(|(_, t)| t.commit).collect();
+        let mut in_line = self.ancestors_in(pending, &theirs, &chain.tips).await?;
+        in_line.extend(theirs.intersection(&chain.line));
+        let default = match chain.default {
+            Some(head) => {
+                let shared = met
+                    .iter()
+                    .flat_map(|(o, t)| {
+                        let existing = match o {
+                            Pointer::Existing(o) => Some(&**o),
+                            Pointer::New { .. } => None,
+                        };
+                        existing.into_iter().chain([*t])
+                    })
+                    .filter(|r| is_shared(r))
+                    .map(|r| r.commit)
+                    .collect();
+                self.ancestors_in(pending, &shared, &[head]).await?
+            }
+            None => HashSet::new(),
+        };
+        Ok(Known {
+            ours: self.ancestors_in(pending, &ours, &[*second]).await?,
+            theirs: in_line,
+            default,
+        })
+    }
+
+    /// Whether the two sides of a merge shared a live file at `path` when they split. `bases` holds where they did, once
+    /// a path has asked.
+    async fn held_at_split(
         &self,
         pending: &Pending,
         tips: &[ObjectId],
-        cache: &mut HashMap<ObjectId, bool>,
-        commit: &ObjectId,
+        second: &ObjectId,
+        bases: &mut Option<Vec<ObjectId>>,
+        path: &RepoPath,
     ) -> Result<bool> {
-        if let Some(&known) = cache.get(commit) {
-            return Ok(known);
+        let bases = match bases {
+            Some(found) => found,
+            None => {
+                let mut found = HashSet::new();
+                let theirs = pending.stored_roots(second);
+                for ours in tips.iter().flat_map(|t| pending.stored_roots(t)) {
+                    for other in &theirs {
+                        found.extend(self.meta.merge_bases(&self.repo, &ours, other).await?);
+                    }
+                }
+                bases.insert(found.into_iter().collect())
+            }
+        };
+        for base in bases.iter() {
+            let at = self.meta.revision_at(&self.repo, base, path).await?;
+            if at.is_some_and(|r| !r.deleted) {
+                return Ok(true);
+            }
         }
-        let mut known = false;
-        for tip in tips {
-            known |= self.is_ancestor_in(pending, commit, tip).await?;
-        }
-        cache.insert(*commit, known);
-        Ok(known)
+        Ok(false)
     }
 
     /// Whether the pusher holds a live lock on `path`.
@@ -197,48 +281,81 @@ impl RepoService {
     async fn pushed_exclusive_verdict(
         &self,
         pending: &Pending,
-        tips: &[ObjectId],
-        known: &mut HashMap<ObjectId, bool>,
+        (known, bases): (&Known, &mut Option<Vec<ObjectId>>),
+        (chain, second): (&Chain, &ObjectId),
         ours: &Pointer,
         theirs: &Revision,
-        second: &ObjectId,
     ) -> Result<Verdict> {
-        let same = ours.version() == version_of(theirs);
-        if !same
-            && let Pointer::Existing(o) = ours
-            && self.is_diverged(pending, o, second).await?
-        {
-            return Ok(Verdict::Conflict);
-        }
-        if !same
-            && theirs.mode == Some(Mode::Shared)
-            && !self
-                .known_to_tips(pending, tips, known, &theirs.commit)
-                .await?
-        {
-            return Ok(Verdict::Conflict);
-        }
-        if same {
+        if ours.version() == version_of(theirs) {
             return Ok(match ours {
                 Pointer::Existing(o) if o.id <= theirs.id => Verdict::Adopt,
                 _ => Verdict::Keep,
             });
         }
-        if self.follows(pending, ours, theirs).await? {
-            return Ok(Verdict::Keep);
-        }
-        if let Pointer::Existing(o) = ours
-            && self.descends(pending, theirs, o).await?
-        {
-            return Ok(Verdict::Adopt);
-        }
+        let (on_default, tips) = (chain.default.is_some(), chain.tips.as_slice());
+        let ours_newer = match ours {
+            Pointer::Existing(o) => o.id > theirs.id,
+            Pointer::New { .. } => true,
+        };
+        let theirs_known = known.theirs.contains(&theirs.commit);
+        let held_theirs = Held {
+            shared: is_shared(theirs),
+            known: theirs_known,
+            foreign: on_default
+                && is_shared(theirs)
+                && !theirs_known
+                && !known.default.contains(&theirs.commit),
+        };
+        let held_ours = Held {
+            shared: matches!(ours, Pointer::Existing(o) if is_shared(o)),
+            known: known.ours.contains(&ours.commit()),
+            foreign: on_default
+                && matches!(ours, Pointer::Existing(o)
+                    if is_shared(o) && !known.default.contains(&o.commit)),
+        };
         // A file the push added from nothing is still new over the other side's deletion (decision #2172).
-        if theirs.deleted
-            && matches!(ours, Pointer::New { roots, .. } if roots.iter().all(|r| r.deleted))
+        let revived = theirs.deleted
+            && ours.added()
+            && (!is_shared(theirs) || theirs_known || known.default.contains(&theirs.commit));
+        let settled = settle_exclusive(held_ours, held_theirs, ours_newer);
+        // Where both know both, a merge between them has already chosen, and the split tells who changed the path since.
+        let unsure = matches!(settled, Settled::Conversion)
+            || (held_ours.known && held_theirs.known && (held_ours.shared || held_theirs.shared));
+        let gone_ours = ours.version().is_none();
+        if unsure
+            && !revived
+            && matches!(ours, Pointer::Existing(_))
+            && (gone_ours || theirs.deleted)
+            && !self
+                .held_at_split(pending, tips, second, bases, &theirs.path)
+                .await?
         {
-            return Ok(Verdict::Revive);
+            // A removal of what the other side never had, so its side holds nothing at the path.
+            return Ok(if gone_ours {
+                Verdict::Adopt
+            } else {
+                Verdict::Keep
+            });
         }
-        Ok(Verdict::Conflict)
+        Ok(match settled {
+            Settled::Ours => Verdict::Keep,
+            Settled::Theirs => Verdict::Adopt,
+            Settled::Conversion if revived => Verdict::Revive,
+            Settled::Conversion => Verdict::Conflict,
+            Settled::Line => {
+                if self.follows(pending, ours, theirs).await? {
+                    Verdict::Keep
+                } else if let Pointer::Existing(o) = ours
+                    && self.descends(pending, theirs, o).await?
+                {
+                    Verdict::Adopt
+                } else if revived {
+                    Verdict::Revive
+                } else {
+                    Verdict::Conflict
+                }
+            }
+        })
     }
 
     /// Which paths of merge commit `record` get a new revision and which point at an existing one; a diverged
@@ -280,10 +397,14 @@ impl RepoService {
             .chain(diff.keys().copied())
             .collect();
 
-        let mut news = Vec::new();
-        let mut adopted = Vec::new();
-        let mut conflicts = Vec::new();
-        let mut update = Vec::new();
+        struct Met<'a> {
+            path: &'a RepoPath,
+            change: Option<&'a TreeChange>,
+            ours_version: Version,
+            ours: Option<Pointer>,
+            theirs: Option<Revision>,
+        }
+        let mut met = Vec::new();
         for path in paths {
             let ours = match chain.ours.get(path) {
                 Some(p) => Some(p.clone()),
@@ -307,6 +428,38 @@ impl RepoService {
                 continue;
             }
             let ours_version = ours.as_ref().and_then(Pointer::version);
+            met.push(Met {
+                path,
+                change,
+                ours_version,
+                ours,
+                theirs,
+            });
+        }
+        let differing: Vec<(&Pointer, &Revision)> = met
+            .iter()
+            .filter(|m| rules.mode_for(m.path) == Mode::Exclusive)
+            .filter_map(|m| m.ours.as_ref().zip(m.theirs.as_ref()))
+            .filter(|(o, t)| o.version() != version_of(t))
+            .filter(|(o, t)| is_shared(t) || matches!(o, Pointer::Existing(o) if is_shared(o)))
+            .collect();
+        let known = self
+            .known_in_push(pending, chain, &second, &differing)
+            .await?;
+
+        let mut bases = None;
+        let mut news = Vec::new();
+        let mut adopted = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut update = Vec::new();
+        for m in met {
+            let Met {
+                path,
+                change,
+                ours_version,
+                ours,
+                theirs,
+            } = m;
             let merged: Version = match change {
                 Some(c) if c.removed => None,
                 Some(c) => Some((c.id, c.mode)),
@@ -322,11 +475,10 @@ impl RepoService {
                         let v = self
                             .pushed_exclusive_verdict(
                                 pending,
-                                &chain.tips,
-                                &mut chain.known,
+                                (&known, &mut bases),
+                                (chain, &second),
                                 o,
                                 t,
-                                &second,
                             )
                             .await?;
                         let expected = match v {
@@ -373,6 +525,7 @@ impl RepoService {
                 update.push((
                     path.clone(),
                     Pointer::New {
+                        commit: record.id,
                         version: merged,
                         roots,
                     },
@@ -389,7 +542,7 @@ impl RepoService {
         }
         chain.ours.extend(update);
         chain.tips.push(second);
-        chain.known.clear();
+        chain.line.insert(record.id);
         Ok(MergeOutcome { news, adopted })
     }
 }

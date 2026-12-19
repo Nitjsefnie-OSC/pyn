@@ -644,7 +644,10 @@ impl RepoService {
             applied.as_ref().map(|(_, id)| *id),
             super::push::briefs_of(&judged.commits),
         );
-        let guard = self.admit(who, admission).await?.importing(policy);
+        let guard = self
+            .admit(who, admission)
+            .await?
+            .importing(policy, applied.as_ref().map(|(_, id)| *id));
         let reason = Some(super::SHARED_BY_POLICY.to_string());
         let events = self.lock_events(Some(who.into()), reason).await;
         let written = self
@@ -652,7 +655,6 @@ impl RepoService {
             .await?;
         if let Some((rules, id)) = applied {
             self.apply(id, rules);
-            self.meta.set_applied_policy(&self.repo, id).await?;
         }
         let mut revisions = written.revisions;
         // A side revision the branch does not point at is no part of what the push did to it.

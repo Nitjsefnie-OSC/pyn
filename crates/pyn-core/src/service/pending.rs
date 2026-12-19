@@ -159,6 +159,41 @@ impl RepoService {
         }
     }
 
+    /// Those of `commits` in the history of any of `tips`, with one walk for each stored commit the tips lead to.
+    pub(super) async fn ancestors_in(
+        &self,
+        pending: &Pending,
+        commits: &HashSet<ObjectId>,
+        tips: &[ObjectId],
+    ) -> Result<HashSet<ObjectId>> {
+        let (mut found, mut roots) = (HashSet::new(), Vec::new());
+        let (mut queue, mut seen) = (tips.to_vec(), HashSet::new());
+        while let Some(id) = queue.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if commits.contains(&id) {
+                found.insert(id);
+            }
+            match pending.commits.get(&id) {
+                Some((record, _)) => queue.extend(record.parents.iter().copied()),
+                None => roots.push(id),
+            }
+        }
+        for root in roots {
+            let left: Vec<ObjectId> = commits
+                .iter()
+                .filter(|c| !found.contains(*c) && !pending.contains(c))
+                .copied()
+                .collect();
+            if left.is_empty() {
+                break;
+            }
+            found.extend(self.meta.ancestors_among(&self.repo, &left, &root).await?);
+        }
+        Ok(found)
+    }
+
     /// Whether `ancestor` is `descendant` or one of the commits it comes from.
     pub(super) async fn is_ancestor_in(
         &self,

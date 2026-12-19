@@ -1623,5 +1623,12 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     assert_eq!(count("r1 applied;"), 1, "{after:?}");
     assert_eq!(count("shared -> exclusive by policy r1"), 1, "{after:?}");
     assert_eq!(history().await, first + 1, "one conversion revision");
+    let query = crate::AuditQuery {
+        action: Some(crate::AuditAction::PolicyChanged),
+        limit: 10,
+        ..Default::default()
+    };
+    let applied = owed_svc.audit(&query).await.unwrap().remove(0);
+    assert_eq!(applied.actor, super::user("alice"), "{applied:?}");
     assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
 }

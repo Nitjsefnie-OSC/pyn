@@ -291,3 +291,12 @@ async fn writes_racing_a_delete_leave_no_row_of_the_repository() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed_it_as_exclusive() {
+    pyn_core::contract::a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed_it_as_exclusive(
+        postgres().await,
+    )
+    .await;
+}

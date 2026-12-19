@@ -7,6 +7,7 @@ use std::sync::Arc;
 use pyn_object::{ObjectId, fold_key};
 
 use super::RepoService;
+use super::merging::is_shared;
 use super::pending::Pending;
 use super::reviews::ReviewStatus;
 use crate::access::{Permission, Principal};
@@ -74,6 +75,11 @@ impl RepoService {
                 )));
             }
             a.present.iter().try_for_each(check_writable_path)?;
+            if let Some(stamp) = a.stamp.filter(|s| s.on_default)
+                && a.present.iter().any(|p| p.as_str() == POLICY_PATH)
+            {
+                self.settle_owed_policy(stamp.default).await?;
+            }
         }
         let (exclusive, written) = if a.path == WritePath::Conversion {
             (Vec::new(), Vec::new())
@@ -94,7 +100,8 @@ impl RepoService {
     }
 
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
-    /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189).
+    /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
+    /// does a shared version, and a removal made while the path was shared.
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
@@ -103,6 +110,9 @@ impl RepoService {
     ) -> Result<()> {
         fn live(r: &Option<Revision>) -> Option<&Revision> {
             r.as_ref().filter(|r| !r.deleted)
+        }
+        fn differs(old: &Revision, new: &Revision) -> bool {
+            (old.content, old.file_mode) != (new.content, new.file_mode)
         }
         // The files the write removes, which one arriving under another spelling replaces.
         let mut removed: HashMap<String, Vec<&Revision>> = HashMap::new();
@@ -116,10 +126,17 @@ impl RepoService {
         }
         for (replaced, arriving) in moves {
             let Some(new) = live(arriving) else {
+                if let (Some(old), Some(_)) =
+                    (live(replaced), arriving.as_ref().filter(|r| is_shared(r)))
+                {
+                    self.require_own_lock(who, &old.path, &old.path).await?;
+                }
                 continue;
             };
             if let Some(old) = live(replaced) {
-                if old.content != new.content && !self.edited_from(pending, new, old).await? {
+                if differs(old, new)
+                    && (is_shared(new) || !self.edited_from(pending, new, old).await?)
+                {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
             } else if !removed.is_empty() {
@@ -128,7 +145,7 @@ impl RepoService {
                     .into_iter()
                     .flatten()
                 {
-                    if old.content != new.content {
+                    if differs(old, new) {
                         self.require_own_lock(who, &new.path, &old.path).await?;
                     }
                 }

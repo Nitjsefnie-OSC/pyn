@@ -95,9 +95,13 @@ branch's pointer is its revision at the branch head (decision #299, #245 item 9)
 The one exception is a path that was **converted** from shared to exclusive while another branch kept changing it as a
 shared path (decision #195 item 4). A version of it that was made under the shared mode and that the other side's history
 does not contain is a **diverged version**, whether its number is below the conversion revision or above it (a branch that
-had not picked the policy up kept committing the path without a lock). When one side holds a diverged version and the other
-a different one, the path is a conflict that is never merged automatically, and it blocks only itself: the rest of the
-merge is computed as usual. Two sides with the same content never conflict. It is reported as `exclusive_conversion`, with
+had not picked the policy up kept committing the path without a lock). A side that did not change the path since the two split
+takes the other side's result, a removal included, whatever happened to its mode in between. When one side holds a diverged version and the other
+a different one that it changed too, the path is a conflict that is never merged automatically, and it blocks only itself: the rest of the
+merge is computed as usual. On the default branch it is a conflict even when the default branch left the path alone: a shared
+version made outside its history never replaces or removes a file of an exclusive path by itself. A merge into another branch
+takes it. A file that the default branch does not have is added, as any new file is. Two sides with the same content never
+conflict. A merge made locally and pushed is judged by the same rules. It is reported as `exclusive_conversion`, with
 both versions and the base, and with **what happened and when** (`conversion`): the conversion revision, the policy
 revision in force and who made the change and when, and the diverged version that was stranded with its author and time.
 `pyn merge` prints it as one sentence per path. The person chooses the content that becomes the next revision of the path, which may be either version or something new, and takes the lock as for any exclusive edit (`lock_required`

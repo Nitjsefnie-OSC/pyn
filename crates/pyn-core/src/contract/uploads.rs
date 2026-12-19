@@ -1259,6 +1259,15 @@ impl MetadataStore for BudgetGateStore {
         self.inner.is_ancestor(repo, ancestor, descendant).await
     }
 
+    async fn ancestors_among(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+        descendant: &ObjectId,
+    ) -> crate::Result<std::collections::HashSet<ObjectId>> {
+        self.inner.ancestors_among(repo, commits, descendant).await
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,

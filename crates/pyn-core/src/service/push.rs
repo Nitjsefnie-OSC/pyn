@@ -289,7 +289,7 @@ impl RepoService {
         let mut chain = records
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
-            .then(|| Chain::new(first_parent, tip));
+            .then(|| Chain::new(first_parent, tip, on_default));
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
@@ -459,7 +459,7 @@ impl RepoService {
             if record.parents.len() < 2
                 && let Some(chain) = chain.as_mut()
             {
-                self.note_pushed(&pending, chain, &items).await?;
+                self.note_pushed(&pending, chain, record.id, &items).await?;
             }
             if let Some(rules_in) = arriving {
                 has_policy = true;
@@ -739,7 +739,7 @@ impl RepoService {
                 rules_id = Some(theirs.id);
                 rules = self.rules_of(&theirs).await?;
             }
-            let mut chain = Chain::new(Some(first), Some(first));
+            let mut chain = Chain::new(Some(first), Some(first), false);
             let out = self
                 .account_merge(who, pending, &mut chain, &record, &changes, &rules)
                 .await?;

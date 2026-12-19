@@ -1,6 +1,6 @@
 //! Merging branches: the plan for a merge, its preview and the write (docs/concepts/merging.md).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::ops::Bound;
 use std::pin::Pin;
@@ -35,6 +35,57 @@ enum Verdict {
     /// A new revision of the path's line.
     Write(Content, FileMode),
     Conflict(ConflictKind),
+}
+
+pub(super) fn is_shared(rev: &Revision) -> bool {
+    rev.mode == Some(Mode::Shared)
+}
+
+/// One side's version of an exclusive path in a merge.
+#[derive(Clone, Copy)]
+pub(super) struct Held {
+    /// It was made while the path was shared.
+    pub shared: bool,
+    /// The other side's history contains it, so the other side is the one that changed the path since.
+    pub known: bool,
+    /// A shared version the default branch, which the merge writes, has never had.
+    pub foreign: bool,
+}
+
+/// What two different versions of an exclusive path come to; every merge is judged by this, pushed or the server's.
+pub(super) enum Settled {
+    Ours,
+    Theirs,
+    /// A shared version met a line it is not part of: a person decides (decision #38).
+    Conversion,
+    /// Their place in the path's own line decides.
+    Line,
+}
+
+/// `ours_newer`, which of the two has the higher number, counts where each side knows both. Two exclusive versions are left to the line they are part of.
+pub(super) fn settle_exclusive(ours: Held, theirs: Held, ours_newer: bool) -> Settled {
+    if !ours.shared && !theirs.shared {
+        Settled::Line
+    } else if theirs.known && !ours.foreign && (ours_newer || !ours.known) {
+        Settled::Ours
+    } else if ours.known && !theirs.foreign && (!ours_newer || !theirs.known) {
+        Settled::Theirs
+    } else if ours.foreign
+        || theirs.foreign
+        || (ours.shared && !ours.known)
+        || (theirs.shared && !theirs.known)
+    {
+        Settled::Conversion
+    } else {
+        Settled::Line
+    }
+}
+
+/// The commits of both sides' versions that the other side's history contains.
+#[derive(Default)]
+struct Known {
+    ours: HashSet<ObjectId>,
+    theirs: HashSet<ObjectId>,
 }
 
 /// How a merge reaches the enforcement point: the stamp it was planned under, and a pull request's review.
@@ -360,6 +411,15 @@ impl RepoService {
                 )));
             }
         }
+        struct Met<'a> {
+            path: &'a RepoPath,
+            ours: Option<&'a Revision>,
+            theirs: Option<&'a Revision>,
+            /// The removal a side without a path the base had holds.
+            gone: (Option<Revision>, Option<Revision>),
+        }
+        let mut met = Vec::new();
+        let mut known = Known::default();
         for path in paths {
             let (o, t) = (ours.get(path), theirs.get(path));
             if let (Some(o), Some(t)) = (o, t)
@@ -367,35 +427,58 @@ impl RepoService {
             {
                 continue;
             }
-            let mode = rules.mode_for(path);
-            let b = base.tree.get(path);
-            // A side without a path the base had holds the revision that removed it.
-            let gone_o = match (o, b) {
-                (None, Some(_)) => self.removal_at(&head, path).await?,
+            let held = base.tree.contains_key(path);
+            let gone_o = match o {
+                None if held => self.removal_at(&head, path).await?,
                 _ => None,
             };
-            let gone_t = match (t, b) {
-                (None, Some(_)) => self.removal_at(&source, path).await?,
+            let gone_t = match t {
+                None if held => self.removal_at(&source, path).await?,
                 _ => None,
             };
+            if rules.mode_for(path) == Mode::Exclusive
+                && let (Some(o), Some(t)) = (o.or(gone_o.as_ref()), t.or(gone_t.as_ref()))
+                && (is_shared(o) || is_shared(t))
+            {
+                known.ours.insert(o.commit);
+                known.theirs.insert(t.commit);
+            }
+            met.push(Met {
+                path,
+                ours: o,
+                theirs: t,
+                gone: (gone_o, gone_t),
+            });
+        }
+        let none = Pending::default();
+        let known = Known {
+            ours: self.ancestors_in(&none, &known.ours, &[source]).await?,
+            theirs: self.ancestors_in(&none, &known.theirs, &[head]).await?,
+        };
+        for m in met {
+            let mode = rules.mode_for(m.path);
+            let b = base.tree.get(m.path);
             let verdict = match mode {
-                Mode::Shared => self.shared_verdict(b, o, t, gone_t.as_ref()).await?,
+                Mode::Shared => {
+                    self.shared_verdict(b, m.ours, m.theirs, m.gone.1.as_ref())
+                        .await?
+                }
                 Mode::Exclusive => {
                     self.exclusive_verdict(
-                        o.or(gone_o.as_ref()),
-                        t.or(gone_t.as_ref()),
-                        head,
-                        source,
+                        m.ours.or(m.gone.0.as_ref()),
+                        m.theirs.or(m.gone.1.as_ref()),
+                        &known,
+                        target.default,
                     )
                     .await?
                 }
             };
             plan.paths.push(PathPlan {
-                path: path.clone(),
+                path: m.path.clone(),
                 mode,
                 base: b.cloned(),
-                ours: o.cloned(),
-                theirs: t.cloned(),
+                ours: m.ours.cloned(),
+                theirs: m.theirs.cloned(),
                 verdict,
             });
         }
@@ -628,44 +711,50 @@ impl RepoService {
         settle(self.algorithm(), ours, theirs, merged, file_mode)
     }
 
-    /// An exclusive path takes the pointer that descends from the other; pointers that diverged, or a shared version
-    /// outside the other side's history, conflict.
+    /// An exclusive path takes the side that changed it since the two split; `settle_exclusive` names the conflicts.
     async fn exclusive_verdict(
         &self,
         ours: Option<&Revision>,
         theirs: Option<&Revision>,
-        ours_head: ObjectId,
-        source: ObjectId,
+        known: &Known,
+        on_default: bool,
     ) -> Result<Verdict> {
-        match (ours, theirs) {
-            (Some(_), None) | (None, None) => Ok(Verdict::Keep),
-            (None, Some(t)) => Ok(Verdict::Point(Box::new(t.clone()))),
-            (Some(o), Some(t)) => {
-                let same = o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t));
-                if !same
-                    && (self.is_diverged(&Pending::default(), o, &source).await?
-                        || self.is_diverged(&Pending::default(), t, &ours_head).await?)
-                {
-                    return Ok(Verdict::Conflict(ConflictKind::ExclusiveConversion));
-                }
-                if same {
-                    return Ok(if o.id > t.id {
-                        Verdict::Keep
-                    } else {
-                        Verdict::Point(Box::new(t.clone()))
-                    });
-                }
+        let (o, t) = match (ours, theirs) {
+            (_, None) => return Ok(Verdict::Keep),
+            (None, Some(t)) => return Ok(Verdict::Point(Box::new(t.clone()))),
+            (Some(o), Some(t)) => (o, t),
+        };
+        let take = || Verdict::Point(Box::new(t.clone()));
+        if o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t)) {
+            return Ok(if o.id > t.id { Verdict::Keep } else { take() });
+        }
+        let ours = Held {
+            shared: is_shared(o),
+            known: known.ours.contains(&o.commit),
+            foreign: false,
+        };
+        let theirs_known = known.theirs.contains(&t.commit);
+        let theirs = Held {
+            shared: is_shared(t),
+            known: theirs_known,
+            foreign: on_default && is_shared(t) && !theirs_known,
+        };
+        Ok(match settle_exclusive(ours, theirs, o.id > t.id) {
+            Settled::Ours => Verdict::Keep,
+            Settled::Theirs => take(),
+            Settled::Conversion => Verdict::Conflict(ConflictKind::ExclusiveConversion),
+            Settled::Line => {
                 if self.descends(&Pending::default(), o, t).await? {
-                    Ok(Verdict::Keep)
+                    Verdict::Keep
                 } else if self.descends(&Pending::default(), t, o).await? {
-                    Ok(Verdict::Point(Box::new(t.clone())))
+                    take()
                 } else if o.deleted != t.deleted {
-                    Ok(Verdict::Conflict(ConflictKind::DeleteModify))
+                    Verdict::Conflict(ConflictKind::DeleteModify)
                 } else {
-                    Ok(Verdict::Conflict(ConflictKind::Binary))
+                    Verdict::Conflict(ConflictKind::Binary)
                 }
             }
-        }
+        })
     }
 
     /// Whether `rev` is `ancestor` or follows it: through the recorded bases, or because the commit that made `rev`
@@ -696,14 +785,12 @@ impl RepoService {
     }
 
     /// Whether `rev` is a shared version the history ending at `other` does not contain.
-    pub(super) async fn is_diverged(
-        &self,
-        pending: &Pending,
-        rev: &Revision,
-        other: &ObjectId,
-    ) -> Result<bool> {
-        Ok(rev.mode == Some(Mode::Shared)
-            && !self.is_ancestor_in(pending, &rev.commit, other).await?)
+    async fn is_diverged(&self, rev: &Revision, other: &ObjectId) -> Result<bool> {
+        Ok(is_shared(rev)
+            && !self
+                .meta
+                .is_ancestor(&self.repo, &rev.commit, other)
+                .await?)
     }
 
     /// What a conversion conflict met: the conversion revision on the side that holds it, and the diverged version.
@@ -711,10 +798,7 @@ impl RepoService {
         let (Some(o), Some(t), Some(head)) = (&p.ours, &p.theirs, plan.target.head) else {
             return Ok(None);
         };
-        let (diverged, other_head) = if self
-            .is_diverged(&Pending::default(), o, &plan.source)
-            .await?
-        {
+        let (diverged, other_head) = if self.is_diverged(o, &plan.source).await? {
             (o, plan.source)
         } else {
             (t, head)
@@ -979,7 +1063,10 @@ impl RepoService {
                 let mut theirs = self.snapshot_tree(&plan.source).await?;
                 let paths: BTreeSet<RepoPath> = ours.keys().chain(theirs.keys()).cloned().collect();
                 for path in paths {
-                    let (o, t) = (ours.remove(&path), theirs.remove(&path));
+                    let (o, mut t) = (ours.remove(&path), theirs.remove(&path));
+                    if o.is_some() && t.is_none() && plan.rules.mode_for(&path) == Mode::Exclusive {
+                        t = self.removal_at(&plan.source, &path).await?;
+                    }
                     moved.push((path, o, t));
                 }
             }

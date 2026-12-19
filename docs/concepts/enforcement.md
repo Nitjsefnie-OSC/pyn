@@ -71,7 +71,8 @@ second parent has none.
 - A file added without a lock does not replace one on the default branch without one. When a merge, fast-forward,
   pushed merge or pull request merge puts over the default branch's file of a path, in any spelling, a version that was
   not edited from it (added again after a deletion, or added apart from it on another branch, even if its conflict was
-  settled there), it needs your lock on the file (`409 lock_required`), unless the content is the same. Other branches
+  settled there), it needs your lock on the file (`409 lock_required`), unless the content is the same. So does a version
+  written, or a removal made, while the path was shared, by a branch that had not picked the policy up. Other branches
   are not covered.
 
 Two people can add the same path on two branches. The lock does not prevent it: the second merge finds the file added on

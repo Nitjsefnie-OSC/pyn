@@ -154,6 +154,18 @@ Because a branch keeps its policy until it picks up a later one:
   sees the path as exclusive: it can lock the path again (for that branch) and commit it under the lock, extending the
   single line. When the branch picks the policy up the path merges by content like any shared path.
 
+A path can go back and forth any number of times. Each stretch of exclusive starts with exactly one conversion revision and
+goes on with the numbers where the last one ended. When a server stops halfway through a change, another finishes it at the
+latest before the next policy commit, in the name of the author of the change. If that adds a conversion, a push built
+before it is refused as not a fast-forward.
+
+A push takes effect at one moment, whatever the dates of its commits. A path that is exclusive before and after it keeps
+its lock and its revision, also when a policy commit inside the push makes the path shared for a while. Only when the default
+branch also gets another version of the file in that while does the path get a conversion revision, and a lock on it is
+released and audited. A commit and a merge count alike, and so does a removal, whatever mode the merged branch had the path in
+and even if the content is the same. A lock on a path that is shared before and after is released too if a policy in between
+made it exclusive.
+
 [Policy changes](pyn-toml.md#changing-policy) report the stranded versions of the first case.
 
 ## Tags

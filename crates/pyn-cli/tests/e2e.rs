@@ -300,6 +300,154 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
     server.ok(&ws, "alice", &["lock", "Content/m.umap"]);
 }
 
+/// Two people, two workspaces, one file that is exclusive, shared, exclusive, shared; one of them is behind throughout.
+#[test]
+fn a_file_changes_mode_three_times_between_two_people_and_keeps_its_whole_history() {
+    const PATH: &str = "Content/m.umap";
+    let server = Server::with_game();
+    server.seed(PATH, "seed");
+    let (alice, bob) = (
+        server.dir("alice-ws").join("game"),
+        server.dir("bob-ws").join("game"),
+    );
+    for (ws, user) in [(&alice, "alice"), (&bob, "bob")] {
+        server.ok(
+            &server.dir("home"),
+            user,
+            &["clone", &server.source(), ws.to_str().unwrap()],
+        );
+    }
+    let policy = |exclusive: bool| {
+        if exclusive {
+            POLICY.to_string()
+        } else {
+            POLICY.replace("[exclusive]\npaths = [\"Content/\"]\n", "")
+        }
+    };
+    let change_policy = |ws: &Path, exclusive: bool, message: &str| {
+        std::fs::write(ws.join(".pyn/pyn.toml"), policy(exclusive)).unwrap();
+        server.ok(ws, "alice", &["commit", ".pyn/pyn.toml", "-m", message]);
+        server.ok(ws, "alice", &["push"]);
+    };
+    let write = |ws: &Path, user: &str, text: &str, locked: bool| {
+        if locked {
+            server.ok(ws, user, &["lock", PATH]);
+        }
+        std::fs::write(ws.join(PATH), text).unwrap();
+        server.ok(ws, user, &["commit", PATH, "-m", text]);
+        server.ok(ws, user, &["push"]);
+    };
+    let held = |user: &str| server.ok(&alice, user, &["locks"]).contains(PATH);
+
+    write(&alice, "alice", "S1 alice", true);
+    server.ok(&bob, "bob", &["lock", PATH]);
+    change_policy(&alice, false, "policy: shared");
+    assert!(
+        !held("alice"),
+        "a lock does not survive the file turning shared"
+    );
+
+    write(&alice, "alice", "S2 alice", false);
+    change_policy(&alice, true, "policy: exclusive");
+
+    server.ok(&bob, "bob", &["update"]);
+    write(&bob, "bob", "S3 bob", true);
+    server.ok(&alice, "alice", &["update"]);
+    change_policy(&alice, false, "policy: shared again");
+
+    write(&alice, "alice", "S4 alice", false);
+    server.ok(&bob, "bob", &["update"]);
+    write(&bob, "bob", "S4 bob", false);
+    server.ok(&alice, "alice", &["update"]);
+    assert!(!held("alice"), "a shared file keeps no lock");
+
+    let log = |ws: &Path, user: &str| -> Vec<serde_json::Value> {
+        let out = server.ok(ws, user, &["log", "--json", PATH]);
+        let doc: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        doc["entries"].as_array().unwrap().clone()
+    };
+    let entries = log(&alice, "alice");
+    let mut versions: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|e| {
+            let said = e["summary"].as_str().unwrap();
+            !said.starts_with("Convert to exclusive") && !said.starts_with("policy:")
+        })
+        .collect();
+    versions.reverse();
+    let said: Vec<(&str, &str)> = versions
+        .iter()
+        .map(|e| {
+            (
+                e["summary"].as_str().unwrap(),
+                e["author"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let want = [
+        ("seed", "alice"),
+        ("S1 alice", "alice"),
+        ("S2 alice", "alice"),
+        ("S3 bob", "bob"),
+        ("S4 alice", "alice"),
+        ("S4 bob", "bob"),
+    ];
+    assert_eq!(said, want, "each commit once, oldest first");
+    let commits: std::collections::BTreeSet<&str> = entries
+        .iter()
+        .map(|e| e["commit"].as_str().unwrap())
+        .collect();
+    assert_eq!(commits.len(), entries.len(), "no commit twice: {entries:?}");
+
+    let numbers: Vec<u64> = entries
+        .iter()
+        .rev()
+        .filter(|e| e["mode"] == "exclusive" && e["deleted"] == false)
+        .map(|e| e["revision"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        numbers.len(),
+        4,
+        "seed, S1, the conversion and S3: {numbers:?}"
+    );
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{numbers:?}");
+
+    for (summary, _) in want {
+        let entry = versions.iter().find(|e| e["summary"] == summary).unwrap();
+        let commit = entry["commit"].as_str().unwrap();
+        let got = server.ok(&alice, "alice", &["get", "--commit", commit, PATH]);
+        assert_eq!(got.trim(), summary, "the version at commit {commit}");
+        if entry["mode"] == "exclusive" {
+            let rev = entry["revision"].as_u64().unwrap().to_string();
+            let got = server.ok(&alice, "alice", &["get", "--rev", &rev, PATH]);
+            assert_eq!(got.trim(), summary, "r{rev}");
+        }
+    }
+
+    for summary in ["S1 alice", "S2 alice", "S3 bob", "S4 alice"] {
+        let entry = versions.iter().find(|e| e["summary"] == summary).unwrap();
+        let commit = entry["commit"].as_str().unwrap();
+        server.ok(&alice, "alice", &["checkout", commit, "--", PATH]);
+        let back = format!("back to {summary}");
+        server.ok(&alice, "alice", &["commit", PATH, "-m", &back]);
+        server.ok(&alice, "alice", &["push"]);
+        server.ok(&bob, "bob", &["update"]);
+        for ws in [&alice, &bob] {
+            let now = std::fs::read_to_string(ws.join(PATH)).unwrap();
+            assert_eq!(now.trim(), summary);
+            assert_eq!(
+                std::fs::read_to_string(ws.join(".pyn/pyn.toml")).unwrap(),
+                policy(false)
+            );
+        }
+    }
+    assert_eq!(
+        log(&bob, "bob").len(),
+        log(&alice, "alice").len(),
+        "both see the same history"
+    );
+}
+
 #[test]
 fn shared_files_go_through_add_and_commit() {
     let server = Server::with_game();

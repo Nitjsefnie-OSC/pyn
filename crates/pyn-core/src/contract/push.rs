@@ -25,7 +25,8 @@ pub(super) struct Built {
     pub(super) trees: Vec<(ObjectId, Vec<u8>)>,
 }
 
-const T0: i64 = 1_790_000_000;
+/// When `build` and `build_merge` date a commit from.
+pub(super) const T0: i64 = 1_790_000_000;
 
 fn who_signed(at: i64) -> Signature {
     Signature {

@@ -714,6 +714,8 @@ fn tree_walks_stop_at_the_nesting_limit() {
     assert!(matches!(diff, Err(Error::TooDeep { .. })));
 }
 
+// Not on Windows, where writing the 100,000 objects takes minutes.
+#[cfg(unix)]
 #[test]
 fn very_deep_tree_chain_fails_with_a_typed_error() {
     use pyn_gitwork::Error;

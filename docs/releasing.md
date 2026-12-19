@@ -106,7 +106,7 @@ publishes no release. If it fails after the manifest in step 4, fix forward with
 
 The gate would repeat what CI already ran on the release pull request. [`scripts/ci-green-for-tree.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/ci-green-for-tree.sh)
 `[<commit>]` exits 0 only when the commit came from a pull request whose head has the same git tree and whose latest `CI`
-run concluded `success` (the `ci` workflow covers the unit, Postgres and image jobs, so `gate` and `live` are skipped
+run concluded `success` with its code jobs run, not skipped for a [documentation-only change](ci.md#documentation-only-changes) (the `ci` workflow covers the unit, Postgres and image jobs, so `gate` and `live` are skipped
 together). It prints one line saying which pull request and run satisfied it, or why not; any error is non-zero.
 
 - The tag workflow runs it on the tagged commit (the `preflight` job's `gated` output is `skip` or `run`).

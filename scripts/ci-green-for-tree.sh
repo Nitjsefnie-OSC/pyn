@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exits 0 only when a successful CI run exists for the same git tree as <commit> (default HEAD), found through the
-# pull request(s) the commit came from. Prints one line saying why (stdout when it passes, stderr when not). Any error exits non-zero, so a caller's gate runs.
+# pull request(s) the commit came from; a run that skipped the code jobs (documentation only) does not count. Prints one line saying why (stdout when it passes, stderr when not). Any error exits non-zero, so a caller's gate runs.
 set -Eeuo pipefail
 
 trap 'echo "ci-green-for-tree: cannot decide (git or GitHub API error, line $LINENO)" >&2' ERR
@@ -24,8 +24,12 @@ while read -r number head; do
   fi
   # The latest CI run on the head decides; a re-run that failed overrides an earlier pass.
   run=$(gh api "repos/$repo/actions/runs?head_sha=$head&per_page=100" \
-    --jq '[.workflow_runs[] | select(.name == "CI")] | sort_by(.created_at) | .[-1] | if . == null then "none -" else "\(.conclusion // .status) \(.html_url)" end')
-  read -r state url <<<"$run"
+    --jq '[.workflow_runs[] | select(.name == "CI")] | sort_by(.created_at) | .[-1] | if . == null then "none - -" else "\(.conclusion // .status) \(.html_url) \(.id)" end')
+  read -r state url id <<<"$run"
+  if [ "$state" = success ]; then
+    tested=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "clippy") | .conclusion] | first // "missing"')
+    [ "$tested" = success ] || state="green without the code jobs"
+  fi
   if [ "$state" = success ]; then
     echo "ci-green-for-tree: tree ${tree:0:12} passed CI on PR #$number ($url)"
     exit 0

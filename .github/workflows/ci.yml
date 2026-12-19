@@ -22,6 +22,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Says whether the jobs that build and run code are needed: not for a change of documentation alone.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      - name: Code or documentation only
+        id: scope
+        run: scripts/ci_scope.py | tee -a "$GITHUB_OUTPUT"
+
   fmt-docs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,9 +53,11 @@ jobs:
           components: rustfmt
 
       - name: Format, docs links, public boundary, upgrade safety, oracle text, dev images and test modules
-        run: make fmt-check docs-check boundary-check upgrade-check oracle-text-check dev-image-test test-modules-check
+        run: make fmt-check docs-check boundary-check upgrade-check oracle-text-check dev-image-test ci-scope-test test-modules-check
 
   clippy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -61,6 +79,8 @@ jobs:
         run: make clippy
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -96,6 +116,8 @@ jobs:
 
   # Lints the Helm chart, renders it with every values file in deploy/helm/pyn/ci and validates the manifests.
   helm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -120,6 +142,8 @@ jobs:
 
   # Runs docs/quickstart.md's commands as two users against a server built from this tree.
   quickstart:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -142,8 +166,14 @@ jobs:
   # The pyn command and the crates it is built from, on Windows (the server is Linux only and is built here only for
   # the in-process test server). Tests that need Unix tools or file modes are compiled out with cfg(unix).
   windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         shell: bash
@@ -168,13 +198,15 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The first shard has the Clippy results too.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
 
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: nextest
 
       - name: Clippy
+        if: matrix.shard == 1
         run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
 
       # The end-to-end tests run this binary; built once here rather than by each test process.
@@ -184,10 +216,12 @@ jobs:
       - name: Tests
         env:
           E2E_SERVER_PREBUILT: 1
-        run: cargo nextest run --locked $PACKAGES
+        run: cargo nextest run --locked $PACKAGES --partition hash:${{ matrix.shard }}/2
 
   # The shipped Compose database over TLS with a server image built from this tree, upgrade, backup and restore included.
   compose-tls:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -199,6 +233,8 @@ jobs:
 
   # Offline script tests: install.sh, check-env.sh, the Compose files, the bucket backup scripts and the release scripts, against stubbed tools.
   script-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -208,17 +244,24 @@ jobs:
       - name: Release and install script tests
         run: make release-test install-test
 
-  # The required status check: passes only when every parallel job did.
+  # The required status check: passes only when every job it needs did. A change of documentation alone skips the code jobs.
   ci:
     if: always()
-    needs: [fmt-docs, clippy, test, quickstart, windows, helm, compose-tls, script-tests, deny, live]
+    needs: [changes, fmt-docs, clippy, test, quickstart, windows, helm, compose-tls, script-tests, deny, live]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: All jobs succeeded
-        run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result }}${{ needs.compose-tls.result }}${{ needs.script-tests.result }}${{ needs.deny.result }}${{ needs.live.result }}" = successsuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccess
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '(.changes.outputs.code == "false") as $docs | to_entries
+            | all(.value.result == "success" or ($docs and .value.result == "skipped" and (.key | IN("changes", "fmt-docs") | not)))' <<<"$NEEDS"
 
   live:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -314,6 +357,8 @@ jobs:
         run: scripts/drill-restore-bucket.sh
 
   deny:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

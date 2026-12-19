@@ -43,6 +43,7 @@ if [ "$1" = api ]; then
     */releases/generate-notes) f=$GH_FIX/notes.json ;;
     */releases) f=$GH_FIX/releases.json ;;
     */git/commits/*) f=$GH_FIX/commit-${ep##*/}.json ;;
+    */actions/runs/*/jobs*) f=$GH_FIX/jobs.json ;;
     */actions/runs*) f=$GH_FIX/runs.json ;;
     *) exit 1 ;;
   esac
@@ -207,10 +208,11 @@ expect_refused "publish refuses a version that differs from the files" "workspac
 # ci-green-for-tree.sh: a passing CI run on a PR head with the same tree, else non-zero with a reason.
 head=1111111111111111111111111111111111111111
 other=2222222222222222222222222222222222222222
-fixtures() { # fixtures <pr-head-tree> <ci-conclusion>
+fixtures() { # fixtures <pr-head-tree> <ci-conclusion> [clippy-conclusion]
+  printf '{"jobs":[{"name":"ci","conclusion":"success"},{"name":"clippy","conclusion":"%s"}]}\n' "${3:-success}" > "$GH_FIX/jobs.json"
   printf '[{"number":7,"head":{"sha":"%s"}}]\n' "$head" > "$GH_FIX/pulls.json"
   printf '{"tree":{"sha":"%s"}}\n' "$1" > "$GH_FIX/commit-$head.json"
-  printf '{"workflow_runs":[{"name":"Other","conclusion":"failure","created_at":"2026-01-02T00:00:00Z","html_url":"x"},{"name":"CI","conclusion":%s,"status":"in_progress","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.invalid/run/1"}]}\n' "$2" > "$GH_FIX/runs.json"
+  printf '{"workflow_runs":[{"name":"Other","conclusion":"failure","created_at":"2026-01-02T00:00:00Z","html_url":"x"},{"id":1,"name":"CI","conclusion":%s,"status":"in_progress","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.invalid/run/1"}]}\n' "$2" > "$GH_FIX/runs.json"
 }
 tree=$(git -C "$r" rev-parse 'origin/main^{tree}')
 green() { run scripts/ci-green-for-tree.sh "$@"; }
@@ -224,6 +226,8 @@ fixtures "$other" '"success"'
 expect_refused "tree check refuses a different tree" "different tree" green origin/main
 fixtures "$tree" '"failure"'
 expect_refused "tree check refuses a failing run" "is failure" green origin/main
+fixtures "$tree" '"success"' skipped
+expect_refused "tree check refuses a run that skipped the code jobs" "without the code jobs" green origin/main
 fixtures "$tree" null
 expect_refused "tree check refuses a run still in progress" "is in_progress" green origin/main
 printf '{"workflow_runs":[{"name":"Other","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"x"}]}\n' > "$GH_FIX/runs.json"

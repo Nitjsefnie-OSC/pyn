@@ -37,7 +37,7 @@ and the root `docker-compose.yml` repeat them, since each file must work on its 
 `scripts/test-compose.py` (`make install-test`, the `script-tests` job) fails when they differ. Only the `db` image and log
 rotation may differ.
 
-The `compose-tls` job of `ci.yml` runs on every pull request. It runs
+The `compose-tls` job of `ci.yml` runs on every pull request that changes code. It runs
 [`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh), which builds
 the server image from the tree and runs it with `deploy/docker-compose.yml`, not the root file. It covers an upgrade of a
 database volume written without TLS, TLS 1.3 only, unencrypted TCP refused (also on PostgreSQL 15) and its opt-out,
@@ -45,7 +45,7 @@ certificate and name verification, key file access, restarts, and a backup and r
 
 ## Script tests
 
-The `script-tests` job of `ci.yml` runs on every pull request and is part of the required `ci` check. It runs `make release-test install-test`: the release scripts and the setup token extraction, `scripts/install.sh`, `scripts/check-env.sh`, the Compose files (rendered with Python and PyYAML; the real `docker compose config` step is skipped without Docker) and the bucket backup scripts, all against stubbed tools. Nothing needs Docker, a database or the network.
+The `script-tests` job of `ci.yml` runs on every pull request that changes code and is part of the required `ci` check. It runs `make release-test install-test`: the release scripts and the setup token extraction, `scripts/install.sh`, `scripts/check-env.sh`, the Compose files (rendered with Python and PyYAML; the real `docker compose config` step is skipped without Docker) and the bucket backup scripts, all against stubbed tools. Nothing needs Docker, a database or the network.
 
 ## Restore drills
 
@@ -172,14 +172,25 @@ commands of `docs/quickstart.md` run as two users against a server built from th
 ## Required check
 
 The `ci` job is the one required status check. It runs even when a job fails (`if: always()`) and passes only if every
-job it needs finished `success`: `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls`,
+job it needs finished `success`: `changes`, `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls`,
 `script-tests` (`make release-test install-test`), `deny` ([dependency checks](#dependency-checks)) and `live` (the tests
-that need PostgreSQL). A skipped or cancelled job fails it too, so a job added to `needs` must run on every pull
-request. `docker`, `restore-drill` and `restore-bucket-drill` run only on a manual run, so none of them is part of it.
+that need PostgreSQL). A cancelled job fails it, and so does a skipped one, except for a
+[change of documentation alone](#documentation-only-changes). `docker`, `restore-drill` and `restore-bucket-drill` run only
+on a manual run, so none of them is part of it.
+
+## Documentation-only changes
+
+The `changes` job runs `scripts/ci_scope.py` on what the pull request changes. When that is only pages and images under
+`docs/` and the root `README.md`, every job but `changes` and `fmt-docs` (which checks the links) is skipped, and `ci` passes
+without them. Pages that a test or a script reads count as code: `docs/cli/`, `docs/generated/`, `docs/configuration.md`,
+`docs/quickstart.md` and the others in the script's `READ_BY_CODE`. `make ci-scope-test` fails when Rust code opens a page that
+is missing there. Runs on `main`, by hand and on the schedule run everything.
+
+A run that skipped the code jobs does not let a release [skip its gate](releasing.md#when-the-gate-is-skipped).
 
 ## Windows
 
-The `windows` job (part of the required `ci` check) runs clippy and the tests of `pyn-cli` and the crates it is built from
+The `windows` job (part of the required `ci` check) runs in two shards, clippy in the first. It covers clippy and the tests of `pyn-cli` and the crates it is built from
 on `windows-latest`, so a change that breaks the `pyn` command on Windows fails the pull request. The server is not
 supported there; it is only built for the end-to-end tests (`E2E_SERVER_PREBUILT=1`). The job uses the runner's own git,
 not the pinned one: the tests that compare pyn with git are Unix only. Tests that need a Unix tool or file system feature

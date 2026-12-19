@@ -6,10 +6,18 @@
 #   - fmt-docs
 #   - clippy
 #   - test
-#   - ci [no checkout step - no Provenance step added, none invented] [keeps its own if: (always()) - evaluated as written on workflow_dispatch too]
+#   - quickstart
+#   - windows
+#   - helm
+#   - compose-tls
+#   - script-tests
+#   - deny
 #   - live
+#   - ci [no checkout step - no Provenance step added, none invented] [keeps its own if: (always()) - evaluated as written on workflow_dispatch too]
 # DELIBERATELY EXCLUDED (loud):
 #   - docker: not in the keep list
+#   - restore-drill: not in the keep list
+#   - restore-bucket-drill: not in the keep list
 
 name: OSC manual CI
 
@@ -28,7 +36,6 @@ concurrency:
   group: osc-manual-${{ github.repository }}-${{ inputs.target_ref }}
   cancel-in-progress: true
 env:
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   NEXTEST_PROFILE: ci
 jobs:
   fmt-docs:
@@ -36,9 +43,10 @@ jobs:
     timeout-minutes: 10
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ inputs.target_ref }}
+        fetch-depth: 0
     - name: Provenance
       shell: bash
       run: |
@@ -50,17 +58,20 @@ jobs:
           exit 1
         fi
         printf 'checked-out SHA: %s\n' "$checked_out_sha"
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       with:
+        toolchain: stable
         components: rustfmt
-    - name: Format, docs links and public boundary
-      run: make fmt-check docs-check boundary-check
+    - name: Format, docs links, public boundary, upgrade safety, oracle text, dev
+        images and test modules
+      run: make fmt-check docs-check boundary-check upgrade-check oracle-text-check
+        dev-image-test test-modules-check
   clippy:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ inputs.target_ref }}
     - name: Provenance
@@ -74,11 +85,12 @@ jobs:
           exit 1
         fi
         printf 'checked-out SHA: %s\n' "$checked_out_sha"
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       with:
+        toolchain: stable
         components: clippy
     - name: Rust cache
-      uses: swatinem/rust-cache@v2
+      uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: lint
         save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -96,7 +108,7 @@ jobs:
         - 3
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ inputs.target_ref }}
     - name: Provenance
@@ -110,33 +122,199 @@ jobs:
           exit 1
         fi
         printf 'checked-out SHA: %s\n' "$checked_out_sha"
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
     - name: Pinned git
       uses: ./.github/actions/setup-git
     - name: Git version
       run: git --version
     - name: Rust cache
-      uses: swatinem/rust-cache@v2
+      uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: test
         save-if: ${{ github.ref == 'refs/heads/main' }}
-    - uses: taiki-e/install-action@v2
+    - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
       with:
         tool: nextest
     - name: Tests
       run: make test NEXTEST_ARGS="--partition hash:${{ matrix.shard }}/3"
-  ci:
-    if: always()
-    needs:
-    - fmt-docs
-    - clippy
-    - test
+  quickstart:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
-    - name: All jobs succeeded
-      run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result
-        }}" = successsuccesssuccess
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
+    - name: Rust cache
+      uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        shared-key: quickstart
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Quickstart smoke
+      run: make quickstart-smoke
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGES: -p pyn-cli -p pyn-chunk -p pyn-diff -p pyn-git -p pyn-gitattr -p pyn-gittransport
+        -p pyn-gitwire -p pyn-gitwork -p pyn-hash -p pyn-merge -p pyn-object -p pyn-pack
+        -p pyn-proto
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+    - name: Keep line endings
+      run: git config --global core.autocrlf false
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
+        components: clippy
+    - name: Rust cache
+      uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        shared-key: windows
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+      with:
+        tool: nextest
+    - name: Clippy
+      run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+    - name: Build the test server
+      run: cargo build --locked -p pyn-server
+    - name: Tests
+      env:
+        E2E_SERVER_PREBUILT: 1
+      run: cargo nextest run --locked $PACKAGES
+  helm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+      with:
+        version: v4.3.2
+    - name: Install kubeconform
+      env:
+        KUBECONFORM_VERSION: v0.8.0
+        KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+      run: |
+        curl -fsSLO "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+        echo "${KUBECONFORM_SHA256}  kubeconform-linux-amd64.tar.gz" | sha256sum --check
+        tar -xzf kubeconform-linux-amd64.tar.gz -C /usr/local/bin kubeconform
+    - name: Lint, render and validate the chart
+      run: make helm-check
+  compose-tls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - name: Compose database TLS
+      run: scripts/test-compose-tls.sh
+  script-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - name: Release and install script tests
+      run: make release-test install-test
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+      with:
+        tool: cargo-deny@0.22.2
+    - name: Advisories, bans, licenses and sources
+      run: cargo deny --locked check
   live:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -155,7 +333,7 @@ jobs:
       PYN_DATABASE_URL: postgres://pyn:pyn@localhost:5432/pyn
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ inputs.target_ref }}
     - name: Provenance
@@ -169,18 +347,41 @@ jobs:
           exit 1
         fi
         printf 'checked-out SHA: %s\n' "$checked_out_sha"
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
     - name: Pinned git
       uses: ./.github/actions/setup-git
     - name: Git version
       run: git --version
     - name: Rust cache
-      uses: swatinem/rust-cache@v2
+      uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: test
         save-if: ${{ github.ref == 'refs/heads/main' }}
-    - uses: taiki-e/install-action@v2
+    - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
       with:
         tool: nextest
     - name: Tests that need Postgres
       run: make test-live
+  ci:
+    if: always()
+    needs:
+    - fmt-docs
+    - clippy
+    - test
+    - quickstart
+    - windows
+    - helm
+    - compose-tls
+    - script-tests
+    - deny
+    - live
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: All jobs succeeded
+      run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result
+        }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result
+        }}${{ needs.compose-tls.result }}${{ needs.script-tests.result }}${{ needs.deny.result
+        }}${{ needs.live.result }}" = successsuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccess

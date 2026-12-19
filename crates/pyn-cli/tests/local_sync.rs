@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Env, REPO, start};
+use pyn_testkit::tls::{Before, Speaks, TlsServer};
 
 fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
     let ws = env.dir(name);
@@ -2002,4 +2003,487 @@ fn status_works_after_merging_commits_the_upstream_does_not_have() {
         status.contains("Content/n.umap") && !status.contains("needs lock"),
         "{status}"
     );
+}
+
+/// Waits for the next second, so that commits made after it are dated later than those before it.
+fn next_second() {
+    let into = chrono::Utc::now().timestamp_subsec_millis();
+    std::thread::sleep(std::time::Duration::from_millis(
+        1010 - u64::from(into % 1000),
+    ));
+}
+
+const ON_B: &str = "Source/b.cpp";
+
+fn push_topic(env: &Env, ws: &Path) {
+    env.ok(ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
+}
+
+/// A commit by bob on the server's main, fetched into `ws`.
+fn others_on_main(env: &Env, ws: &Path, message: &str) {
+    let bob = clone_with(env, "bob", &["--local-store"]);
+    commit_local(env, &bob, "bob", ON_B, "theirs", message);
+    env.ok(&bob, "bob", &["push"]);
+    env.ok(ws, "alice", &["fetch"]);
+}
+
+/// Merges a main fetched with `theirs` into a topic with `mine`, the older of the two.
+fn merge_main_into_topic(env: &Env, ws: &Path) {
+    commit_local(env, ws, "alice", "Source/c.cpp", "c", "mine");
+    next_second();
+    others_on_main(env, ws, "theirs");
+    env.ok(ws, "alice", &["merge", "origin/main", "-m", "joined"]);
+}
+
+/// Merges a local branch with `side`, the older of the two, into a topic whose `pushed` the server has.
+fn merge_side_into_pushed(env: &Env, ws: &Path) {
+    env.ok(ws, "alice", &["switch", "-c", "side"]);
+    commit_local(env, ws, "alice", "Source/c.cpp", "c", "side");
+    env.ok(ws, "alice", &["switch", "topic"]);
+    next_second();
+    commit_local(env, ws, "alice", ON_B, "bee2", "pushed");
+    push_topic(env, ws);
+    env.ok(ws, "alice", &["merge", "side", "-m", "joined"]);
+}
+
+#[test]
+fn log_lists_exactly_head_for_a_branch_with_no_upstream() {
+    type Steps = fn(&Env, &Path);
+    // (case, steps on `topic`, HEAD's commits above main as git orders them, those that change Source/b.cpp, alice's)
+    type Case = (
+        &'static str,
+        Steps,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: [Case; 9] = [
+        (
+            "unrelated branch of the same name on the server",
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "alice topic");
+                let bob = clone_with(env, "bob", &["--local-store"]);
+                env.ok(&bob, "bob", &["switch", "-c", "topic"]);
+                commit_local(env, &bob, "bob", ON_B, "bob", "bob topic");
+                env.ok(&bob, "bob", &["push", "--set-upstream", "origin", "topic"]);
+                env.ok(ws, "alice", &["fetch"]);
+            },
+            &["alice topic"],
+            &["alice topic"],
+            &["alice topic"],
+        ),
+        (
+            "the server holds HEAD",
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "first");
+                commit_local(env, ws, "alice", ON_B, "bee3", "second");
+                push_topic(env, ws);
+            },
+            &["second", "first"],
+            &["second", "first"],
+            &["second", "first"],
+        ),
+        (
+            "server ahead of HEAD",
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "first");
+                push_topic(env, ws);
+                let bob = clone_with(env, "bob", &["--local-store"]);
+                env.ok(&bob, "bob", &["switch", "topic"]);
+                commit_local(env, &bob, "bob", ON_B, "bee3", "second");
+                env.ok(&bob, "bob", &["push"]);
+                env.ok(ws, "alice", &["fetch"]);
+            },
+            &["first"],
+            &["first"],
+            &["first"],
+        ),
+        (
+            "HEAD ahead of the server",
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "first");
+                push_topic(env, ws);
+                commit_local(env, ws, "alice", "Source/c.cpp", "c", "second");
+                commit_local(env, ws, "alice", ON_B, "bee4", "third");
+            },
+            &["third", "second", "first"],
+            &["third", "first"],
+            &["third", "second", "first"],
+        ),
+        (
+            "never published",
+            |env, ws| commit_local(env, ws, "alice", ON_B, "bee2", "mine"),
+            &["mine"],
+            &["mine"],
+            &["mine"],
+        ),
+        (
+            "fetched main merged in",
+            merge_main_into_topic,
+            &["joined", "theirs", "mine"],
+            &["theirs"],
+            &["joined", "mine"],
+        ),
+        (
+            "local branch merged into a published commit",
+            merge_side_into_pushed,
+            &["joined", "pushed", "side"],
+            &["pushed"],
+            &["joined", "pushed", "side"],
+        ),
+        (
+            "rebased onto a fetched main",
+            |env, ws| {
+                commit_local(env, ws, "alice", "Source/c.cpp", "c", "mine");
+                others_on_main(env, ws, "theirs");
+                env.ok(ws, "alice", &["rebase", "origin/main"]);
+            },
+            &["mine", "theirs"],
+            &["theirs"],
+            &["mine"],
+        ),
+        (
+            "detached at a merge",
+            |env, ws| {
+                merge_main_into_topic(env, ws);
+                env.ok(ws, "alice", &["checkout", "--detach"]);
+            },
+            &["joined", "theirs", "mine"],
+            &["theirs"],
+            &["joined", "mine"],
+        ),
+    ];
+    for (case, steps, expected, on_b, by_alice) in cases {
+        let (env, ws) = seeded();
+        let lines = |args: &[&str]| -> Vec<String> {
+            let out = env.ok(&ws, "alice", args);
+            out.lines().map(str::to_string).collect()
+        };
+        let above = |expected: &[&str], base: &[String]| -> Vec<String> {
+            let top = expected.iter().map(|m| m.to_string());
+            top.chain(base.iter().cloned()).collect()
+        };
+        let forms: [(&[&str], &[&str]); 3] = [
+            (&["log", "--format=%s"], expected),
+            (&["log", "--format=%s", "--author", "alice"], by_alice),
+            (&["log", "--format=%s", "--", ON_B], on_b),
+        ];
+        let base = forms.map(|(args, _)| lines(args));
+        env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+        steps(&env, &ws);
+        if !case.starts_with("detached") {
+            env.run(&ws, "alice", &["branch", "--unset-upstream"]);
+        }
+
+        for ((args, expected), base) in forms.iter().zip(&base) {
+            assert_eq!(lines(args), above(expected, base), "{case}: {args:?}");
+        }
+        let all = above(expected, &base[0]);
+        let first = lines(&["log", "--format=%s", "-n", "2"]);
+        assert_eq!(first, all[..2], "{case}");
+        let grep = lines(&["log", "--format=%s", "--grep", expected[0]]);
+        assert_eq!(grep, expected[..1], "{case}");
+        let table = lines(&["log", "--commits"]);
+        assert_eq!(table.len(), all.len() + 1, "{case}: {table:?}");
+        for (line, message) in table[1..].iter().zip(&all) {
+            assert!(line.ends_with(message.as_str()), "{case}: {table:?}");
+        }
+        let summaries = |args: &[&str]| -> Vec<String> {
+            let doc: serde_json::Value = serde_json::from_str(&env.ok(&ws, "alice", args)).unwrap();
+            let entries = doc["entries"].as_array().unwrap().iter();
+            entries
+                .map(|e| e["summary"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(summaries(&["log", "--json"]), all, "{case}");
+        let path = summaries(&["log", "--json", ON_B]);
+        assert_eq!(path, above(on_b, &base[2]), "{case}");
+        let rows = lines(&["log", ON_B]);
+        assert_eq!(rows.len(), path.len() + 1, "{case}: {rows:?}");
+        for (row, message) in rows[1..].iter().zip(&path) {
+            assert!(row.ends_with(message.as_str()), "{case}: {rows:?}");
+        }
+    }
+}
+
+#[test]
+fn log_with_an_upstream_lists_all_of_head_and_the_servers_newer_commits() {
+    let (env, ws) = seeded();
+    let bob = clone_with(&env, "bob", &["--local-store"]);
+    commit_local(&env, &ws, "alice", "Source/c.cpp", "c", "mine");
+    next_second();
+    env.ok(&bob, "bob", &["switch", "-c", "feature"]);
+    commit_local(&env, &bob, "bob", ON_B, "theirs", "theirs");
+    env.ok(&bob, "bob", &["push", "-u", "origin", "feature"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/feature", "-m", "joined"]);
+    // The policy makes Source/a.cpp exclusive: its conversion revision is in a commit that changes no content.
+    env.ok(&bob, "bob", &["switch", "main"]);
+    let policy = "[exclusive]\npaths = [\"Source/a.cpp\", \"*.umap\"]\n";
+    commit_local(&env, &bob, "alice", ".pyn/pyn.toml", policy, "lock a");
+    env.ok(&bob, "alice", &["push"]);
+    env.ok(&bob, "alice", &["pull"]);
+
+    let rows = |ws: &Path, args: &[&str]| -> Vec<String> {
+        let out = env.ok(ws, "alice", &[&["log"], args].concat());
+        out.lines().map(str::to_string).collect()
+    };
+    let newer = ["Convert to exclusive: policy r1", "lock a"];
+    let seeds = ["seed"; 3];
+    let head = [&["joined"], &newer[..], &["theirs", "mine"], &seeds].concat();
+    assert_eq!(rows(&ws, &["--format=%s"]), head);
+    let by_alice = [&["joined"], &newer[..], &["mine"], &seeds].concat();
+    assert_eq!(rows(&ws, &["--format=%s", "--author", "alice"]), by_alice);
+    // Before and after the conversion is part of HEAD.
+    for ws in [&ws, &bob] {
+        let a = rows(ws, &["Source/a.cpp"]);
+        let ids: Vec<&str> = a[1..]
+            .iter()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect();
+        assert_eq!(ids, ["r2", "r1"], "{a:?}");
+        let a = rows(ws, &["--format=%s", "--", "Source/a.cpp"]);
+        assert_eq!(a, [newer[0], "seed"]);
+    }
+    let b = rows(&ws, &["--filter", "b.cpp"]);
+    assert!(b.len() == 4 && b[2].contains("theirs"), "{b:?}");
+}
+
+/// Gives the newest commit of `main` in `ws` a time `seconds` earlier, as a machine whose clock is behind would.
+fn set_back(ws: &Path, seconds: i64) {
+    let repo = pyn_git::Repository::open_git_dir(store(ws), None).unwrap();
+    let (objects, algorithm) = (repo.objects().unwrap(), repo.algorithm());
+    let tip = repo.refs().resolve("refs/heads/main").unwrap().unwrap();
+    let body = objects.read(&tip).unwrap().data;
+    let mut commit = pyn_object::Commit::parse(algorithm, &body).unwrap();
+    commit.author.time -= seconds;
+    commit.committer.time -= seconds;
+    let body = commit.encode(algorithm).unwrap();
+    let id = objects.write(pyn_object::Kind::Commit, &body).unwrap();
+    repo.refs().update("refs/heads/main", &id).unwrap();
+}
+
+#[test]
+fn log_lists_a_merged_commit_of_a_clock_behind_once_and_in_place() {
+    let (env, ws) = seeded();
+    let bob = clone_with(&env, "bob", &["--local-store"]);
+    commit_local(&env, &bob, "bob", ON_B, "theirs", "theirs");
+    set_back(&bob, 100);
+    env.ok(&bob, "bob", &["push"]);
+    commit_local(&env, &ws, "alice", "Source/c.cpp", "c", "mine");
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/main", "-m", "joined"]);
+
+    let listed = |args: &[&str]| -> Vec<String> {
+        let out = env.ok(&ws, "alice", &[&["log"], args].concat());
+        out.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| ["joined", "mine", "seed", "theirs"].contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let all = ["joined", "mine", "seed", "seed", "seed", "theirs"];
+    for form in ["--format=%s", "--commits", "--json"] {
+        assert_eq!(listed(&[form]), all, "{form}");
+    }
+    let filters: [(&[&str], &[&str]); 4] = [
+        (&["--format=%s", "--grep", "s"], &all[2..]),
+        (
+            &["--format=%s", "--author", "alice"],
+            &["joined", "mine", "seed", "seed", "seed"],
+        ),
+        (&["--format=%s", "--", ON_B], &["seed", "theirs"]),
+        (&[ON_B], &["seed", "theirs"]),
+    ];
+    for (args, expected) in filters {
+        assert_eq!(listed(args), expected, "{args:?}");
+    }
+    // A merge of separate changes has no row of its own.
+    assert_eq!(listed(&[]), all[1..]);
+}
+
+#[test]
+fn log_fills_its_limit_past_the_merges_the_upstream_has_and_head_lacks() {
+    let (env, ws) = seeded();
+    let bob = clone_with(&env, "bob", &["--local-store"]);
+    for side in ["side1", "side2", "side3", "side4"] {
+        env.ok(&bob, "bob", &["switch", "-c", side]);
+        let path = format!("Source/{side}.cpp");
+        commit_local(&env, &bob, "bob", &path, side, side);
+        env.ok(&bob, "bob", &["switch", "main"]);
+        env.ok(&bob, "bob", &["merge", "--no-ff", side, "-m", "joined"]);
+    }
+    for path in ["Source/x.cpp", "Source/y.cpp", "Source/z.cpp"] {
+        std::fs::write(bob.join(path), "x").unwrap();
+        env.ok(&bob, "bob", &["add", path]);
+    }
+    env.ok(&bob, "bob", &["commit", "-m", "three files"]);
+    env.ok(&bob, "bob", &["push"]);
+
+    let rows = |args: &[&str]| -> Vec<String> {
+        let out = env.ok(&ws, "alice", &[&["log"], args].concat());
+        out.lines().skip(1).map(str::to_string).collect()
+    };
+    env.ok(&ws, "alice", &["fetch"]);
+    for (pull, filter) in [
+        (false, &[][..]),
+        (false, &["--filter", "*.cpp"]),
+        (true, &[]),
+        (true, &["--filter", "*.cpp"]),
+    ] {
+        if pull {
+            env.ok(&ws, "alice", &["pull"]);
+        }
+        let all = rows(filter);
+        let seeds = if filter.is_empty() { 3 } else { 2 };
+        assert_eq!(all.len(), 3 + 4 + seeds, "{all:?}");
+        for limit in 1..all.len() {
+            let some = rows(&[&["-n", &limit.to_string()], filter].concat());
+            assert_eq!(some, all[..limit], "{filter:?} {limit}");
+        }
+    }
+}
+
+#[test]
+fn log_of_another_repository_does_not_read_this_ones_store() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["repo", "create", "alice/other"]);
+    let home = env.dir("home");
+    let file = home.join("x");
+    std::fs::write(&file, "x").unwrap();
+    let file = file.to_str().unwrap();
+    let args = ["commit", "x.txt", "--file", file, "-m", "elsewhere"];
+    env.ok(
+        &home,
+        "alice",
+        &[&["--repo", "alice/other"], &args[..]].concat(),
+    );
+    let nowhere = [("PYN_SERVER", "http://127.0.0.1:1")];
+    for form in [&[][..], &["--commits"], &["--format=%s"], &["--json"]] {
+        let args = [&["--repo", "alice/other", "log"], form].concat();
+        let out = env.ok(&ws, "alice", &args);
+        assert!(out.contains("elsewhere"), "{form:?}: {out}");
+        assert!(!out.contains("seed"), "{form:?}: {out}");
+        let offline = env.run_with_vars(&ws, "alice", &args, "UTC", &nowhere);
+        assert_eq!(offline.status.code(), Some(128), "{form:?}: {offline:?}");
+    }
+}
+
+#[test]
+fn log_asks_the_server_for_pages_however_sparse_the_matches() {
+    let (env, ws) = seeded();
+    for n in 0..24 {
+        let path = if n % 4 == 0 { "Data/x.dat" } else { ON_B };
+        commit_local(&env, &ws, "alice", path, &n.to_string(), &format!("c{n}"));
+    }
+    env.ok(&ws, "alice", &["push"]);
+    // Policy commits, which may hold a revision of any path and here do not.
+    for n in 0..8 {
+        let policy =
+            format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"*.umap\"]\n# {n}\n");
+        commit_local(&env, &ws, "alice", ".pyn/pyn.toml", &policy, "policy");
+    }
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["pull"]);
+
+    let all = ["c20", "c16", "c12", "c8", "c4", "c0"];
+    let cases: [(&[&str], &[&str]); 6] = [
+        (&["--filter", "*.dat"], &all),
+        (&["--filter", "*.dat", "-n", "3"], &all[..3]),
+        (&["Data/x.dat"], &all),
+        (&["-n", "2", "Data/x.dat"], &all[..2]),
+        (&["--commits", "-n", "2", "--", "Data/x.dat"], &all[..2]),
+        (&["--json", "-n", "2", "Data/x.dat"], &all[..2]),
+    ];
+    for (args, expected) in cases {
+        env.take_requests();
+        let out = env.ok(&ws, "alice", &[&["log"], args].concat());
+        let asked = env.take_requests();
+        // One page, and one for what the upstream has and HEAD lacks.
+        assert!(asked.len() <= 2, "{args:?}: {asked:?}");
+        let found: Vec<&str> = out
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| all.contains(w))
+            .collect();
+        assert_eq!(found, expected, "{args:?}: {out}");
+    }
+}
+
+#[test]
+fn log_lists_the_store_when_the_server_cannot_be_reached() {
+    let (env, ws) = seeded();
+    commit_local(&env, &ws, "alice", ON_B, "two", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    commit_local(&env, &ws, "alice", ON_B, "three", "mine");
+    let offline = |args: &[&str]| {
+        let nowhere = [("PYN_SERVER", "http://127.0.0.1:1")];
+        env.run_with_vars(&ws, "alice", args, "UTC", &nowhere)
+    };
+    let both: &[&str] = &["mine", "pushed"];
+    let forms: [(&[&str], &[&str]); 13] = [
+        (&[], both),
+        (&["--commits"], both),
+        (&["--format=%s"], both),
+        (&["--format=%s", "-p"], both),
+        (&["--format=%s", "--author", "alice"], both),
+        (&["--format=%s", "--grep", "push"], &["pushed"]),
+        (&["--format=%s", "--", ON_B], both),
+        (&["--format=%s", "HEAD~1"], &["pushed"]),
+        (&["--format=%s", "HEAD~1..HEAD"], &["mine"]),
+        (&["--ref", "main"], &["pushed"]),
+        (&["--filter", "b.cpp"], both),
+        (&[ON_B], both),
+        (&["--json"], both),
+    ];
+    for upstream in [true, false] {
+        if !upstream {
+            env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+        }
+        for (form, expected) in &forms {
+            let out = offline(&[&["log"], *form].concat());
+            let (text, err) = (
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            let case = format!("{form:?}, upstream {upstream}: {text}{err}");
+            assert!(out.status.success(), "{case}");
+            assert_eq!(err.matches("warning:").count(), 1, "{case}");
+            let found: Vec<&str> = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| both.contains(w))
+                .collect();
+            assert_eq!(found, *expected, "{case}");
+        }
+        let out = offline(&["log", "--json", ON_B]);
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let first = doc["entries"][0].as_object().unwrap();
+        assert_eq!(first["published"], false);
+        let second = doc["entries"][1].as_object().unwrap();
+        assert_eq!(second["published"], true);
+        assert!(second["revision"].is_null() && second["mode"].is_null());
+    }
+    // A server that answers with a refusal is not one that cannot be reached.
+    env.ok(
+        &ws,
+        "alice",
+        &["branch", "--set-upstream-to", "origin/main"],
+    );
+    let bad = [("PYN_TOKEN", "pyn_revoked")];
+    let refused = env.run_with_vars(&ws, "alice", &["log"], "UTC", &bad);
+    assert!(!refused.status.success(), "{refused:?}");
+    // Nor is one that answers without usable TLS, or an address no request can be made to.
+    let untrusted = TlsServer::start(Speaks::Tls13, Before::Nothing);
+    let outdated = TlsServer::start(Speaks::Tls12Only, Before::Nothing);
+    let cases = [
+        (format!("https://127.0.0.1:{}", untrusted.port), false),
+        (format!("https://127.0.0.1:{}", outdated.port), false),
+        (env.url.replace("http:", "https:"), false),
+        ("pyn-test.invalid".to_string(), false),
+        ("https://pyn-test.invalid".to_string(), true),
+    ];
+    for (server, offline) in cases {
+        let vars = [("PYN_SERVER", server.as_str())];
+        let out = env.run_with_vars(&ws, "alice", &["log"], "UTC", &vars);
+        assert_eq!(out.status.success(), offline, "{server}: {out:?}");
+        assert_eq!(out.stdout.is_empty(), !offline, "{server}: {out:?}");
+    }
 }

@@ -8,6 +8,7 @@ use crate::backend::Backend;
 use crate::git_home::GitLogArgs;
 use crate::local_store::LocalStore;
 use crate::local_tags;
+use crate::log_offline;
 use crate::snapshot;
 
 /// The server-side narrowing of a commit listing; every field is a `/commits` parameter.
@@ -39,9 +40,12 @@ impl CommitFilter {
     }
 }
 
-/// Whether the store lists the commits: all it has with no server, the unpublished ones only when nothing narrows.
-pub fn reads_store(store: Option<&LocalStore>, narrow: &CommitFilter) -> bool {
-    store.is_some_and(|s| s.standalone() || *narrow == CommitFilter::default())
+/// Whether the store decides what is listed: always with no server, otherwise for HEAD's own history. A named start is
+/// the server's to read, and so is an excluded commit where the upstream is listed too.
+pub fn reads_store(store: &LocalStore, branch: &str, narrow: &CommitFilter) -> bool {
+    store.standalone()
+        || (narrow.from.is_none()
+            && (narrow.to.is_none() || matches!(store.upstream(branch), Ok(None))))
 }
 
 /// Whether `arg` reads as a revision (a range, `^rev` or a commit reference that is not a file here).
@@ -78,8 +82,22 @@ pub fn too_many_paths(path: Option<&str>, args: &GitLogArgs, cwd: &Path) -> bool
 }
 
 /// A revision argument resolved to a full commit id; the empty side of `..` is `HEAD`.
-/// The commit must be published: the listing is the server's.
-fn resolve(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
+/// The commit must be published, as the listing is the server's, unless the server cannot be reached.
+fn resolve(
+    backend: &dyn Backend,
+    store: Option<&LocalStore>,
+    cwd: &Path,
+    text: &str,
+) -> Result<String> {
+    let name = if text.is_empty() { "HEAD" } else { text };
+    log_offline::or_stored(
+        store,
+        || resolve_online(backend, cwd, text),
+        |store| Ok(log_offline::commit(store, name)?.to_hex()),
+    )
+}
+
+fn resolve_online(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
     let rev = match local_tags::expand_at(cwd, text)? {
         Some(named) => named.rev,
         None if text.is_empty() => "HEAD".to_string(),
@@ -97,6 +115,7 @@ fn resolve(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
 /// Builds the `/commits` filter from the options, the revision arguments and the path.
 pub fn build(
     backend: &dyn Backend,
+    store: Option<&LocalStore>,
     args: &GitLogArgs,
     path: Option<&str>,
     cwd: &Path,
@@ -124,12 +143,12 @@ pub fn build(
         if item.contains("...") {
             bail!("`pyn log {item}` (symmetric difference) is not available on a pyn server");
         } else if let Some((a, b)) = item.split_once("..") {
-            set(&mut to, resolve(backend, cwd, a)?, "excluded")?;
-            set(&mut from, resolve(backend, cwd, b)?, "starting")?;
+            set(&mut to, resolve(backend, store, cwd, a)?, "excluded")?;
+            set(&mut from, resolve(backend, store, cwd, b)?, "starting")?;
         } else if let Some(rest) = item.strip_prefix('^') {
-            set(&mut to, resolve(backend, cwd, rest)?, "excluded")?;
+            set(&mut to, resolve(backend, store, cwd, rest)?, "excluded")?;
         } else {
-            set(&mut from, resolve(backend, cwd, item)?, "starting")?;
+            set(&mut from, resolve(backend, store, cwd, item)?, "starting")?;
         }
     }
     filter.from = from;

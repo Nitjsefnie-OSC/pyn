@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flate2::read::ZlibDecoder;
 use pyn_object::{Algorithm, Kind, ObjectId, hash_object};
@@ -26,6 +28,42 @@ pub(crate) enum Raw {
     Ref(ObjectId),
 }
 
+/// Largest object kept as a delta base, and the bytes each of the two halves of [`Bases`] holds.
+const MAX_BASE: usize = 1 << 20;
+const BASES_HALF: usize = 8 << 20;
+
+/// Recently resolved delta bases by offset, so that objects next to each other in a chain do not each resolve it all.
+#[derive(Default)]
+struct Bases {
+    new: HashMap<u64, (Kind, Arc<Vec<u8>>)>,
+    old: HashMap<u64, (Kind, Arc<Vec<u8>>)>,
+    new_bytes: usize,
+}
+
+impl Bases {
+    fn get(&mut self, offset: u64) -> Option<(Kind, Arc<Vec<u8>>)> {
+        if let Some(found) = self.new.get(&offset) {
+            return Some(found.clone());
+        }
+        let (kind, data) = self.old.remove(&offset)?;
+        self.put(offset, kind, &data);
+        Some((kind, data))
+    }
+
+    fn put(&mut self, offset: u64, kind: Kind, data: &Arc<Vec<u8>>) {
+        if data.len() > MAX_BASE {
+            return;
+        }
+        if self.new_bytes + data.len() > BASES_HALF {
+            self.old = std::mem::take(&mut self.new);
+            self.new_bytes = 0;
+        }
+        if self.new.insert(offset, (kind, data.clone())).is_none() {
+            self.new_bytes += data.len();
+        }
+    }
+}
+
 /// A pack file with its version 2 index.
 pub struct Pack {
     algorithm: Algorithm,
@@ -37,7 +75,8 @@ pub struct Pack {
     checksum: Vec<u8>,
     count: usize,
     pack_len: u64,
-    by_offset: std::sync::OnceLock<std::collections::HashMap<u64, usize>>,
+    by_offset: std::sync::OnceLock<HashMap<u64, usize>>,
+    bases: Mutex<Bases>,
 }
 
 pub(crate) struct PosReader<'a> {
@@ -138,6 +177,7 @@ impl Pack {
             count,
             pack_len,
             by_offset: std::sync::OnceLock::new(),
+            bases: Mutex::default(),
         })
     }
 
@@ -433,32 +473,37 @@ impl Pack {
     }
 
     fn read_at(&self, offset: u64) -> Result<Object> {
+        let bases = || self.bases.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chain = Vec::new();
         let mut at = offset;
         let (kind, mut data) = loop {
-            let (raw, body) = self.read_raw(at)?;
-            match raw {
-                Raw::Base(kind) => break (kind, body),
-                Raw::Ofs(base) => {
-                    if base >= at {
-                        return Err(corrupt("pack", "delta base is not earlier in the pack"));
-                    }
-                    chain.push(body);
-                    at = base;
-                }
-                Raw::Ref(base) => {
-                    chain.push(body);
-                    let i = self.find(&base)?.ok_or(Error::ObjectNotFound(base))?;
-                    at = self.offset_at(i)?;
-                }
+            if let Some(found) = bases().get(at) {
+                break found;
             }
+            let (raw, body) = self.read_raw(at)?;
+            let base = match raw {
+                Raw::Base(kind) => break (kind, Arc::new(body)),
+                Raw::Ofs(base) if base >= at => {
+                    return Err(corrupt("pack", "delta base is not earlier in the pack"));
+                }
+                Raw::Ofs(base) => base,
+                Raw::Ref(base) => {
+                    let i = self.find(&base)?.ok_or(Error::ObjectNotFound(base))?;
+                    self.offset_at(i)?
+                }
+            };
+            chain.push((at, body));
+            at = base;
             if chain.len() > crate::ingest::MAX_DELTA_DEPTH {
                 return Err(corrupt("pack", "delta chain too deep or cyclic"));
             }
         };
-        for d in chain.iter().rev() {
-            data = delta::apply(&data, d)?;
+        for (above, delta) in chain.iter().rev() {
+            bases().put(at, kind, &data);
+            data = Arc::new(delta::apply(&data, delta)?);
+            at = *above;
         }
+        let data = Arc::try_unwrap(data).unwrap_or_else(|shared| shared.to_vec());
         Ok(Object { kind, data })
     }
 

@@ -482,6 +482,17 @@ impl Env {
 
     /// Starts the CLI as `user` and returns it with standard output piped, for a command that keeps running.
     pub fn spawn(&self, cwd: &Path, user: &str, args: &[&str]) -> std::process::Child {
+        self.spawn_to(cwd, user, args, std::process::Stdio::piped())
+    }
+
+    /// Like `spawn`, with standard output going to `stdout`.
+    pub fn spawn_to(
+        &self,
+        cwd: &Path,
+        user: &str,
+        args: &[&str],
+        stdout: impl Into<std::process::Stdio>,
+    ) -> std::process::Child {
         use std::process::Stdio;
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pyn"));
         cmd.args(args)
@@ -494,7 +505,7 @@ impl Env {
             .env_remove("PYN_DIR")
             .env_remove("PYN_REPO")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped());
         if let Some(repo) = self.default_repo {
             cmd.env("PYN_REPO", repo);

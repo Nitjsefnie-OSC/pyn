@@ -150,3 +150,29 @@ fn a_credential_without_lock_read_access_cannot_watch() {
     assert_eq!(watch.status.code(), list.status.code());
     assert!(watch.stdout.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn watch_ends_when_its_reader_is_gone_but_not_when_writing_to_a_file() {
+    let env = start();
+    let home = env.dir("home");
+    let args = &["locks", "--watch"];
+    let mut gone = env.spawn(&home, "alice", args);
+    drop(gone.stdout.take());
+    let file = std::fs::File::create(home.join("watch.out")).unwrap();
+    let mut kept = env.spawn_to(&home, "alice", args, file);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while gone.try_wait().unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the watch outlived its reader"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        kept.try_wait().unwrap().is_none(),
+        "a file is not a closed reader"
+    );
+    kept.kill().unwrap();
+    let _ = kept.wait();
+}

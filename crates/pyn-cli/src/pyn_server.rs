@@ -488,6 +488,21 @@ pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<ap
     }
 }
 
+/// One page of the newest-first revisions the history `at` contains, from the cursor `before` on.
+pub fn repo_history_page(
+    api: &Api,
+    filter: Option<&str>,
+    limit: usize,
+    before: Option<&str>,
+    at: Option<&str>,
+) -> Result<api::HistoryPage> {
+    let mut query = vec![("limit", limit.to_string())];
+    query.extend(filter.map(|f| ("filter", f.to_string())));
+    query.extend(before.map(|b| ("before", b.to_string())));
+    api.send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
+        .json()
+}
+
 /// Newest-first revisions across the history `at` contains, up to `limit`.
 pub fn repo_history_at(
     api: &Api,
@@ -502,12 +517,8 @@ pub fn repo_history_at(
         None => Pager::new("history"),
     };
     while revs.len() < limit {
-        let mut query = vec![("limit", (limit - revs.len()).min(200).to_string())];
-        query.extend(filter.map(|f| ("filter", f.to_string())));
-        query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-        let mut page: api::HistoryPage = api
-            .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
-            .json()?;
+        let most = (limit - revs.len()).min(200);
+        let mut page = repo_history_page(api, filter, most, pager.cursor(), at)?;
         from_commits(&mut page.revisions, &page.commits);
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);

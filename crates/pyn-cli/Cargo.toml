@@ -42,6 +42,9 @@ toml = "1.1.7"
 
 # Turns on ANSI colour in a Windows console; already built for clap.
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["event", "fs", "stdio"] }
+
 [target.'cfg(windows)'.dependencies]
 anstyle-query = "1.1.5"
 

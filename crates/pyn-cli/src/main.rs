@@ -73,6 +73,8 @@ mod lock_watch;
 mod lockcheck;
 mod log_filter;
 mod log_json;
+mod log_list;
+mod log_offline;
 mod ls_remote;
 mod merging;
 mod migrate;
@@ -93,6 +95,7 @@ mod probe;
 mod profile;
 mod pyn_server;
 mod quiet;
+mod reader_gone;
 mod rename;
 mod repo_tool;
 mod restore_notes;
@@ -2851,7 +2854,8 @@ fn run(cli: Cli) -> Result<()> {
             .repo
             .as_deref()
             .is_none_or(|own| repo.as_deref() == Some(address::stored_repo(own).as_str()));
-    let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
+    let own_ws = ws.as_ref().filter(|_| own_repo);
+    let branch = branch::api_branch(own_ws);
     // `update` brings files in, which another branch's must not be, and `status` says that the upstream is gone.
     let follows_upstream = ws
         .as_ref()
@@ -2864,7 +2868,15 @@ fn run(cli: Cli) -> Result<()> {
     let mut api = if alone {
         standalone::api()
     } else {
-        let transport = http_transport::HttpTransport::new(base.clone())?;
+        let transport = match cli.command {
+            Command::History(History::Log { .. }) => {
+                http_transport::HttpTransport::connecting_within(
+                    base.clone(),
+                    http_transport::SHORT_CONNECT_TIMEOUT,
+                )?
+            }
+            _ => http_transport::HttpTransport::new(base.clone())?,
+        };
         Api {
             transport: Box::new(match unapproved {
                 Some(not) => transport.blocked_by(not),
@@ -4291,7 +4303,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let path = path.or_else(|| log_args.sole_dashed().map(str::to_string));
             let path = path.map(|p| rp(&p)).transpose()?;
-            log_json::print(&backend, ws.as_ref(), path.as_deref(), limit, at.as_deref())?;
+            log_json::print(&backend, own_ws, path.as_deref(), limit, at.as_deref())?;
         }
         Command::History(History::Log {
             path,
@@ -4305,9 +4317,9 @@ fn run(cli: Cli) -> Result<()> {
             || log_args.diff_given()
             || log_filter::selects(path.as_deref(), &log_args, &cwd, false) =>
         {
-            branch::note_branch(ws.as_ref());
+            branch::note_branch(own_ws);
             let limit = limit.unwrap_or(50);
-            let store = ws.as_ref().and_then(local_store::LocalStore::open);
+            let store = own_ws.and_then(local_store::LocalStore::open);
             let selected = log_filter::selects(path.as_deref(), &log_args, &cwd, true);
             if selected && filter.is_some() {
                 usage_error(
@@ -4315,7 +4327,14 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
             let mut narrow = if selected {
-                log_filter::build(&backend, &log_args, path.as_deref(), &cwd, &rp)?
+                log_filter::build(
+                    &backend,
+                    store.as_ref(),
+                    &log_args,
+                    path.as_deref(),
+                    &cwd,
+                    &rp,
+                )?
             } else {
                 log_filter::CommitFilter::default()
             };
@@ -4338,44 +4357,11 @@ fn run(cli: Cli) -> Result<()> {
                 if filter.is_some() {
                     usage_error("`pyn log` with a format lists commits and takes no --filter");
                 }
-                return log_formatted(&backend, ws.as_ref(), limit, &rendering, &parts, &narrow);
+                return log_formatted(&backend, own_ws, limit, &rendering, &parts, &narrow);
             }
-            let here = branch::name(ws.as_ref());
-            let local = log_filter::reads_store(store.as_ref(), &narrow);
-            let wanted = local_view::Wanted {
-                narrow: &narrow,
-                limit,
-            };
-            let mut rows = match &store {
-                Some(store) if local => local_view::log_rows(store, &here, wanted)?,
-                _ => Vec::new(),
-            };
-            let whole = local && local_view::holds_all(store.as_ref(), &here);
-            let mut pager = paging::Pager::new("commit");
-            while rows.len() < limit && !whole {
-                let page = backend.commit_page_filtered(
-                    pager.cursor(),
-                    (limit - rows.len()).min(200),
-                    &narrow,
-                )?;
-                let more = pager.advance(page.commits.len(), page.next_before)?;
-                for c in page.commits {
-                    rows.push(vec![
-                        format!(
-                            "{}{}",
-                            snapshot::short(&c.id),
-                            commit_format::signed_mark(c.verification.as_ref())
-                        ),
-                        commit_format::shown_name(&c.author.name, c.author_current.as_deref()),
-                        time::local(c.created_at),
-                        c.revisions.len().to_string(),
-                        commit_format::subject_and_body(&c.message).0,
-                    ]);
-                }
-                if !more {
-                    break;
-                }
-            }
+            let here = branch::name(own_ws);
+            let listed = log_list::commits(&backend, store.as_ref(), &here, &narrow, limit)?;
+            let rows = log_list::table_rows(store.as_ref(), &listed)?;
             table::show(
                 &["COMMIT", "AUTHOR", "WHEN", "FILES", "MESSAGE"],
                 &rows,
@@ -4390,90 +4376,29 @@ fn run(cli: Cli) -> Result<()> {
             git: log_args,
             ..
         }) => {
-            branch::note_branch(ws.as_ref());
+            branch::note_branch(own_ws);
             let path = path.or_else(|| log_args.sole_dashed().map(str::to_string));
             let path = path.map(|p| rp(&p)).transpose()?;
-            let store = ws.as_ref().and_then(local_store::LocalStore::open);
+            let store = own_ws.and_then(local_store::LocalStore::open);
             let scope = match &path {
-                Some(p) => local_view::LogScope::Path(p.as_str()),
-                None => local_view::LogScope::Repo(filter.as_deref()),
+                Some(p) => log_list::LogScope::Path(p.as_str()),
+                None => log_list::LogScope::Repo(filter.as_deref()),
             };
             let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
-            let here = branch::name(ws.as_ref());
+            let here = branch::name(own_ws);
             let alone = store.as_ref().is_some_and(|s| s.standalone());
             let from = match &at {
                 Some(at) if alone => Some(log_json::commit_at(&backend, store.as_ref(), at)?),
                 _ => None,
             };
-            let local = at.is_none() || alone;
-            let local_rows = match &store {
-                Some(store) if local => {
-                    local_view::revision_rows(store, &here, &scope, (from.as_deref(), max))?
-                }
-                _ => Vec::new(),
-            };
-            let rest = if local && local_view::holds_all(store.as_ref(), &here) {
-                0
-            } else {
-                max - local_rows.len()
-            };
+            let from = from.as_deref().or(at.as_deref());
+            let listed = log_list::revisions(&backend, store.as_ref(), &here, &scope, (from, max))?;
             let repo_wide = path.is_none();
-            let server = match &at {
-                Some(_) if alone => None,
-                Some(_) => Some(backend.pyn_server("log --ref")?),
-                None => None,
-            };
-            let mut revs: Vec<api::Revision> = match path {
-                _ if rest == 0 => Vec::new(),
-                Some(path) => match server {
-                    Some(api) => pyn_server::path_history_at(api, &path, at.as_deref())?,
-                    None => backend.path_history(&path)?,
-                }
-                .into_iter()
-                .rev()
-                .take(rest)
-                .collect(),
-                None => match server {
-                    Some(api) => {
-                        pyn_server::repo_history_at(api, filter.as_deref(), rest, at.as_deref())?
-                    }
-                    None => backend.repo_history(filter.as_deref(), rest)?,
-                },
-            };
-            if !revs.is_empty() {
-                let api = match server {
-                    Some(api) => api,
-                    None => backend.pyn_server("log")?,
-                };
-                pyn_server::whole_messages(api, &mut revs)?;
-            }
-            let exclusive = exclusive_paths(&revs);
-            let mut rows = local_rows;
-            rows.extend(revs.into_iter().map(|r| {
-                let (subject, body) =
-                    commit_format::subject_and_body(r.message.as_deref().unwrap_or_default());
-                let restored = match (r.deleted, r.restored_from) {
-                    (true, _) => " (deleted)".to_string(),
-                    (false, Some(n)) => format!(" (restored from r{n})"),
-                    (false, None) => String::new(),
-                };
-                let rev = if exclusive.contains(r.path.as_str()) {
-                    format!("r{}", r.id)
-                } else {
-                    "-".to_string()
-                };
-                let mut row = vec![
-                    snapshot::short(&r.commit).to_string(),
-                    rev,
-                    commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                    r.created_at.map(time::local).unwrap_or_default(),
-                    format!("{subject}{restored}"),
-                ];
-                if repo_wide {
-                    row.push(r.path);
-                }
-                (row, body.to_string())
-            }));
+            let exclusive = exclusive_paths(&listed);
+            let rows: Vec<_> = listed
+                .iter()
+                .map(|r| revision_row(r, &exclusive, alone, repo_wide))
+                .collect();
             let header: &[&str] = if repo_wide {
                 &["COMMIT", "REV", "AUTHOR", "WHEN", "MESSAGE", "PATH"]
             } else {
@@ -4828,6 +4753,7 @@ fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
 fn watch_locks(api: &client::Api, after: Option<String>, interval: u64) -> Result<()> {
     use std::io::Write;
     let json = json_out::on();
+    reader_gone::end_when_stdout_closes();
     let mut out = std::io::stdout().lock();
     let mut emit = |c: &lock_watch::Change| {
         let line = if json {
@@ -5075,33 +5001,10 @@ fn log_formatted(
 ) -> Result<()> {
     let store = ws.and_then(local_store::LocalStore::open);
     let here = branch::name(ws);
-    let from_store = log_filter::reads_store(store.as_ref(), narrow);
-    let mut commits: Vec<api::Commit> = match &store {
-        Some(store) if from_store => {
-            local_view::log_commits(store, &here, local_view::Wanted { narrow, limit })?
-                .into_iter()
-                .map(|(c, _)| c)
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    let local = commits.len();
-    let mut pager = paging::Pager::new("commit");
-    let whole = from_store && local_view::holds_all(store.as_ref(), &here);
-    while commits.len() < limit && !whole {
-        let page = backend.commit_page_filtered(
-            pager.cursor(),
-            (limit - commits.len()).min(200),
-            narrow,
-        )?;
-        let more = pager.advance(page.commits.len(), page.next_before)?;
-        commits.extend(page.commits);
-        if !more {
-            break;
-        }
-    }
+    let commits = log_list::commits(backend, store.as_ref(), &here, narrow, limit)?;
     let mut out = String::new();
-    for (i, c) in commits.iter().enumerate() {
+    for (i, listed) in commits.iter().enumerate() {
+        let c = &listed.commit;
         if i > 0 && !rendering.pretty.terminated() {
             out.push('\n');
         }
@@ -5109,7 +5012,7 @@ fn log_formatted(
         if parts.any()
             && c.parents.len() < 2
             && let Some((body, dashes)) =
-                commit_sections(backend, store.as_ref(), i < local, c, parts)?
+                commit_sections(backend, store.as_ref(), listed.stored, c, parts)?
         {
             if rendering.pretty.blank_before_diff() {
                 out.push_str(if dashes { "---\n" } else { "\n" });
@@ -5351,10 +5254,13 @@ fn revision_number(text: &str) -> std::result::Result<u64, String> {
 
 /// The paths whose newest revision in `revs` is exclusive: their rows show `rN`, which rollbacks and per-file
 /// checkouts name; every other row is named by its commit alone.
-fn exclusive_paths(revs: &[api::Revision]) -> std::collections::HashSet<String> {
+fn exclusive_paths(rows: &[log_list::Row]) -> std::collections::HashSet<String> {
     let mut newest: std::collections::HashMap<&str, &api::Revision> =
         std::collections::HashMap::new();
-    for r in revs {
+    for row in rows {
+        let log_list::Row::Server(r) = row else {
+            continue;
+        };
         let slot = newest.entry(r.path.as_str()).or_insert(r);
         if r.id > slot.id {
             *slot = r;
@@ -5365,6 +5271,54 @@ fn exclusive_paths(revs: &[api::Revision]) -> std::collections::HashSet<String> 
         .filter(|(_, r)| r.mode == Some(api::Mode::Exclusive))
         .map(|(p, _)| p.to_string())
         .collect()
+}
+
+/// A row of the revisions view, with the path last in the repository's, and the message body shown under it.
+fn revision_row(
+    row: &log_list::Row,
+    exclusive: &std::collections::HashSet<String>,
+    alone: bool,
+    repo_wide: bool,
+) -> (Vec<String>, String) {
+    let (commit, rev, author, at, message, note, path) = match row {
+        log_list::Row::Local(r) => (
+            &r.commit.id,
+            if r.published || alone { "-" } else { "local" }.to_string(),
+            r.commit.author.name.clone(),
+            Some(r.commit.created_at),
+            r.commit.message.as_str(),
+            if r.deleted { " (deleted)" } else { "" }.to_string(),
+            &r.path,
+        ),
+        log_list::Row::Server(r) => (
+            &r.commit,
+            match exclusive.contains(&r.path) {
+                true => format!("r{}", r.id),
+                false => "-".to_string(),
+            },
+            commit_format::shown_name(&r.author, r.author_current.as_deref()),
+            r.created_at,
+            r.message.as_deref().unwrap_or_default(),
+            match (r.deleted, r.restored_from) {
+                (true, _) => " (deleted)".to_string(),
+                (false, Some(n)) => format!(" (restored from r{n})"),
+                (false, None) => String::new(),
+            },
+            &r.path,
+        ),
+    };
+    let (subject, body) = commit_format::subject_and_body(message);
+    let mut cells = vec![
+        snapshot::short(commit).to_string(),
+        rev,
+        author,
+        at.map(time::local).unwrap_or_default(),
+        format!("{subject}{note}"),
+    ];
+    if repo_wide {
+        cells.push(path.clone());
+    }
+    (cells, body.to_string())
 }
 
 /// The path and the older revision a `restore` names, as `<path> <revision>` or `<path> --source <revision>`.

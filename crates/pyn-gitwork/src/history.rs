@@ -97,6 +97,11 @@ impl Log<'_> {
         id
     }
 
+    /// The commits the walk has found and not visited yet; every other one it still gives is an ancestor of these.
+    pub fn pending(&self) -> impl Iterator<Item = &ObjectId> {
+        self.queue.iter().map(|q| &q.id)
+    }
+
     fn push(&mut self, id: ObjectId) -> Result<()> {
         if self.hidden.contains(&id) || !self.seen.insert(id) {
             return Ok(());

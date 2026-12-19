@@ -744,13 +744,21 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn update` brings the server's tip and its history into the store but leaves the local branch and the files that
   local commits changed alone. It reports such a file as skipped only when the server has a newer revision than the local
   work builds on; after a pull merged or rebased onto the server's commits, the file is recorded at the server's revision.
-- `pyn log --commits` lists the unpublished commits above the server's (the hash is marked `(local)`), and `pyn show [<commit>]`
+- `pyn log` lists every commit reachable from `HEAD` once, merged-in branches included, in git's order, with or without
+  `--author`, `--grep`, dates or a path. Unlike git, a branch with an upstream also lists the commits the server's branch
+  has and `HEAD` lacks, fetched or not, above the first commit of `HEAD` the server holds; a branch with no upstream lists `HEAD` alone.
+- When no server answers (its name is not found, or the connection is refused, has no route or times out), `pyn log` lists what the local store has, as git does, in every form that needs no more
+  than that, and prints one warning on standard error. Left out is what only the server knows: revision numbers (`REV` shows `-`),
+  accounts' current names, signature checks and commits the store does not have yet. `--ref <branch>` then reads the server's
+  branch as last fetched. Any other failure is still an error: a refusal such as no access,
+  a certificate or TLS problem, or an address that is not one. With `--repo` naming another repository the store is not used.
+- `pyn log --commits` marks the hash of an unpublished commit `(local)`, and `pyn show [<commit>]`
   shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn show <commit>:<path>` and
   `pyn get <path> --commit <commit>` read a file at one the same way: `HEAD` while the branch has unpublished commits, `HEAD~N`
   from there, a local tag, and the hash of an unpublished commit on any local branch come from the store (a blob it lacks is
   read from the server by id); anything else, and `HEAD` with nothing unpublished, is read from the server. A path the commit
   does not have, or a folder, fails. `pyn log` and
-  `pyn log <path>` list the unpublished commits first, newest first, one row per changed path with the commit's abbreviated hash and `local` as the `REV`
+  `pyn log <path>` list an unpublished commit with one row per changed path (for a merge, the paths that differ from every parent), the commit's abbreviated hash, `local` as the `REV`
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
 - `pyn commit --amend` replaces the tip of the branch while it is an unpublished local commit, as `git commit --amend` does: the
   new commit has the tip's parents and author (name, email and date; `--author` and `--date` change them), its tree is the

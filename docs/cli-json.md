@@ -157,8 +157,8 @@ commit rather than a branch; the detached HEAD is not listed in `branches`. Only
 `pyn log --json [<path>] [-n <n>] [--ref <ref>]`, newest first in both forms. `-n` (also `--max-count`, `--limit`)
 defaults to 50 without a path and to all revisions with one. `--ref` reads the history a branch, tag or commit contains
 and then lists no unpublished commits. Any other option with `--json` (`--filter`, formats, diff output, revisions,
-`--author` and the other commit filters) is a usage error (exit 129). While HEAD is detached, the entries are the history
-reachable from the detached commit along first parents, with `published` true for the commits the server has, and no
+`--author` and the other commit filters) is a usage error (exit 129). While HEAD is detached, the entries are the whole
+history reachable from the detached commit, with `published` true for the commits the server has, and no
 server pages follow.
 
 Without a path the entries are the branch's commits, not the per-path revisions of the table (like `log --commits`):
@@ -175,14 +175,17 @@ With a path they are its revisions, newest first like the table:
 ```
 
 `commit` is the full commit id. `published` is false for an unpublished local commit (a workspace with a local store),
-which comes first; such a path entry has `revision` null, as its revision number is given on push. `author` is the
+listed where [git's order](concepts/workspace.md#local-commits) puts it; such a path entry has `revision` null, as its revision number is given on push. `author` is the
 author's account name now (after a rename, not the name as written). `at` is the commit's time. `summary` is the
 message's subject, its first paragraph on one line, and `body` the rest of the message in full (as git's `%b`, ending in a newline), paragraphs and line
 breaks kept, an empty string when there is none. `deleted` marks a revision that removes the path, and
 `restored_from` the revision a restore brought back, else null. `mode` is the path's mode (`shared` or `exclusive`)
-when the revision was made, null for an unpublished commit and for revisions that predate recording it; the table
+when the revision was made, null for an unpublished commit, without the server, and for revisions that predate recording it; the table
 shows `revision` only for a path whose newest revision is exclusive ([hashes and revision
 numbers](concepts/commits.md#commit-hashes-and-revision-numbers)).
+
+When the server cannot be reached, both forms list what the local store has, with a warning on standard error: `published`
+is then as of the last fetch, `author` is the name as written, and `revision`, `restored_from` and `mode` are null.
 
 Like `status --json`, they need a pyn repository, with or without a server: a git repository refuses them (exit 129). With
 no server `log --json` lists the whole history and `published` is false throughout.

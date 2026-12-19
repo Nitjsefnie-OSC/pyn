@@ -15,6 +15,8 @@ use crate::plaintext::{self, Refused};
 use crate::transport::{Auth, Call, Reply, Transport};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// For a command that can go on without the server.
+pub const SHORT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limits the wait for a response and each read of a body, not the whole transfer, so large downloads proceed.
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REDIRECTS: usize = 10;
@@ -36,15 +38,34 @@ pub fn set_origin(origin: Origin) {
     let _ = ORIGIN.set(origin);
 }
 
-fn unreachable(base: &str, origin: Option<Origin>) -> String {
-    let mut shown = base.to_string();
-    if let Ok(mut url) = Url::parse(base)
-        && (!url.username().is_empty() || url.password().is_some())
-    {
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-        shown = url.as_str().trim_end_matches('/').to_string();
+/// The server could not be connected to, or did not answer. Says where its address came from.
+#[derive(Debug)]
+pub struct Unreachable {
+    message: String,
+    /// Why, when no server answers there; `None` for one that does, and for an address that is not one.
+    pub offline: Option<&'static str>,
+}
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
+}
+
+/// The address without a user name and password.
+fn shown(base: &str) -> String {
+    match Url::parse(base) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.as_str().trim_end_matches('/').to_string()
+        }
+        _ => base.to_string(),
+    }
+}
+
+fn unreachable(base: &str, origin: Option<Origin>) -> String {
+    let shown = shown(base);
     const SAVE: &str = "`pyn config set --global server <url>`";
     let how = match origin {
         Some(Origin::Flag) => {
@@ -64,6 +85,30 @@ fn unreachable(base: &str, origin: Option<Origin>) -> String {
         None => format!("; change it with {SAVE}"),
     };
     format!("cannot connect to the pyn server at {shown}{how}")
+}
+
+/// Why no server answered the request, or `None` for any other failure, such as one of TLS.
+fn offline_cause(error: &reqwest::Error) -> Option<&'static str> {
+    use std::io::ErrorKind::*;
+    if error.is_timeout() {
+        return Some("no answer in time");
+    }
+    if !error.is_connect() {
+        return None;
+    }
+    let mut current = Some(error as &(dyn std::error::Error + 'static));
+    while let Some(e) = current {
+        match e.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+            Some(ConnectionRefused) => return Some("connection refused"),
+            Some(HostUnreachable | NetworkUnreachable | NetworkDown) => {
+                return Some("host or network unreachable");
+            }
+            // The connector's error has no public type.
+            None if e.to_string() == "dns error" => return Some("server name not found"),
+            _ => current = e.source(),
+        }
+    }
+    None
 }
 
 /// Why every request is refused before it is made.
@@ -103,8 +148,12 @@ fn redirects() -> Policy {
 
 impl HttpTransport {
     pub fn new(base: String) -> Result<Self> {
+        Self::connecting_within(base, CONNECT_TIMEOUT)
+    }
+
+    pub fn connecting_within(base: String, limit: Duration) -> Result<Self> {
         let http = Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
+            .connect_timeout(limit)
             .timeout(STALL_TIMEOUT)
             .redirect(redirects())
             .tls_version_min(reqwest::tls::Version::TLS_1_3)
@@ -170,12 +219,18 @@ impl Transport for HttpTransport {
             let refused = pyn_tls::version_refused(&e);
             // A builder error here is an address no request can be made to, such as one without `http://`.
             let unreached = e.is_connect() || e.is_builder();
-            let mut e = anyhow::Error::from(if unreached { e.without_url() } else { e });
+            let offline = offline_cause(&e);
+            let hide = unreached || offline.is_some();
+            let mut e = anyhow::Error::from(if hide { e.without_url() } else { e });
             if refused {
                 e = e.context("the server offers no TLS 1.3, which pyn requires; the proxy in front of it must enable it");
             }
             if unreached {
-                e = e.context(unreachable(&self.base, ORIGIN.get().copied()));
+                let message = unreachable(&self.base, ORIGIN.get().copied());
+                e = e.context(Unreachable { message, offline });
+            } else if offline.is_some() {
+                let message = format!("the pyn server at {} did not answer", shown(&self.base));
+                e = e.context(Unreachable { message, offline });
             }
             e
         })?;
@@ -242,7 +297,8 @@ mod tests {
         let out = crate::transport::within(std::time::Duration::from_millis(300), || {
             http.send(Call::new(reqwest::Method::GET, "/v1/me"))
         });
-        assert!(out.is_err());
+        let err = out.err().unwrap();
+        assert!(err.downcast_ref::<Unreachable>().unwrap().offline.is_some());
         assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 

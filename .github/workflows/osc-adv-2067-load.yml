@@ -1,0 +1,84 @@
+name: pyn flake hazard load probe
+
+# Fork-only evidence: runs the same test filters with threads of one process, under CPU load, on two commits.
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: 40-character SHA before the change
+        required: true
+        type: string
+      target_ref:
+        description: 40-character SHA of the change
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  load:
+    name: ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: base
+            ref: ${{ inputs.base_ref }}
+          - side: change
+            ref: ${{ inputs.target_ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: Nitjsefnie-OSC/pyn
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Report checked-out SHA
+        shell: bash
+        run: |
+          printf 'checked-out SHA: %s\n' "$(git rev-parse HEAD)"
+      - uses: ./.github/actions/setup-git
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Build the test targets
+        run: |
+          cargo build --locked -p pyn-server
+          cargo test --locked -p pyn-cli --test it --no-run
+          cargo test --locked -p pyn-gittransport --test http --no-run || cargo test --locked -p pyn-gittransport --no-run
+          cargo test --locked -p pyn-smtp --no-run
+      - name: Iterations under CPU load
+        shell: bash
+        run: |
+          set -uo pipefail
+          for _ in $(seq 1 "$(nproc)"); do (while :; do :; done) & done
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          rounds=0; failed=0; busy=0
+          end=$((SECONDS + 3000))
+          : > failures.txt
+          for i in $(seq 1 40); do
+            [ "$SECONDS" -lt "$end" ] || break
+            bad=0
+            : > round.log
+            cargo test --locked -p pyn-cli --test it -- --test-threads 16 \
+              commit_stage_flags:: editor_setting:: git_hooks:: git_am:: git_bisect:: git_patch:: \
+              git_verify_signatures:: local_rebase:: a_silent_server_is_tried_as_git >> round.log 2>&1 || bad=1
+            cargo test --locked -p pyn-gittransport askpass_supplies_credentials >> round.log 2>&1 || bad=1
+            cargo test --locked -p pyn-smtp >> round.log 2>&1 || bad=1
+            rounds=$((rounds + 1)); failed=$((failed + bad))
+            n=$(grep -c -i -e 'Text file busy' -e 'ExecutableFileBusy' round.log || true); busy=$((busy + n))
+            if [ "$bad" = 1 ]; then
+              grep -E '^test .* FAILED$' round.log | sed "s/^/round $i: /" | tee -a failures.txt
+              grep -i -m 5 -e 'Text file busy' -e 'ExecutableFileBusy' -e 'panicked at' round.log || true
+            fi
+            [ "$i" != 1 ] || grep -E '^test result' round.log || true
+          done
+          {
+            echo "${{ matrix.side }}: rounds=$rounds failed_rounds=$failed busy_lines=$busy"
+            sed 's/^round [0-9]*: //' failures.txt | sort | uniq -c
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "${{ matrix.side }}" = base ] || [ "$failed" = 0 ]

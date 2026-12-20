@@ -3,7 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step):
-#   - seats [test-run steps: Core invitation and limit tests / cargo test --locked -p pyn-core -p pyn-postgres --test it -- invitation limits::; Postgres invitation tests / set -e] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
+#   - seats [test-run steps: Core invitation and limit tests / cargo test --locked -p pyn-core -p pyn-postgres -p pyn-server --test it -- invitation; Postgres invitation tests / set -e; Server limit event tests / cargo test --locked -p pyn-core -p pyn-postgres -p pyn-server --test it -- limit_events:: limits::] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -81,34 +81,40 @@ jobs:
         shared-key: test
         save-if: false
     - name: Build the test targets
-      run: cargo test --locked -p pyn-core -p pyn-postgres --test it --no-run
+      run: cargo test --locked -p pyn-core -p pyn-postgres -p pyn-server --test it
+        --no-run
     - name: Core invitation and limit tests
       run: |
-        cargo test --locked -p pyn-core -p pyn-postgres --test it -- invitation limits::
+        cargo test --locked -p pyn-core -p pyn-postgres -p pyn-server --test it -- invitation
       id: osc_test_run
     - name: Postgres invitation tests
       run: |
         set -e
         for _ in $(seq 1 15); do
-          cargo test --locked -p pyn-core -p pyn-postgres --test it -- --ignored invitation
+          cargo test --locked -p pyn-core -p pyn-postgres -p pyn-server --test it -- --ignored invitation
         done
       id: osc_test_run_2
+    - name: Server limit event tests
+      run: |
+        cargo test --locked -p pyn-core -p pyn-postgres -p pyn-server --test it -- limit_events:: limits::
+      id: osc_test_run_3
     - name: Mutant verdict (killed)
       if: always() && (steps.osc_test_run.outcome == 'failure' || steps.osc_test_run_2.outcome
-        == 'failure')
+        == 'failure' || steps.osc_test_run_3.outcome == 'failure')
       shell: bash
       run: |
         printf 'MUTANT %s: killed\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
     - name: Mutant verdict (survived)
       if: success() && steps.osc_test_run.outcome == 'success' && steps.osc_test_run_2.outcome
-        == 'success'
+        == 'success' && steps.osc_test_run_3.outcome == 'success'
       shell: bash
       run: |
         printf 'MUTANT %s: survived\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
     - name: Mutant verdict (error)
       if: always() && steps.osc_test_run.outcome != 'failure' && steps.osc_test_run_2.outcome
-        != 'failure' && !(success() && steps.osc_test_run.outcome == 'success' &&
-        steps.osc_test_run_2.outcome == 'success')
+        != 'failure' && steps.osc_test_run_3.outcome != 'failure' && !(success() &&
+        steps.osc_test_run.outcome == 'success' && steps.osc_test_run_2.outcome ==
+        'success' && steps.osc_test_run_3.outcome == 'success')
       shell: bash
       run: |
         printf 'MUTANT %s: error\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"

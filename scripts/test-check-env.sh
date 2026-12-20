@@ -71,7 +71,6 @@ run() { # run [options...]: checks $d
     "$src/scripts/check-env.sh" --no-color "$@" "$d" >"$out" 2>&1 || rc=$?
 }
 reset() { extra_env=(); bin=$work/bin-docker; }
-free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 
 # A Compose file whose bundled database has no TLS needs a refresh, or the opt-out with a warning
 reset
@@ -502,12 +501,12 @@ expect "comments and non-PYN keys are ignored" lacks "$out" "is not a setting"
 
 # Ports
 reset
-p1=$(free_port)
 python3 -c "
-import socket, sys, time
-s = socket.socket(); s.bind(('127.0.0.1', $p1)); s.listen(1); time.sleep(30)" &
+import socket, time
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); print(s.getsockname()[1], flush=True); time.sleep(30)" >"$work/busy-port" &
 listener=$!
-sleep 1
+for _ in $(seq 1 100); do [ ! -s "$work/busy-port" ] || break; sleep 0.1; done
+p1=$(cat "$work/busy-port")
 newdir ports docker-compose.yml "${caddy_env[@]}"
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 extra_env=(PYN_INSTALL_PROBE_PORTS="$p1")
@@ -525,7 +524,8 @@ kill "$listener" 2>/dev/null || true
 wait "$listener" 2>/dev/null || true
 newdir ports3 docker-compose.yml "${caddy_env[@]}"
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
-extra_env=(PYN_INSTALL_PROBE_PORTS="$(free_port)")
+# Nothing listens on port 1; a released port could be taken by another process.
+extra_env=(PYN_INSTALL_PROBE_PORTS=1)
 run
 expect "free ports raise nothing" lacks "$out" "already in use"
 

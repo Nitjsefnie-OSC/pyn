@@ -829,13 +829,8 @@ fn a_pyn_server_answering_the_probe_is_cloned_as_a_pyn_server() {
 #[test]
 fn a_silent_server_is_tried_as_git_and_the_failure_mentions_a_pyn_server() {
     let t = Rig::new("sha1", Via::Ssh);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let url = format!("http://127.0.0.1:{port}/team/r.git");
-    let p = t.pyn_clone(&url, &[], Some("never"));
+    // Nothing listens on port 1; a released port could be taken by another process and answer.
+    let p = t.pyn_clone("http://127.0.0.1:1/team/r.git", &[], Some("never"));
     assert_eq!(p.code, 128, "{}", p.stderr);
     assert!(p.stderr.contains("pyn server"), "{}", p.stderr);
     assert!(!t.pyn_dir("never").exists());

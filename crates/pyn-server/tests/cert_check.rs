@@ -396,12 +396,11 @@ async fn a_refused_connection_is_unreachable_and_keeps_the_last_good_read() {
         &CertificateReport::default().settings(),
     )
     .await;
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gone = Target {
         host: "127.0.0.1".into(),
-        port: closed.local_addr().unwrap().port(),
+        // Nothing listens on port 1; a released port could be taken by another process and answer.
+        port: 1,
     };
-    drop(closed);
     let (second, critical) = check(&gone, &pki.options(), &first).await;
     assert_eq!(second.state, api::CertificateState::Unreachable);
     assert!(

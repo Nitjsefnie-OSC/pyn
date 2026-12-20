@@ -10576,9 +10576,9 @@ pub async fn open_server_invitations_hold_seats_of_their_organization(store: Acc
             .create_server_invitation(invitation_into("acme", id, from, until), Some(3))
             .await
     };
-    let invite = async |who: &str, from: i64| {
+    let invite = async |org: &str, who: &str, from: i64| {
         let invitation = OrgInvitation {
-            org: user("acme"),
+            org: user(org),
             user: user(who),
             role: OrgRole::Member,
             invited_by: user("alice"),
@@ -10608,10 +10608,11 @@ pub async fn open_server_invitations_hold_seats_of_their_organization(store: Acc
         .create_server_invitation(server_invitation("111111111111", 1, 100), Some(0))
         .await
         .unwrap();
+    invite("other", "carol", 1).await.unwrap();
     create("aaaaaaaaaaaa", 1, 10).await.unwrap();
-    invite("bob", 1).await.unwrap();
+    invite("acme", "bob", 1).await.unwrap();
     full(create("bbbbbbbbbbbb", 9, 100).await.unwrap_err());
-    full(invite("carol", 9).await.unwrap_err());
+    full(invite("acme", "carol", 9).await.unwrap_err());
     assert_eq!(store.list_server_invitations().await.unwrap().len(), 3);
 
     create("bbbbbbbbbbbb", 10, 100).await.unwrap();
@@ -10619,7 +10620,7 @@ pub async fn open_server_invitations_hold_seats_of_their_organization(store: Acc
     let b = InviteId("bbbbbbbbbbbb".into());
     assert!(store.revoke_server_invitation(&b, at(12)).await.unwrap());
     create("cccccccccccc", 13, 100).await.unwrap();
-    full(invite("carol", 14).await.unwrap_err());
+    full(invite("acme", "carol", 14).await.unwrap_err());
     let c = InviteId("cccccccccccc".into());
     assert!(
         store
@@ -10628,7 +10629,7 @@ pub async fn open_server_invitations_hold_seats_of_their_organization(store: Acc
             .unwrap()
     );
     assert_eq!(
-        invite("carol", 16).await.unwrap(),
+        invite("acme", "carol", 16).await.unwrap(),
         InvitationCreate::Created
     );
 }

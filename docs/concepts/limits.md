@@ -104,8 +104,8 @@ A frozen owner (below) is refused every write with `403 owner_frozen`, whatever 
 ## Organization members
 
 An invitation is refused when members plus pending invitations already fill the limit, so cancel one to invite someone
-else. Organization invitations and [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in the organization count alike, and either kind is
-refused. An expired, revoked or used invitation holds no seat. Accepting or registering checks the members again, since the limit can be lowered after the
+else. Pending [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in the organization count too, and creating one is
+refused in the same way; only a server administrator can list and revoke them. An expired, revoked or used invitation holds no seat. Accepting or registering checks the members again, since the limit can be lowered after the
 invitation was sent; a refused invitation stays pending.
 
 ## Owned organizations

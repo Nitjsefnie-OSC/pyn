@@ -7,7 +7,7 @@ use crate::oracle;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -71,45 +71,25 @@ impl Pair {
     }
 
     fn pyn(&self, args: &[&str], stdin: &[u8]) -> (i32, String, String) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pyn"))
-            .current_dir(&self.ours)
-            .args(args)
-            .env_clear()
-            .env("PATH", path_env())
-            .env("HOME", self.root.join("home"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_EDITOR", "true")
-            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
-            .env("GIT_COMMITTER_DATE", "1700000000 +0000")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(stdin).unwrap();
-        let out = child.wait_with_output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
+        finish(
+            Command::new(env!("CARGO_BIN_EXE_pyn"))
+                .current_dir(&self.ours)
+                .args(args)
+                .env_clear()
+                .env("PATH", path_env())
+                .env("HOME", self.root.join("home"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_EDITOR", "true")
+                .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+                .env("GIT_COMMITTER_DATE", "1700000000 +0000"),
+            stdin,
         )
     }
 
     fn git(&self, args: &[&str], stdin: &[u8]) -> (i32, String, String) {
-        let mut child = git(&self.oracle)
-            .args(args)
-            .env("GIT_EDITOR", "true")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(stdin).unwrap();
-        let out = child.wait_with_output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
+        finish(
+            git(&self.oracle).args(args).env("GIT_EDITOR", "true"),
+            stdin,
         )
     }
 
@@ -165,6 +145,28 @@ impl Pair {
         self.same_tree(what);
         self.same_status(what);
     }
+}
+
+/// Runs `cmd` with `stdin` as its input and returns its exit code, output and errors. A program may exit, or close its
+/// input, before reading all of it; its exit code and files then still decide the test.
+fn finish(cmd: &mut Command, stdin: &[u8]) -> (i32, String, String) {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Err(e) = child.stdin.take().unwrap().write_all(stdin)
+        && e.kind() != ErrorKind::BrokenPipe
+    {
+        panic!("writing standard input: {e}");
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 fn write(repo: &Path, path: &str, bytes: &[u8]) {

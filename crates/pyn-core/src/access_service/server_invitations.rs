@@ -179,7 +179,8 @@ impl AccessService {
         Ok(None)
     }
 
-    /// Creates a one-time invitation to the server. The code is returned once and not stored. Server administrators only.
+    /// Creates a one-time invitation to the server. The code is returned once and not stored. One into an organization
+    /// needs a free seat there, pending invitations counted. Server administrators only.
     pub async fn create_server_invitation(
         &self,
         actor: &Identity,
@@ -241,9 +242,18 @@ impl AccessService {
             used_by: None,
             revoked_at: None,
         };
-        self.store
-            .create_server_invitation(invitation.clone())
-            .await?;
+        if let Some(InvitationGrant::Organization { org, .. }) = &invitation.grant {
+            let max_members = self.effective_limits(org).await?.members;
+            let result = self
+                .store
+                .create_server_invitation(invitation.clone(), max_members)
+                .await;
+            self.limit_result(org, result, now).await?;
+        } else {
+            self.store
+                .create_server_invitation(invitation.clone(), None)
+                .await?;
+        }
         let detail = match &invitation.grant {
             None => format!("invitation {}", invitation.id),
             Some(InvitationGrant::Repository { repo, role }) => format!(

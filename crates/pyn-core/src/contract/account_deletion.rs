@@ -475,18 +475,21 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
         add(&store, &format!("guest-{name}"), 0).await;
         for invite in [&id, &spent] {
             store
-                .create_server_invitation(ServerInvitation {
-                    id: invite.clone(),
-                    secret_hash: "11".repeat(32),
-                    email: None,
-                    grant: None,
-                    created_by: user(name),
-                    created_at: at(1),
-                    expires_at: at(600),
-                    used_at: None,
-                    used_by: None,
-                    revoked_at: None,
-                })
+                .create_server_invitation(
+                    ServerInvitation {
+                        id: invite.clone(),
+                        secret_hash: "11".repeat(32),
+                        email: None,
+                        grant: None,
+                        created_by: user(name),
+                        created_at: at(1),
+                        expires_at: at(600),
+                        used_at: None,
+                        used_by: None,
+                        revoked_at: None,
+                    },
+                    None,
+                )
                 .await
                 .unwrap();
         }
@@ -531,18 +534,21 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
         .unwrap();
     let late = InviteId("eeeeeeeeeeee".into());
     store
-        .create_server_invitation(ServerInvitation {
-            id: late.clone(),
-            secret_hash: "11".repeat(32),
-            email: None,
-            grant: None,
-            created_by: user("d"),
-            created_at: at(3),
-            expires_at: at(600),
-            used_at: None,
-            used_by: None,
-            revoked_at: None,
-        })
+        .create_server_invitation(
+            ServerInvitation {
+                id: late.clone(),
+                secret_hash: "11".repeat(32),
+                email: None,
+                grant: None,
+                created_by: user("d"),
+                created_at: at(3),
+                expires_at: at(600),
+                used_at: None,
+                used_by: None,
+                revoked_at: None,
+            },
+            None,
+        )
         .await
         .unwrap();
     store
@@ -584,18 +590,21 @@ pub async fn a_purge_clears_its_addresses_from_server_invitations(store: Access)
     for (n, (email, used_by)) in invitations.iter().enumerate() {
         let id = InviteId(format!("{n:012}"));
         store
-            .create_server_invitation(ServerInvitation {
-                id: id.clone(),
-                secret_hash: "11".repeat(32),
-                email: email.map(str::to_string),
-                grant: None,
-                created_by: user("root"),
-                created_at: at(1),
-                expires_at: at(600),
-                used_at: None,
-                used_by: None,
-                revoked_at: None,
-            })
+            .create_server_invitation(
+                ServerInvitation {
+                    id: id.clone(),
+                    secret_hash: "11".repeat(32),
+                    email: email.map(str::to_string),
+                    grant: None,
+                    created_by: user("root"),
+                    created_at: at(1),
+                    expires_at: at(600),
+                    used_at: None,
+                    used_by: None,
+                    revoked_at: None,
+                },
+                None,
+            )
             .await
             .unwrap();
         if let Some(by) = used_by {

@@ -932,26 +932,17 @@ async fn an_invitation_to_a_deleted_organization_registers_without_its_role() {
 
 #[tokio::test]
 async fn an_invitation_to_a_full_organization_is_refused_before_the_code_is_used() {
-    let w = world_with(RegistrationMode::InviteOnly, |c| {
-        c.default_limits.members = Some(1);
-    });
-    let root = admin(&w).await;
-    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
-    let grant = InvitationGrant::Organization {
-        org,
-        role: OrgRole::Member,
-    };
+    let (w, root, org) = studio(2).await;
     let made = w
         .svc
-        .create_server_invitation(
-            &root,
-            NewServerInvitation {
-                grant: Some(grant),
-                ..Default::default()
-            },
-        )
+        .create_server_invitation(&root, org_grant(&org))
         .await
         .unwrap();
+    let change = LimitsChange {
+        members: Some(Some(1)),
+        ..Default::default()
+    };
+    w.svc.set_owner_limits(&root, &org, change).await.unwrap();
     let err = w
         .svc
         .register(Registration::new("bob", PASSWORD).invite(&made.code))

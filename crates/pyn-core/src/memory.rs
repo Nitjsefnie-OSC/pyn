@@ -9,10 +9,10 @@ use pyn_object::ObjectId;
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
-    InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission, RegistrationMode, Role,
-    RoleDefinitions, ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord,
-    SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
-    agent_name_key, last_use_is_stale,
+    InvitationGrant, InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission,
+    RegistrationMode, Role, RoleDefinitions, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId,
+    TokenRecord, VerificationRecord, agent_name_key, last_use_is_stale,
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
@@ -3956,6 +3956,43 @@ impl AccessState {
             .count()
     }
 
+    /// Refuses an invitation made at `now` when members plus open invitations of both kinds reach `max_members`.
+    fn check_free_seat(
+        &self,
+        org: &UserId,
+        max_members: Option<u64>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let Some(limit) = max_members else {
+            return Ok(());
+        };
+        let members = self.org_roles.keys().filter(|(o, _)| o == org).count() as u64;
+        let invited = self
+            .org_invitations
+            .values()
+            .filter(|i| &i.org == org && i.expires_at > now)
+            .count() as u64;
+        let invited_to_server = self
+            .server_invitations
+            .values()
+            .filter(|i| {
+                matches!(&i.grant, Some(InvitationGrant::Organization { org: o, .. }) if o == org)
+                    && i.used_at.is_none()
+                    && i.revoked_at.is_none()
+                    && i.expires_at > now
+            })
+            .count() as u64;
+        let pending = invited + invited_to_server;
+        if members + pending >= limit {
+            return Err(PynError::MemberLimitReached {
+                org: org.to_string(),
+                limit,
+                pending,
+            });
+        }
+        Ok(())
+    }
+
     fn check_owned_cap(&self, user: &UserId, max_owned: Option<u64>) -> Result<()> {
         let owned = self
             .org_roles
@@ -4680,22 +4717,7 @@ impl AccessStore for MemoryAccessStore {
         if st.org_invitations.contains_key(&key) {
             return Ok(InvitationCreate::AlreadyInvited);
         }
-        if let Some(limit) = max_members {
-            let org = &invitation.org;
-            let members = st.org_roles.keys().filter(|(o, _)| o == org).count() as u64;
-            let pending = st
-                .org_invitations
-                .values()
-                .filter(|i| &i.org == org && i.expires_at > invitation.created_at)
-                .count() as u64;
-            if members + pending >= limit {
-                return Err(PynError::MemberLimitReached {
-                    org: org.to_string(),
-                    limit,
-                    pending,
-                });
-            }
-        }
+        st.check_free_seat(&invitation.org, max_members, invitation.created_at)?;
         st.org_invitations.insert(key, invitation.clone());
         Ok(InvitationCreate::Created)
     }
@@ -6403,10 +6425,16 @@ impl AccessStore for MemoryAccessStore {
         Ok(true)
     }
 
-    async fn create_server_invitation(&self, invitation: ServerInvitation) -> Result<()> {
-        self.state
-            .locked()
-            .server_invitations
+    async fn create_server_invitation(
+        &self,
+        invitation: ServerInvitation,
+        max_members: Option<u64>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        if let Some(InvitationGrant::Organization { org, .. }) = &invitation.grant {
+            st.check_free_seat(org, max_members, invitation.created_at)?;
+        }
+        st.server_invitations
             .insert(invitation.id.clone(), invitation);
         Ok(())
     }

@@ -91,7 +91,7 @@ overshoot. Each limit has its own error code and answers `409`:
 | Code | When |
 | --- | --- |
 | `repo_limit_reached` | creating or forking a repository when the owner already has the limit |
-| `member_limit_reached` | adding or inviting a member to an organization at its limit; pending invitations count when inviting |
+| `member_limit_reached` | adding or inviting a member to an organization at its limit; pending invitations, [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in it included, count when inviting |
 | `owned_org_limit_reached` | creating an organization, or becoming an owner of one, when the user already owns the limit; the message names the user and the cap |
 | `repo_storage_limit_reached` | a check-in, restore, push or merge that would add content past the repository's own [storage cap](#per-repository-storage-cap) |
 | `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
@@ -104,7 +104,8 @@ A frozen owner (below) is refused every write with `403 owner_frozen`, whatever 
 ## Organization members
 
 An invitation is refused when members plus pending invitations already fill the limit, so cancel one to invite someone
-else. An expired invitation holds no seat. Accepting checks the members again, since the limit can be lowered after the
+else. Organization invitations and [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in the organization count alike, and either kind is
+refused. An expired, revoked or used invitation holds no seat. Accepting or registering checks the members again, since the limit can be lowered after the
 invitation was sent; a refused invitation stays pending.
 
 ## Owned organizations

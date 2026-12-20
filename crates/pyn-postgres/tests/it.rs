@@ -26,6 +26,7 @@ mod import_lock;
 mod large_push;
 mod memory_bound;
 mod newer_values;
+mod object_record;
 mod owner_keys;
 mod pool;
 mod ratelimit;

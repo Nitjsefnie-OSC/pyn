@@ -215,6 +215,11 @@ pub trait ObjectStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// `chunks_of` with each chunk's length.
+    async fn pieces_of(&self, _hash: &ObjectId) -> Result<Vec<(ObjectId, u64)>> {
+        Ok(Vec::new())
+    }
+
     /// Up to `limit` (at least 1) stored keys after the opaque cursor `after` (`None` to start). Walking every page
     /// yields each key once, in no promised order; keys written during a walk may or may not appear.
     async fn list_keys(&self, _after: Option<&str>, _limit: usize) -> Result<KeyPage> {

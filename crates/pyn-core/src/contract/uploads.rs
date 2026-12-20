@@ -1333,18 +1333,19 @@ impl MetadataStore for BudgetGateStore {
         self.inner.content_sizes(repo, contents).await
     }
 
-    async fn record_upload(
+    async fn record_upload_pieces(
         &self,
         repo: &RepoId,
         id: &ObjectId,
         size: u64,
+        pieces: &[(ObjectId, u64)],
         cap: u64,
         reservation: crate::UploadReservation,
     ) -> crate::Result<()> {
         if self.first_record.swap(true, Ordering::SeqCst) {
             return self
                 .inner
-                .record_upload(repo, id, size, cap, reservation)
+                .record_upload_pieces(repo, id, size, pieces, cap, reservation)
                 .await;
         }
         // Forward first: the bytes land in `unreferenced` before the gate opens, so every
@@ -1352,7 +1353,7 @@ impl MetadataStore for BudgetGateStore {
         // release — the window a double-counting budget gets wrong.
         let out = self
             .inner
-            .record_upload(repo, id, size, cap, reservation)
+            .record_upload_pieces(repo, id, size, pieces, cap, reservation)
             .await;
         self.first_record_done.store(true, Ordering::SeqCst);
         // Keep the upload parked here until every competitor's single reserve attempt has
@@ -1379,13 +1380,16 @@ impl MetadataStore for BudgetGateStore {
             .await
     }
 
-    async fn record_lfs_object(
+    async fn record_lfs_object_pieces(
         &self,
         repo: &RepoId,
         object: &crate::LfsObject,
+        pieces: &[(ObjectId, u64)],
         cap: Option<crate::StorageCap>,
     ) -> crate::Result<bool> {
-        self.inner.record_lfs_object(repo, object, cap).await
+        self.inner
+            .record_lfs_object_pieces(repo, object, pieces, cap)
+            .await
     }
 
     async fn lfs_object(
@@ -1394,6 +1398,10 @@ impl MetadataStore for BudgetGateStore {
         oid: &str,
     ) -> crate::Result<Option<crate::LfsObject>> {
         self.inner.lfs_object(repo, oid).await
+    }
+
+    async fn repo_storage(&self, repo: &RepoId) -> crate::Result<crate::RepoStorage> {
+        self.inner.repo_storage(repo).await
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> crate::Result<u64> {

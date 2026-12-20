@@ -515,6 +515,22 @@ async fn main() -> anyhow::Result<()> {
                 "migrated existing history into git commits"
             );
         }
+        let sized = pg
+            .fill_unknown_sizes(|repo, owner, id| {
+                let (objects, access) = (objects.clone(), access_store.clone());
+                async move {
+                    let Some(account) = access.account(&owner).await? else {
+                        return Ok(None);
+                    };
+                    let scope = pyn_core::RepoScope::new(account.id, repo);
+                    let space = pyn_core::Space::repo(&scope, pyn_core::Area::Content);
+                    objects.store(&space).size(&id).await
+                }
+            })
+            .await?;
+        if sized > 0 {
+            tracing::info!(objects = sized, "recorded the sizes of stored objects");
+        }
         let branches = pg.migrate_branches().await?;
         if branches.branches > 0 || branches.pointers > 0 {
             tracing::info!(

@@ -1040,6 +1040,8 @@ impl RepoService {
                 deleted: c.removed,
                 size,
                 changeset: None,
+                from_client: true,
+                pieces: Vec::new(),
             });
         }
         Ok((items, policy))

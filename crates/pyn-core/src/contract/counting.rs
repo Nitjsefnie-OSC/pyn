@@ -581,17 +581,18 @@ impl MetadataStore for CountingStore {
         self.inner.content_sizes(repo, contents).await
     }
 
-    async fn record_upload(
+    async fn record_upload_pieces(
         &self,
         repo: &RepoId,
         id: &ObjectId,
         size: u64,
+        pieces: &[(ObjectId, u64)],
         cap: u64,
         reservation: crate::UploadReservation,
     ) -> crate::Result<()> {
         self.count();
         self.inner
-            .record_upload(repo, id, size, cap, reservation)
+            .record_upload_pieces(repo, id, size, pieces, cap, reservation)
             .await
     }
 
@@ -609,14 +610,17 @@ impl MetadataStore for CountingStore {
             .await
     }
 
-    async fn record_lfs_object(
+    async fn record_lfs_object_pieces(
         &self,
         repo: &RepoId,
         object: &crate::LfsObject,
+        pieces: &[(ObjectId, u64)],
         cap: Option<crate::StorageCap>,
     ) -> crate::Result<bool> {
         self.count();
-        self.inner.record_lfs_object(repo, object, cap).await
+        self.inner
+            .record_lfs_object_pieces(repo, object, pieces, cap)
+            .await
     }
 
     async fn lfs_object(
@@ -626,6 +630,11 @@ impl MetadataStore for CountingStore {
     ) -> crate::Result<Option<crate::LfsObject>> {
         self.count();
         self.inner.lfs_object(repo, oid).await
+    }
+
+    async fn repo_storage(&self, repo: &RepoId) -> crate::Result<crate::RepoStorage> {
+        self.count();
+        self.inner.repo_storage(repo).await
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> crate::Result<u64> {

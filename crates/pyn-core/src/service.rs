@@ -1676,6 +1676,8 @@ impl RepoService {
                         deleted: false,
                         size,
                         changeset: changeset.clone(),
+                        from_client: false,
+                        pieces: Vec::new(),
                     },
                 });
             }
@@ -2439,6 +2441,8 @@ impl RepoService {
             deleted: false,
             size,
             changeset: None,
+            from_client: false,
+            pieces: self.objects.pieces_of(&content).await?,
         };
         let item = ChangesetItem {
             revision,
@@ -2670,6 +2674,8 @@ impl RepoService {
                     deleted: false,
                     size,
                     changeset: Some(changeset.clone()),
+                    from_client: true,
+                    pieces: Vec::new(),
                 },
                 expected_head: base,
                 lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),
@@ -2708,6 +2714,8 @@ impl RepoService {
                     deleted: true,
                     size,
                     changeset: Some(changeset.clone()),
+                    from_client: false,
+                    pieces: Vec::new(),
                 },
                 expected_head: Some(current.id),
                 lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),

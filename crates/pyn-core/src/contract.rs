@@ -99,6 +99,8 @@ mod namespace_locks;
 pub use namespace_locks::*;
 mod deleted_writes;
 pub use deleted_writes::*;
+mod object_record;
+pub use object_record::*;
 mod uploads;
 pub use uploads::*;
 mod lfs;
@@ -4508,6 +4510,13 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_object_is_recorded_once_and_read_back_by_its_oid);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_records_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_new_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_in_pieces_counts_its_pieces_once_and_a_version_adds_the_changed_ones);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_content_under_two_paths_counts_once);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; content_the_server_made_gets_a_record_and_a_clients_unknown_id_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_pieces_count_once_for_the_repository_and_leftovers_apart);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_full_fork_copies_the_record_as_it_is);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_list_learned_after_the_naming_keeps_the_bytes_named);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_whose_only_piece_is_itself_counts_its_size);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_lock_or_policy_record);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; writes_racing_a_delete_leave_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);
@@ -5918,16 +5927,17 @@ impl MetadataStore for HookedMeta {
         self.inner.content_sizes(repo, contents).await
     }
 
-    async fn record_upload(
+    async fn record_upload_pieces(
         &self,
         repo: &RepoId,
         id: &ObjectId,
         size: u64,
+        pieces: &[(ObjectId, u64)],
         cap: u64,
         reservation: crate::UploadReservation,
     ) -> crate::Result<()> {
         self.inner
-            .record_upload(repo, id, size, cap, reservation)
+            .record_upload_pieces(repo, id, size, pieces, cap, reservation)
             .await
     }
 
@@ -5944,13 +5954,16 @@ impl MetadataStore for HookedMeta {
             .await
     }
 
-    async fn record_lfs_object(
+    async fn record_lfs_object_pieces(
         &self,
         repo: &RepoId,
         object: &crate::LfsObject,
+        pieces: &[(ObjectId, u64)],
         cap: Option<crate::StorageCap>,
     ) -> crate::Result<bool> {
-        self.inner.record_lfs_object(repo, object, cap).await
+        self.inner
+            .record_lfs_object_pieces(repo, object, pieces, cap)
+            .await
     }
 
     async fn lfs_object(
@@ -5959,6 +5972,10 @@ impl MetadataStore for HookedMeta {
         oid: &str,
     ) -> crate::Result<Option<crate::LfsObject>> {
         self.inner.lfs_object(repo, oid).await
+    }
+
+    async fn repo_storage(&self, repo: &RepoId) -> crate::Result<crate::RepoStorage> {
+        self.inner.repo_storage(repo).await
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> crate::Result<u64> {

@@ -1255,6 +1255,8 @@ impl RepoService {
                             deleted: false,
                             size,
                             changeset: None,
+                            from_client: false,
+                            pieces: self.objects.pieces_of(&blob).await?,
                         },
                         expected_head,
                         lock_holder,

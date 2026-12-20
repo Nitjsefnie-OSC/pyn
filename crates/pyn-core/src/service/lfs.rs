@@ -256,9 +256,10 @@ impl RepoService {
             created_by: by.clone(),
         };
         let cap = self.storage_cap().await?;
+        let pieces = self.lfs.pieces_of(&object).await?;
         let fresh = self
             .meta
-            .record_lfs_object(&self.repo, &record, cap)
+            .record_lfs_object_pieces(&self.repo, &record, &pieces, cap)
             .await?;
         Ok((record, fresh))
     }

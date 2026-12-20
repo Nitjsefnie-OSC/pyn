@@ -235,6 +235,8 @@ async fn legacy_put(h: &Harness, branch: &str, p: &RepoPath, text: &str) {
             deleted: false,
             size: text.len() as u64,
             changeset: None,
+            from_client: false,
+            pieces: Vec::new(),
         },
         expected_head,
         lock_holder: None,

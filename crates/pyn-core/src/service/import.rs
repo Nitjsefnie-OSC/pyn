@@ -364,6 +364,8 @@ impl Judge<'_> {
                 deleted: c.removed,
                 size: 0,
                 changeset: None,
+                from_client: true,
+                pieces: Vec::new(),
             });
         }
         items.sort_by(|a, b| a.path.cmp(&b.path));

@@ -53,6 +53,7 @@ mod import;
 mod migrate;
 mod newer_values;
 mod num;
+mod object_record;
 mod pools;
 mod profile;
 mod pulls;
@@ -302,7 +303,7 @@ fn mode_from(s: &str) -> Result<Mode> {
 
 /// The per-repository tables a fork copies, keyed by a `repo` column; locks, upload sessions and pull requests stay behind.
 /// `repo_objects` comes after the revisions and LFS objects whose ids it keeps.
-const FORKED_TABLES: [&str; 9] = [
+const FORKED_TABLES: [&str; 10] = [
     "revisions",
     "repo_commits",
     "commits",
@@ -311,8 +312,24 @@ const FORKED_TABLES: [&str; 9] = [
     "repo_tags",
     "trees",
     "lfs_objects",
+    "lfs_chunks",
     "repo_objects",
 ];
+
+/// The piece ids in the lists of the fork's (`$2`) rows of `table` that the source (`$1`) also holds.
+fn piece_ids(table: &str) -> String {
+    let key = if table == "lfs_objects" { "oid" } else { "id" };
+    let kept = if table == "lfs_objects" {
+        "SELECT oid FROM lfs_objects WHERE repo = $2".to_string()
+    } else {
+        "SELECT content FROM revisions WHERE repo = $2".to_string()
+    };
+    format!(
+        "SELECT encode(substr(o.chunks, g * 32 + 1, 32), 'hex') FROM {table} o
+         CROSS JOIN LATERAL generate_series(0, octet_length(o.chunks) / 32 - 1) g
+         WHERE o.repo = $1 AND o.chunks IS NOT NULL AND o.{key} IN ({kept})"
+    )
+}
 
 /// Rows of `revisions` (as `src`) in repository `$1` that a default-branch fork keeps: per path, up to the newest
 /// revision that one of the commits `{commits}` (a text array parameter) made or points at.
@@ -968,7 +985,8 @@ pub(crate) async fn try_hold_repo(
 }
 
 /// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
-/// Every repository write takes it first, before any row lock, as the delete does.
+/// Lock order of every write: this hold, the `repo_commits` row (`next_commit`), the owner's storage lock
+/// (`lock_storage`), the repository's totals row (`lock_totals`), then object, upload and leftover rows.
 pub(crate) async fn hold_repo(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
@@ -1015,6 +1033,7 @@ async fn insert_upload(
     size: u64,
     cap: u64,
 ) -> Result<()> {
+    object_record::lock_totals(tx, repo).await?;
     let inserted = sqlx::query(
         "INSERT INTO repo_objects (repo, id, size) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     )
@@ -1833,6 +1852,7 @@ impl PgMetadataStore {
         counts::backfill(pool).await?;
         backfill_policy(pool).await?;
         folds::backfill(pool).await?;
+        object_record::backfill(pool).await?;
         Ok(())
     }
 
@@ -2846,6 +2866,9 @@ impl MetadataStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         let seq = next_commit(&mut tx, repo).await?;
+        if let Some(cap) = &cap {
+            lock_storage(&mut tx, cap).await?;
+        }
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, &first.revision.author, now).await?;
         }
@@ -2884,6 +2907,12 @@ impl MetadataStore for PgMetadataStore {
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
+        object_record::name_objects(
+            &mut tx,
+            repo,
+            &object_record::Named::of(items.iter().map(|i| &i.revision)),
+        )
+        .await?;
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
         let mut out = Vec::with_capacity(items.len());
         let mut released = Vec::new();
@@ -2939,8 +2968,11 @@ impl MetadataStore for PgMetadataStore {
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        let mut seq = next_commit(&mut tx, repo).await?;
         let import = guard.import();
+        let mut seq = next_commit(&mut tx, repo).await?;
+        if let Some(cap) = cap.as_ref().filter(|_| !import) {
+            lock_storage(&mut tx, cap).await?;
+        }
         if import
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
@@ -3071,6 +3103,7 @@ impl MetadataStore for PgMetadataStore {
                 Ok(())
             }
         };
+        let named = object_record::Named::of(commits.iter().flat_map(|c| &c.items));
         if let Some(applied) = guard.applies() {
             mark_applied(&mut tx, repo, applied).await?;
         }
@@ -3302,6 +3335,11 @@ impl MetadataStore for PgMetadataStore {
         if let Some(cap) = &cap {
             check_storage(&mut tx, repo, cap, added).await?;
         }
+        if let Some(cap) = cap.as_ref().filter(|_| import) {
+            lock_storage(&mut tx, cap).await?;
+        }
+        // Uploads to the repository wait for its totals row, which this takes.
+        object_record::name_objects(&mut tx, repo, &named).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         if let Some(build) = events {
             let forced = written.released.iter();
@@ -3349,6 +3387,9 @@ impl MetadataStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         let seq = next_commit(&mut tx, repo).await?;
+        if let Some(cap) = &cap {
+            lock_storage(&mut tx, cap).await?;
+        }
         let head: Option<Option<String>> = sqlx::query_scalar(
             "SELECT head FROM branches WHERE repo = $1 AND name = $2 FOR UPDATE",
         )
@@ -3418,6 +3459,12 @@ impl MetadataStore for PgMetadataStore {
             })
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
+        object_record::name_objects(
+            &mut tx,
+            repo,
+            &object_record::Named::of(merge.items.iter().map(|i| &i.revision)),
+        )
+        .await?;
         let draft = draft_with(
             &mut tx,
             repo,
@@ -4336,11 +4383,12 @@ impl MetadataStore for PgMetadataStore {
         .map_err(db)
     }
 
-    async fn record_upload(
+    async fn record_upload_pieces(
         &self,
         repo: &RepoId,
         id: &ObjectId,
         size: u64,
+        pieces: &[(ObjectId, u64)],
         cap: u64,
         reservation: UploadReservation,
     ) -> Result<()> {
@@ -4353,6 +4401,7 @@ impl MetadataStore for PgMetadataStore {
             .await
             .map_err(db)?;
         insert_upload(&mut tx, repo, id, size, cap).await?;
+        object_record::record_pieces(&mut tx, repo, id, pieces).await?;
         sqlx::query("DELETE FROM upload_reservations WHERE id = $1 AND repo = $2")
             .bind(reservation.0)
             .bind(repo.as_str())
@@ -4362,10 +4411,11 @@ impl MetadataStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
-    async fn record_lfs_object(
+    async fn record_lfs_object_pieces(
         &self,
         repo: &RepoId,
         object: &LfsObject,
+        pieces: &[(ObjectId, u64)],
         cap: Option<StorageCap>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -4374,6 +4424,7 @@ impl MetadataStore for PgMetadataStore {
             Some(cap) => lock_storage(&mut tx, cap).await?,
             None => None,
         };
+        object_record::lock_totals(&mut tx, repo).await?;
         let inserted = sqlx::query(
             "INSERT INTO lfs_objects (repo, oid, size, object, created_at, created_by)
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
@@ -4390,6 +4441,7 @@ impl MetadataStore for PgMetadataStore {
         if inserted.rows_affected() != 1 {
             return Ok(false);
         }
+        object_record::record_lfs_pieces(&mut tx, repo, &object.oid, pieces).await?;
         if let Some(cap) = &cap {
             if let Some(max) = cap.max_bytes {
                 let total = owner_stored(&mut tx, &cap.owner)
@@ -4429,6 +4481,10 @@ impl MetadataStore for PgMetadataStore {
         }
         tx.commit().await.map_err(db)?;
         Ok(true)
+    }
+
+    async fn repo_storage(&self, repo: &RepoId) -> Result<pyn_core::RepoStorage> {
+        object_record::totals(&self.pool, repo).await
     }
 
     async fn lfs_object(&self, repo: &RepoId, oid: &str) -> Result<Option<LfsObject>> {
@@ -4655,6 +4711,7 @@ impl MetadataStore for PgMetadataStore {
         if let Some(c) = hex.iter().find(|c| !known.contains(c)) {
             return Err(PynError::ObjectMissing(c.clone()));
         }
+        object_record::lock_totals(&mut tx, repo).await?;
         sqlx::query("UPDATE repo_objects SET assembled = true WHERE repo = $1 AND id = ANY($2)")
             .bind(repo.as_str())
             .bind(&hex)
@@ -4662,6 +4719,7 @@ impl MetadataStore for PgMetadataStore {
             .await
             .map_err(db)?;
         insert_upload(&mut tx, repo, id, size, cap).await?;
+        object_record::record_assembled_list(&mut tx, repo, id, chunks).await?;
         tx.commit().await.map_err(db)
     }
 
@@ -5238,10 +5296,16 @@ impl MetadataStore for PgMetadataStore {
                     "branches" => (format!("{all} AND src.name = ANY($3)"), Some(&branch)),
                     "trees" => (format!("{all} AND src.id = ANY($3)"), Some(trees)),
                     "lfs_objects" => (format!("{all} AND src.oid = ANY($3)"), Some(lfs)),
+                    "lfs_chunks" => (
+                        format!("{all} AND src.id IN ({})", piece_ids("lfs_objects")),
+                        None,
+                    ),
                     "repo_objects" => (
                         format!(
                             "{all} AND (src.id IN (SELECT content FROM revisions WHERE repo = $2)
-                                 OR src.id IN (SELECT object FROM lfs_objects WHERE repo = $2))"
+                                 OR src.id IN (SELECT object FROM lfs_objects WHERE repo = $2)
+                                 OR src.id IN ({}))",
+                            piece_ids("repo_objects")
                         ),
                         None,
                     ),
@@ -5771,6 +5835,7 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        object_record::lock_totals(&mut tx, id).await?;
         for stmt in [
             "DELETE FROM locks WHERE repo = $1",
             "DELETE FROM revisions WHERE repo = $1",
@@ -5785,8 +5850,10 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM trees WHERE repo = $1",
             "DELETE FROM repo_objects WHERE repo = $1",
             "DELETE FROM lfs_objects WHERE repo = $1",
+            "DELETE FROM lfs_chunks WHERE repo = $1",
             "DELETE FROM tus_sessions WHERE repo = $1",
             "DELETE FROM failed_uploads WHERE repo = $1",
+            "DELETE FROM repo_storage WHERE repo = $1",
             "DELETE FROM upload_reservations WHERE repo = $1",
             "DELETE FROM pull_requests WHERE repo = $1",
             "DELETE FROM pull_events WHERE repo = $1",
@@ -6464,6 +6531,8 @@ mod tests {
             deleted: false,
             size: 1,
             changeset: None,
+            from_client: false,
+            pieces: Vec::new(),
         };
         store
             .commit_revision(&repo, rev, None, None, Utc::now())
@@ -6770,6 +6839,8 @@ mod tests {
                 deleted: false,
                 size: 1,
                 changeset: None,
+                from_client: false,
+                pieces: Vec::new(),
             };
             let base = (i > 0).then_some(RevisionId(i));
             store
@@ -6826,6 +6897,8 @@ mod tests {
                 deleted: false,
                 size: 1,
                 changeset: None,
+                from_client: false,
+                pieces: Vec::new(),
             };
             store
                 .commit_revision(&repo, rev, None, None, Utc::now())

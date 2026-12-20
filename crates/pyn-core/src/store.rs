@@ -24,7 +24,7 @@ use pyn_object::ObjectId;
 
 use crate::types::{
     ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, PushedCommit, RepoId,
-    RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
+    RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 
 /// The revision a lock is granted on: the path's pointer at the head of `branch`, a deletion included; `None` for no
@@ -717,6 +717,21 @@ pub trait MetadataStore: Send + Sync {
         size: u64,
         cap: u64,
         reservation: UploadReservation,
+    ) -> Result<()> {
+        self.record_upload_pieces(repo, id, size, &[], cap, reservation)
+            .await
+    }
+
+    /// `record_upload` for an object the server cut into `pieces` (in order, with their lengths; empty when stored
+    /// whole): the object's record keeps the list and each piece gets a record of its own, in the same step.
+    async fn record_upload_pieces(
+        &self,
+        repo: &RepoId,
+        id: &ObjectId,
+        size: u64,
+        pieces: &[(ObjectId, u64)],
+        cap: u64,
+        reservation: UploadReservation,
     ) -> Result<()>;
 
     /// Records an LFS object for `repo`; `false` (and nothing changes) if the repository already has that oid. Under
@@ -727,7 +742,21 @@ pub trait MetadataStore: Send + Sync {
         repo: &RepoId,
         object: &LfsObject,
         cap: Option<StorageCap>,
+    ) -> Result<bool> {
+        self.record_lfs_object_pieces(repo, object, &[], cap).await
+    }
+
+    /// `record_lfs_object` for an object the server cut into `pieces`; each counts once for the repository.
+    async fn record_lfs_object_pieces(
+        &self,
+        repo: &RepoId,
+        object: &LfsObject,
+        pieces: &[(ObjectId, u64)],
+        cap: Option<StorageCap>,
     ) -> Result<bool>;
+
+    /// What the repository's object record adds up to; all zero for one that holds nothing recorded.
+    async fn repo_storage(&self, repo: &RepoId) -> Result<RepoStorage>;
 
     async fn lfs_object(&self, repo: &RepoId, oid: &str) -> Result<Option<LfsObject>>;
 

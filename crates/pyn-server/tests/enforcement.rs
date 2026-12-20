@@ -658,6 +658,8 @@ async fn a_changeset_removes_a_path_no_client_can_write() {
             deleted: false,
             size: 6,
             changeset: None,
+            from_client: false,
+            pieces: Vec::new(),
         },
         expected_head: None,
         lock_holder: None,

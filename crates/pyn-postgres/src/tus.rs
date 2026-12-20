@@ -1,5 +1,7 @@
 //! Resumable LFS upload sessions.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use pyn_core::{
     ObjectId, PynError, RepoId, Result, TusCancel, TusClaim, TusSession, UploadId, UserId,
@@ -8,7 +10,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
 
 use crate::num::{column, stored};
-use crate::{PgMetadataStore, db, object_id};
+use crate::{PgMetadataStore, db, object_id, object_record};
 
 const COLUMNS: &str = "repo, oid, owner, size, received, part_ids, part_sizes, created, expires_at, busy_until, upload";
 
@@ -236,6 +238,19 @@ impl PgMetadataStore {
         .await
         .map_err(db)?;
         let taken = rows.iter().map(session).collect::<Result<Vec<_>>>()?;
+        // `ended` records the failed bytes of these; a repository being deleted records none.
+        let failing: BTreeSet<&RepoId> = taken
+            .iter()
+            .filter(|s| s.upload.is_none() && s.offset > 0)
+            .map(|s| &s.repo)
+            .collect();
+        let mut held = Vec::with_capacity(failing.len());
+        for repo in failing {
+            if crate::try_hold_repo(&mut tx, repo).await? {
+                held.push(repo.as_str());
+            }
+        }
+        object_record::lock_totals_of(&mut tx, &held).await?;
         for s in &taken {
             ended(&mut tx, s, true).await?;
         }
@@ -254,18 +269,32 @@ impl PgMetadataStore {
         repo: Option<&RepoId>,
         older_than: chrono::Duration,
     ) -> Result<u64> {
+        let secs = older_than.num_milliseconds() as f64 / 1000.0;
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let repos: Vec<String> = sqlx::query_scalar(
+            "SELECT repo FROM repo_storage WHERE repo IN (
+                 SELECT repo FROM failed_uploads
+                 WHERE created_at <= now() - make_interval(secs => $2) AND ($1::text IS NULL OR repo = $1))
+             ORDER BY repo FOR UPDATE",
+        )
+        .bind(repo.map(RepoId::as_str))
+        .bind(secs)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
         let n: i64 = sqlx::query_scalar(
             "WITH gone AS (
                  DELETE FROM failed_uploads
-                 WHERE created_at <= now() - make_interval(secs => $2) AND ($1::text IS NULL OR repo = $1)
+                 WHERE created_at <= now() - make_interval(secs => $2) AND repo = ANY($1)
                  RETURNING bytes)
              SELECT COALESCE(SUM(bytes), 0)::bigint FROM gone",
         )
-        .bind(repo.map(RepoId::as_str))
-        .bind(older_than.num_milliseconds() as f64 / 1000.0)
-        .fetch_one(&self.pool)
+        .bind(&repos)
+        .bind(secs)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         stored(n, "failed upload bytes")
     }
 

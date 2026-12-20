@@ -86,6 +86,7 @@ use crate::webhook::{
 };
 use pyn_object::fold_key;
 
+mod object_record;
 mod objects;
 pub use objects::{MemoryObjectStore, MemorySpaceStore};
 mod pulls;
@@ -125,6 +126,10 @@ struct State {
     pointers: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
     /// Uploads each repository may reference: size, and whether an assembled object already holds the chunk.
     uploads: HashMap<(RepoId, ObjectId), (u64, bool)>,
+    /// The object record: every stored piece of content of each repository.
+    objects: HashMap<(RepoId, ObjectId), object_record::ObjectRow>,
+    /// The pieces of the LFS objects stored in pieces: each piece counts once for its repository.
+    lfs_lists: HashMap<(RepoId, String), Vec<(ObjectId, u64)>>,
     /// The bytes of every upload of each repository, referenced or not: a bound that spares counting the unreferenced.
     upload_bytes: HashMap<RepoId, u64>,
     lfs: HashMap<(RepoId, String), LfsObject>,
@@ -1898,7 +1903,10 @@ impl MetadataStore for MemoryMetadataStore {
         )?;
         let draft = st.draft(repo, parent.as_ref(), &items)?;
         let commit = &draft.record.id;
+        let names = object_record::Naming::of(items.iter().map(|i| &i.revision));
+        st.check_names(repo, &names)?;
         let out = st.apply_items(repo, items, now, cap.as_ref(), commit, (&at_branch, None))?;
+        st.name_objects(repo, &names)?;
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             st.append_commit(repo, Some(branch), draft, &out);
@@ -1932,6 +1940,13 @@ impl MetadataStore for MemoryMetadataStore {
         let existed = st.branch(repo, branch).is_ok();
         let previous = st.branch(repo, branch).ok().and_then(|b| b.head);
         let mut work = st.clone();
+        let names = object_record::Naming::of(
+            commits
+                .iter()
+                .filter(|c| !c.known)
+                .flat_map(|c| c.items.iter()),
+        );
+        work.name_objects(repo, &names)?;
         let out = work.push(
             repo,
             branch,
@@ -2037,6 +2052,8 @@ impl MetadataStore for MemoryMetadataStore {
             (&merge.author, &merge.message, now),
             None,
         )?;
+        let names = object_record::Naming::of(merge.items.iter().map(|i| &i.revision));
+        st.check_names(repo, &names)?;
         let made = st.apply_items(
             repo,
             merge.items,
@@ -2045,6 +2062,7 @@ impl MetadataStore for MemoryMetadataStore {
             &draft.record.id,
             (&at_branch, Some(&merge.other)),
         )?;
+        st.name_objects(repo, &names)?;
         let commit = draft.record.id;
         let pointed: Vec<Revision> = merge
             .adopted
@@ -2601,27 +2619,30 @@ impl MetadataStore for MemoryMetadataStore {
             .any(|((r, _), revs)| r == repo && revs.iter().any(|v| &v.content == content)))
     }
 
-    async fn record_upload(
+    async fn record_upload_pieces(
         &self,
         repo: &RepoId,
         id: &ObjectId,
         size: u64,
+        pieces: &[(ObjectId, u64)],
         cap: u64,
         reservation: UploadReservation,
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         st.record(repo, id, size, cap)?;
+        st.note_object(repo, id, size, pieces);
         // One budget count per byte: the hold leaves the reservation set in the same lock hold
         // that lands the bytes in `unreferenced`; a failed record keeps the hold releasable.
         st.reservations.remove(&reservation.0);
         Ok(())
     }
 
-    async fn record_lfs_object(
+    async fn record_lfs_object_pieces(
         &self,
         repo: &RepoId,
         object: &LfsObject,
+        pieces: &[(ObjectId, u64)],
         cap: Option<StorageCap>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
@@ -2658,8 +2679,15 @@ impl MetadataStore for MemoryMetadataStore {
                 }
             }
         }
+        if !pieces.is_empty() {
+            st.lfs_lists.insert(key.clone(), pieces.to_vec());
+        }
         st.lfs.insert(key, object.clone());
         Ok(true)
+    }
+
+    async fn repo_storage(&self, repo: &RepoId) -> Result<crate::RepoStorage> {
+        Ok(self.state.locked().storage_of(repo))
     }
 
     async fn lfs_object(&self, repo: &RepoId, oid: &str) -> Result<Option<LfsObject>> {
@@ -3002,6 +3030,9 @@ impl MetadataStore for MemoryMetadataStore {
         let recorded = st.record(repo, id, size, cap);
         if recorded.is_err() {
             st.uploads = before;
+        } else {
+            st.note_object(repo, id, size, &[]);
+            st.note_assembled(repo, id, chunks);
         }
         recorded
     }
@@ -3470,6 +3501,22 @@ impl MetadataStore for MemoryMetadataStore {
             swap(r).filter(|_| object(c)).map(|r| ((r, *c), *v))
         });
         st.count_uploads(to);
+        let pieces: HashSet<ObjectId> = st
+            .objects
+            .iter()
+            .filter(|((r, c), _)| r == from && object(c))
+            .flat_map(|(_, row)| row.chunks.iter().flatten().copied())
+            .collect();
+        copy_rows(&mut st.objects, |(r, c), v| {
+            swap(r)
+                .filter(|_| object(c) || pieces.contains(c))
+                .map(|r| ((r, *c), v.clone()))
+        });
+        copy_rows(&mut st.lfs_lists, |(r, o), v| {
+            swap(r)
+                .filter(|_| keep_lfs(o))
+                .map(|r| ((r, o.clone()), v.clone()))
+        });
         copy_rows(&mut st.lfs, |(r, o), v| {
             swap(r)
                 .filter(|_| keep_lfs(o))
@@ -3716,6 +3763,8 @@ impl MetadataStore for MemoryMetadataStore {
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
         st.uploads.retain(|(r, _), _| r != id);
+        st.objects.retain(|(r, _), _| r != id);
+        st.lfs_lists.retain(|(r, _), _| r != id);
         st.upload_bytes.remove(id);
         st.lfs.retain(|(r, _), _| r != id);
         st.tus.retain(|(r, _), _| r != id);

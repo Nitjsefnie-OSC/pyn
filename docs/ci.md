@@ -153,6 +153,14 @@ so a test must not change process-wide state (environment, current directory) wi
 sets `PATH` names its program by path (`gitsrv::program("git")`): with a bare name, `Command` forks the whole test
 process for every spawn instead of using posix_spawn, which is slow once that process holds a few gigabytes.
 
+The measurements of the object record (`measure_*` in `crates/pyn-postgres/tests/object_record.rs`: ten million rows, a
+thousand versions of a 1 GB file, a million pieces) take minutes, so `make test-live` and CI pass over them. Ask for them with
+`PYN_MEASURE=1`, with the database in `PYN_DATABASE_URL`:
+
+```
+PYN_MEASURE=1 cargo test -p pyn-postgres --test it -- --ignored --nocapture object_record::measure
+```
+
 The end-to-end tests (`crates/pyn-cli/tests/common/real.rs`) run the real `pyn-server` binary on port 0 and read the address it took
 from its `listening on` log line, so no two tests race for a port. Run alone, they build `pyn-server` first; `make test` and
 `make test-live` set `E2E_SERVER_PREBUILT=1` instead, since their workspace build already made it and a `cargo build -p pyn-server`

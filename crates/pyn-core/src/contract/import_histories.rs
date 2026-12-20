@@ -1031,6 +1031,15 @@ pub async fn an_import_is_bound_in_its_paths_and_not_its_messages(store: Store) 
 
 /// An import for a service whose owner has a storage cap, ready to push.
 pub async fn a_capped_import(store: Store, audit: Audit) -> (Arc<crate::RepoService>, PushObjects) {
+    let (svc, import, _) = an_import_and_a_push(store, audit).await;
+    (svc, import)
+}
+
+/// As [`a_capped_import`], with a push to make after it.
+pub async fn an_import_and_a_push(
+    store: Store,
+    audit: Audit,
+) -> (Arc<crate::RepoService>, PushObjects, PushObjects) {
     store
         .create_repo(super::repo_record("game", "alice", "game"))
         .await
@@ -1051,7 +1060,11 @@ pub async fn a_capped_import(store: Store, audit: Audit) -> (Arc<crate::RepoServ
         );
         tip = Some(parts.add(build(&files, tip, "c", i)));
     }
-    (svc, parts.objects)
+    let more = svc.upload_blob(b"more".to_vec()).await.unwrap();
+    set(&mut files, "Source/more", more);
+    let mut push = Parts::default();
+    push.add(build(&files, tip, "more", 30));
+    (svc, parts.objects, push.objects)
 }
 
 /// A repository whose last server still enforced its removed policy file: `note` lists it as the upgrade does.

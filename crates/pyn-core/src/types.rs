@@ -386,6 +386,10 @@ pub struct NewRevision {
     /// Length of the content in bytes.
     pub size: u64,
     pub changeset: Option<String>,
+    /// The content came from a client: the repository must already hold a record of it.
+    pub from_client: bool,
+    /// The pieces of content over `SMALL_OBJECT` that the server cut itself, in order with their lengths.
+    pub pieces: Vec<(ObjectId, u64)>,
 }
 
 /// One path of a changeset: its revision, the head it must be based on and, for an exclusive path, the lock holder.
@@ -605,6 +609,18 @@ pub struct LfsObject {
     pub object: ObjectId,
     pub created_at: DateTime<Utc>,
     pub created_by: UserId,
+}
+
+/// What a repository's object record adds up to, in bytes: each piece of content counted once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepoStorage {
+    /// Content a commit names.
+    pub named: u64,
+    /// Content uploaded and not named yet.
+    pub unnamed: u64,
+    pub lfs: u64,
+    /// Bytes failed, lapsed and cancelled uploads left.
+    pub leftover: u64,
 }
 
 /// A count for a `u32` field, saturating at `u32::MAX`.

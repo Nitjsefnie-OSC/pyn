@@ -128,8 +128,9 @@ impl RepoService {
                 actual: size,
             });
         }
+        let pieces = self.objects.pieces_of(id).await?;
         self.meta
-            .record_upload(&self.repo, id, size, self.unreferenced_cap, hold)
+            .record_upload_pieces(&self.repo, id, size, &pieces, self.unreferenced_cap, hold)
             .await
     }
 

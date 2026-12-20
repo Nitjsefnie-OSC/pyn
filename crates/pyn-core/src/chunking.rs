@@ -415,6 +415,14 @@ impl ObjectStore for ChunkedStore {
         Ok(key)
     }
 
+    async fn pieces_of(&self, hash: &ObjectId) -> Result<Vec<(ObjectId, u64)>> {
+        Ok(self
+            .manifest(hash)
+            .await?
+            .map(|m| m.chunks)
+            .unwrap_or_default())
+    }
+
     async fn chunks_of(&self, hash: &ObjectId) -> Result<Vec<ObjectId>> {
         Ok(self
             .manifest(hash)

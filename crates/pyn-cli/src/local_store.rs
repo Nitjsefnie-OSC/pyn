@@ -208,10 +208,20 @@ fn git_commit(c: &api::Commit) -> Result<Commit> {
             .collect::<Result<_>>()?,
         author: signature(&c.author, authored),
         committer: signature(&c.committer, committed),
+        // The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
         extra_headers: c
-            .signature
+            .revisions
             .iter()
-            .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes()))
+            .filter(|r| !r.deleted)
+            .filter_map(|r| Some((&r.path, r.restored_from?)))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(path, from)| pyn_object::restored_header(path, from))
+            .chain(
+                c.signature
+                    .iter()
+                    .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
+            )
             .collect(),
         message: message.into_bytes(),
     })
@@ -1086,6 +1096,33 @@ mod tests {
         assert!(err.to_string().contains("cannot be rebuilt"), "{err}");
         let store = LocalStore::open(&ws).unwrap();
         assert!(store.repo.head_commit().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_restore_commit_is_rebuilt_with_its_restored_from_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let mut fake = chain();
+        let mut c = commit(
+            fake.commits.first(),
+            &[("a.txt", "one"), ("dir/c.txt", "sea")],
+            &[("dir/c.txt", "sea", false), ("a.txt", "one", false)],
+            1_700_000_900,
+        );
+        c.revisions[0].restored_from = Some(2);
+        c.revisions[1].restored_from = Some(1);
+        let mut raw = git_commit(&c).unwrap();
+        raw.extra_headers = vec![
+            pyn_object::restored_header("a.txt", 1),
+            pyn_object::restored_header("dir/c.txt", 2),
+        ];
+        c.id = hash_object(ALGORITHM, Kind::Commit, &raw.encode(ALGORITHM).unwrap())
+            .unwrap()
+            .to_hex();
+        fake.commits.insert(0, c.clone());
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        assert_eq!(store.repo.head_commit().unwrap().unwrap().to_hex(), c.id);
     }
 
     #[test]

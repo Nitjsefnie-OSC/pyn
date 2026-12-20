@@ -257,6 +257,39 @@ pub async fn deleting_an_exclusive_path_in_a_push_needs_the_pushers_live_lock(st
     assert_eq!(live_paths(&h, "main").await, ["Source/a.cpp"]);
 }
 
+pub async fn changing_the_mode_of_an_exclusive_path_in_a_push_needs_the_pushers_live_lock(
+    store: Store,
+) {
+    let h = harness(store);
+    let map = path("Content/a.umap");
+    let m = blob(&h, "map").await;
+    h.svc.checkout(&map, &user("alice"), None).await.unwrap();
+    let mut files = Files::new();
+    set(&mut files, "Content/a.umap", m);
+    let base = build(&files, None, "base", 1);
+    push(&h, &who("alice"), "main", &[&base]).await.unwrap();
+
+    for (n, mode) in [(2, FileMode::Executable), (3, FileMode::Symlink)] {
+        files.insert("Content/a.umap".into(), (mode, m));
+        let changed = build(&files, Some(base.id), "mode", n);
+        let err = push(&h, &who("alice"), "main", &[&changed])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PynError::LockRequired(_)), "{mode:?}: {err}");
+        assert_eq!(head(&h, "main").await, Some(base.id));
+    }
+
+    files.insert("Content/a.umap".into(), (FileMode::Executable, m));
+    let changed = build(&files, Some(base.id), "mode", 2);
+    h.svc
+        .checkout(&map, &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    push(&h, &who("alice"), "main", &[&changed]).await.unwrap();
+    let head_rev = h.svc.head(&map).await.unwrap().unwrap();
+    assert_eq!(head_rev.file_mode, FileMode::Executable);
+}
+
 pub async fn a_policy_commit_on_the_default_branch_is_validated_and_applied(store: Store) {
     let h = harness(store);
     let (mut files, base) = seeded(&h).await;

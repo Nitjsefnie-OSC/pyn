@@ -4,16 +4,17 @@
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step):
 #   - fmt-docs
-#   - clippy
-#   - test
-#   - quickstart
-#   - windows
-#   - helm
-#   - compose-tls
-#   - script-tests
-#   - deny
-#   - live
+#   - clippy [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - test [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - quickstart [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - windows [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - helm [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - compose-tls [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - script-tests [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - deny [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - live [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
 #   - ci [no checkout step - no Provenance step added, none invented] [keeps its own if: (always()) - evaluated as written on workflow_dispatch too]
+# Ungated (not emitted; needs edges dropped, needs.<job>.outputs.* in if: read as 'true'): changes
 # DELIBERATELY EXCLUDED (loud):
 #   - docker: not in the keep list
 #   - restore-drill: not in the keep list
@@ -65,8 +66,9 @@ jobs:
     - name: Format, docs links, public boundary, upgrade safety, oracle text, dev
         images and test modules
       run: make fmt-check docs-check boundary-check upgrade-check oracle-text-check
-        dev-image-test test-modules-check
+        dev-image-test ci-scope-test test-modules-check
   clippy:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -97,6 +99,7 @@ jobs:
     - name: Clippy
       run: make clippy
   test:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -140,6 +143,7 @@ jobs:
     - name: Tests
       run: make test NEXTEST_ARGS="--partition hash:${{ matrix.shard }}/3"
   quickstart:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -169,8 +173,15 @@ jobs:
     - name: Quickstart smoke
       run: make quickstart-smoke
   windows:
+    if: '''true'' == ''true'''
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - 1
+        - 2
     defaults:
       run:
         shell: bash
@@ -205,19 +216,22 @@ jobs:
       uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: windows
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
     - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
       with:
         tool: nextest
     - name: Clippy
+      if: matrix.shard == 1
       run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
     - name: Build the test server
       run: cargo build --locked -p pyn-server
     - name: Tests
       env:
         E2E_SERVER_PREBUILT: 1
-      run: cargo nextest run --locked $PACKAGES
+      run: cargo nextest run --locked $PACKAGES --partition hash:${{ matrix.shard
+        }}/2
   helm:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -250,6 +264,7 @@ jobs:
     - name: Lint, render and validate the chart
       run: make helm-check
   compose-tls:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -271,6 +286,7 @@ jobs:
     - name: Compose database TLS
       run: scripts/test-compose-tls.sh
   script-tests:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -292,6 +308,7 @@ jobs:
     - name: Release and install script tests
       run: make release-test install-test
   deny:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -316,6 +333,7 @@ jobs:
     - name: Advisories, bans, licenses and sources
       run: cargo deny --locked check
   live:
+    if: '''true'' == ''true'''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -381,7 +399,9 @@ jobs:
     timeout-minutes: 5
     steps:
     - name: All jobs succeeded
-      run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result
-        }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result
-        }}${{ needs.compose-tls.result }}${{ needs.script-tests.result }}${{ needs.deny.result
-        }}${{ needs.live.result }}" = successsuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccess
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: |
+        jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+        jq -e '(.changes.outputs.code == "false") as $docs | to_entries
+          | all(.value.result == "success" or ($docs and .value.result == "skipped" and (.key | IN("changes", "fmt-docs") | not)))' <<<"$NEEDS"

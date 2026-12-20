@@ -14,8 +14,7 @@ use gitsrv::*;
 use tempfile::{TempDir, tempdir};
 
 /// Records what the hook saw; `HOOKFAIL` names the hooks (or `reference-transaction:<state>`) that exit 1, `HOOKEDIT` makes the message hooks edit the message.
-const HOOK: &str = r#"#!/bin/sh
-n=$(basename "$0")
+const HOOK: &str = r#"n=$(basename "$0")
 {
 echo "== $n"
 echo "arg0: $0"
@@ -39,8 +38,7 @@ exit 0
 "#;
 
 /// A message editor: records what it was given, then edits (`EDITMODE` unset), empties the file (`empty`) or fails (`fail`).
-const EDITOR: &str = r#"#!/bin/sh
-{
+const EDITOR: &str = r#"{
 echo "== editor"
 echo "file: $(basename "$1")"
 cat "$1"
@@ -200,8 +198,7 @@ struct Pair {
 fn write_hook(repo: &Path, name: &str) {
     let path = repo.join(".git/hooks").join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, HOOK).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    pyn_testkit::script::write_script(&path, HOOK);
 }
 
 impl Pair {
@@ -1007,8 +1004,7 @@ fn divergent(format: &str, hooks: &[&str]) -> (Pair, String) {
         s.git(&["commit", "-q", "-m", "main work"]);
     });
     let editor = pair._tmp.path().join("editor.sh");
-    fs::write(&editor, EDITOR).unwrap();
-    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+    pyn_testkit::script::write_script(&editor, EDITOR);
     let editor = editor.to_string_lossy().into_owned();
     (pair, editor)
 }
@@ -1200,8 +1196,7 @@ fn ran(log: &str) -> Vec<String> {
 
 fn sequence_editor(pair: &Pair) -> String {
     let path = pair._tmp.path().join("seq.sh");
-    fs::write(&path, "#!/bin/sh\nsed -i \"$SEQEXPR\" \"$1\"\n").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    pyn_testkit::script::write_script(&path, "sed -i \"$SEQEXPR\" \"$1\"\n");
     path.to_string_lossy().into_owned()
 }
 

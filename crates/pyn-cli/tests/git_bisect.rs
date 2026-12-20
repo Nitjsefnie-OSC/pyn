@@ -677,15 +677,8 @@ fn skipping_ranges_and_everything_left() {
 fn script(pair: &Pair, name: &str, body: &str) {
     for dir in [&pair.git, &pair.pyn] {
         let file = dir.join(name);
-        fs::write(&file, body).unwrap();
+        pyn_testkit::script::write_script(&file, body);
         run(dir, &["config", "core.fileMode", "false"]);
-        std::os::unix::fs::PermissionsExt::set_mode(
-            &mut fs::metadata(&file).unwrap().permissions(),
-            0o755,
-        );
-        let mut perms = fs::metadata(&file).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-        fs::set_permissions(&file, perms).unwrap();
     }
 }
 
@@ -703,13 +696,13 @@ fn running_a_script_to_the_end_and_its_exit_statuses() {
             &pair,
             "bad.sh",
             &format!(
-                "#!/bin/sh\ncase \"$(git rev-parse HEAD)\" in {}) exit 1;; esac\nexit 0\n",
+                "case \"$(git rev-parse HEAD)\" in {}) exit 1;; esac\nexit 0\n",
                 bad.join("|")
             ),
         );
-        script(&pair, "skip.sh", "#!/bin/sh\nexit 125\n");
-        script(&pair, "abort.sh", "#!/bin/sh\nexit 130\n");
-        script(&pair, "arg.sh", "#!/bin/sh\ntest \"$1\" = ok\n");
+        script(&pair, "skip.sh", "exit 125\n");
+        script(&pair, "abort.sh", "exit 130\n");
+        script(&pair, "arg.sh", "test \"$1\" = ok\n");
         pair.step(&["run", "./bad.sh"]);
         pair.step(&["log"]);
         pair.step(&["reset"]);

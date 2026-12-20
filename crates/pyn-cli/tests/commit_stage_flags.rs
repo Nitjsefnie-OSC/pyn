@@ -56,20 +56,14 @@ fn tree(ws: &Path) -> Vec<String> {
 fn editor(dir: &Path, reply: &str) -> String {
     let script = dir.join("editor.sh");
     let seen = dir.join("seen.txt");
-    fs::write(
+    pyn_testkit::script::write_script(
         &script,
-        format!(
-            "#!/bin/sh\ncp \"$1\" '{}'\nprintf '%s' '{}' > \"$1\"\n",
+        &format!(
+            "cp \"$1\" '{}'\nprintf '%s' '{}' > \"$1\"\n",
             seen.display(),
             reply
         ),
-    )
-    .unwrap();
-    std::os::unix::fs::PermissionsExt::set_mode(
-        &mut fs::metadata(&script).unwrap().permissions(),
-        0o755,
     );
-    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     script.display().to_string()
 }
 
@@ -460,16 +454,14 @@ impl Rig {
     fn editor(&self, reply: &str) -> (String, PathBuf) {
         let seen = self.work.join("../seen.txt");
         let script = self.work.join("../editor.sh");
-        fs::write(
+        pyn_testkit::script::write_script(
             &script,
-            format!(
-                "#!/bin/sh\ncp \"$1\" '{}'\nprintf '%s' '{}' > \"$1\"\n",
+            &format!(
+                "cp \"$1\" '{}'\nprintf '%s' '{}' > \"$1\"\n",
                 seen.display(),
                 reply
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         (script.display().to_string(), seen)
     }
 
@@ -555,10 +547,10 @@ fn git_home_hooks_see_the_template_and_the_edited_message() {
     let log = rig.work.join("../hooks.log");
     for name in ["prepare-commit-msg", "commit-msg"] {
         let path = hooks.join(name);
-        fs::write(
+        pyn_testkit::script::write_script(
             &path,
-            format!(
-                "#!/bin/sh\necho \"== $0\" >> '{0}'\ncat \"$1\" >> '{0}'\n{1}",
+            &format!(
+                "echo \"== $0\" >> '{0}'\ncat \"$1\" >> '{0}'\n{1}",
                 log.display(),
                 if name == "commit-msg" {
                     "echo hooked >> \"$1\"\n"
@@ -566,9 +558,7 @@ fn git_home_hooks_see_the_template_and_the_edited_message() {
                     ""
                 }
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
     }
     fs::write(rig.work.join("a.txt"), "two\n").unwrap();
     let (editor, _) = rig.editor("edited\n");

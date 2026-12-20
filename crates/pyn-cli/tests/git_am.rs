@@ -405,8 +405,7 @@ fn falls_back_on_a_three_way_merge_like_git() {
     });
 }
 
-const FAKE_SIGNER: &str = r#"#!/bin/sh
-sum=$(cksum | cut -d' ' -f1)
+const FAKE_SIGNER: &str = r#"sum=$(cksum | cut -d' ' -f1)
 echo "[GNUPG:] KEY_CONSIDERED 0 0" >&2
 echo "[GNUPG:] SIG_CREATED D 1 8 00 1 ffff" >&2
 printf -- '-----BEGIN PGP SIGNATURE-----\n\nfake%s\n\n-----END PGP SIGNATURE-----\n' "$sum"
@@ -414,8 +413,7 @@ printf -- '-----BEGIN PGP SIGNATURE-----\n\nfake%s\n\n-----END PGP SIGNATURE----
 
 fn with_signer(t: &Twin) {
     let path = t.root.join("signer");
-    fs::write(&path, FAKE_SIGNER).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    pyn_testkit::script::write_script(&path, FAKE_SIGNER);
     t.both(&["config", "gpg.program", path.to_str().unwrap()]);
 }
 

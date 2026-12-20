@@ -11,12 +11,10 @@ use common::{Env, REPO, spawn_with_open_stdin, start};
 /// A script that writes `msg-<first argument>` over the file it is given as its last argument.
 fn script(dir: &Path) -> String {
     let path = dir.join("ed.sh");
-    fs::write(
+    pyn_testkit::script::write_script(
         &path,
-        "#!/bin/sh\nfor f; do :; done\nprintf 'msg-%s\\n' \"$1\" > \"$f\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        "for f; do :; done\nprintf 'msg-%s\\n' \"$1\" > \"$f\"\n",
+    );
     path.display().to_string()
 }
 

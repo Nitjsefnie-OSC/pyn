@@ -53,6 +53,22 @@ grep -A1 'name: PYN_TRUSTED_PROXY_ADDRESSES' "$out/external-state.yaml" | grep -
   exit 1
 }
 
+# A failed start-up or liveness probe restarts the server, which fixes no database or bucket outage: only readiness asks /readyz.
+asks() {
+  grep -A1 "^ *$2:$" <<<"$server" | grep -q "path: $3," || { echo "$1: the server's $2 does not ask $3" >&2; exit 1; }
+}
+for values in "$chart"/ci/*.yaml; do
+  name=$(basename "$values" .yaml)
+  server=$(sed -nE '/^kind: (Deployment|Rollout)$/,/^---$/p' "$out/$name.yaml" | sed -n '/^  name: .*-server$/,/^---$/p')
+  if [ -z "$server" ]; then
+    grep -q '^mode: router$' "$values" || { echo "$name: the render has no server workload" >&2; exit 1; }
+    continue
+  fi
+  asks "$name" startupProbe /healthz
+  asks "$name" livenessProbe /healthz
+  asks "$name" readinessProbe /readyz
+done
+
 # With the canary off the chart renders what it did before the option existed, whatever its other values say.
 # The goldens drop release-dependent lines; after an intended change run with UPDATE_GOLDEN=1.
 stable_lines() { sed -E '/^ *(helm\.sh\/chart|app\.kubernetes\.io\/version):/d; s/^( *image: "ghcr\.io\/avalon-initiative\/pyn-(core|web)):[^"]*"/\1"/'; }

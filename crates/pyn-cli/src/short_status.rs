@@ -57,11 +57,6 @@ pub struct StatusArgs {
 }
 
 impl StatusArgs {
-    /// Whether a rename flag is given, which only a git repository honours.
-    pub fn renames_given(&self) -> bool {
-        self.renames || self.no_renames || self.find_renames.is_some()
-    }
-
     /// The detection `status` runs: the settings, then `--[no-]renames`, then `-M`, which turns it on but keeps `copies`.
     pub fn rename_options(
         &self,

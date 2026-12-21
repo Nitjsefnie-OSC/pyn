@@ -175,12 +175,13 @@ fn both_changed(
 fn join(
     backend: &dyn Backend,
     store: &LocalStore,
-    modes: &HashMap<String, bool>,
+    (modes, folds): (&HashMap<String, bool>, bool),
     (base, ours, theirs): (Option<ObjectId>, ObjectId, ObjectId),
     labels: (&str, &str),
 ) -> Result<Joined> {
     let mut judge = Judge::new(backend, theirs);
     judge.preset(modes.clone());
+    judge.fold_names(folds);
     store.join_judged(backend, &mut judge, (base, ours, theirs), labels)
 }
 
@@ -188,7 +189,7 @@ fn join(
 fn single_base(
     backend: &dyn Backend,
     store: &LocalStore,
-    modes: &HashMap<String, bool>,
+    (modes, folds): (&HashMap<String, bool>, bool),
     bases: &[ObjectId],
     depth: u8,
 ) -> Result<Option<ObjectId>> {
@@ -199,11 +200,17 @@ fn single_base(
     for next in rest {
         let inner = store.merge_bases(merged, *next)?;
         let base = match depth < MAX_BASE_DEPTH {
-            true => single_base(backend, store, modes, &inner, depth + 1)?,
+            true => single_base(backend, store, (modes, folds), &inner, depth + 1)?,
             false => None,
         };
         let labels = ("Temporary merge branch 1", "Temporary merge branch 2");
-        let mut joined = join(backend, store, modes, (base, merged, *next), labels)?;
+        let mut joined = join(
+            backend,
+            store,
+            (modes, folds),
+            (base, merged, *next),
+            labels,
+        )?;
         for (path, conflict) in &joined.conflicts {
             if let (Some(bytes), Some(mut entry)) = (&conflict.working, conflict.placeholder) {
                 entry.id = store.repo().objects().write(Kind::Blob, bytes)?;
@@ -387,15 +394,10 @@ pub fn run(
         true => modes(backend, &store, &here, (ours, theirs))?,
         false => HashMap::new(),
     };
-    let base = single_base(backend, &store, &modes, &bases, 0)?;
+    let how = (&modes, ws.case_insensitive()?);
+    let base = single_base(backend, &store, how, &bases, 0)?;
     let label = source.label();
-    let joined = join(
-        backend,
-        &store,
-        &modes,
-        (base, ours, theirs),
-        ("HEAD", &label),
-    )?;
+    let joined = join(backend, &store, how, (base, ours, theirs), ("HEAD", &label))?;
     if !joined.tangled.is_empty() {
         return Err(Rejected(format!(
             "error: the merge would put a file and a folder under the same name; nothing was changed\n\t{}",

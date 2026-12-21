@@ -332,8 +332,13 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
     conflicted.extend(held.iter().cloned());
     let mut ops = BTreeMap::new();
     let mut ignored = Vec::new();
+    let scanned = match !args.update || ws.case_insensitive()? {
+        true => ws.scan_with(!args.force)?,
+        false => Vec::new(),
+    };
+    let (scanned, away) = crate::sync::under_known_names(ws, scanned, &state, index)?;
     for (path, known) in &state {
-        if args.new_only || !specs.matches(path) {
+        if args.new_only || !specs.matches(path) || away.contains(path) {
             continue;
         }
         let file = ws.abs(path);
@@ -381,7 +386,7 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
     if args.update {
         return Ok(Plan { ops, ignored });
     }
-    let mut candidates: BTreeSet<String> = ws.scan_with(!args.force)?.into_iter().collect();
+    let mut candidates = scanned;
     for n in 0..specs.spec.len() {
         let text = specs.spec.item_path(n);
         if specs.spec.item_is_exclude(n) || specs.spec.item_literal(n).len() != text.len() {

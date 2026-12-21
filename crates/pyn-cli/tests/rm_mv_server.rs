@@ -217,8 +217,10 @@ fn mv_stages_a_deletion_and_an_addition_and_commit_sends_both() {
         std::fs::read_to_string(ws.join("Source/renamed.cpp")).unwrap(),
         "a one"
     );
-    assert_eq!(staged_cell(&env, &ws, "Source/a.cpp"), "deleted");
-    assert_eq!(staged_cell(&env, &ws, "Source/renamed.cpp"), "added");
+    assert_eq!(
+        staged_cell(&env, &ws, "Source/a.cpp -> Source/renamed.cpp"),
+        "renamed"
+    );
     let out = env.ok(&ws, "alice", &["commit", "-m", "rename"]);
     assert!(
         out.contains("Source/renamed.cpp is now at revision")
@@ -245,8 +247,10 @@ fn mv_into_a_folder_of_a_folder_and_with_the_flags() {
         std::fs::read_to_string(ws.join("Moved/deep/c.cpp")).unwrap(),
         "c one"
     );
-    assert_eq!(staged_cell(&env, &ws, "Source/deep/c.cpp"), "deleted");
-    assert_eq!(staged_cell(&env, &ws, "Moved/deep/c.cpp"), "added");
+    assert_eq!(
+        staged_cell(&env, &ws, "Source/deep/c.cpp -> Moved/deep/c.cpp"),
+        "renamed"
+    );
 
     let out = env.ok(&ws, "alice", &["mv", "-n", "Other/a.cpp", "Other/z.cpp"]);
     assert!(out.contains("Renaming"), "{out}");

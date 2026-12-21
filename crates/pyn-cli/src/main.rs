@@ -3626,11 +3626,12 @@ fn run(cli: Cli) -> Result<()> {
             if args.ignore_submodules.is_some() {
                 usage_error("`pyn status --ignore-submodules` needs a git repository");
             }
-            if args.renames_given() {
-                usage_error("`pyn status` rename flags need a git repository");
-            }
             let w = in_workspace("status")?;
             let format = args.format();
+            let renames = args.rename_options(rename::Defaults {
+                mode: Some(rename::Mode::Renames),
+                ..Default::default()
+            });
             if json_out::on() && (format != short_status::Format::Table || args.branch) {
                 usage_error("`pyn status --json` does not combine with --short, --porcelain or -b");
             }
@@ -3655,6 +3656,7 @@ fn run(cli: Cli) -> Result<()> {
                     branch: args.branch,
                     only: &only,
                     cwd: &cwd,
+                    renames,
                 },
             )?
         }

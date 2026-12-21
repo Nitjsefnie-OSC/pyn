@@ -274,7 +274,8 @@ impl Plan {
             let content = contents.of(new, entry.revision.unwrap_or_default())?;
             plan.carry(ws, (old, new), (entry, content))?;
         }
-        let update = want.tip.is_none() && !want.keep_newer;
+        // With no tip the local commits are not merged in yet, so the names they use stay.
+        let update = want.tip.is_none();
         plan.leave_kept_names(ws, &entries, |path| update && held.contains_key(path));
         if let (Some(store), Some(tip), false) = (&store, tip, plan.blocked.gone.is_empty()) {
             plan.blocked.put_back = taken::put_back(ws, store, tip, &plan.blocked.gone)?;

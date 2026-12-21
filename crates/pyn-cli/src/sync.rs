@@ -21,7 +21,7 @@ use crate::snapshot::short;
 use crate::staging;
 use crate::taken;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
-use crate::{packed, transfer, workspace};
+use crate::{diff, packed, rename, transfer, workspace};
 use pyn_gitwork::Pathspec;
 use pyn_object::{Kind, ObjectId, fold_key};
 
@@ -433,11 +433,75 @@ pub struct StatusView<'a> {
     /// What the paths on the command line select; an empty one selects everything.
     pub only: &'a pyn_gitwork::Pathspec,
     pub cwd: &'a Path,
+    /// How staged removals and additions are paired into renames; none lists them apart.
+    pub renames: Option<rename::Options>,
+}
+
+/// The renames (and copies) among the staged changes, as git finds them between the last commit and the index.
+fn staged_moves(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    (state, index): (&BTreeMap<String, FileState>, &staging::Index),
+    (only, opts): (&Pathspec, Option<&rename::Options>),
+) -> Result<rename::Detected> {
+    let adds = |(p, s): (&String, &staging::Entry)| !s.deleted && !state.contains_key(p);
+    let Some(opts) = opts.filter(|_| index.entries.iter().any(adds)) else {
+        return Ok(rename::Detected::default());
+    };
+    let wanted = |p: &String| index.entries.contains_key(p) && only.matches(p.as_bytes());
+    let mut old = diff::tree_of_state(state);
+    old.retain(|p, _| wanted(p));
+    let mut new = diff::tree_of_staged(ws, index);
+    new.retain(|p, _| wanted(p));
+    rename::detect(backend, &old, &new, opts)
+}
+
+/// Makes one row of a renamed file's two, the old name's state and lock kept: it is still what a push needs.
+fn join_moved_rows(rows: &mut Vec<Vec<String>>, moves: &rename::Detected) {
+    let at = |rows: &[Vec<String>], path: &str| {
+        let shown = crate::sanitize::text(path);
+        rows.iter()
+            .position(|r| r.last().is_some_and(|p| *p == shown))
+    };
+    for (new, moved) in &moves.moved {
+        let Some(to) = at(rows, new) else { continue };
+        let from = at(rows, &moved.src).filter(|_| !moved.copy);
+        let old = from.and_then(|i| rows.get(i).cloned());
+        let Some([mode, rev, staged, state, lock, path]) = rows.get_mut(to).map(Vec::as_mut_slice)
+        else {
+            continue;
+        };
+        *staged = if moved.copy { "copied" } else { "renamed" }.into();
+        if let Some([old_mode, old_rev, _, old_state, old_lock, _]) = old.as_deref() {
+            if old_mode == "exclusive" {
+                mode.clone_from(old_mode);
+            }
+            rev.clone_from(old_rev);
+            if lock == "-" {
+                lock.clone_from(old_lock);
+            }
+            let mut notes: Vec<&str> = old_state.split(", ").collect();
+            notes.extend(
+                state
+                    .split(", ")
+                    .filter(|n| !old_state.split(", ").any(|o| o == *n)),
+            );
+            notes.retain(|n| *n != "clean");
+            *state = match notes.is_empty() {
+                true => "clean".into(),
+                false => notes.join(", "),
+            };
+        }
+        *path = format!("{} -> {path}", crate::sanitize::text(&moved.src));
+        if let Some(i) = from {
+            rows.remove(i);
+        }
+    }
 }
 
 /// The files on disk by the name pyn tracks them under, and the names they are spelled with that are not it: on a disk that ignores case a file kept after a case-only
 /// rename (or a lock under the new case) is still spelled the old way, and is one file with the tracked name.
-fn under_known_names(
+pub(crate) fn under_known_names(
     ws: &Workspace,
     scanned: Vec<String>,
     state: &BTreeMap<String, FileState>,
@@ -549,6 +613,12 @@ pub fn status(
     let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
     let (local, away) = under_known_names(ws, ws.scan()?, &state, &index)?;
+    // JSON lists no renames, and finding them may download old content.
+    let renames = view
+        .renames
+        .as_ref()
+        .filter(|_| view.format != Format::Table || !crate::json_out::on());
+    let moves = staged_moves(backend, ws, (&state, &index), (view.only, renames))?;
     let unmerged = crate::merging::unmerged(ws)?;
     let merged = crate::merging::merged_cleanly(ws);
     let merge_removed = crate::merging::removed_by_merge(ws);
@@ -629,6 +699,11 @@ pub fn status(
         let mut states: Vec<&str> = Vec::new();
         let mut work = ' ';
         let staged_entry = index.entries.get(path);
+        // As in git, a file left where its removal is staged is untracked.
+        let left = on_disk
+            && staged_entry.is_some_and(|s| s.deleted)
+            && !unmerged.contains_key(path)
+            && !ws.is_ignored(path)?;
         let stage = match staged_entry {
             None => "-",
             Some(s) if s.deleted => "deleted",
@@ -644,7 +719,12 @@ pub fn status(
         match (known, on_disk) {
             (Some(k), true) => {
                 let (file_mode, bytes) = localfile::read(&ws.abs(path))?;
-                if dirty(file_mode, &bytes) {
+                if staged_entry.is_some_and(|s| s.deleted) && !unmerged.contains_key(path) {
+                    if left {
+                        states.push("untracked");
+                        untracked += 1;
+                    }
+                } else if dirty(file_mode, &bytes) {
                     notes.push("modified".into());
                     states.push("modified");
                     work = 'M';
@@ -763,19 +843,30 @@ pub fn status(
             _ if !on_disk && merge_removed.contains(path) => 'D',
             _ => ' ',
         };
-        let (x, y) = match unmerged.get(path) {
+        let (mut x, mut y) = match unmerged.get(path) {
             Some(why) if why == "both added" => ('A', 'A'),
             Some(_) => ('U', 'U'),
             None if work == '?' => ('?', '?'),
             None => (index_column, work),
         };
+        // The old name of a rename is told on the line of the new one.
+        if moves.consumed.contains(path) && x == 'D' {
+            (x, y) = (' ', ' ');
+        }
+        let moved = moves.moved.get(path).filter(|_| x == 'A');
+        if let Some(m) = moved {
+            x = if m.copy { 'C' } else { 'R' };
+        }
         if (x, y) != (' ', ' ') {
             short_rows.push(Row {
                 x,
                 y,
                 path: path.clone().into_bytes(),
-                from: None,
+                from: moved.map(|m| m.src.clone().into_bytes()),
             });
+        }
+        if left {
+            short_rows.push(Row::untracked(path.clone().into_bytes()));
         }
         if notes.is_empty() && lock.is_none() && staged_entry.is_none() {
             continue;
@@ -850,6 +941,21 @@ pub fn status(
             lock.unwrap_or_else(|| "-".into()),
             crate::sanitize::text(path).into_owned(),
         ]);
+        // After the removal's row, which is the one a rename takes.
+        if left {
+            rows.push(
+                [
+                    mode,
+                    "-",
+                    "-",
+                    "untracked",
+                    "-",
+                    &crate::sanitize::text(path),
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            );
+        }
     }
     if view.format != Format::Table {
         let line = view.branch.then(|| {
@@ -894,6 +1000,9 @@ pub fn status(
         }));
         return Ok(());
     }
+    join_moved_rows(&mut rows, &moves);
+    // A renamed file is one staged change.
+    staged -= moves.consumed.len().min(staged);
     if let Some(up) = &gone {
         println!(
             "Your branch is based on 'origin/{up}', but the upstream is gone.\n  (use \"pyn branch --unset-upstream\" to fix this up)"

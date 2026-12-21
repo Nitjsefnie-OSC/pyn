@@ -793,6 +793,7 @@ impl LocalStore {
     ) -> Result<Joined> {
         let mut judge = Judge::new(remote, theirs);
         judge.keep_locked(ws);
+        judge.fold_names(ws.case_insensitive()?);
         self.join_judged(remote, &mut judge, (base, local, theirs), labels)
     }
 
@@ -820,49 +821,38 @@ impl LocalStore {
             tangled: Vec::new(),
             moves: Vec::new(),
         };
-        let fold = judge
-            .records
-            .is_some_and(|w| w.case_insensitive().unwrap_or(false));
-        let moves = if fold {
+        let moves = if judge.folds {
             case_moves(&b, &o, &t)
         } else {
             Vec::new()
         };
         let moved: std::collections::BTreeSet<&Vec<u8>> =
-            moves.iter().flat_map(|m| [&m.old, &m.new]).collect();
-        for m in &moves {
-            joined.moves.push((
-                String::from_utf8_lossy(&m.old).into_owned(),
-                String::from_utf8_lossy(&m.new).into_owned(),
-            ));
-            let sides = (b.get(&m.old).copied(), m.ours, m.theirs);
-            set_entry(&mut joined.files, &m.old, None);
-            match self.join_path(remote, judge, &m.new, sides, false, labels)? {
-                Step::Take(entry) => set_entry(&mut joined.files, &m.new, entry),
-                Step::Kept(entry) => {
-                    set_entry(&mut joined.files, &m.new, entry);
-                    joined
-                        .kept
-                        .push(String::from_utf8_lossy(&m.new).into_owned());
-                }
-                Step::Conflict(c) => {
-                    set_entry(&mut joined.files, &m.new, c.placeholder);
-                    joined.conflicts.insert(m.new.clone(), c);
-                }
-            }
-        }
+            moves.iter().flat_map(CaseMove::names).collect();
         let paths: std::collections::BTreeSet<&Vec<u8>> = b
             .keys()
             .chain(o.keys())
             .chain(t.keys())
             .filter(|p| !moved.contains(p))
             .collect();
-        for path in paths {
+        let paths = paths.into_iter().map(|path| {
             let sides = (
                 b.get(path).copied(),
                 o.get(path).copied(),
                 t.get(path).copied(),
             );
+            (path, sides)
+        });
+        for m in &moves {
+            judge.renamed(m);
+            set_entry(&mut joined.files, &m.ours_at, None);
+            if m.ours_at == m.old && m.ours_at != m.new {
+                joined.moves.push((
+                    String::from_utf8_lossy(&m.old).into_owned(),
+                    String::from_utf8_lossy(&m.new).into_owned(),
+                ));
+            }
+        }
+        for (path, sides) in moves.iter().map(|m| (&m.new, m.sides)).chain(paths) {
             match self.join_path(remote, judge, path, sides, false, labels)? {
                 Step::Take(entry) => set_entry(&mut joined.files, path, entry),
                 Step::Kept(entry) => {
@@ -979,35 +969,58 @@ impl LocalStore {
     }
 }
 
-/// A file one side renamed to the same name in another case, with the entries of the old and new name on the sides.
-struct CaseMove {
-    old: Vec<u8>,
-    new: Vec<u8>,
-    ours: Option<Entry>,
-    theirs: Option<Entry>,
+/// A file renamed to the same name in another case: its entries go by the new name, `ours_at` is where ours had it.
+pub(crate) struct CaseMove {
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+    pub ours_at: Vec<u8>,
+    pub sides: Sides,
 }
 
-/// The files the other side renamed to the same name in another case while this side edited them, which are one file on
-/// a disk that ignores case: the edit follows the rename.
-fn case_moves(b: &Files, o: &Files, t: &Files) -> Vec<CaseMove> {
+impl CaseMove {
+    pub fn names(&self) -> [&Vec<u8>; 2] {
+        [&self.old, &self.new]
+    }
+}
+
+/// The files one side renamed only in case while the other kept or edited them, which are one file on a disk that
+/// ignores case: the edit follows the rename.
+pub(crate) fn case_moves(b: &Files, o: &Files, t: &Files) -> Vec<CaseMove> {
+    let added = |side: &Files| {
+        let new = side.keys().filter(|n| !b.contains_key(*n));
+        new.filter_map(|n| Some((fold_of(n)?, n.clone())))
+            .collect::<HashMap<_, _>>()
+    };
+    let (in_ours, in_theirs) = (added(o), added(t));
     let mut found: Vec<CaseMove> = Vec::new();
+    let mut taken = HashSet::new();
     for (old, base) in b {
-        let edited = o.get(old).is_some_and(|ours| ours != base);
-        let key = fold_of(old);
-        if !edited || t.contains_key(old) || key.is_none() {
+        if o.contains_key(old) && t.contains_key(old) {
             continue;
         }
-        let new = t
-            .keys()
-            .find(|n| !b.contains_key(*n) && !o.contains_key(*n) && fold_of(n) == key);
-        if let Some(new) = new.filter(|n| !found.iter().any(|m| m.new == **n)) {
-            found.push(CaseMove {
-                old: old.clone(),
-                new: new.clone(),
-                ours: o.get(old).copied(),
-                theirs: t.get(new).copied(),
-            });
+        let Some(key) = fold_of(old) else { continue };
+        let renamed = |side: &Files, added: &HashMap<String, Vec<u8>>| {
+            let new = added.get(&key).filter(|_| !side.contains_key(old));
+            new.cloned()
+        };
+        let (ours, theirs) = (renamed(o, &in_ours), renamed(t, &in_theirs));
+        let (new, ours_at) = match (ours, theirs) {
+            (Some(ours), Some(theirs)) if ours == theirs => (ours.clone(), ours),
+            (Some(ours), None) if t.get(old).is_some_and(|e| e != base) => (ours.clone(), ours),
+            (None, Some(theirs)) if o.get(old).is_some_and(|e| e != base) => (theirs, old.clone()),
+            _ => continue,
+        };
+        if !taken.insert(new.clone()) {
+            continue;
         }
+        let side = |files: &Files| files.get(&new).or_else(|| files.get(old)).copied();
+        let sides = (Some(*base), side(o), side(t));
+        found.push(CaseMove {
+            old: old.clone(),
+            new,
+            ours_at,
+            sides,
+        });
     }
     found
 }
@@ -1029,7 +1042,7 @@ fn only_side(
 }
 
 /// The entries of a path at the base, in ours and in theirs.
-type Sides = (Option<Entry>, Option<Entry>, Option<Entry>);
+pub(crate) type Sides = (Option<Entry>, Option<Entry>, Option<Entry>);
 
 /// Merges the modes of a file apart from its content, as git does: every side gets the merged one. Links and files that
 /// are not on every side stay as they are.
@@ -1103,7 +1116,7 @@ pub(crate) struct Joined {
     pub conflicts: BTreeMap<Vec<u8>, Conflict>,
     pub kept: Vec<String>,
     pub tangled: Vec<String>,
-    /// Files renamed to another case on one side while the other edited them, as old and new name.
+    /// Files of ours edited under a name theirs renamed only in case, as old and new name.
     pub moves: Vec<(String, String)>,
 }
 
@@ -1117,6 +1130,10 @@ pub(crate) struct Judge<'a> {
     revisions: HashMap<String, (u64, String)>,
     /// The workspace whose records say which revision an edit was made on; with none no version is kept.
     records: Option<&'a Workspace>,
+    /// Names that differ only in case are one file on this disk.
+    folds: bool,
+    /// The old name of each file renamed in case, which the server may not know by the new one.
+    old_names: HashMap<String, String>,
 }
 
 impl<'a> Judge<'a> {
@@ -1128,6 +1145,8 @@ impl<'a> Judge<'a> {
             locks: None,
             revisions: HashMap::new(),
             records: None,
+            folds: false,
+            old_names: HashMap::new(),
         }
     }
 
@@ -1142,6 +1161,15 @@ impl<'a> Judge<'a> {
         self.records = Some(ws);
     }
 
+    pub(crate) fn fold_names(&mut self, folds: bool) {
+        self.folds = folds;
+    }
+
+    pub(crate) fn renamed(&mut self, m: &CaseMove) {
+        let text = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+        self.old_names.insert(text(&m.new), text(&m.old));
+    }
+
     fn shared(&mut self, name: &str) -> Result<bool> {
         if self.modes.is_none() {
             let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
@@ -1153,7 +1181,10 @@ impl<'a> Judge<'a> {
             }
             self.modes = Some(modes);
         }
-        Ok(self.modes.as_ref().and_then(|m| m.get(name)) == Some(&true))
+        let modes = self.modes.as_ref();
+        let old = self.old_names.get(name);
+        let mode = modes.and_then(|m| m.get(name).or_else(|| m.get(old?)));
+        Ok(mode == Some(&true))
     }
 
     /// Whether the person's version `mine` of the exclusive path `name` wins.

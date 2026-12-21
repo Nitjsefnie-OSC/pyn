@@ -20,7 +20,10 @@ use crate::local_branches::DETACHED;
 use crate::local_commit::{author, logged, signature};
 use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
-use crate::local_sync::{Conflict, Joined, Judge, Rejected, Step, api_mode, dirty_paths, my_locks};
+use crate::local_sync::{
+    CaseMove, Conflict, Joined, Judge, Rejected, Sides as Entries, Step, api_mode, case_moves,
+    dirty_paths, my_locks,
+};
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::restore_notes;
 use crate::snapshot::short;
@@ -1006,25 +1009,40 @@ fn replay(
         };
         let theirs_label = format!("{} ({})", short(&id.to_hex()), subject(&commit.message));
         let (mut conflicts, mut kept) = (BTreeMap::new(), Vec::new());
-        for change in repo.diff_trees(before.as_ref(), after.as_ref(), &Pathspec::default())? {
+        let changes = repo.diff_trees(before.as_ref(), after.as_ref(), &Pathspec::default())?;
+        // Only a commit touching a name one side no longer has can meet a rename.
+        let gone = (changes.iter())
+            .any(|c| c.new.is_none() || c.old.is_some() && !files.contains_key(&c.path));
+        let moves = if gone && ws.case_insensitive()? {
+            let tree = |t: Option<ObjectId>| t.map_or(Ok(Files::new()), |t| flat_tree(store, &t));
+            case_moves(&tree(before)?, &files, &tree(after)?)
+        } else {
+            Vec::new()
+        };
+        let moved: BTreeSet<&Vec<u8>> = moves.iter().flat_map(CaseMove::names).collect();
+        let mut todo: Vec<(&Vec<u8>, Entries)> = Vec::new();
+        for m in &moves {
+            todo.push((&m.new, m.sides));
+        }
+        for change in changes.iter().filter(|c| !moved.contains(&c.path)) {
             let ours = files.get(&change.path).copied();
-            let sides = (change.old, ours, change.new);
-            match store.join_path(
-                backend,
-                &mut judge,
-                &change.path,
-                sides,
-                true,
-                ("HEAD", &theirs_label),
-            )? {
-                Step::Take(entry) => set_entry(&mut files, &change.path, entry),
+            todo.push((&change.path, (change.old, ours, change.new)));
+        }
+        for m in &moves {
+            judge.renamed(m);
+            set_entry(&mut files, &m.ours_at, None);
+        }
+        for (path, sides) in todo {
+            let labels = ("HEAD", theirs_label.as_str());
+            match store.join_path(backend, &mut judge, path, sides, true, labels)? {
+                Step::Take(entry) => set_entry(&mut files, path, entry),
                 Step::Kept(entry) => {
-                    set_entry(&mut files, &change.path, entry);
-                    kept.push(name(&change.path));
+                    set_entry(&mut files, path, entry);
+                    kept.push(name(path));
                 }
                 Step::Conflict(c) => {
-                    set_entry(&mut files, &change.path, c.placeholder);
-                    conflicts.insert(change.path.clone(), c);
+                    set_entry(&mut files, path, c.placeholder);
+                    conflicts.insert(path.clone(), c);
                 }
             }
         }

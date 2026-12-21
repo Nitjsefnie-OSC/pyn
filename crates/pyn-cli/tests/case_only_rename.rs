@@ -61,7 +61,7 @@ fn mv_renames_to_the_same_name_in_another_case_and_status_shows_it_once() {
         std::fs::read_to_string(ws.join("arena.txt")).unwrap(),
         "one"
     );
-    assert_eq!(status(&env, &ws), ["D  Arena.txt", "A  arena.txt"]);
+    assert_eq!(status(&env, &ws), ["R  Arena.txt -> arena.txt"]);
     env.ok(&ws, "alice", &["commit", "-m", "case"]);
     assert!(status(&env, &ws).is_empty());
 }
@@ -242,4 +242,187 @@ fn keep_mine_moves_a_change_staged_under_the_old_spelling_to_the_new_one() {
         found[0].starts_with(['M', 'A']) && found[0].ends_with(NEW),
         "{found:?}"
     );
+}
+
+const BASE: &str = "one\ntwo\nthree\n";
+const OURS: &str = "ONE\ntwo\nthree\n";
+const THEIRS: &str = "one\ntwo\nTHREE\n";
+const BOTH: &str = "ONE\ntwo\nTHREE\n";
+
+/// Alice's and Bob's clones of a repository holding `Arena.txt`.
+fn two_clones() -> (Env, PathBuf, PathBuf) {
+    let env = start();
+    env.seed("alice", "Arena.txt", BASE, None);
+    let ws = clone(&env, "ws", "alice");
+    let bob = clone(&env, "bob", "bob");
+    (env, ws, bob)
+}
+
+/// Commits, as `user`, a rename of only the case, an edit, or both.
+fn change(env: &Env, ws: &Path, user: &str, rename: bool, text: Option<&str>) {
+    if rename {
+        env.ok(ws, user, &["mv", "Arena.txt", "arena.txt"]);
+    }
+    if let Some(text) = text {
+        let name = if rename { "arena.txt" } else { "Arena.txt" };
+        write(ws, name, text);
+        env.ok(ws, user, &["add", name]);
+    }
+    env.ok(ws, user, &["commit", "-m", "change"]);
+}
+
+fn other_commit(env: &Env, ws: &Path) {
+    write(ws, "other", "o\n");
+    env.ok(ws, "alice", &["add", "other"]);
+    env.ok(ws, "alice", &["commit", "-m", "other"]);
+}
+
+fn assert_arena(env: &Env, ws: &Path, text: &str, what: &str) {
+    // A disk may keep the old spelling of a file it renamed here itself, as under git.
+    let found: Vec<_> = names(ws).into_iter().filter(|n| n != "other").collect();
+    assert_eq!(found.len(), 1, "{what}: {found:?}");
+    assert!(
+        found[0].eq_ignore_ascii_case("arena.txt"),
+        "{what}: {found:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("arena.txt")).unwrap(),
+        text,
+        "{what}"
+    );
+    assert!(status(env, ws).is_empty(), "{what}: {:?}", status(env, ws));
+}
+
+/// What a fresh clone of the pushed branch holds is what `ws` shows.
+fn assert_pushed(env: &Env, ws: &Path, text: &str, what: &str) {
+    env.ok(ws, "alice", &["push"]);
+    let fresh = clone(env, "fresh", "alice");
+    assert!(names(&fresh).contains(&"arena.txt".to_string()), "{what}");
+    assert_arena(env, &fresh, text, what);
+}
+
+#[test]
+fn a_local_case_rename_and_a_server_edit_merge_into_the_new_name() {
+    // (local edit, pull flag, result), as git does each.
+    for (mine, how, result) in [
+        (None, "--no-rebase", THEIRS),
+        (Some(OURS), "--no-rebase", BOTH),
+        (None, "--rebase", THEIRS),
+        (Some(OURS), "--rebase", BOTH),
+    ] {
+        let (env, ws, bob) = two_clones();
+        if !ignores_case(&ws) {
+            return;
+        }
+        let what = format!("{how}, local edit {}", mine.is_some());
+        change(&env, &bob, "bob", false, Some(THEIRS));
+        env.ok(&bob, "bob", &["push"]);
+        change(&env, &ws, "alice", true, mine);
+        env.ok(&ws, "alice", &["pull", how]);
+        assert_arena(&env, &ws, result, &what);
+        assert_pushed(&env, &ws, result, &what);
+    }
+}
+
+#[test]
+fn a_staged_case_rename_stops_a_pull_of_a_server_edit() {
+    let (env, ws, bob) = two_clones();
+    if !ignores_case(&ws) {
+        return;
+    }
+    change(&env, &bob, "bob", false, Some(THEIRS));
+    env.ok(&bob, "bob", &["push"]);
+    env.ok(&ws, "alice", &["mv", "Arena.txt", "arena.txt"]);
+    let out = env.run(&ws, "alice", &["pull", "--no-rebase"]);
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(ws.join("arena.txt")).unwrap(), BASE);
+    assert_eq!(status(&env, &ws), ["R  Arena.txt -> arena.txt"]);
+}
+
+#[test]
+fn pull_rebase_across_a_server_case_rename_keeps_the_local_change() {
+    for (mine, result) in [(Some(OURS), OURS), (None, BASE)] {
+        let (env, ws, bob) = two_clones();
+        if !ignores_case(&ws) {
+            return;
+        }
+        let what = format!("local edit {}", mine.is_some());
+        change(&env, &bob, "bob", true, None);
+        env.ok(&bob, "bob", &["push"]);
+        match mine {
+            Some(text) => change(&env, &ws, "alice", false, Some(text)),
+            None => other_commit(&env, &ws),
+        }
+        env.ok(&ws, "alice", &["pull", "--rebase"]);
+        assert_arena(&env, &ws, result, &what);
+        assert_pushed(&env, &ws, result, &what);
+    }
+}
+
+/// A local branch `up` that renamed `Arena.txt`, with `main` checked out again.
+fn renaming_branch(env: &Env, ws: &Path, text: Option<&str>) {
+    env.ok(ws, "alice", &["switch", "-c", "up"]);
+    change(env, ws, "alice", true, text);
+    env.ok(ws, "alice", &["switch", "main"]);
+}
+
+#[test]
+fn merge_and_pick_of_a_case_rename_take_the_new_name() {
+    for command in ["merge", "cherry-pick"] {
+        for (mine, result) in [(None, BASE), (Some("other"), BASE), (Some(OURS), OURS)] {
+            let (env, ws, _) = two_clones();
+            if !ignores_case(&ws) {
+                return;
+            }
+            let what = format!("{command}, main {mine:?}");
+            renaming_branch(&env, &ws, None);
+            match mine {
+                Some("other") => other_commit(&env, &ws),
+                Some(text) => change(&env, &ws, "alice", false, Some(text)),
+                None => {}
+            }
+            env.ok(&ws, "alice", &[command, "up"]);
+            assert_arena(&env, &ws, result, &what);
+            assert_pushed(&env, &ws, result, &what);
+        }
+    }
+}
+
+#[test]
+fn merge_and_pick_of_a_case_rename_keep_an_uncommitted_edit() {
+    for command in ["merge", "cherry-pick"] {
+        let (env, ws, _) = two_clones();
+        if !ignores_case(&ws) {
+            return;
+        }
+        renaming_branch(&env, &ws, None);
+        other_commit(&env, &ws);
+        write(&ws, "Arena.txt", "dirty\n");
+        let out = env.run(&ws, "alice", &[command, "up"]);
+        assert!(!out.status.success(), "{command}");
+        assert_eq!(names(&ws), ["Arena.txt", "other"], "{command}");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("Arena.txt")).unwrap(),
+            "dirty\n"
+        );
+    }
+}
+
+#[test]
+fn a_picked_rename_that_edits_the_same_lines_conflicts_under_the_new_name() {
+    let (env, ws, _) = two_clones();
+    if !ignores_case(&ws) {
+        return;
+    }
+    renaming_branch(&env, &ws, Some("THEIRS\ntwo\nthree\n"));
+    change(&env, &ws, "alice", false, Some(OURS));
+    let out = env.run(&ws, "alice", &["cherry-pick", "up"]);
+    assert!(!out.status.success());
+    assert_eq!(names(&ws), ["arena.txt"]);
+    let text = std::fs::read_to_string(ws.join("arena.txt")).unwrap();
+    assert!(text.contains("ONE") && text.contains("THEIRS"), "{text}");
+    write(&ws, "arena.txt", BOTH);
+    env.ok(&ws, "alice", &["add", "arena.txt"]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    assert_arena(&env, &ws, BOTH, "continued");
 }

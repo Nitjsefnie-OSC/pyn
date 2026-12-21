@@ -227,5 +227,8 @@ On a pyn server `STAGED` becomes `X` (`added` is `A`, `modified` `M`, `deleted` 
 (the server does not say which side deleted a path, so `DU` and `UD` are not used). States that are about the server and
 not the work tree (`behind`, `new`, locks, local commits not yet published, modes) have no place in the short format and
 print nothing. Lock state is shown in the default table's lock column and by `pyn lock`/`pyn locks`.
+A staged removal and addition of the same or similar content is one line, `R  old -> new`, found as on a git home:
+`--renames`, `--no-renames` and `-M[<n>]` work the same, detection is on by default and there is no `status.renames` or
+copy detection to configure. `pyn status --json` keeps listing the two paths.
 `-b` prints `## <branch>...origin/<branch>` with `[ahead N]` for local commits not yet published, and just
 `## <branch>` for a workspace without a local store. Pathspecs follow the same rules as `add`.

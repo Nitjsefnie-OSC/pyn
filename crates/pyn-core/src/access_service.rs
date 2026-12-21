@@ -451,7 +451,8 @@ pub trait AccessStore: Send + Sync {
     ) -> Result<bool>;
 
     /// Records the invitation unless the user already belongs to the organization or has one pending. Members plus
-    /// invitations unexpired at `created_at` reaching `max_members` is `MemberLimitReached`; one atomic step.
+    /// invitations open at `created_at`, server invitations with a role in the organization included, reaching
+    /// `max_members` is `MemberLimitReached`; one atomic step.
     async fn create_org_invitation(
         &self,
         invitation: &OrgInvitation,
@@ -812,7 +813,13 @@ pub trait AccessStore: Send + Sync {
     /// Marks the invitation used by `user` if it is still unused, unrevoked and unexpired; false otherwise.
     async fn use_invite(&self, id: &InviteId, user: &UserId, now: DateTime<Utc>) -> Result<bool>;
 
-    async fn create_server_invitation(&self, invitation: ServerInvitation) -> Result<()>;
+    /// Stores the invitation. One with a role in an organization is counted against `max_members` as in
+    /// `create_org_invitation`, in the same atomic step; any other ignores it.
+    async fn create_server_invitation(
+        &self,
+        invitation: ServerInvitation,
+        max_members: Option<u64>,
+    ) -> Result<()>;
 
     async fn get_server_invitation(&self, id: &InviteId) -> Result<Option<ServerInvitation>>;
 

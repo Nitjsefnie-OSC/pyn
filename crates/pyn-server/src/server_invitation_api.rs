@@ -92,6 +92,7 @@ async fn grant_from(
     (status = 400, body = api::ErrorBody, description = "invalid_request: a bad address, an expiry outside 1 to 90 days, an unknown role, or a grant naming both or neither of repository and organization"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential or narrower token; or fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found or org_not_found for the grant's target"),
+    (status = 409, body = api::ErrorBody, description = "member_limit_reached: members and pending invitations fill the organization"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many messages to that address this hour"),
 ))]
 pub(crate) async fn create_invitation(

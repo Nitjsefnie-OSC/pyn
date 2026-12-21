@@ -139,7 +139,7 @@ There is at most one pending invitation per organization and user. An invitation
 Errors: `404 user_not_found`, `400 invalid_request` for an organization name or a bad role, `409 already_org_member`,
 `409 already_invited`, `404 org_invitation_not_found` (accept, decline or cancel with nothing pending, also after
 expiry). The [member limit](limits.md#organization-members) is checked when inviting (members plus pending
-invitations, `409 member_limit_reached`) and again on accept (the invitation stays; an owner invitation past the user's [owned-organization limit](limits.md#owned-organizations) is `409 owned_org_limit_reached`, likewise), and a frozen organization refuses to accept or cancel. Accepting or declining needs, for a token,
+invitations, [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in the organization included, `409 member_limit_reached`) and again on accept (the invitation stays; an owner invitation past the user's [owned-organization limit](limits.md#owned-organizations) is `409 owned_org_limit_reached`, likewise), and a frozen organization refuses to accept or cancel. Accepting or declining needs, for a token,
 `administration` write on all of its account's repositories; listing needs a full-scope credential.
 
 The operator can allow **direct add**. When the operator sets `PYN_ORG_MEMBER_ADD=direct`, a server administrator who owns the organization is

@@ -871,6 +871,16 @@
               }
             }
           },
+          "409": {
+            "description": "member_limit_reached: members and pending invitations fill the organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "429": {
             "description": "too_many_attempts: too many messages to that address this hour",
             "content": {

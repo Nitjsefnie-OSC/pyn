@@ -7,9 +7,9 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore, MemoryWebhookStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, Clock, Credential, DeliveryQuery, Identity, Limits, ManualClock,
-    NewSubscription, OrgRole, PynError, Registration, RegistrationMode, RepoPath, Repositories,
-    Rules, UserId, WebhookSettings, WebhookStore,
+    AccessConfig, AccessService, Clock, Credential, DeliveryQuery, Identity, InvitationGrant,
+    Limits, ManualClock, NewServerInvitation, NewSubscription, OrgRole, PynError, Registration,
+    RegistrationMode, RepoPath, Repositories, Rules, UserId, WebhookSettings, WebhookStore,
 };
 
 use pyn_proto::{Event, EventData, LimitKind, OwnerLimitReachedData};
@@ -270,6 +270,37 @@ async fn members_storage_and_non_owner_locks_keep_their_errors_and_attribute_the
             data.contains(&serde_json::json!({ "owner": owner, "limit": limit, "value": value }))
         );
     }
+}
+
+#[tokio::test]
+async fn a_refused_server_invitation_records_the_member_limit_of_its_organization() {
+    let w = world(
+        Limits {
+            members: Some(1),
+            ..Default::default()
+        },
+        100,
+    );
+    w.access
+        .admin_for_tests(&UserId::new("root"))
+        .await
+        .unwrap();
+    w.access.create_org(&who("alice"), "studio").await.unwrap();
+    let sub = subscribe(&w).await;
+    let request = NewServerInvitation {
+        grant: Some(InvitationGrant::Organization {
+            org: UserId::new("studio"),
+            role: OrgRole::Member,
+        }),
+        ..Default::default()
+    };
+    let err = w
+        .access
+        .create_server_invitation(&who("root"), request)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "member_limit_reached", "{err}");
+    assert_eq!(deliveries(&w, sub).await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

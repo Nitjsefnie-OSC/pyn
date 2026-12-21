@@ -7,9 +7,9 @@ use chrono::{Duration, TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
 use pyn_core::{
     AccessConfig, AccessService, AccessStore, AccountStatus, AuditAction, AuditQuery, AuditScope,
-    AuditStore, Credential, EmailMessage, EmailSender, Identity, InvitationGrant, ManualClock,
-    MemoryEmailSender, NewServerInvitation, NullEmailSender, OrgRole, PynError, Registration,
-    RegistrationMode, RepoId, Role, SignupStage, UserId,
+    AuditStore, Credential, EmailMessage, EmailSender, Identity, InvitationGrant, LimitsChange,
+    ManualClock, MemoryEmailSender, NewServerInvitation, NullEmailSender, OrgRole, PynError,
+    Registration, RegistrationMode, RepoId, Role, SignupStage, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -932,26 +932,17 @@ async fn an_invitation_to_a_deleted_organization_registers_without_its_role() {
 
 #[tokio::test]
 async fn an_invitation_to_a_full_organization_is_refused_before_the_code_is_used() {
-    let w = world_with(RegistrationMode::InviteOnly, |c| {
-        c.default_limits.members = Some(1);
-    });
-    let root = admin(&w).await;
-    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
-    let grant = InvitationGrant::Organization {
-        org,
-        role: OrgRole::Member,
-    };
+    let (w, root, org) = studio(2).await;
     let made = w
         .svc
-        .create_server_invitation(
-            &root,
-            NewServerInvitation {
-                grant: Some(grant),
-                ..Default::default()
-            },
-        )
+        .create_server_invitation(&root, org_grant(&org))
         .await
         .unwrap();
+    let change = LimitsChange {
+        members: Some(Some(1)),
+        ..Default::default()
+    };
+    w.svc.set_owner_limits(&root, &org, change).await.unwrap();
     let err = w
         .svc
         .register(Registration::new("bob", PASSWORD).invite(&made.code))
@@ -964,4 +955,126 @@ async fn an_invitation_to_a_full_organization_is_refused_before_the_code_is_used
     assert!(!w.store.user_exists(&UserId::new("bob")).await.unwrap());
     let listed = w.svc.list_server_invitations(&root).await.unwrap();
     assert_eq!(listed[0].used_at, None);
+}
+
+fn org_grant(org: &UserId) -> NewServerInvitation {
+    NewServerInvitation {
+        grant: Some(InvitationGrant::Organization {
+            org: org.clone(),
+            role: OrgRole::Member,
+        }),
+        ..Default::default()
+    }
+}
+
+/// `invite_only`, with the organization `studio` of at most `limit` members; root is its only one.
+async fn studio(limit: u64) -> (World, Identity, UserId) {
+    let w = world_with(RegistrationMode::InviteOnly, |c| {
+        c.default_limits.members = Some(limit);
+    });
+    let root = admin(&w).await;
+    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
+    (w, root, org)
+}
+
+async fn account(w: &World, root: &Identity, name: &str) -> UserId {
+    w.svc
+        .admin_add_account(root, name, PASSWORD)
+        .await
+        .unwrap()
+        .user
+}
+
+#[track_caller]
+fn assert_full<T: std::fmt::Debug>(result: pyn_core::Result<T>, invitations: u64) {
+    assert!(
+        matches!(&result, Err(PynError::MemberLimitReached { pending, .. }) if *pending == invitations),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_invitation_into_a_full_organization_is_refused_when_made() {
+    let (w, root, org) = studio(1).await;
+    let request = NewServerInvitation {
+        email: Some("dana@example.org".into()),
+        ..org_grant(&org)
+    };
+    assert_full(w.svc.create_server_invitation(&root, request).await, 0);
+    let listed = w.svc.list_server_invitations(&root).await.unwrap();
+    assert!(listed.is_empty(), "{listed:?}");
+    assert!(w.mail.sent().is_empty());
+    let logged = server_actions(&w).await;
+    assert!(
+        !logged.contains(&AuditAction::ServerInvitationCreated),
+        "{logged:?}"
+    );
+}
+
+#[tokio::test]
+async fn pending_invitations_of_both_kinds_fill_an_organization() {
+    let (w, root, org) = studio(3).await;
+    let bob = account(&w, &root, "bob").await;
+    let carol = account(&w, &root, "carol").await;
+    w.svc
+        .add_org_member(&root, &org, &bob, OrgRole::Member)
+        .await
+        .unwrap();
+    w.svc
+        .create_server_invitation(&root, org_grant(&org))
+        .await
+        .unwrap();
+    let server = w.svc.create_server_invitation(&root, org_grant(&org)).await;
+    assert_full(server, 2);
+    let organization = w
+        .svc
+        .add_org_member(&root, &org, &carol, OrgRole::Member)
+        .await;
+    assert_full(organization, 2);
+}
+
+#[tokio::test]
+async fn a_server_invitation_holds_its_seat_until_it_is_revoked_or_expires() {
+    let (w, root, org) = studio(2).await;
+    let bob = account(&w, &root, "bob").await;
+    let invite_bob = || w.svc.add_org_member(&root, &org, &bob, OrgRole::Member);
+    let made = w
+        .svc
+        .create_server_invitation(&root, org_grant(&org))
+        .await
+        .unwrap();
+    assert_full(invite_bob().await, 1);
+    w.svc
+        .revoke_server_invitation(&root, &made.invitation.id)
+        .await
+        .unwrap();
+    w.svc
+        .create_server_invitation(&root, org_grant(&org))
+        .await
+        .unwrap();
+    assert_full(invite_bob().await, 1);
+    w.clock.advance(Duration::days(7));
+    invite_bob().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_used_server_invitation_is_counted_once_as_the_member_it_became() {
+    let (w, root, org) = studio(2).await;
+    let made = w
+        .svc
+        .create_server_invitation(&root, org_grant(&org))
+        .await
+        .unwrap();
+    w.svc
+        .register(Registration::new("alice", PASSWORD).invite(&made.code))
+        .await
+        .unwrap();
+    let next = || w.svc.create_server_invitation(&root, org_grant(&org));
+    assert_full(next().await, 0);
+    let change = LimitsChange {
+        members: Some(Some(3)),
+        ..Default::default()
+    };
+    w.svc.set_owner_limits(&root, &org, change).await.unwrap();
+    next().await.unwrap();
 }

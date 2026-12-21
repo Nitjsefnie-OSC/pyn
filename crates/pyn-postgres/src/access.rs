@@ -313,6 +313,36 @@ async fn check_owned_cap(
     Ok(())
 }
 
+/// Refuses with `MemberLimitReached` an invitation made at `now` when members plus open invitations of both kinds
+/// reach `limit`. The caller holds the organization's row lock.
+async fn check_free_seat(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &UserId,
+    limit: u64,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let (members, pending): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM org_members WHERE org = $1),
+                (SELECT count(*) FROM org_invitations WHERE org = $1 AND expires_at > $2)
+                + (SELECT count(*) FROM server_invitations
+                   WHERE org = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2)",
+    )
+    .bind(org.as_str())
+    .bind(now)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let pending: u64 = stored(pending, "invitations")?;
+    if stored::<_, u64>(members, "members")? + pending >= limit {
+        return Err(PynError::MemberLimitReached {
+            org: org.to_string(),
+            limit,
+            pending,
+        });
+    }
+    Ok(())
+}
+
 /// Inserts the member, counting against `max_members` (and `max_owned` for an owner); false if they already belong.
 async fn insert_member(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1954,7 +1984,23 @@ impl AccessStore for PgMetadataStore {
         Ok(done.rows_affected() > 0)
     }
 
-    async fn create_server_invitation(&self, invitation: ServerInvitation) -> Result<()> {
+    async fn create_server_invitation(
+        &self,
+        invitation: ServerInvitation,
+        max_members: Option<u64>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if let (Some(InvitationGrant::Organization { org, .. }), Some(limit)) =
+            (&invitation.grant, max_members)
+        {
+            // Same lock as `insert_member` and `create_org_invitation`, so the count and the insert are one step.
+            sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+                .bind(org.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+            check_free_seat(&mut tx, org, limit, invitation.created_at).await?;
+        }
         let (repo, repo_role, org, org_role) = match &invitation.grant {
             Some(InvitationGrant::Repository { repo, role }) => {
                 (Some(repo.as_str()), Some(role.as_str()), None, None)
@@ -1981,10 +2027,10 @@ impl AccessStore for PgMetadataStore {
         .bind(invitation.used_at)
         .bind(invitation.used_by.as_ref().map(UserId::as_str))
         .bind(invitation.revoked_at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 
     async fn get_server_invitation(&self, id: &InviteId) -> Result<Option<ServerInvitation>> {
@@ -2923,28 +2969,7 @@ impl AccessStore for PgMetadataStore {
             if invited {
                 return Ok(InvitationCreate::AlreadyInvited);
             }
-            let members: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM org_members WHERE org = $1")
-                    .bind(invitation.org.as_str())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db)?;
-            let pending: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM org_invitations WHERE org = $1 AND expires_at > $2",
-            )
-            .bind(invitation.org.as_str())
-            .bind(invitation.created_at)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-            let pending: u64 = stored(pending, "invitations")?;
-            if stored::<_, u64>(members, "members")? + pending >= limit {
-                return Err(PynError::MemberLimitReached {
-                    org: invitation.org.to_string(),
-                    limit,
-                    pending,
-                });
-            }
+            check_free_seat(&mut tx, &invitation.org, limit, invitation.created_at).await?;
         }
         let inserted = sqlx::query(
             "INSERT INTO org_invitations (org, user_id, role, invited_by, created_at, expires_at) \

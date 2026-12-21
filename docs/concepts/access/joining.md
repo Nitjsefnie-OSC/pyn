@@ -119,7 +119,7 @@ credential; a service credential or a narrower token is refused with `403 server
 
 | Route | Does |
 | --- | --- |
-| `POST /v1/admin/invitations` | `{email?, expires_in_days?, grant?}` gives `201 {code, emailed, invitation}`. `expires_in_days` is 1 to 90 and defaults to 7. `grant` is `{repository: "owner/name", role}` or `{organization, role}` (a repository role `reader`, `writer`, `maintainer` or `admin`, an organization role `member` or `owner`; the OpenAPI schema declares them as the enums `Role` and `OrgRole`, as it does for every other role field, so a client takes the names from the contract); an organization's repository is granted through the organization. The code is shown once and never stored. `400 invalid_request` for a bad address, expiry, role or grant, `404 repo_not_found` or `org_not_found` for the target |
+| `POST /v1/admin/invitations` | `{email?, expires_in_days?, grant?}` gives `201 {code, emailed, invitation}`. `expires_in_days` is 1 to 90 and defaults to 7. `grant` is `{repository: "owner/name", role}` or `{organization, role}` (a repository role `reader`, `writer`, `maintainer` or `admin`, an organization role `member` or `owner`; the OpenAPI schema declares them as the enums `Role` and `OrgRole`, as it does for every other role field, so a client takes the names from the contract); an organization's repository is granted through the organization. The code is shown once and never stored. `400 invalid_request` for a bad address, expiry, role or grant, `404 repo_not_found` or `org_not_found` for the target, `409 member_limit_reached` for an organization without a free seat |
 | `GET /v1/admin/invitations` | every invitation, newest first, as `{id, email, grant, created_by, created_at, expires_at, status, used_at, used_by, revoked_at}` with `status` `pending`, `used`, `revoked` or `expired`; never the code |
 | `DELETE /v1/admin/invitations/{id}` | `204`, and the code stops working; revoking twice is harmless. `404 server_invitation_not_found`, and `400 invalid_request` for one already used |
 
@@ -137,7 +137,8 @@ role is set and logged in the repository's log as `member_added`, an organizatio
 limit) and logged in the organization's log as `org_member_added`. Creating, revoking and using an invitation are server-log entries
 `server_invitation_created`, `server_invitation_revoked` and `server_invitation_used` (never the code).
 
-A code for an organization that is already at its member limit is refused (`member_limit_reached`) and stays unused. A repository
+Creating an invitation into an organization is refused when the organization's members plus its pending invitations already fill its
+[member limit](../limits.md#organization-members) (`409 member_limit_reached`); nothing is stored or sent. A code for an organization that is at its member limit when the person registers, for example because the limit was lowered or members were added directly, is refused the same way and stays unused. A repository
 or organization deleted after the code was made does not stop the person: the account is created without that role, and the
 `server_invitation_used` entry says which role was skipped. The same holds for a repository invitation, or a `POST
 .../users`, whose repository is deleted at that very moment; the latter is logged as `account_added_by_admin`.

@@ -219,6 +219,18 @@ needed and no hash or key changes. The server writes the record at start, so its
 create that object, as for any upload. v0.4.0 keeps working on the same database and store, alongside newer copies or
 after going back.
 
+### Object record
+
+v0.4.8 records every stored object in the database (migration 0117) and is the one release that cannot run beside
+the one before it: stop every v0.4.7 server first, then start v0.4.8. A v0.4.7 server that keeps writing after the
+migration leaves merge results and uploads without a record until the next start, and the migration waits up to a
+minute for a v0.4.7 fork or delete to finish before it fails; start again and it runs. The server answers requests
+at once and names the objects of existing history in the background, so storage totals for large old repositories
+settle some minutes after the start; the log says when it has finished. In a two-slot Helm install, scale the idle
+slot down before the swap and do not swap back to a v0.4.7 slot. The chart's default rolling update starts the new
+pod beside the old one (`maxSurge: 1`, `maxUnavailable: 0`), so a plain `helm upgrade` would run v0.4.8 next to v0.4.7:
+for this upgrade scale the old server to 0 first, or set the `Recreate` strategy, then upgrade.
+
 ### Removed policy files
 
 Up to v0.4.3 a merge could remove `.pyn/pyn.toml` from a default branch, and the server went on enforcing the removed

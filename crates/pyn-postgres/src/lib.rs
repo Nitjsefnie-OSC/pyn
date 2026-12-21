@@ -1754,6 +1754,13 @@ async fn is_ancestor_in(
     .map_err(db)
 }
 
+/// Tries a deadlocked step makes before it gives up (an old server's writer may be the other party).
+pub(crate) const DEADLOCK_RETRIES: u32 = 5;
+
+pub(crate) fn is_deadlock(e: &PynError) -> bool {
+    matches!(e, PynError::Storage(m) if m.contains("deadlock detected"))
+}
+
 fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some(UNIQUE_VIOLATION))
 }
@@ -1852,7 +1859,6 @@ impl PgMetadataStore {
         counts::backfill(pool).await?;
         backfill_policy(pool).await?;
         folds::backfill(pool).await?;
-        object_record::backfill(pool).await?;
         Ok(())
     }
 
@@ -2911,6 +2917,7 @@ impl MetadataStore for PgMetadataStore {
             &mut tx,
             repo,
             &object_record::Named::of(items.iter().map(|i| &i.revision)),
+            seq,
         )
         .await?;
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
@@ -2970,6 +2977,7 @@ impl MetadataStore for PgMetadataStore {
         hold_repo(&mut tx, repo).await?;
         let import = guard.import();
         let mut seq = next_commit(&mut tx, repo).await?;
+        let first_seq = seq;
         if let Some(cap) = cap.as_ref().filter(|_| !import) {
             lock_storage(&mut tx, cap).await?;
         }
@@ -3339,7 +3347,7 @@ impl MetadataStore for PgMetadataStore {
             lock_storage(&mut tx, cap).await?;
         }
         // Uploads to the repository wait for its totals row, which this takes.
-        object_record::name_objects(&mut tx, repo, &named).await?;
+        object_record::name_objects(&mut tx, repo, &named, first_seq).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         if let Some(build) = events {
             let forced = written.released.iter();
@@ -3463,6 +3471,7 @@ impl MetadataStore for PgMetadataStore {
             &mut tx,
             repo,
             &object_record::Named::of(merge.items.iter().map(|i| &i.revision)),
+            seq,
         )
         .await?;
         let draft = draft_with(

@@ -6,10 +6,16 @@ use sqlx::PgPool;
 use crate::db;
 
 /// Checksums of migrations edited after a release applied them (version, old SHA-384 hex); the row is rewritten, any other change is refused.
-const REPLACED: &[(i64, &str)] = &[(
-    112,
-    "615a9a07c221a4a3f1ecd2fa0f3b197937406dfa00b59e647fd250e4b32dc45083edf59a041cabd2a1eb9ebc065a34a6",
-)];
+const REPLACED: &[(i64, &str)] = &[
+    (
+        112,
+        "615a9a07c221a4a3f1ecd2fa0f3b197937406dfa00b59e647fd250e4b32dc45083edf59a041cabd2a1eb9ebc065a34a6",
+    ),
+    (
+        117,
+        "78652fea0bd087863c672170f5e8ee8b6b828901b5fdff3ef2bb9642cc88ad800951bc258a1469c799511626db945c67",
+    ),
+];
 
 async fn accept_replaced(pool: &PgPool, migrator: &sqlx::migrate::Migrator) -> Result<()> {
     let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")

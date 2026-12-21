@@ -180,6 +180,7 @@ pub(crate) async fn name_objects(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     items: &[Named],
+    first_new: u64,
 ) -> Result<()> {
     let mut named: BTreeMap<String, &Named> = BTreeMap::new();
     for item in items {
@@ -189,6 +190,12 @@ pub(crate) async fn name_objects(
         return Ok(());
     }
     lock_totals(tx, repo).await?;
+    // Objects of a v0.4.7 history may not be recorded yet when the backfill has not reached this repository. Only
+    // revisions before `first_new`, this transaction's first commit number, count: its own never prove an object.
+    let all: Vec<String> = named.keys().cloned().collect();
+    for chunk in all.chunks(BATCH) {
+        seed_from_revisions(tx, repo, chunk, Some(column(first_new, "commit number")?)).await?;
+    }
     let clients: Vec<&str> = named
         .iter()
         .filter(|(_, i)| i.from_client)
@@ -370,71 +377,111 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<u64> {
     backfill_in(pool, BACKFILL_BATCH, usize::MAX).await
 }
 
-/// `backfill` in batches of `size` contents, stopping after `batches` committed ones.
+/// `backfill` in batches of `size` contents of one repository each, stopping after `batches` committed ones. A batch
+/// that deadlocks with an old server's writer is tried again.
 pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Result<u64> {
     let mut after: (String, String) = (String::new(), String::new());
     let mut handled = 0u64;
     for _ in 0..batches {
-        let mut tx = pool.begin().await.map_err(db)?;
-        let batch: Vec<(String, String)> = sqlx::query_as(
-            "SELECT r.repo, r.content FROM revisions r
-             WHERE (r.repo, r.content) > ($1, $2)
-               AND NOT EXISTS (SELECT 1 FROM repo_objects o
-                               WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
-             GROUP BY r.repo, r.content ORDER BY r.repo, r.content LIMIT $3",
-        )
-        .bind(&after.0)
-        .bind(&after.1)
-        .bind(size)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        let Some(last) = batch.last().cloned() else {
+        let mut attempt = 0;
+        let step = loop {
+            match backfill_batch(pool, &after, size).await {
+                Err(e) if crate::is_deadlock(&e) && attempt < crate::DEADLOCK_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
+                        .await;
+                }
+                other => break other?,
+            }
+        };
+        let Some((last, count)) = step else {
             return Ok(handled);
         };
-        let repos: Vec<&str> = {
-            let mut r: Vec<&str> = batch.iter().map(|(r, _)| r.as_str()).collect();
-            r.dedup();
-            r
-        };
-        lock_totals_of(&mut tx, &repos).await?;
-        sqlx::query(
-            "WITH batch AS (
-                 SELECT t.repo, t.content FROM UNNEST($1::text[], $2::text[]) AS t(repo, content)
-             ), agg AS (
-                 SELECT r.repo, r.content, max(r.size) AS size,
-                        (array_agg(r.path ORDER BY r.commit_no, r.path COLLATE \"C\", r.id))[1] AS first_path,
-                        min(COALESCE(c.created_at, r.created_at, now())) AS at
-                 FROM batch b
-                 JOIN revisions r ON r.repo = b.repo AND r.content = b.content
-                 LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
-                 GROUP BY r.repo, r.content
-             )
-             INSERT INTO repo_objects AS o (repo, id, size, named_at, first_path)
-             SELECT repo, content, size, at, first_path FROM agg ORDER BY repo, content
-             ON CONFLICT (repo, id) DO UPDATE SET size = GREATEST(o.size, EXCLUDED.size),
-                 named_at = COALESCE(o.named_at, EXCLUDED.named_at),
-                 first_path = COALESCE(o.first_path, EXCLUDED.first_path)",
-        )
-        .bind(batch.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>())
-        .bind(batch.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        // A repository deleted since the batch was read keeps no totals row.
-        sqlx::query(
-            "DELETE FROM repo_storage WHERE repo = ANY($1)
-               AND EXISTS (SELECT 1 FROM deleted_repositories d WHERE d.id = repo_storage.repo)",
-        )
-        .bind(&repos)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        handled += batch.len() as u64;
+        handled += count;
         after = last;
     }
     Ok(handled)
+}
+
+/// Records the given contents from the revisions that name them, with the original time and first path. With
+/// `before`, only contents that have no row yet, from revisions of commit numbers below it.
+async fn seed_from_revisions(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    ids: &[String],
+    before: Option<i64>,
+) -> Result<()> {
+    sqlx::query(
+        "WITH agg AS (
+             SELECT r.repo, r.content, max(r.size) AS size,
+                    (array_agg(r.path ORDER BY r.commit_no, r.path COLLATE \"C\", r.id))[1] AS first_path,
+                    min(COALESCE(c.created_at, r.created_at, now())) AS at
+             FROM revisions r
+             LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
+             WHERE r.repo = $1 AND r.content = ANY($2) AND r.commit_no < COALESCE($3::bigint, r.commit_no + 1)
+               AND ($3::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM repo_objects x WHERE x.repo = r.repo AND x.id = r.content))
+             GROUP BY r.repo, r.content
+         )
+         INSERT INTO repo_objects AS o (repo, id, size, named_at, first_path)
+         SELECT repo, content, size, at, first_path FROM agg ORDER BY repo, content
+         ON CONFLICT (repo, id) DO UPDATE SET size = GREATEST(o.size, EXCLUDED.size),
+             named_at = COALESCE(o.named_at, EXCLUDED.named_at),
+             first_path = COALESCE(o.first_path, EXCLUDED.first_path)",
+    )
+    .bind(repo.as_str())
+    .bind(ids)
+    .bind(before)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Names the next batch after `after` in one repository, in one transaction that holds only that repository's totals.
+async fn backfill_batch(
+    pool: &PgPool,
+    after: &(String, String),
+    size: i64,
+) -> Result<Option<((String, String), u64)>> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    let batch: Vec<(String, String)> = sqlx::query_as(
+        "WITH nxt AS (
+             SELECT r.repo FROM revisions r
+             WHERE (r.repo, r.content) > ($1, $2)
+               AND NOT EXISTS (SELECT 1 FROM repo_objects o
+                               WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
+             ORDER BY r.repo, r.content LIMIT 1)
+         SELECT r.repo, r.content FROM revisions r JOIN nxt ON nxt.repo = r.repo
+         WHERE (r.repo, r.content) > ($1, $2)
+           AND NOT EXISTS (SELECT 1 FROM repo_objects o
+                           WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
+         GROUP BY r.repo, r.content ORDER BY r.repo, r.content LIMIT $3",
+    )
+    .bind(&after.0)
+    .bind(&after.1)
+    .bind(size)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some(last) = batch.last().cloned() else {
+        return Ok(None);
+    };
+    let repo = RepoId::new(last.0.clone());
+    // A repository being deleted holds the exclusive lock; waiting for it would deadlock with its row deletes.
+    if !crate::try_hold_repo(&mut tx, &repo).await? {
+        return Ok(Some((last, 0)));
+    }
+    lock_totals(&mut tx, &repo).await?;
+    seed_from_revisions(
+        &mut tx,
+        &repo,
+        &batch.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>(),
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(db)?;
+    let count = batch.len() as u64;
+    Ok(Some((last, count)))
 }
 
 impl crate::PgMetadataStore {
@@ -444,9 +491,15 @@ impl crate::PgMetadataStore {
         backfill_in(&self.pool, size, batches).await
     }
 
+    /// Names what the revisions already name (the backfill of migration 0117); safe beside serving and to run again.
+    pub async fn backfill_object_record(&self) -> Result<u64> {
+        backfill(&self.pool).await
+    }
+
     /// Asks `lookup` (repository, its owner, content id) for the length of each named content the backfill left at
     /// size 0, the empty blob aside, and records the ones it finds; returns how many it set. Safe to run again: a
-    /// length it cannot read is logged and stays unknown, and it stops asking a store that fails repeatedly.
+    /// length it cannot read is logged and stays unknown. A store that fails repeatedly stops the run, which the next
+    /// start resumes past the failures, so damaged objects cannot hold the rest back.
     pub async fn fill_unknown_sizes<F, Fut>(&self, lookup: F) -> Result<u64>
     where
         F: Fn(RepoId, pyn_core::UserId, ObjectId) -> Fut,
@@ -460,9 +513,13 @@ impl crate::PgMetadataStore {
                     .map_err(|e| PynError::Storage(e.to_string()))
             })
             .collect::<Result<_>>()?;
-        let mut after: (String, String) = (String::new(), String::new());
-        let mut set = 0u64;
-        let mut failed = 0;
+        let saved: Option<(String, String)> =
+            sqlx::query_as("SELECT repo, id FROM object_size_scan")
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        let mut after = saved.unwrap_or_default();
+        let (mut set, mut failed) = (0u64, 0);
         loop {
             let rows: Vec<(String, String, String)> = sqlx::query_as(
                 "SELECT o.repo, r.owner, o.id FROM repo_objects o JOIN repositories r ON r.id = o.repo
@@ -477,6 +534,10 @@ impl crate::PgMetadataStore {
             .await
             .map_err(db)?;
             let Some((repo, _, id)) = rows.last().cloned() else {
+                sqlx::query("DELETE FROM object_size_scan")
+                    .execute(&self.pool)
+                    .await
+                    .map_err(db)?;
                 return Ok(set);
             };
             for (repo, owner, id) in rows {
@@ -491,6 +552,7 @@ impl crate::PgMetadataStore {
                             tracing::warn!(
                                 "the object store keeps failing; the other unknown sizes are left for the next start"
                             );
+                            self.remember_scan(&repo_id, &id).await?;
                             return Ok(set);
                         }
                         continue;
@@ -519,5 +581,18 @@ impl crate::PgMetadataStore {
             }
             after = (repo, id);
         }
+    }
+
+    async fn remember_scan(&self, repo: &RepoId, id: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO object_size_scan (one, repo, id) VALUES (true, $1, $2)
+             ON CONFLICT (one) DO UPDATE SET repo = $1, id = $2",
+        )
+        .bind(repo.as_str())
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
     }
 }

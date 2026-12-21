@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use pyn_core::{
-    ChangesetItem, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person,
-    Principal, PynError, RepoId, RepoPath, RepoRecord, RepoSettings, RevisionId, StorageCap,
-    TusSession, UploadReservation, UserId, Visibility,
+    ChangesetItem, Commit, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person,
+    Principal, PushedCommit, PynError, RepoId, RepoPath, RepoRecord, RepoSettings, RevisionId,
+    StorageCap, TusSession, UploadReservation, UserId, Visibility,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -329,9 +329,9 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     forget(&store, "old").await;
     assert_eq!(recorded(&store, "old").await, (0, 0, 0, 0));
     let pool = store.pool().clone();
-    let again = PgMetadataStore::from_pool(pool.clone()).await.unwrap();
-    assert_eq!(recorded(&again, "old").await, expected);
-    agree(&again, "old").await;
+    assert_eq!(store.backfill_object_record().await.unwrap(), 30);
+    assert_eq!(recorded(&store, "old").await, expected);
+    agree(&store, "old").await;
     let first: (Option<String>, bool) = sqlx::query_as(
         "SELECT first_path, named_at IS NOT NULL FROM repo_objects WHERE repo = 'old' AND id = $1",
     )
@@ -340,8 +340,8 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     .await
     .unwrap();
     assert_eq!(first, (Some("p0".into()), true));
-    let again = PgMetadataStore::from_pool(pool).await.unwrap();
-    assert_eq!(recorded(&again, "old").await, expected);
+    assert_eq!(store.backfill_object_record().await.unwrap(), 0);
+    assert_eq!(recorded(&store, "old").await, expected);
 }
 
 fn capped(repo: &RepoId) -> Option<StorageCap> {
@@ -816,4 +816,290 @@ async fn measure_ten_million_rows() {
         t.elapsed()
     );
     agree(&store, "ten").await;
+}
+
+/// The lock step of migration 0117, taken while an old server's fork or delete holds one of the tables.
+async fn migration_lock_step(store: &PgMetadataStore) -> Result<(), sqlx::Error> {
+    let sql = include_str!("../migrations/0117_object_record.sql");
+    let start = sql.find("DO $$").unwrap();
+    let end = sql[start..].find("END $$;").unwrap() + start + "END $$;".len();
+    let mut tx = store.pool().begin().await?;
+    sqlx::raw_sql(&sql[start..end]).execute(&mut *tx).await?;
+    tx.commit().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_migration_takes_its_tables_without_deadlocking_with_a_fork_or_a_delete() {
+    let store = store().await;
+    repo(&store, "src").await;
+    for order in [
+        [
+            "DELETE FROM lfs_objects WHERE repo = 'src'",
+            "DELETE FROM repo_objects WHERE repo = 'src'",
+        ],
+        [
+            "DELETE FROM repo_objects WHERE repo = 'src'",
+            "DELETE FROM lfs_objects WHERE repo = 'src'",
+        ],
+    ] {
+        let old = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let mut tx = store.pool().begin().await.unwrap();
+                for statement in order {
+                    sqlx::query(statement).execute(&mut *tx).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+                tx.commit().await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        migration_lock_step(&store)
+            .await
+            .expect("the migration waits its turn");
+        finished("the old server's writer", old)
+            .await
+            .expect("the old server's writer is not the victim");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_backfill_leaves_a_repository_being_deleted_instead_of_deadlocking_with_it() {
+    let store = store().await;
+    let gone = repo(&store, "gone").await;
+    let kept = repo(&store, "kept").await;
+    for (repo, base) in [(&gone, 0u64), (&kept, 100)] {
+        for n in 1..=5u64 {
+            commit(
+                &store,
+                repo,
+                vec![item(&format!("p{n}"), id(base + n), n, false, None)],
+            )
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query("UPDATE repo_objects SET named_at = NULL, first_path = NULL")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // The old server's delete: the repository's exclusive hold first, then its object rows.
+    let mut delete = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('repo-live:gone', 0))")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM repo_objects WHERE repo = 'gone' AND id = $1")
+        .bind(id(1).to_hex())
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    let backfill = {
+        let store = store.clone();
+        tokio::spawn(async move { store.backfill_objects_in(10, usize::MAX).await })
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        backfill.is_finished(),
+        "the backfill waits for the delete instead of passing it by"
+    );
+    backfill.await.unwrap().unwrap();
+    sqlx::query("DELETE FROM repo_objects WHERE repo = 'gone'")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    delete.commit().await.unwrap();
+    agree(&store, "kept").await;
+    assert_eq!(recorded(&store, "kept").await.0, 15);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn damaged_objects_do_not_hold_back_the_sizes_after_them_at_the_next_start() {
+    let store = store().await;
+    let repo = repo(&store, "damaged").await;
+    for n in 1..=12u64 {
+        commit(
+            &store,
+            &repo,
+            vec![item(&format!("p{n}"), id(n), 0, false, None)],
+        )
+        .await
+        .unwrap();
+    }
+    let damaged = |_, _, object: ObjectId| async move {
+        let hex = object.to_hex();
+        if hex >= id(2).to_hex() && hex <= id(11).to_hex() {
+            return Err(PynError::Storage("unreadable".into()));
+        }
+        Ok(Some(10))
+    };
+    assert_eq!(store.fill_unknown_sizes(damaged).await.unwrap(), 1);
+    let all = |_, _, _| async { Ok(Some(10)) };
+    assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 1);
+    assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 10);
+    agree(&store, "damaged").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_push_naming_a_server_made_object_before_the_backfill_keeps_its_first_path() {
+    let store = store().await;
+    let repo = repo(&store, "window").await;
+    commit(&store, &repo, vec![item("first", id(7), 7, false, None)])
+        .await
+        .unwrap();
+    forget(&store, "window").await;
+    commit(&store, &repo, vec![item("second", id(7), 7, true, None)])
+        .await
+        .unwrap();
+    store.backfill_object_record().await.unwrap();
+    let first: Option<String> =
+        sqlx::query_scalar("SELECT first_path FROM repo_objects WHERE repo = 'window' AND id = $1")
+            .bind(id(7).to_hex())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(first.as_deref(), Some("first"));
+    agree(&store, "window").await;
+}
+
+/// A push of one commit on `parent` that names `items`, through the store's push path.
+async fn push(
+    store: &PgMetadataStore,
+    repo: &RepoId,
+    parent: ObjectId,
+    n: u64,
+    items: Vec<ChangesetItem>,
+) -> pyn_core::Result<()> {
+    let who = Person::for_user(&UserId::new("alice"), None);
+    let record = Commit {
+        id: id(9_000 + n),
+        parents: vec![parent],
+        tree: id(9_500 + n),
+        author: who.clone(),
+        committer: who,
+        authored_at: Utc::now(),
+        created_at: Utc::now(),
+        message: "m".into(),
+        signature: None,
+        changeset: None,
+        raw: Vec::new(),
+        revisions: Vec::new(),
+    };
+    let commit = PushedCommit {
+        record,
+        trees: Vec::new(),
+        items: items.into_iter().map(|i| i.revision).collect(),
+        unlocked: Vec::new(),
+        adopted: Vec::new(),
+        known: false,
+        side: false,
+    };
+    store
+        .push_commits_on(
+            repo,
+            "main",
+            vec![commit],
+            &UserId::new("alice"),
+            Utc::now(),
+            None,
+        )
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_pushed_commit_naming_a_client_id_nobody_uploaded_is_refused_and_inserts_nothing() {
+    let store = store().await;
+    let repo = repo(&store, "pushed").await;
+    let tip = store
+        .commit_changeset_on(
+            &repo,
+            "main",
+            vec![item("a", id(1), 1, false, None)],
+            Utc::now(),
+            None,
+        )
+        .await
+        .unwrap()[0]
+        .commit;
+    let before = recorded(&store, "pushed").await;
+    let err = push(&store, &repo, tip, 1, vec![item("b", id(2), 4, true, None)])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::ObjectMissing(_)), "{err}");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM repo_objects WHERE repo = 'pushed'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    assert_eq!(recorded(&store, "pushed").await, before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_pushed_commit_naming_a_server_made_object_before_the_backfill_keeps_its_record() {
+    let store = store().await;
+    let repo = repo(&store, "pushwindow").await;
+    let tip = store
+        .commit_changeset_on(
+            &repo,
+            "main",
+            vec![item("first", id(7), 7, false, None)],
+            Utc::now(),
+            None,
+        )
+        .await
+        .unwrap()[0]
+        .commit;
+    forget(&store, "pushwindow").await;
+    push(
+        &store,
+        &repo,
+        tip,
+        1,
+        vec![item("second", id(7), 7, true, None)],
+    )
+    .await
+    .unwrap();
+    let row: (Option<String>, bool) = sqlx::query_as(
+        "SELECT first_path, named_at < (SELECT created_at FROM commits WHERE repo = 'pushwindow' AND id = $2)
+         FROM repo_objects WHERE repo = 'pushwindow' AND id = $1",
+    )
+    .bind(id(7).to_hex())
+    .bind(id(9_001).to_hex())
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(row, (Some("first".to_string()), true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn damaged_objects_at_the_start_do_not_stall_the_scan() {
+    let store = store().await;
+    let repo = repo(&store, "stalled").await;
+    for n in 1..=12u64 {
+        commit(
+            &store,
+            &repo,
+            vec![item(&format!("p{n}"), id(n), 0, false, None)],
+        )
+        .await
+        .unwrap();
+    }
+    let damaged = |_, _, object: ObjectId| async move {
+        if object.to_hex() <= id(10).to_hex() {
+            return Err(PynError::Storage("unreadable".into()));
+        }
+        Ok(Some(10))
+    };
+    assert_eq!(store.fill_unknown_sizes(damaged).await.unwrap(), 0);
+    let all = |_, _, _| async { Ok(Some(10)) };
+    assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 2);
+    agree(&store, "stalled").await;
 }

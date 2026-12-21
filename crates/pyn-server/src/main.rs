@@ -494,6 +494,7 @@ async fn main() -> anyhow::Result<()> {
             Arc::new(StorageReport::default()),
         ),
     };
+    let mut record_job: Option<PgMetadataStore> = None;
     if let Some(db) = database.as_ref() {
         // Data migrations may run a long statement: they use a pool of their own with no statement timeout.
         let pg = PgMetadataStore::connect_with(
@@ -515,22 +516,6 @@ async fn main() -> anyhow::Result<()> {
                 "migrated existing history into git commits"
             );
         }
-        let sized = pg
-            .fill_unknown_sizes(|repo, owner, id| {
-                let (objects, access) = (objects.clone(), access_store.clone());
-                async move {
-                    let Some(account) = access.account(&owner).await? else {
-                        return Ok(None);
-                    };
-                    let scope = pyn_core::RepoScope::new(account.id, repo);
-                    let space = pyn_core::Space::repo(&scope, pyn_core::Area::Content);
-                    objects.store(&space).size(&id).await
-                }
-            })
-            .await?;
-        if sized > 0 {
-            tracing::info!(objects = sized, "recorded the sizes of stored objects");
-        }
         let branches = pg.migrate_branches().await?;
         if branches.branches > 0 || branches.pointers > 0 {
             tracing::info!(
@@ -539,6 +524,7 @@ async fn main() -> anyhow::Result<()> {
                 "created default branches for existing repositories"
             );
         }
+        record_job = Some(pg);
     }
 
     let mailer_configured = matches!(mailer, pyn_server::email::MailerSetting::Smtp(_));
@@ -556,6 +542,7 @@ async fn main() -> anyhow::Result<()> {
             "PYN_SECRET_KEY is not set: two-factor enrollment and new webhook secrets are refused"
         ),
     }
+    let (size_objects, size_access) = (objects.clone(), access_store.clone());
     encrypt_stored_secrets(access_store.as_ref(), hook_settings.secret_key.as_ref()).await?;
     let setup_token = match &supplied_token {
         Some(token) => token.clone(),
@@ -753,6 +740,42 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!("pyn-server listening on {bound} with {meta_kind} storage");
+    if let Some(pg) = record_job {
+        let (objects, access) = (size_objects, size_access);
+        tasks.push(tokio::spawn(async move {
+            // After the start-up probe is answered, so a large backfill or a hanging store cannot fail the start.
+            match pg.backfill_object_record().await {
+                Ok(0) => {}
+                Ok(named) => tracing::info!(objects = named, "named the stored objects the revisions name"),
+                Err(error) => tracing::warn!(%error, "naming the stored objects failed; the next start continues"),
+            }
+            let sized = pg
+                .fill_unknown_sizes(|repo, owner, id| {
+                    let (objects, access) = (objects.clone(), access.clone());
+                    async move {
+                        let look = async {
+                            let Some(account) = access.account(&owner).await? else {
+                                return Ok(None);
+                            };
+                            let scope = pyn_core::RepoScope::new(account.id, repo);
+                            let space = pyn_core::Space::repo(&scope, pyn_core::Area::Content);
+                            objects.store(&space).size(&id).await
+                        };
+                        tokio::time::timeout(Duration::from_secs(30), look)
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(pyn_core::PynError::Storage("the object store did not answer".into()))
+                            })
+                    }
+                })
+                .await;
+            match sized {
+                Ok(0) => {}
+                Ok(sized) => tracing::info!(objects = sized, "recorded the sizes of stored objects"),
+                Err(error) => tracing::warn!(%error, "recording the sizes of stored objects failed"),
+            }
+        }));
+    }
     let plain = axum::serve(
         listener,
         app.clone()

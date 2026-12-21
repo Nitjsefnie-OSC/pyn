@@ -1,5 +1,22 @@
 -- One record of every object a repository stores (decision #2526): when it was recorded and first named by a commit,
 -- the path that first made the repository keep it, and for a large file the packed list of its pieces.
+-- An older server may still write while this runs. Waiting for these tables one at a time deadlocks with its forks and
+-- deletes, which take them in another order, so all are taken at once or none, trying again for up to a minute.
+DO $$
+BEGIN
+    FOR attempt IN 1..600 LOOP
+        BEGIN
+            LOCK TABLE lfs_objects, repo_objects, failed_uploads IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF attempt = 600 THEN
+                RAISE;
+            END IF;
+            PERFORM pg_sleep(0.1);
+        END;
+    END LOOP;
+END $$;
+
 ALTER TABLE repo_objects
     ADD COLUMN recorded_at timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN named_at    timestamptz,
@@ -32,9 +49,7 @@ CREATE TABLE repo_storage (
     pieces_read_at timestamptz DEFAULT now()
 );
 
--- The tables altered above are locked already; nothing may write a leftover between this sum and its triggers.
-LOCK TABLE failed_uploads IN SHARE ROW EXCLUSIVE MODE;
-
+-- The tables are locked since the top; nothing may write between these sums and the triggers.
 -- Content counts once: a row with a list of pieces counts 0 because its pieces count; a row counts as named
 -- once a path first made the repository keep it.
 INSERT INTO repo_storage (repo, named_bytes, unnamed_bytes, lfs_bytes, leftover_bytes, pieces_read_at)

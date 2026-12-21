@@ -6,7 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common::{self, Env, REPO, start};
 
@@ -371,40 +371,93 @@ fn point(
     Some(found.map_err(|why| format!("killed before {last}: {why}")))
 }
 
+/// Runs the command to its end with the shim only logging, and returns each change it makes, one per line.
+fn steps_of(env: &Env, ws: &Path, killed: Killed) -> (Output, String) {
+    let log = env.dir("stop").join("steps");
+    let out = kill_at(env, ws, killed, 1_000_000_000, &log);
+    (out, std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+/// The first and last change of each kind (the same operation on the same kind of path), as the numbers to kill before.
+/// A step repeated for each file, object or write of one protocol is then not rerun for every copy.
+fn chosen(steps: &str) -> Vec<usize> {
+    let mut kinds: Vec<(String, usize, usize)> = Vec::new();
+    for line in steps.lines() {
+        let mut parts = line.splitn(3, ' ');
+        let (Some(n), Some(what), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let n: usize = n.parse().unwrap();
+        let mut kind = format!("{what} ");
+        let (mut word, mut run) = (String::new(), 0);
+        for c in path.chars().chain(['/']) {
+            if c.is_ascii_hexdigit() {
+                run += 1;
+                word.push(c);
+            } else {
+                if run >= 12 || word.chars().all(|d| d.is_ascii_digit()) && !word.is_empty() {
+                    kind.push('#');
+                } else {
+                    kind.push_str(&word);
+                }
+                (word, run) = (String::new(), 0);
+                kind.push(c);
+            }
+        }
+        kind.pop();
+        // Files of the workspace share a kind; folders and the state kept in `.pyn` stay apart.
+        if !path.starts_with(".pyn") && !matches!(what, "mkdir" | "rmdir" | "send") {
+            kind = format!("{what} {}", path.rsplit_once('/').map_or("", |(d, _)| d));
+        }
+        match kinds.iter_mut().find(|k| k.0 == kind) {
+            Some(k) => k.2 = n,
+            None => kinds.push((kind, n, n)),
+        }
+    }
+    let mut at: Vec<usize> = kinds.iter().flat_map(|k| [k.1, k.2]).collect();
+    at.sort_unstable();
+    at.dedup();
+    at
+}
+
+/// Calls `work` for each of `points` on as many threads as the machine has cores, with spare ones for the waiting.
+fn spread<T: Send>(points: &[usize], work: impl Fn(usize) -> T + Sync) -> Vec<(usize, T)> {
+    let next = AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        for _ in 0..cores * 3 {
+            scope.spawn(|| {
+                while let Some(&at) = points.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    let result = work(at);
+                    done.lock().unwrap().push((at, result));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    done
+}
+
 fn every_point(killed: Killed, store: bool, push: bool) -> Vec<String> {
     let (env, ws) = prepare(killed, store);
-    let out = env.run(&ws, "alice", command(killed));
+    let (out, steps) = steps_of(&env, &ws, killed);
     assert!(
         out.status.success(),
         "{killed:?} {store}: {}",
         text(&out.stderr)
     );
     let expected = outcome(&env, &ws, store).unwrap();
-    let (next, done) = (AtomicUsize::new(1), AtomicBool::new(false));
-    let found = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-        for _ in 0..threads.min(8) {
-            scope.spawn(|| {
-                while !done.load(Ordering::SeqCst) {
-                    let at = next.fetch_add(1, Ordering::SeqCst);
-                    match point((killed, store, push), at, &expected) {
-                        None => done.store(true, Ordering::SeqCst),
-                        Some(Err(why)) => found.lock().unwrap().push((at, why)),
-                        Some(Ok(())) => {}
-                    }
-                }
-            });
-        }
-    });
-    let mut found = found.into_inner().unwrap();
-    found.sort();
+    let points = chosen(&steps);
     eprintln!(
-        "{killed:?} store={store} push={push}: {} points",
-        next.load(Ordering::SeqCst)
+        "{killed:?} store={store} push={push}: {} of {} points",
+        points.len(),
+        steps.lines().count()
     );
-    found
+    spread(&points, |at| point((killed, store, push), at, &expected))
         .into_iter()
+        .filter_map(|(at, found)| Some((at, found?.err()?)))
         .map(|(at, why)| format!("{killed:?} store={store} push={push} #{at} {why}"))
         .collect()
 }
@@ -441,15 +494,20 @@ fn a_command_killed_before_any_of_its_writes_loses_nothing() {
 /// The amended commit holds content no record covers, so no kill may make it pass for an edit of the current revision.
 #[test]
 fn a_killed_amend_of_an_unrecorded_commit_is_not_published() {
-    for at in 1.. {
+    let unrecorded = || {
         let (env, ws) = prepare(Killed::Amend, true);
-        let bases = ws.join(".pyn/local_only/state/edit_bases.toml");
-        std::fs::remove_file(&bases).unwrap();
+        std::fs::remove_file(ws.join(".pyn/local_only/state/edit_bases.toml")).unwrap();
+        (env, ws)
+    };
+    let (env, ws) = unrecorded();
+    let (out, steps) = steps_of(&env, &ws, Killed::Amend);
+    assert!(out.status.success());
+    let points = chosen(&steps);
+    spread(&points, |at| {
+        let (env, ws) = unrecorded();
         let log = env.dir("stop").join("log");
         let out = kill_at(&env, &ws, Killed::Amend, at, &log);
-        if out.status.signal() != Some(9) {
-            break;
-        }
+        assert_eq!(out.status.signal(), Some(9), "killed before change {at}");
         let out = env.run(&ws, "alice", &["push"]);
         // A kill before the branch moved leaves the unrecorded commit, which is refused all the same.
         assert!(
@@ -457,13 +515,11 @@ fn a_killed_amend_of_an_unrecorded_commit_is_not_published() {
             "killed before change {at}: {}",
             text(&out.stdout)
         );
-        let said = text(&out.stderr);
-        if !said.contains("`pyn reset HEAD~1`") {
-            continue;
+        if text(&out.stderr).contains("`pyn reset HEAD~1`") {
+            env.ok(&ws, "alice", &["reset", "HEAD~1"]);
+            env.ok(&ws, "alice", &["add", "Content/m.umap"]);
+            env.ok(&ws, "alice", &["commit", "-m", "again"]);
+            env.ok(&ws, "alice", &["push"]);
         }
-        env.ok(&ws, "alice", &["reset", "HEAD~1"]);
-        env.ok(&ws, "alice", &["add", "Content/m.umap"]);
-        env.ok(&ws, "alice", &["commit", "-m", "again"]);
-        env.ok(&ws, "alice", &["push"]);
-    }
+    });
 }

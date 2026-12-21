@@ -98,8 +98,7 @@ impl Pair {
     /// A script that edits a hunk the way `sed -e <script>` would.
     fn editor(&self, name: &str, script: &str) -> String {
         let path = self.editors.join(name);
-        fs::write(&path, format!("#!/bin/sh\nsed -i -e '{script}' \"$1\"\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        pyn_testkit::script::write_script(&path, &format!("sed -i -e '{script}' \"$1\"\n"));
         path.display().to_string()
     }
 }

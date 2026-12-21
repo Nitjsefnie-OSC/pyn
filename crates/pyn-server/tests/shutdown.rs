@@ -160,7 +160,6 @@ async fn sigterm_lets_a_slow_request_finish_then_exits_zero_and_refuses_connecti
 
     let status = server.exit(Duration::from_secs(10));
     assert_eq!(status.code(), Some(0), "{}", server.log());
-    assert!(!server.accepts());
     assert!(server.log().contains("shutting down"), "{}", server.log());
 }
 

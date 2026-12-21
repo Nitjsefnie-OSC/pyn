@@ -127,8 +127,7 @@ impl Rig {
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    fs::write(&path, body).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    pyn_testkit::script::write_script(&path, body);
     path
 }
 
@@ -421,8 +420,7 @@ fn verify_commands_need_a_name() {
 }
 
 /// A gpg stand-in: it signs like the signing tests' fake, and its `--verify` answers as `$ROOT/verdict` says.
-const FAKE_GPG: &str = r#"#!/bin/sh
-case "$*" in
+const FAKE_GPG: &str = r#"case "$*" in
 *--verify*)
   cat > /dev/null
   cat "$(dirname "$0")/verdict"

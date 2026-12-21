@@ -266,7 +266,6 @@ fn a_shell_helper_and_username_config_supply_the_credential() {
 #[cfg(unix)]
 #[test]
 fn askpass_supplies_credentials_when_nothing_else_does() {
-    use std::os::unix::fs::PermissionsExt;
     let r = rig("sha1");
     let server = Server::start(
         r.root(),
@@ -276,12 +275,10 @@ fn askpass_supplies_credentials_when_nothing_else_does() {
         },
     );
     let ask = r.tmp.path().join("ask.sh");
-    std::fs::write(
+    pyn_testkit::script::write_script(
         &ask,
-        "#!/bin/sh\ncase \"$1\" in Username*) echo carol;; *) echo apw;; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ask, std::fs::Permissions::from_mode(0o755)).unwrap();
+        "case \"$1\" in Username*) echo carol;; *) echo apw;; esac\n",
+    );
     let url = format!("{}/served.git", server.url);
     let env = r.env().with("GIT_ASKPASS", ask.to_str().unwrap());
     assert!(list(&url, "", env, None).is_ok());

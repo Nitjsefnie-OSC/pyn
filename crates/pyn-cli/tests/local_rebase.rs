@@ -92,10 +92,7 @@ fn editor(env: &Env, ws: &Path, vars: &[(&str, &str)], args: &[&str]) -> std::pr
 
 fn script(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&path, perms).unwrap();
+    pyn_testkit::script::write_script(&path, &format!("{body}\n"));
     path.to_str().unwrap().to_string()
 }
 

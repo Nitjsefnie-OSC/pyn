@@ -1095,9 +1095,8 @@ expect "and completes the install" test -f "$c/pyn/.env"
 expect "a piped install downloads the check script and runs it" has "$c/out" "pyn-check: ok"
 
 # Caddy: --caddy, --no-caddy, --site
-freeport() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
-p1=$(freeport); p2=$(freeport)
-probe=(PYN_INSTALL_PROBE_PORTS="$p1 $p2")
+# Nothing listens on ports 1 and 2; a released port could be taken by another process.
+probe=(PYN_INSTALL_PROBE_PORTS="1 2")
 
 case_start s_auto; extra_env=("${probe[@]}"); run_install --dir "$c/pyn" --yes --shape full --caddy --site Pyn.Example.com
 expect "--caddy --site with a public name succeeds" ok_rc
@@ -1220,27 +1219,27 @@ case_start s_e8; run_install --dir "$c/pyn" --yes --shape full --cf-token-file "
 expect "--cf-token-file is gone" bad_rc
 
 # A busy port, a stale Compose file, and a re-run that holds the ports itself
-python3 -c 'import socket,sys,time; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.listen(1); time.sleep(60)' "$p1" &
+python3 -c 'import socket,time; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1); print(s.getsockname()[1],flush=True); time.sleep(60)' >"$work/busy-port" &
 listener=$!
-sleep 1
-case_start s_busy; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 $p2"); run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
+for _ in $(seq 1 100); do [ ! -s "$work/busy-port" ] || break; sleep 0.1; done
+p1=$(cat "$work/busy-port")
+case_start s_busy; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
 expect "a busy port stops an unattended install" bad_rc
 expect "a busy port is named" has "$out" "port $p1 already in use"
 expect "a busy port: nothing was started" lacks "$c/log" "compose up"
 expect "a busy port: nothing was written" test ! -e "$c/pyn/.env"
 expect "a busy port points at running without Caddy" has "$out" "run without Caddy"
-case_start s_busy2; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 $p2"); run_install --dir "$c/pyn" --yes --shape full --no-caddy
+case_start s_busy2; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); run_install --dir "$c/pyn" --yes --shape full --no-caddy
 expect "no Caddy ignores busy ports" ok_rc
-case_start s_busy3; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 $p2"); tty_file="$c/answers"; printf 'docker\n\nn\n' >"$tty_file"
+case_start s_busy3; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); tty_file="$c/answers"; printf 'docker\n\nn\n' >"$tty_file"
 run_install --dir "$c/pyn" --shape full --site pyn.example.com --version v0.1.2-alpha --web-version 0.2.0
 expect "prompted: declining at a busy port stops" bad_rc
 expect "prompted: declining at a busy port asks first" has "$c/out" "Continue anyway"
-case_start s_busy4; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 $p2"); tty_file="$c/answers"; printf 'docker\n\ny\ny\n' >"$tty_file"
+case_start s_busy4; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); tty_file="$c/answers"; printf 'docker\n\ny\ny\n' >"$tty_file"
 run_install --dir "$c/pyn" --shape full --site pyn.example.com --version v0.1.2-alpha --web-version 0.2.0
 expect "prompted: continuing anyway is possible" ok_rc
-p3=$(freeport); p4=$(freeport)
-case_start s_busy5; extra_env=(PYN_INSTALL_PROBE_PORTS="$p3 $p4"); run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
-extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 $p2"); run_install --dir "$c/pyn" --yes --shape full
+case_start s_busy5; extra_env=("${probe[@]}"); run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
+extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); run_install --dir "$c/pyn" --yes --shape full
 expect "a re-run does not trip over the ports its own install holds" ok_rc
 expect "a re-run says so" has "$out" "already used by this install"
 kill "$listener" 2>/dev/null || true

@@ -20,6 +20,9 @@ use pyn_testkit::tls::{Before, HelloServer, ProtocolVersion, Speaks, TlsServer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+/// Nothing listens on port 1; a released port could be taken by another process and answer.
+const REFUSED_PORT: u16 = 1;
+
 #[derive(Default, Clone)]
 struct Seen {
     commands: Arc<Mutex<Vec<String>>>,
@@ -191,11 +194,7 @@ async fn a_rejected_recipient_is_a_delivery_failure_without_the_password() {
 
 #[tokio::test]
 async fn an_unreachable_host_fails_cleanly() {
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let sender = SmtpSender::new(&settings(port, SmtpTls::None)).unwrap();
+    let sender = SmtpSender::new(&settings(REFUSED_PORT, SmtpTls::None)).unwrap();
     assert!(sender.send(message()).await.is_err());
 }
 
@@ -252,11 +251,7 @@ async fn a_check_names_refused_credentials_and_a_mismatched_host() {
 
 #[tokio::test]
 async fn a_check_says_when_nothing_answers() {
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let err = SmtpSender::new(&settings(port, SmtpTls::None))
+    let err = SmtpSender::new(&settings(REFUSED_PORT, SmtpTls::None))
         .unwrap()
         .check()
         .await

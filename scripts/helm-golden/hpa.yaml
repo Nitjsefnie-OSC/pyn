@@ -204,7 +204,7 @@ spec:
             - name: PYN_LOG_FORMAT
               value: "json"
           startupProbe:
-            httpGet: {path: /readyz, port: http}
+            httpGet: {path: /healthz, port: http}
             periodSeconds: 5
             failureThreshold: 60
             timeoutSeconds: 3

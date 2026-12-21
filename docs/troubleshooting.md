@@ -47,6 +47,7 @@ process. Run yours again when it has ended. A command that was stopped or killed
 | --- | --- | --- |
 | `object_too_large` | One file is over the 16 GiB object limit. | Split or exclude it. |
 | `413 Payload Too Large` without a code, "refused ... in front of the pyn server" | A proxy or tunnel before the server (Cloudflare, nginx's `client_max_body_size`) has a request body limit below the request. File content goes up in requests of at most 4 MiB; a packed push holds up to `upload_part_size` (32 MiB by default). | Allow at least 4 MiB at the front, and set `pyn config set --global upload_part_size 16MiB` (or lower) under a limit below 32 MiB ([request body limits](deployment/operations.md#request-body-limits)). |
+| `leftover_upload_limit_reached` | Failed uploads left as many bytes as the repository may hold. | An administrator runs `pyn-server reclaim-failed-uploads` after storage cleanup ([limits](concepts/limits.md#failed-uploads)). |
 | `storage_limit_reached`, `repo_storage_limit_reached` | The owner's or repository's storage cap is reached. | An administrator raises the cap or content is removed ([limits](concepts/limits.md)). |
 | `uploads_busy` | Too many uploads are in progress for the scope. | Retry shortly. |
 | `owner_frozen` | An administrator froze the owner: reads work, writes are refused. | Contact the administrator. |

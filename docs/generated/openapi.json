@@ -18887,7 +18887,7 @@
         ],
         "responses": {
           "200": {
-            "description": "distinct stored bytes by top-level folder and the largest paths",
+            "description": "stored bytes by top-level folder and the largest paths",
             "content": {
               "application/json": {
                 "schema": {
@@ -24691,7 +24691,7 @@
       },
       "FolderUsage": {
         "type": "object",
-        "description": "Distinct stored bytes of one top-level folder.",
+        "description": "Stored bytes of one top-level folder, by the path that first kept them.",
         "required": [
           "folder",
           "stored_bytes",
@@ -24961,7 +24961,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Bytes of distinct content across the owner's repositories.",
+            "description": "Bytes the owner's repositories use, each piece of content once per repository.",
             "minimum": 0
           }
         }
@@ -29736,7 +29736,7 @@
           "failed_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup.",
+            "description": "Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; no limit counts them.",
             "minimum": 0
           },
           "files": {
@@ -29748,7 +29748,16 @@
           "lfs_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes of LFS objects. The storage cap applies to `stored_bytes`, `lfs_bytes` and `failed_bytes` together.",
+            "description": "Bytes of LFS objects, each piece once. The storage cap applies to `stored_bytes` plus this.",
+            "minimum": 0
+          },
+          "open_upload_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes of open resumable uploads. Server administrators and `manage_limits` only.",
             "minimum": 0
           },
           "repo_id": {
@@ -29776,14 +29785,23 @@
           "stored_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes of distinct revision content.",
+            "description": "Bytes of content a commit names, each piece once.",
+            "minimum": 0
+          },
+          "unnamed_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes uploaded and not named by a commit yet. Server administrators and `manage_limits` only.",
             "minimum": 0
           }
         }
       },
       "RepoUsageBreakdown": {
         "type": "object",
-        "description": "Where a repository's stored bytes sit. Content shared by several folders or paths counts in each, so their sums\ncan pass `stored_bytes`.",
+        "description": "Where a repository's stored bytes sit. Each piece counts under the path that first kept it, so the folders add up\nto `stored_bytes`.",
         "required": [
           "repository",
           "repo_id",
@@ -29832,7 +29850,7 @@
           "stored_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Distinct bytes in the whole repository, each content once.",
+            "description": "Bytes of content a commit names in the whole repository, each piece once.",
             "minimum": 0
           }
         }
@@ -30044,7 +30062,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Bytes of distinct content the members may store together; null is unlimited.",
+            "description": "Bytes the members may use together; null is unlimited.",
             "minimum": 0
           }
         }
@@ -32399,13 +32417,13 @@
           "failed_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup. The storage limit applies to\n`stored_bytes`, `lfs_bytes` and this together.",
+            "description": "Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; no limit counts them.",
             "minimum": 0
           },
           "lfs_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes of LFS objects. The storage limit applies to `stored_bytes` plus this.",
+            "description": "Bytes of LFS objects, each piece once. The storage limit applies to `stored_bytes` plus this.",
             "minimum": 0
           },
           "members": {
@@ -32415,6 +32433,15 @@
             ],
             "format": "int64",
             "description": "Organization members; null for a user.",
+            "minimum": 0
+          },
+          "open_upload_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes of open resumable uploads. Server administrators and `manage_limits` only.",
             "minimum": 0
           },
           "owned_orgs": {
@@ -32434,7 +32461,16 @@
           "stored_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes of distinct revision content, counted once per repository.",
+            "description": "Bytes of content a commit names, each piece once per repository.",
+            "minimum": 0
+          },
+          "unnamed_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes uploaded and not named by a commit yet. Server administrators and `manage_limits` only.",
             "minimum": 0
           }
         }

@@ -1643,6 +1643,10 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
             format!(" ! [rejected]        {branch} -> {branch} (storage limit)"),
             "The repository has reached its storage limit.",
         ),
+        "leftover_upload_limit_reached" => (
+            format!(" ! [rejected]        {branch} -> {branch} (failed upload leftovers)"),
+            "Failed uploads have filled the repository's leftover ceiling; an administrator frees them with `pyn-server reclaim-failed-uploads`.",
+        ),
         "owner_frozen" => (
             format!(" ! [rejected]        {branch} -> {branch} (owner frozen)"),
             "The owner of this repository is frozen: reads continue, but every write is refused until an administrator unfreezes it.",

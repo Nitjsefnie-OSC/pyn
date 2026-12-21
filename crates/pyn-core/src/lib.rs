@@ -200,7 +200,7 @@ pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,
     ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, ObjectFormat, RepoAbout, RepoLink,
-    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RestrictionMode, Visibility,
+    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RestrictionMode, Visibility, blob_ids,
     subtree_ids, validate_max_locks,
 };
 pub use repo_policy::{

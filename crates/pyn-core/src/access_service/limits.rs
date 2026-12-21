@@ -129,6 +129,17 @@ impl AccessService {
         Ok(operator)
     }
 
+    /// Whether `actor` may see the space on disk: a server administrator or a `manage_limits` credential.
+    pub async fn sees_disk_usage(&self, actor: &Identity) -> Result<bool> {
+        match actor.credential {
+            Credential::Service(_) => Ok(self
+                .require_admin_scope(actor, ServiceScope::ManageLimits)
+                .await
+                .is_ok()),
+            _ => self.is_server_admin(actor).await,
+        }
+    }
+
     /// The owner's limits, for the owner or an administrator.
     pub async fn owner_limits(&self, actor: &Identity, owner: &UserId) -> Result<OwnerLimits> {
         let account = self.require_limits_view(actor, owner).await?;

@@ -14,7 +14,7 @@ pub struct ResourceOwner {
     pub id: String,
     /// Lowercase, unique.
     pub name: String,
-    /// Bytes of distinct content the members may store together; `None` is unlimited.
+    /// Bytes the members may use together; `None` is unlimited.
     pub storage_bytes: Option<u64>,
     pub created_at: DateTime<Utc>,
 }

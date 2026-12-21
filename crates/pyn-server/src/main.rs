@@ -422,6 +422,7 @@ async fn main() -> anyhow::Result<()> {
         webhook_worker,
         max_locks,
         unreferenced_upload_cap,
+        leftover_upload_cap,
         uploads_per_user,
         uploads_per_server,
         merges,
@@ -655,6 +656,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(bytes) = unreferenced_upload_cap {
         repos = repos.with_unreferenced_upload_cap(bytes);
     }
+    if let Some(bytes) = leftover_upload_cap {
+        repos = repos.with_leftover_upload_cap(bytes);
+    }
     repos = repos.with_upload_limits(uploads_per_user, uploads_per_server);
     repos = repos.with_max_concurrent_merges(merges);
     repos = repos.with_branch_stale_days(branch_stale_days);
@@ -665,6 +669,10 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         bytes = repos.unreferenced_upload_cap(),
         "cap on unreferenced uploads per repository"
+    );
+    tracing::info!(
+        bytes = repos.leftover_upload_cap(),
+        "cap on failed-upload leftovers per repository"
     );
     let repos = Arc::new(repos);
     repos.settle_removed_policies().await?;

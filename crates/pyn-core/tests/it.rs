@@ -45,6 +45,7 @@ mod passkeys;
 mod policy;
 mod profiles;
 mod ratelimit_memory;
+mod repo_storage;
 mod repo_storage_cap;
 mod repositories;
 mod self_service;

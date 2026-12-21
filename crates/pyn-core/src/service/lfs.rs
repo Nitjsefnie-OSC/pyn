@@ -11,7 +11,6 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
 use crate::error::{PynError, Result};
-use crate::limits::StorageCap;
 use crate::object::{Keying, ObjectReader};
 use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
@@ -86,85 +85,75 @@ impl RepoService {
         self.meta.lfs_object(&self.repo, oid).await
     }
 
-    /// Whether `size` more bytes may be uploaded: the owner is not frozen and neither the owner's nor the
-    /// repository's storage cap would pass, counting revisions, LFS objects and the bytes of open resumable uploads. An early check; the record is atomic.
+    /// Whether an LFS upload of `size` bytes may start: `admit_upload`, no storage cap reached, and room for the least
+    /// it is taken to add (one piece for a large file, which may repeat itself). The record is checked atomically.
     pub async fn lfs_admit(&self, size: u64) -> Result<()> {
-        self.admit_upload(size, false).await
-    }
-
-    /// `lfs_admit`; with `after_failures` a cap applies only where failed uploads left bytes, so an upload that
-    /// the commit would still check is refused early only once failed bytes are what holds the space.
-    pub(super) async fn admit_upload(&self, size: u64, after_failures: bool) -> Result<()> {
-        self.ensure_writable().await?;
+        self.admit_upload().await?;
         let Some(cap) = self.storage_cap().await? else {
             return Ok(());
         };
-        if after_failures && !self.any_failed_bytes(&cap).await? {
-            return Ok(());
-        }
+        let new = if size > crate::chunking::SMALL_OBJECT as u64 {
+            size.min(crate::chunking::MIN_CHUNK as u64)
+        } else {
+            let counted = self.meta.repo_storage(&self.repo).await?;
+            size.saturating_sub(counted.named.saturating_add(counted.lfs))
+        };
+        // Held bytes may be this upload's own earlier parts, so they are not added to `new`.
+        let full = |used: u64, held: u64, limit: u64| {
+            used.saturating_add(held) >= limit || used.saturating_add(new) > limit
+        };
         if let Some(limit) = cap.repo_max_bytes {
             let used = self.meta.repo_usage(&self.repo).await?;
-            let failed = used.failed_bytes;
-            let used = used.stored_bytes
-                + used.lfs_bytes
-                + used.failed_bytes
-                + self.meta.tus_held_bytes(&self.repo).await?;
-            if used.saturating_add(size) > limit && (failed > 0 || !after_failures) {
+            let used = used.stored_bytes + used.lfs_bytes;
+            let held = self.meta.tus_held_bytes(&self.repo).await?;
+            if full(used, held, limit) {
                 return Err(PynError::RepoStorageLimitReached {
                     repository: cap.repository,
                     limit,
-                    used,
+                    used: used + held,
                 });
             }
         }
         if let Some(limit) = cap.max_bytes {
             let used = self.meta.owner_usage(&cap.owner).await?;
-            let failed = used.failed_bytes;
-            let used = used.stored_bytes
-                + used.lfs_bytes
-                + used.failed_bytes
-                + self.meta.tus_held_bytes_by_owner(&cap.owner).await?;
-            if used.saturating_add(size) > limit && (failed > 0 || !after_failures) {
+            let used = used.stored_bytes + used.lfs_bytes;
+            let held = self.meta.tus_held_bytes_by_owner(&cap.owner).await?;
+            if full(used, held, limit) {
                 return Err(PynError::StorageLimitReached {
                     owner: cap.owner.to_string(),
                     limit,
-                    used,
+                    used: used + held,
                 });
             }
         }
         if let Some(group) = &cap.group {
-            let (mut used, mut failed) = (0u64, 0u64);
+            let (mut used, mut held) = (0u64, 0u64);
             for member in &group.owners {
                 let usage = self.meta.owner_usage(member).await?;
-                failed = failed.saturating_add(usage.failed_bytes);
                 used = used
                     .saturating_add(usage.stored_bytes)
-                    .saturating_add(usage.lfs_bytes)
-                    .saturating_add(usage.failed_bytes)
-                    .saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
+                    .saturating_add(usage.lfs_bytes);
+                held = held.saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
             }
-            if used.saturating_add(size) > group.max_bytes && (failed > 0 || !after_failures) {
-                return Err(group.refusal(used));
+            if full(used, held, group.max_bytes) {
+                return Err(group.refusal(used.saturating_add(held)));
             }
         }
         Ok(())
     }
 
-    /// Whether failed uploads hold bytes in any scope `cap` covers.
-    async fn any_failed_bytes(&self, cap: &StorageCap) -> Result<bool> {
-        if self.meta.repo_failed_bytes(&self.repo).await? > 0
-            || self.meta.owner_failed_bytes(&cap.owner).await? > 0
-        {
-            return Ok(true);
+    /// Whether any upload may start: the owner is not frozen and failed uploads have not filled their ceiling.
+    pub(super) async fn admit_upload(&self) -> Result<()> {
+        self.ensure_writable().await?;
+        let used = self.meta.repo_storage(&self.repo).await?.leftover;
+        if used >= self.leftover_cap {
+            return Err(PynError::LeftoverUploadLimitReached {
+                repository: self.repo.to_string(),
+                limit: self.leftover_cap,
+                used,
+            });
         }
-        if let Some(group) = &cap.group {
-            for member in &group.owners {
-                if self.meta.owner_failed_bytes(member).await? > 0 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        Ok(())
     }
 
     /// Stores `size` bytes from `reader` as the object `oid`, which must be their sha256; a body that is shorter,

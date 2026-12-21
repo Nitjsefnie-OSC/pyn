@@ -950,6 +950,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::StorageLimitReached { .. }
         | PynError::ForkStorageLimitReached { .. }
         | PynError::ForkLimitReached { .. }
+        | PynError::LeftoverUploadLimitReached { .. }
         | PynError::RepoStorageLimitReached { .. }
         | PynError::StaleBase { .. }
         | PynError::LockRequired(_)

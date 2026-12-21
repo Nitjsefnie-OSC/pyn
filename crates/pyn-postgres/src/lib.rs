@@ -316,13 +316,39 @@ const FORKED_TABLES: [&str; 10] = [
     "repo_objects",
 ];
 
+/// The contents a default-branch fork keeps: those of its revisions and of the blobs its trees name (`$3`).
+const KEPT_CONTENT: &str =
+    "SELECT content FROM revisions WHERE repo = $2 UNION SELECT unnest($3::text[])";
+
+/// The blobs the trees `trees` of `repo` name.
+async fn tree_blobs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    trees: &[String],
+) -> Result<Vec<String>> {
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1 AND id = ANY($2)")
+            .bind(repo.as_str())
+            .bind(trees)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+    let mut blobs = HashSet::new();
+    for (id, body) in rows {
+        for blob in pyn_core::blob_ids(&object_id(&id, "a tree")?, &body)? {
+            blobs.insert(blob.to_hex());
+        }
+    }
+    Ok(blobs.into_iter().collect())
+}
+
 /// The piece ids in the lists of the fork's (`$2`) rows of `table` that the source (`$1`) also holds.
 fn piece_ids(table: &str) -> String {
     let key = if table == "lfs_objects" { "oid" } else { "id" };
     let kept = if table == "lfs_objects" {
         "SELECT oid FROM lfs_objects WHERE repo = $2".to_string()
     } else {
-        "SELECT content FROM revisions WHERE repo = $2".to_string()
+        KEPT_CONTENT.to_string()
     };
     format!(
         "SELECT encode(substr(o.chunks, g * 32 + 1, 32), 'hex') FROM {table} o
@@ -553,14 +579,13 @@ async fn release_spellings(
     rows.iter().map(lock_from).collect()
 }
 
-/// Appends the revision inside `tx` if its head, lock and storage checks pass; the caller commits.
+/// Appends the revision inside `tx` if its head and lock checks pass; the caller commits.
 #[allow(clippy::too_many_arguments)]
 async fn append_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
     item: ChangesetItem,
     lease_now: Option<DateTime<Utc>>,
-    cap: Option<&StorageCap>,
     commit: (u64, ObjectId),
     (at_branch, fresh): (&HashMap<String, i64>, &HashSet<String>),
     released: &mut Vec<Lock>,
@@ -571,11 +596,6 @@ async fn append_revision(
         lock_holder,
     } = item;
     let lock_holder = lock_holder.as_ref();
-    let group = match cap {
-        Some(cap) => lock_storage(tx, cap).await?,
-        None => None,
-    };
-
     let mut consumed = false;
     if let Some(user) = lock_holder {
         let row = sqlx::query(
@@ -713,56 +733,6 @@ async fn append_revision(
         Err(e) => return Err(db(e)),
     }
 
-    if let Some(cap) = cap {
-        let known: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM revisions
-                            WHERE repo = $1 AND content = $2 AND size > 0 AND NOT (path = $4 AND id = $3))",
-        )
-        .bind(repo.as_str())
-        .bind(content.to_hex())
-        .bind(next)
-        .bind(path.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-        if !known {
-            if let Some(max) = cap.max_bytes {
-                let total = owner_stored(tx, &cap.owner)
-                    .await?
-                    .saturating_add(owner_lfs(tx, &cap.owner).await?)
-                    .saturating_add(owner_failed(tx, &cap.owner).await?);
-                if total > max {
-                    return Err(PynError::StorageLimitReached {
-                        owner: cap.owner.to_string(),
-                        limit: max,
-                        used: total.saturating_sub(size),
-                    });
-                }
-            }
-            if let Some(group) = &group {
-                let total = owners_stored(tx, &group.owners)
-                    .await?
-                    .saturating_add(owners_lfs(tx, &group.owners).await?)
-                    .saturating_add(owners_failed(tx, &group.owners).await?);
-                if total > group.max_bytes {
-                    return Err(group.refusal(total.saturating_sub(size)));
-                }
-            }
-            if let Some(max) = cap.repo_max_bytes {
-                let total = repo_stored(tx, repo)
-                    .await?
-                    .saturating_add(repo_lfs(&mut **tx, repo).await?)
-                    .saturating_add(repo_failed(&mut **tx, repo).await?);
-                if total > max {
-                    return Err(PynError::RepoStorageLimitReached {
-                        repository: cap.repository.clone(),
-                        limit: max,
-                        used: total.saturating_sub(size),
-                    });
-                }
-            }
-        }
-    }
     if consumed {
         released.extend(delete_lock(tx, repo, path.as_str()).await?);
     }
@@ -1008,16 +978,16 @@ pub(crate) async fn hold_repo(
     }
 }
 
-/// Bytes of distinct content across the owner's repositories.
+/// The bytes of uploads no commit names yet; blobs an LFS object names are left out.
 async fn unreferenced<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     repo: &RepoId,
 ) -> Result<u64> {
     let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(o.size), 0)::bigint FROM repo_objects o
-         WHERE o.repo = $1 AND NOT o.assembled
-           AND NOT EXISTS (SELECT 1 FROM revisions r WHERE r.repo = o.repo AND r.content = o.id)
-           AND NOT EXISTS (SELECT 1 FROM lfs_objects l WHERE l.repo = o.repo AND l.object = o.id)",
+         WHERE o.repo = $1 AND o.named_at IS NULL AND o.first_path IS NULL AND o.chunks IS NULL AND NOT o.assembled
+           AND NOT EXISTS (SELECT 1 FROM lfs_objects l WHERE l.repo = o.repo AND l.object = o.id)
+           AND NOT EXISTS (SELECT 1 FROM revisions r WHERE r.repo = o.repo AND r.content = o.id)",
     )
     .bind(repo.as_str())
     .fetch_one(exec)
@@ -1026,13 +996,13 @@ async fn unreferenced<'e>(
     stored(n, "unreferenced bytes")
 }
 
+/// The row of an upload, if it has none; its list comes before `check_unreferenced`. Takes the totals row first.
 async fn insert_upload(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
     id: &ObjectId,
     size: u64,
-    cap: u64,
-) -> Result<()> {
+) -> Result<bool> {
     object_record::lock_totals(tx, repo).await?;
     let inserted = sqlx::query(
         "INSERT INTO repo_objects (repo, id, size) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -1044,47 +1014,39 @@ async fn insert_upload(
     .await
     .map_err(db)?
     .rows_affected();
-    if inserted == 1 {
-        let used = unreferenced(&mut **tx, repo).await?;
-        if used > cap {
-            return Err(PynError::StorageLimitReached {
-                owner: repo.to_string(),
-                limit: cap,
-                used: used.saturating_sub(size),
-            });
-        }
+    Ok(inserted == 1)
+}
+
+/// Refuses a new upload that takes the unreferenced uploads past `cap`.
+async fn check_unreferenced(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    size: u64,
+    cap: u64,
+) -> Result<()> {
+    // The total of unnamed rows is never below the exact figure, so most uploads need no sum.
+    if object_record::totals(&mut **tx, repo).await?.unnamed <= cap {
+        return Ok(());
+    }
+    let used = unreferenced(&mut **tx, repo).await?;
+    if used > cap {
+        return Err(PynError::StorageLimitReached {
+            owner: repo.to_string(),
+            limit: cap,
+            used: used.saturating_sub(size),
+        });
     }
     Ok(())
 }
 
-async fn repo_stored(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &RepoId) -> Result<u64> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size), 0)::bigint FROM (
-             SELECT DISTINCT content, size FROM revisions WHERE repo = $1) t",
-    )
-    .bind(repo.as_str())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    stored(n, "stored bytes")
-}
-
-async fn owner_stored(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    owner: &UserId,
-) -> Result<u64> {
-    owners_stored(tx, std::slice::from_ref(owner)).await
-}
-
-/// Distinct content across the repositories of `owners`, each counted once per repository.
-async fn owners_stored(
+/// What a storage limit counts across the repositories of `owners`: named content and LFS objects, each piece once.
+async fn owners_used(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owners: &[UserId],
 ) -> Result<u64> {
     let n: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size), 0)::bigint FROM (
-             SELECT DISTINCT r.repo, r.content, r.size FROM revisions r
-             JOIN repositories p ON p.id = r.repo WHERE p.owner = ANY($1)) t",
+        "SELECT COALESCE(SUM(s.named_bytes + s.lfs_bytes), 0)::bigint FROM repo_storage s
+         JOIN repositories p ON p.id = s.repo WHERE p.owner = ANY($1)",
     )
     .bind(
         owners
@@ -1098,28 +1060,13 @@ async fn owners_stored(
     stored(n, "stored bytes")
 }
 
-async fn owner_lfs(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, owner: &UserId) -> Result<u64> {
-    owners_lfs(tx, std::slice::from_ref(owner)).await
+async fn owner_used(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, owner: &UserId) -> Result<u64> {
+    owners_used(tx, std::slice::from_ref(owner)).await
 }
 
-async fn owners_lfs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    owners: &[UserId],
-) -> Result<u64> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(l.size), 0)::bigint FROM lfs_objects l
-         JOIN repositories p ON p.id = l.repo WHERE p.owner = ANY($1)",
-    )
-    .bind(
-        owners
-            .iter()
-            .map(|o| o.as_str().to_string())
-            .collect::<Vec<_>>(),
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    stored(n, "lfs bytes")
+async fn repo_used(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &RepoId) -> Result<u64> {
+    let totals = object_record::totals(&mut **tx, repo).await?;
+    Ok(totals.named.saturating_add(totals.lfs))
 }
 
 /// The advisory key membership changes hold exclusively and capped writes of grouped owners hold shared, so an
@@ -1211,60 +1158,20 @@ async fn lock_storage(
     Ok(group)
 }
 
-/// Whether a push needs the storage check, and the bytes of new content it adds: a content no revision of the
-/// repository holds yet, counted once.
-async fn new_bytes(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    repo: &RepoId,
-    commits: &[PushedCommit],
-    capped: bool,
-) -> Result<(bool, u64)> {
-    if !capped {
-        return Ok((false, 0));
-    }
-    let mut sizes: HashMap<ObjectId, u64> = HashMap::new();
-    let mut empty = false;
-    for item in commits.iter().filter(|c| !c.known).flat_map(|c| &c.items) {
-        empty |= item.size == 0;
-        if item.size > 0 {
-            sizes.insert(item.content, item.size);
-        }
-    }
-    let hex: Vec<String> = sizes.keys().map(ObjectId::to_hex).collect();
-    let known: HashSet<String> = sqlx::query_scalar(
-        "SELECT DISTINCT content FROM revisions WHERE repo = $1 AND content = ANY($2) AND size > 0",
-    )
-    .bind(repo.as_str())
-    .bind(&hex)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?
-    .into_iter()
-    .collect();
-    let added = sizes
-        .iter()
-        .filter(|(id, _)| !known.contains(&id.to_hex()))
-        .map(|(_, size)| *size)
-        .sum();
-    Ok((empty || added > 0, added))
-}
-
-/// Takes the storage lock for the end of the transaction and refuses a push whose written total is over a cap.
+/// Takes the storage lock for the end of the transaction and refuses a write that added `added` counted bytes and
+/// left a total over a cap. Runs after the totals are written.
 async fn check_storage(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
     cap: &StorageCap,
-    (needed, added): (bool, u64),
+    added: u64,
 ) -> Result<()> {
-    if !needed {
+    if added == 0 {
         return Ok(());
     }
     let group = lock_storage(tx, cap).await?;
     if let Some(max) = cap.max_bytes {
-        let total = owner_stored(tx, &cap.owner)
-            .await?
-            .saturating_add(owner_lfs(tx, &cap.owner).await?)
-            .saturating_add(owner_failed(tx, &cap.owner).await?);
+        let total = owner_used(tx, &cap.owner).await?;
         if total > max {
             return Err(PynError::StorageLimitReached {
                 owner: cap.owner.to_string(),
@@ -1274,19 +1181,13 @@ async fn check_storage(
         }
     }
     if let Some(group) = &group {
-        let total = owners_stored(tx, &group.owners)
-            .await?
-            .saturating_add(owners_lfs(tx, &group.owners).await?)
-            .saturating_add(owners_failed(tx, &group.owners).await?);
+        let total = owners_used(tx, &group.owners).await?;
         if total > group.max_bytes {
             return Err(group.refusal(total.saturating_sub(added)));
         }
     }
     if let Some(max) = cap.repo_max_bytes {
-        let total = repo_stored(tx, repo)
-            .await?
-            .saturating_add(repo_lfs(&mut **tx, repo).await?)
-            .saturating_add(repo_failed(&mut **tx, repo).await?);
+        let total = repo_used(tx, repo).await?;
         if total > max {
             return Err(PynError::RepoStorageLimitReached {
                 repository: cap.repository.clone(),
@@ -1296,62 +1197,6 @@ async fn check_storage(
         }
     }
     Ok(())
-}
-
-/// Bytes failed, lapsed or cancelled uploads of `owners` left for cleanup; they count with the LFS bytes.
-async fn owners_failed(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    owners: &[UserId],
-) -> Result<u64> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(f.bytes), 0)::bigint FROM failed_uploads f
-         JOIN repositories p ON p.id = f.repo WHERE p.owner = ANY($1)",
-    )
-    .bind(
-        owners
-            .iter()
-            .map(|o| o.as_str().to_string())
-            .collect::<Vec<_>>(),
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    stored(n, "failed upload bytes")
-}
-
-async fn owner_failed(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    owner: &UserId,
-) -> Result<u64> {
-    owners_failed(tx, std::slice::from_ref(owner)).await
-}
-
-async fn repo_failed<'e>(
-    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
-    repo: &RepoId,
-) -> Result<u64> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(bytes), 0)::bigint FROM failed_uploads WHERE repo = $1",
-    )
-    .bind(repo.as_str())
-    .fetch_one(exec)
-    .await
-    .map_err(db)?;
-    stored(n, "failed upload bytes")
-}
-
-async fn repo_lfs<'e>(
-    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
-    repo: &RepoId,
-) -> Result<u64> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size), 0)::bigint FROM lfs_objects WHERE repo = $1",
-    )
-    .bind(repo.as_str())
-    .fetch_one(exec)
-    .await
-    .map_err(db)?;
-    stored(n, "lfs bytes")
 }
 
 fn branch_from(row: &PgRow) -> Result<Branch> {
@@ -2913,13 +2758,16 @@ impl MetadataStore for PgMetadataStore {
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
-        object_record::name_objects(
+        let added = object_record::name_objects(
             &mut tx,
             repo,
             &object_record::Named::of(items.iter().map(|i| &i.revision)),
             seq,
         )
         .await?;
+        if let Some(cap) = &cap {
+            check_storage(&mut tx, repo, cap, added).await?;
+        }
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
         let mut out = Vec::with_capacity(items.len());
         let mut released = Vec::new();
@@ -2931,7 +2779,6 @@ impl MetadataStore for PgMetadataStore {
                     repo,
                     item,
                     self.bound_now(now),
-                    cap.as_ref(),
                     commit,
                     (&at_branch, &unlocked.paths),
                     &mut released,
@@ -3234,7 +3081,6 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         }
-        let added = new_bytes(&mut tx, repo, &commits, cap.is_some()).await?;
         if import {
             let written =
                 import::write(&mut tx, repo, branch, commits, seq, (&held, &last_use), tip).await?;
@@ -3340,14 +3186,14 @@ impl MetadataStore for PgMetadataStore {
             }
         }
         // The owner's other repositories wait for this lock, so it is taken once everything else slow is written.
-        if let Some(cap) = &cap {
-            check_storage(&mut tx, repo, cap, added).await?;
-        }
         if let Some(cap) = cap.as_ref().filter(|_| import) {
             lock_storage(&mut tx, cap).await?;
         }
         // Uploads to the repository wait for its totals row, which this takes.
-        object_record::name_objects(&mut tx, repo, &named, first_seq).await?;
+        let added = object_record::name_objects(&mut tx, repo, &named, first_seq).await?;
+        if let Some(cap) = &cap {
+            check_storage(&mut tx, repo, cap, added).await?;
+        }
         self.queue_checkins(&mut tx, events, &released).await?;
         if let Some(build) = events {
             let forced = written.released.iter();
@@ -3467,13 +3313,16 @@ impl MetadataStore for PgMetadataStore {
             })
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
-        object_record::name_objects(
+        let added = object_record::name_objects(
             &mut tx,
             repo,
             &object_record::Named::of(merge.items.iter().map(|i| &i.revision)),
             seq,
         )
         .await?;
+        if let Some(cap) = &cap {
+            check_storage(&mut tx, repo, cap, added).await?;
+        }
         let draft = draft_with(
             &mut tx,
             repo,
@@ -3493,7 +3342,6 @@ impl MetadataStore for PgMetadataStore {
                     repo,
                     item,
                     self.bound_now(now),
-                    cap.as_ref(),
                     commit,
                     (&at_branch, &unlocked.paths),
                     &mut Vec::new(),
@@ -4364,9 +4212,16 @@ impl MetadataStore for PgMetadataStore {
         contents: &[ObjectId],
     ) -> Result<std::collections::HashMap<ObjectId, u64>> {
         let hex: Vec<String> = contents.iter().map(ObjectId::to_hex).collect();
+        // `revisions` answers for what the backfill has not named yet, here and in the two checks below.
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (content) content, size FROM revisions
-             WHERE repo = $1 AND content = ANY($2::text[]) AND NOT deleted",
+            "SELECT id AS content, size FROM repo_objects
+             WHERE repo = $1 AND id = ANY($2::text[]) AND named_at IS NOT NULL
+             UNION ALL
+             SELECT r.content, max(r.size) FROM revisions r
+             WHERE r.repo = $1 AND r.content = ANY($2::text[]) AND NOT r.deleted
+               AND NOT EXISTS (SELECT 1 FROM repo_objects o
+                               WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
+             GROUP BY r.content HAVING max(r.size) > 0",
         )
         .bind(repo.as_str())
         .bind(&hex)
@@ -4383,7 +4238,8 @@ impl MetadataStore for PgMetadataStore {
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM revisions WHERE repo = $1 AND content = $2)",
+            "SELECT EXISTS (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = $2 AND named_at IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM revisions WHERE repo = $1 AND content = $2)",
         )
         .bind(repo.as_str())
         .bind(content.to_hex())
@@ -4409,8 +4265,11 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        insert_upload(&mut tx, repo, id, size, cap).await?;
+        let new = insert_upload(&mut tx, repo, id, size).await?;
         object_record::record_pieces(&mut tx, repo, id, pieces).await?;
+        if new {
+            check_unreferenced(&mut tx, repo, size, cap).await?;
+        }
         sqlx::query("DELETE FROM upload_reservations WHERE id = $1 AND repo = $2")
             .bind(reservation.0)
             .bind(repo.as_str())
@@ -4429,11 +4288,11 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        let group = match &cap {
-            Some(cap) => lock_storage(&mut tx, cap).await?,
-            None => None,
-        };
+        if let Some(cap) = &cap {
+            lock_storage(&mut tx, cap).await?;
+        }
         object_record::lock_totals(&mut tx, repo).await?;
+        let before = object_record::totals(&mut *tx, repo).await?.lfs;
         let inserted = sqlx::query(
             "INSERT INTO lfs_objects (repo, oid, size, object, created_at, created_by)
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
@@ -4452,41 +4311,11 @@ impl MetadataStore for PgMetadataStore {
         }
         object_record::record_lfs_pieces(&mut tx, repo, &object.oid, pieces).await?;
         if let Some(cap) = &cap {
-            if let Some(max) = cap.max_bytes {
-                let total = owner_stored(&mut tx, &cap.owner)
-                    .await?
-                    .saturating_add(owner_lfs(&mut tx, &cap.owner).await?)
-                    .saturating_add(owner_failed(&mut tx, &cap.owner).await?);
-                if total > max {
-                    return Err(PynError::StorageLimitReached {
-                        owner: cap.owner.to_string(),
-                        limit: max,
-                        used: total.saturating_sub(object.size),
-                    });
-                }
-            }
-            if let Some(group) = &group {
-                let total = owners_stored(&mut tx, &group.owners)
-                    .await?
-                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?)
-                    .saturating_add(owners_failed(&mut tx, &group.owners).await?);
-                if total > group.max_bytes {
-                    return Err(group.refusal(total.saturating_sub(object.size)));
-                }
-            }
-            if let Some(max) = cap.repo_max_bytes {
-                let total = repo_stored(&mut tx, repo)
-                    .await?
-                    .saturating_add(repo_lfs(&mut *tx, repo).await?)
-                    .saturating_add(repo_failed(&mut *tx, repo).await?);
-                if total > max {
-                    return Err(PynError::RepoStorageLimitReached {
-                        repository: cap.repository.clone(),
-                        limit: max,
-                        used: total.saturating_sub(object.size),
-                    });
-                }
-            }
+            let added = object_record::totals(&mut *tx, repo)
+                .await?
+                .lfs
+                .saturating_sub(before);
+            check_storage(&mut tx, repo, cap, added).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(true)
@@ -4518,7 +4347,7 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> Result<u64> {
-        repo_lfs(&self.pool, repo).await
+        Ok(object_record::totals(&self.pool, repo).await?.lfs)
     }
 
     async fn tus_session(&self, repo: &RepoId, oid: &str) -> Result<Option<TusSession>> {
@@ -4571,15 +4400,6 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>> {
         self.tus_take_expired_rows(repo, now).await
-    }
-
-    async fn repo_failed_bytes(&self, repo: &RepoId) -> Result<u64> {
-        repo_failed(&self.pool, repo).await
-    }
-
-    async fn owner_failed_bytes(&self, owner: &UserId) -> Result<u64> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        owner_failed(&mut tx, owner).await
     }
 
     async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()> {
@@ -4720,15 +4540,11 @@ impl MetadataStore for PgMetadataStore {
         if let Some(c) = hex.iter().find(|c| !known.contains(c)) {
             return Err(PynError::ObjectMissing(c.clone()));
         }
-        object_record::lock_totals(&mut tx, repo).await?;
-        sqlx::query("UPDATE repo_objects SET assembled = true WHERE repo = $1 AND id = ANY($2)")
-            .bind(repo.as_str())
-            .bind(&hex)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        insert_upload(&mut tx, repo, id, size, cap).await?;
+        let new = insert_upload(&mut tx, repo, id, size).await?;
         object_record::record_assembled_list(&mut tx, repo, id, chunks).await?;
+        if new {
+            check_unreferenced(&mut tx, repo, size, cap).await?;
+        }
         tx.commit().await.map_err(db)
     }
 
@@ -5198,21 +5014,11 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::ForkLimitReached { what, limit });
         }
         let used = match limits.storage_bytes {
-            Some(_) => Some(
-                owner_stored(&mut tx, &fork.owner)
-                    .await?
-                    .saturating_add(owner_lfs(&mut tx, &fork.owner).await?)
-                    .saturating_add(owner_failed(&mut tx, &fork.owner).await?),
-            ),
+            Some(_) => Some(owner_used(&mut tx, &fork.owner).await?),
             None => None,
         };
         let group_used = match &fork_group {
-            Some(group) => Some(
-                owners_stored(&mut tx, &group.owners)
-                    .await?
-                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?)
-                    .saturating_add(owners_failed(&mut tx, &group.owners).await?),
-            ),
+            Some(group) => Some(owners_used(&mut tx, &group.owners).await?),
             None => None,
         };
         let picked = match copy {
@@ -5224,7 +5030,8 @@ impl MetadataStore for PgMetadataStore {
                 };
                 let trees = reachable_trees(&mut tx, &source, &commits).await?;
                 let records = kept_commits(&mut tx, &source, &commits).await?;
-                Some((commits, trees, lfs, (name, head), records))
+                let blobs = tree_blobs(&mut tx, &source, &trees).await?;
+                Some((commits, trees, lfs, (name, head), records, blobs))
             }
         };
         sqlx::query(
@@ -5261,7 +5068,7 @@ impl MetadataStore for PgMetadataStore {
         })?;
         let branch: Vec<String> = picked
             .iter()
-            .map(|(_, _, _, (name, _), _)| (*name).clone())
+            .map(|(_, _, _, (name, _), _, _)| (*name).clone())
             .collect();
         for table in FORKED_TABLES {
             let columns: Vec<String> = sqlx::query_scalar(
@@ -5291,7 +5098,7 @@ impl MetadataStore for PgMetadataStore {
             let all = format!("{table} src WHERE src.repo = $1");
             let (from, array): (String, Option<&[String]>) = match &picked {
                 None => (all, None),
-                Some((commits, trees, lfs, _, records)) => match table {
+                Some((commits, trees, lfs, _, records, blobs)) => match table {
                     "revisions" => (kept_revisions("$3"), Some(commits)),
                     "commits" => (format!("{all} AND src.id = ANY($3)"), Some(records)),
                     "commit_pointers" => (
@@ -5311,12 +5118,12 @@ impl MetadataStore for PgMetadataStore {
                     ),
                     "repo_objects" => (
                         format!(
-                            "{all} AND (src.id IN (SELECT content FROM revisions WHERE repo = $2)
+                            "{all} AND (src.id IN ({KEPT_CONTENT})
                                  OR src.id IN (SELECT object FROM lfs_objects WHERE repo = $2)
                                  OR src.id IN ({}))",
                             piece_ids("repo_objects")
                         ),
-                        None,
+                        Some(blobs),
                     ),
                     _ => (all, None),
                 },
@@ -5349,7 +5156,7 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        if let Some((_, _, _, (_, head), _)) = &picked {
+        if let Some((_, _, _, (_, head), _, _)) = &picked {
             let kept =
                 sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
                     .bind(fork.id.as_str())
@@ -5362,17 +5169,18 @@ impl MetadataStore for PgMetadataStore {
                 return Err(PynError::PolicyChanged);
             }
         }
+        // A fork counts as its source did, and says whether its lists are still to be read.
+        sqlx::query(
+            "UPDATE repo_storage f SET pieces_read_at = s.pieces_read_at FROM repo_storage s
+             WHERE s.repo = $1 AND f.repo = $2",
+        )
+        .bind(source.as_str())
+        .bind(fork.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         if used.is_some() || group_used.is_some() {
-            let bytes: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(size), 0)::bigint
-                 FROM (SELECT DISTINCT content, size FROM revisions WHERE repo = $1) d",
-            )
-            .bind(fork.id.as_str())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-            let needed = stored::<_, u64>(bytes, "stored bytes")?
-                .saturating_add(repo_lfs(&mut *tx, &fork.id).await?);
+            let needed = repo_used(&mut tx, &fork.id).await?;
             if let (Some(limit), Some(used)) = (limits.storage_bytes, used)
                 && used.saturating_add(needed) > limit
             {
@@ -5408,8 +5216,10 @@ impl MetadataStore for PgMetadataStore {
     async fn fork_contents(&self, repo: &RepoId, head: &ObjectId) -> Result<Vec<(ObjectId, u64)>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let commits = reachable_commits(&mut tx, repo, head).await?;
-        let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT DISTINCT src.content, src.size FROM {}",
+        let trees = reachable_trees(&mut tx, repo, &commits).await?;
+        let mut kept = tree_blobs(&mut tx, repo, &trees).await?;
+        let revised: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT DISTINCT src.content FROM {}",
             kept_revisions("$2")
         )))
         .bind(repo.as_str())
@@ -5417,11 +5227,19 @@ impl MetadataStore for PgMetadataStore {
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
+        kept.extend(revised);
+        let rows =
+            sqlx::query("SELECT id, size FROM repo_objects WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(&kept)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
         tx.commit().await.map_err(db)?;
         rows.iter()
             .map(|r| {
                 Ok((
-                    object_id(r.get("content"), "content")?,
+                    object_id(r.get("id"), "content")?,
                     stored(r.get::<i64, _>("size"), "size")?,
                 ))
             })
@@ -5709,34 +5527,45 @@ impl MetadataStore for PgMetadataStore {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db)?;
-        let stored_bytes = owner_stored(&mut tx, owner).await?;
-        let lfs_bytes = owner_lfs(&mut tx, owner).await?;
-        let failed_bytes = owner_failed(&mut tx, owner).await?;
+        let row = sqlx::query(
+            "SELECT COALESCE(SUM(s.named_bytes), 0)::bigint AS named, COALESCE(SUM(s.lfs_bytes), 0)::bigint AS lfs,
+                    COALESCE(SUM(s.leftover_bytes), 0)::bigint AS failed,
+                    COALESCE(SUM(s.unnamed_bytes), 0)::bigint AS unnamed
+             FROM repo_storage s JOIN repositories p ON p.id = s.repo WHERE p.owner = $1",
+        )
+        .bind(owner.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        drop(tx);
+        let bytes = |name| stored::<_, u64>(row.get::<i64, _>(name), name);
         Ok(Usage {
             repositories: stored(repositories, "repositories")?,
             members: None,
             owned_orgs: None,
-            stored_bytes,
-            lfs_bytes,
-            failed_bytes,
+            stored_bytes: bytes("named")?,
+            lfs_bytes: bytes("lfs")?,
+            failed_bytes: bytes("failed")?,
+            unnamed_bytes: bytes("unnamed")?,
+            open_upload_bytes: self.tus_held_by_owner(owner).await?,
         })
     }
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
         let row = sqlx::query(
-            "SELECT (SELECT COALESCE(SUM(size), 0)::bigint
-                     FROM (SELECT DISTINCT content, size FROM revisions WHERE repo = $1) d) AS bytes,
-                    count(DISTINCT path) AS files, count(*) AS revisions
-             FROM revisions WHERE repo = $1",
+            "SELECT count(DISTINCT path) AS files, count(*) AS revisions FROM revisions WHERE repo = $1",
         )
         .bind(repo.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
+        let totals = object_record::totals(&self.pool, repo).await?;
         Ok(RepoUsage {
-            stored_bytes: stored(row.get::<i64, _>("bytes"), "bytes")?,
-            lfs_bytes: repo_lfs(&self.pool, repo).await?,
-            failed_bytes: repo_failed(&self.pool, repo).await?,
+            stored_bytes: totals.named,
+            lfs_bytes: totals.lfs,
+            failed_bytes: totals.leftover,
+            unnamed_bytes: totals.unnamed,
+            open_upload_bytes: self.tus_held(repo).await?,
             files: stored(row.get::<i64, _>("files"), "files")?,
             revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
         })
@@ -5745,13 +5574,13 @@ impl MetadataStore for PgMetadataStore {
     async fn repo_usages(&self, repos: &[RepoId]) -> Result<HashMap<RepoId, RepoUsage>> {
         let ids: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
         let rows = sqlx::query(
-            "SELECT t.repo,
-                    (SELECT COALESCE(SUM(size), 0)::bigint FROM (
-                         SELECT DISTINCT content, size FROM revisions WHERE repo = t.repo) d) AS bytes,
-                    (SELECT COALESCE(SUM(size), 0)::bigint FROM lfs_objects WHERE repo = t.repo) AS lfs,
-                    (SELECT COALESCE(SUM(bytes), 0)::bigint FROM failed_uploads WHERE repo = t.repo) AS failed,
+            "SELECT t.repo, COALESCE(s.named_bytes, 0) AS named, COALESCE(s.lfs_bytes, 0) AS lfs,
+                    COALESCE(s.leftover_bytes, 0) AS failed, COALESCE(s.unnamed_bytes, 0) AS unnamed,
+                    (COALESCE((SELECT SUM(received) FROM tus_sessions WHERE repo = t.repo), 0)
+                   + COALESCE((SELECT SUM(size) FROM tus_removals WHERE repo = t.repo AND NOT finished), 0))::bigint AS open,
                     c.files, c.revisions
              FROM unnest($1::text[]) AS t(repo)
+             LEFT JOIN repo_storage s ON s.repo = t.repo
              CROSS JOIN LATERAL (SELECT count(DISTINCT path) AS files, count(*) AS revisions
                                  FROM revisions WHERE repo = t.repo) c",
         )
@@ -5761,12 +5590,15 @@ impl MetadataStore for PgMetadataStore {
         .map_err(db)?;
         rows.iter()
             .map(|row| {
+                let bytes = |name| stored::<_, u64>(row.get::<i64, _>(name), name);
                 let used = RepoUsage {
-                    stored_bytes: stored(row.get::<i64, _>("bytes"), "bytes")?,
-                    lfs_bytes: stored(row.get::<i64, _>("lfs"), "lfs bytes")?,
-                    failed_bytes: stored(row.get::<i64, _>("failed"), "failed upload bytes")?,
-                    files: stored(row.get::<i64, _>("files"), "files")?,
-                    revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
+                    stored_bytes: bytes("named")?,
+                    lfs_bytes: bytes("lfs")?,
+                    failed_bytes: bytes("failed")?,
+                    unnamed_bytes: bytes("unnamed")?,
+                    open_upload_bytes: bytes("open")?,
+                    files: bytes("files")?,
+                    revisions: bytes("revisions")?,
                 };
                 Ok((RepoId::new(row.get::<String, _>("repo")), used))
             })
@@ -5774,28 +5606,22 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {
+        // Rows with a list of pieces count 0: their pieces, which carry a path of their own, count.
         let folders = sqlx::query(
-            "SELECT f.folder, count(DISTINCT f.path) AS files,
-                    (SELECT COALESCE(SUM(size), 0)::bigint FROM (
-                         SELECT DISTINCT r.content, r.size FROM revisions r
-                         WHERE r.repo = $1 AND CASE WHEN position('/' in r.path) > 0
-                               THEN split_part(r.path, '/', 1) ELSE '' END = f.folder) d) AS bytes
-             FROM (SELECT path, CASE WHEN position('/' in path) > 0
-                                THEN split_part(path, '/', 1) ELSE '' END AS folder
-                   FROM revisions WHERE repo = $1) f
-             GROUP BY f.folder",
+            "SELECT CASE WHEN position('/' in first_path) > 0 THEN split_part(first_path, '/', 1) ELSE '' END AS folder,
+                    count(DISTINCT first_path) FILTER (WHERE named_at IS NOT NULL) AS files,
+                    COALESCE(SUM(size) FILTER (WHERE chunks IS NULL), 0)::bigint AS bytes
+             FROM repo_objects WHERE repo = $1 AND first_path IS NOT NULL GROUP BY 1",
         )
         .bind(repo.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         let paths = sqlx::query(
-            "SELECT p.path, p.revs,
-                    (SELECT COALESCE(SUM(size), 0)::bigint FROM (
-                         SELECT DISTINCT r.content, r.size FROM revisions r
-                         WHERE r.repo = $1 AND r.path = p.path) d) AS bytes
-             FROM (SELECT path, count(*) AS revs FROM revisions WHERE repo = $1 GROUP BY path) p
-             ORDER BY bytes DESC, p.path COLLATE \"C\" LIMIT $2",
+            "SELECT first_path AS path, count(*) FILTER (WHERE named_at IS NOT NULL) AS revs,
+                    COALESCE(SUM(size) FILTER (WHERE chunks IS NULL), 0)::bigint AS bytes
+             FROM repo_objects WHERE repo = $1 AND first_path IS NOT NULL GROUP BY first_path
+             ORDER BY bytes DESC, first_path COLLATE \"C\" LIMIT $2",
         )
         .bind(repo.as_str())
         .bind(row_limit(BREAKDOWN_PATHS))
@@ -6439,6 +6265,15 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(rows, [("1".repeat(64), 5), ("2".repeat(64), 7)]);
+        // Migration 0117 does not run again here, so its columns are put back before its backfill.
+        sqlx::query(
+            "ALTER TABLE repo_objects ADD COLUMN recorded_at timestamptz NOT NULL DEFAULT now(),
+                 ADD COLUMN named_at timestamptz, ADD COLUMN first_path text, ADD COLUMN chunks bytea",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store.backfill_object_record().await.unwrap();
         let repo = RepoId::new("r");
         assert_eq!(store.unreferenced_bytes(&repo).await.unwrap(), 0);
     }

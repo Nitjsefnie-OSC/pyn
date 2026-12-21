@@ -18,7 +18,7 @@ pub struct Limits {
     pub members: Option<u64>,
     /// Organizations a user may own; organizations have no such limit.
     pub owned_orgs: Option<u64>,
-    /// Bytes of distinct content across the owner's repositories.
+    /// Bytes the owner's repositories use, each piece of content once per repository.
     pub storage_bytes: Option<u64>,
 }
 
@@ -95,23 +95,31 @@ pub struct Usage {
     pub members: Option<u64>,
     /// Organizations the user owns; `None` for an organization.
     pub owned_orgs: Option<u64>,
-    /// Bytes of distinct revision content.
+    /// Bytes of content a commit names, each piece once.
     pub stored_bytes: u64,
-    /// Bytes of LFS objects; counted with `stored_bytes` against the storage cap.
+    /// Bytes of LFS objects, each piece once; counted with `stored_bytes` against the storage cap.
     pub lfs_bytes: u64,
-    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; counted with `stored_bytes`.
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; not counted.
     pub failed_bytes: u64,
+    /// Uploaded and not named by a commit yet; not counted.
+    pub unnamed_bytes: u64,
+    /// Parts of open resumable uploads; not counted.
+    pub open_upload_bytes: u64,
 }
 
 /// What one repository uses now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RepoUsage {
-    /// Bytes of distinct revision content.
+    /// Bytes of content a commit names, each piece once.
     pub stored_bytes: u64,
-    /// Bytes of LFS objects; counted with `stored_bytes` against the storage cap.
+    /// Bytes of LFS objects, each piece once; counted with `stored_bytes` against the storage cap.
     pub lfs_bytes: u64,
-    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; counted with `stored_bytes`.
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; not counted.
     pub failed_bytes: u64,
+    /// Uploaded and not named by a commit yet; not counted.
+    pub unnamed_bytes: u64,
+    /// Parts of open resumable uploads; not counted.
+    pub open_upload_bytes: u64,
     /// Paths with a head revision.
     pub files: u64,
     pub revisions: u64,
@@ -155,7 +163,7 @@ pub struct StorageCap {
     pub repository: String,
 }
 
-/// Stored bytes of one top-level folder (`""` is the files at the root), counting distinct content once.
+/// Counted bytes of one top-level folder (`""` is the files at the root), by the path that first kept them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderUsage {
     pub folder: String,
@@ -163,7 +171,7 @@ pub struct FolderUsage {
     pub files: u64,
 }
 
-/// Distinct content stored for one path across its revisions.
+/// Counted bytes first kept by one path; `revisions` counts its named versions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathUsage {
     pub path: String,
@@ -171,7 +179,7 @@ pub struct PathUsage {
     pub revisions: u64,
 }
 
-/// Where a repository's stored bytes sit. Folders and paths may share content, so their sums can pass the total.
+/// Where a repository's counted bytes sit; the folders add up to `stored_bytes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoBreakdown {
     pub folders: Vec<FolderUsage>,

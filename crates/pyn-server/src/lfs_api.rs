@@ -174,9 +174,9 @@ type LfsResult = Result<Response, LfsError>;
 /// LFS clients expect 413 for a store that is full and 422 for content that is not what was declared.
 fn lfs_status(e: &PynError) -> StatusCode {
     match e {
-        PynError::StorageLimitReached { .. } | PynError::RepoStorageLimitReached { .. } => {
-            StatusCode::PAYLOAD_TOO_LARGE
-        }
+        PynError::StorageLimitReached { .. }
+        | PynError::RepoStorageLimitReached { .. }
+        | PynError::LeftoverUploadLimitReached { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         PynError::LengthMismatch { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         other => status_for(other),
     }
@@ -600,7 +600,6 @@ pub(crate) async fn batch(
         request_origin(&s, &headers, via_proxy)
     );
     let mut objects = Vec::with_capacity(req.objects.len());
-    let mut pending = 0u64;
     for spec in req.objects {
         let mut out = BatchObject {
             oid: spec.oid.clone(),
@@ -645,9 +644,8 @@ pub(crate) async fn batch(
                     format!("an object is at most {MAX_OBJECT_BYTES} bytes"),
                 ));
             }
-            (true, None) => match repo.service.lfs_admit(pending.saturating_add(size)).await {
+            (true, None) => match repo.service.lfs_admit(size).await {
                 Ok(()) => {
-                    pending = pending.saturating_add(size);
                     out.actions = Some(Actions {
                         upload: Some(Action {
                             href: if resumable {

@@ -121,8 +121,9 @@ terminationGracePeriodSeconds: 60
 
 ## Failed uploads
 
-Failed, lapsed and cancelled uploads count against an owner's storage limits until cleared
-([limits](../concepts/limits.md)). If an owner is locked out by them, run on the server host, against the database in
+Failed, lapsed and cancelled uploads count toward no storage limit; each repository has a ceiling of its own for them
+(`PYN_MAX_LEFTOVER_UPLOAD_BYTES`, [limits](../concepts/limits.md#failed-uploads)). If a repository refuses uploads
+because of it, run on the server host, against the database in
 `PYN_DATABASE_URL`:
 
 ```sh

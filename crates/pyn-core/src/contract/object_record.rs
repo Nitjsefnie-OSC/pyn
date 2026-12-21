@@ -2,10 +2,10 @@
 
 use chrono::Utc;
 
-use super::{Store, repo_record, user};
+use super::{Store, harness, repo_record, user};
 use crate::{
     ChangesetItem, FileMode, ForkCopy, ForkLimits, LfsObject, Mode, NewRevision, ObjectId, Person,
-    PynError, RepoId, RepoPath, RepoStorage, RevisionId, UploadReservation,
+    PynError, RepoId, RepoPath, RepoStorage, RevisionId, StorageCap, UploadReservation,
 };
 
 const MIB: u64 = 1 << 20;
@@ -300,4 +300,161 @@ pub async fn a_file_whose_only_piece_is_itself_counts_its_size(store: Store) {
         .await
         .unwrap();
     assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(0, 12, 0, 0));
+}
+
+pub async fn a_cap_counts_the_new_pieces_and_never_leftovers(store: Store) {
+    let repo = repo(&store, "capped").await;
+    let (a, b, c, d) = (id(80), id(81), id(82), id(83));
+    let (v1, v2, v3) = (id(84), id(85), id(86));
+    upload(&store, &repo, v1, 2 * MIB, &[(a, MIB), (b, MIB)]).await;
+    upload(&store, &repo, v2, 2 * MIB, &[(a, MIB), (c, MIB)]).await;
+    upload(&store, &repo, v3, 2 * MIB, &[(a, MIB), (d, MIB)]).await;
+    store.record_failed_upload(&repo, 100 * MIB).await.unwrap();
+    let cap = StorageCap {
+        owner: user("alice"),
+        group: None,
+        max_bytes: None,
+        repo_max_bytes: Some(3 * MIB),
+        repository: "alice/capped".into(),
+    };
+    let write = |path: &'static str, content, base| {
+        let (store, repo, cap) = (store.clone(), repo.clone(), cap.clone());
+        async move {
+            let items = vec![item(path, content, 2 * MIB, true, base)];
+            store
+                .commit_changeset_on(&repo, "main", items, Utc::now(), Some(cap))
+                .await
+        }
+    };
+    write("a.bin", v1, None).await.unwrap();
+    write("a.bin", v2, Some(1)).await.unwrap();
+    let err = write("a.bin", v3, Some(2)).await.unwrap_err();
+    assert!(
+        matches!(err, PynError::RepoStorageLimitReached { used, .. } if used == 3 * MIB),
+        "{err}"
+    );
+    assert!(!store.has_content(&repo, &v3).await.unwrap());
+    write("copy.bin", v1, None).await.unwrap();
+    assert_eq!(store.repo_storage(&repo).await.unwrap().named, 3 * MIB);
+}
+
+pub async fn folders_add_up_to_the_named_bytes_here_and_in_a_fork(store: Store) {
+    let source = repo(&store, "folders").await;
+    let (a, b) = (id(90), id(91));
+    let (big, small) = (id(92), id(93));
+    upload(&store, &source, big, 2 * MIB, &[(a, MIB), (b, MIB)]).await;
+    upload(&store, &source, small, 7, &[]).await;
+    assert!(!store.has_content(&source, &big).await.unwrap());
+    commit(
+        &store,
+        &source,
+        vec![
+            item("art/big.bin", big, 2 * MIB, true, None),
+            item("readme", small, 7, true, None),
+        ],
+    )
+    .await
+    .unwrap();
+    commit(
+        &store,
+        &source,
+        vec![item("moved/big.bin", big, 2 * MIB, true, None)],
+    )
+    .await
+    .unwrap();
+    assert!(store.has_content(&source, &big).await.unwrap());
+    assert!(!store.has_content(&source, &a).await.unwrap());
+    let mut fork = repo_record("folders-fork", "bob", "folders");
+    fork.fork_of = Some(source.clone());
+    store
+        .fork_repo_with_events(fork, &ForkCopy::All, ForkLimits::default(), &[])
+        .await
+        .unwrap();
+    for repo in [source, RepoId::new("folders-fork")] {
+        let breakdown = store.repo_breakdown(&repo).await.unwrap();
+        let sum: u64 = breakdown.folders.iter().map(|f| f.stored_bytes).sum();
+        assert_eq!(sum, store.repo_storage(&repo).await.unwrap().named);
+        assert_eq!(sum, 2 * MIB + 7);
+    }
+}
+
+pub async fn a_default_branch_forks_breakdown_holds_only_what_it_kept(store: Store) {
+    let source = repo(&store, "branched").await;
+    let (kept, side) = (id(94), id(95));
+    upload(&store, &source, kept, 7, &[]).await;
+    upload(&store, &source, side, 11, &[]).await;
+    commit(&store, &source, vec![item("art/kept", kept, 7, true, None)])
+        .await
+        .unwrap();
+    let main = store.get_branch(&source, "main").await.unwrap().unwrap();
+    let head = main.head;
+    store
+        .create_branch(
+            &source,
+            "side",
+            &head.unwrap(),
+            &user("alice"),
+            Utc::now(),
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .commit_changeset_on(
+            &source,
+            "side",
+            vec![item("only/side", side, 11, true, None)],
+            Utc::now(),
+            None,
+        )
+        .await
+        .unwrap();
+    let mut fork = repo_record("branched-fork", "bob", "branched");
+    fork.fork_of = Some(source.clone());
+    let copy = ForkCopy::DefaultBranch {
+        name: "main".into(),
+        head,
+        lfs: Vec::new(),
+    };
+    store
+        .fork_repo_with_events(fork, &copy, ForkLimits::default(), &[])
+        .await
+        .unwrap();
+    let fork = RepoId::new("branched-fork");
+    let breakdown = store.repo_breakdown(&fork).await.unwrap();
+    let folders: Vec<_> = breakdown
+        .folders
+        .iter()
+        .map(|f| (f.folder.as_str(), f.stored_bytes, f.files))
+        .collect();
+    assert_eq!(folders, [("art", 7, 1)]);
+    assert_eq!(store.repo_storage(&fork).await.unwrap().named, 7);
+    assert!(!store.has_content(&fork, &side).await.unwrap());
+}
+
+pub async fn an_unnamed_upload_and_a_piece_cannot_be_read_by_id(store: Store) {
+    let h = harness(store.clone());
+    store
+        .create_repo(repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let repo = RepoId::new("game");
+    let (a, b, whole) = (id(96), id(97), id(98));
+    let pieced: &[(ObjectId, u64)] = &[(a, MIB), (b, MIB)];
+    upload(&store, &repo, whole, 2 * MIB, pieced).await;
+    let refused = async |content| {
+        let err = h.svc.read_blob(&content, None).await.err().unwrap();
+        assert!(matches!(err, PynError::ObjectNotFound(_)), "{err}");
+    };
+    refused(whole).await;
+    refused(a).await;
+    commit(
+        &store,
+        &repo,
+        vec![item("big.bin", whole, 2 * MIB, true, None)],
+    )
+    .await
+    .unwrap();
+    refused(a).await;
+    assert!(store.has_content(&repo, &whole).await.unwrap());
 }

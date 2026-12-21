@@ -246,11 +246,7 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         ]);
     }
     rows.push(vec![
-        bytes(
-            u.stored_bytes
-                .saturating_add(u.lfs_bytes)
-                .saturating_add(u.failed_bytes),
-        ),
+        bytes(u.stored_bytes.saturating_add(u.lfs_bytes)),
         size_cell(l.storage_bytes),
         "storage".into(),
     ]);
@@ -265,8 +261,16 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         rows.push(vec![
             bytes(u.failed_bytes),
             "-".into(),
-            "  of which failed uploads, kept until cleanup".into(),
+            "failed uploads, kept until cleanup (not counted)".into(),
         ]);
+    }
+    for (held, what) in [
+        (u.unnamed_bytes, "uploads not committed yet (not counted)"),
+        (u.open_upload_bytes, "open resumable uploads (not counted)"),
+    ] {
+        if let Some(held) = held.filter(|h| *h > 0) {
+            rows.push(vec![bytes(held), "-".into(), what.into()]);
+        }
     }
     println!("{}", table::shown(&["USED", "LIMIT", "RESOURCE"], &rows));
     if !report.repositories.is_empty() {
@@ -309,7 +313,27 @@ pub fn repo_usage(api: &Api, owner: &str, name: &str, breakdown: bool) -> Result
     let used: api::RepoUsage = api
         .send(api.get(route("/v1/repos/{owner}/{name}/usage", &[&owner, &name])))?
         .json()?;
+    let api::RepoUsage {
+        stored_bytes: stored,
+        lfs_bytes: lfs,
+        failed_bytes: failed,
+        unnamed_bytes: unnamed,
+        open_upload_bytes: open,
+        ..
+    } = used;
     println!("{}", repo_table(&[used]));
+    println!(
+        "Space this repository uses: {}",
+        bytes(stored.saturating_add(lfs))
+    );
+    if let (Some(unnamed), Some(open)) = (unnamed, open) {
+        println!(
+            "Also on disk: {} failed uploads, {} not committed yet, {} in open uploads",
+            bytes(failed),
+            bytes(unnamed),
+            bytes(open),
+        );
+    }
     if breakdown {
         let detail: api::RepoUsageBreakdown = api
             .send(api.get(route(

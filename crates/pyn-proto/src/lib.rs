@@ -3345,7 +3345,7 @@ pub struct Limits {
     #[serde(default)]
     #[schema(required = true)]
     pub owned_orgs: Option<u64>,
-    /// Bytes of distinct content across the owner's repositories.
+    /// Bytes the owner's repositories use, each piece of content once per repository.
     #[schema(required = true)]
     pub storage_bytes: Option<u64>,
 }
@@ -3486,14 +3486,19 @@ pub struct Usage {
     #[serde(default)]
     #[schema(required = true)]
     pub owned_orgs: Option<u64>,
-    /// Bytes of distinct revision content, counted once per repository.
+    /// Bytes of content a commit names, each piece once per repository.
     pub stored_bytes: u64,
-    /// Bytes of LFS objects. The storage limit applies to `stored_bytes` plus this.
+    /// Bytes of LFS objects, each piece once. The storage limit applies to `stored_bytes` plus this.
     pub lfs_bytes: u64,
-    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup. The storage limit applies to
-    /// `stored_bytes`, `lfs_bytes` and this together.
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; no limit counts them.
     #[serde(default)]
     pub failed_bytes: u64,
+    /// Bytes uploaded and not named by a commit yet. Server administrators and `manage_limits` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unnamed_bytes: Option<u64>,
+    /// Bytes of open resumable uploads. Server administrators and `manage_limits` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_upload_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -3502,13 +3507,19 @@ pub struct RepoUsage {
     pub repository: String,
     /// The repository's id.
     pub repo_id: String,
-    /// Bytes of distinct revision content.
+    /// Bytes of content a commit names, each piece once.
     pub stored_bytes: u64,
-    /// Bytes of LFS objects. The storage cap applies to `stored_bytes`, `lfs_bytes` and `failed_bytes` together.
+    /// Bytes of LFS objects, each piece once. The storage cap applies to `stored_bytes` plus this.
     pub lfs_bytes: u64,
-    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup.
+    /// Bytes failed, lapsed or cancelled uploads left behind, kept until cleanup; no limit counts them.
     #[serde(default)]
     pub failed_bytes: u64,
+    /// Bytes uploaded and not named by a commit yet. Server administrators and `manage_limits` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unnamed_bytes: Option<u64>,
+    /// Bytes of open resumable uploads. Server administrators and `manage_limits` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_upload_bytes: Option<u64>,
     /// Paths with a head revision.
     pub files: u64,
     pub revisions: u64,
@@ -3518,7 +3529,7 @@ pub struct RepoUsage {
     pub storage_cap: Option<u64>,
 }
 
-/// Distinct stored bytes of one top-level folder.
+/// Stored bytes of one top-level folder, by the path that first kept them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FolderUsage {
     /// The top-level folder; empty for the files at the root.
@@ -3536,14 +3547,14 @@ pub struct PathUsage {
     pub revisions: u64,
 }
 
-/// Where a repository's stored bytes sit. Content shared by several folders or paths counts in each, so their sums
-/// can pass `stored_bytes`.
+/// Where a repository's stored bytes sit. Each piece counts under the path that first kept it, so the folders add up
+/// to `stored_bytes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RepoUsageBreakdown {
     /// `owner/name`.
     pub repository: String,
     pub repo_id: String,
-    /// Distinct bytes in the whole repository, each content once.
+    /// Bytes of content a commit names in the whole repository, each piece once.
     pub stored_bytes: u64,
     /// Bytes of the repository's LFS objects, not part of the folders and paths.
     pub lfs_bytes: u64,
@@ -3626,7 +3637,7 @@ pub struct ResourceOwner {
     pub id: String,
     /// Lowercase, unique.
     pub name: String,
-    /// Bytes of distinct content the members may store together; null is unlimited.
+    /// Bytes the members may use together; null is unlimited.
     #[schema(required = true)]
     pub storage_bytes: Option<u64>,
     pub created_at: DateTime<Utc>,

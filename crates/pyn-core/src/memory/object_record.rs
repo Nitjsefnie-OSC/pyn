@@ -12,6 +12,8 @@ use crate::types::{NewRevision, RepoId, RepoStorage};
 #[derive(Clone, Debug)]
 pub(super) struct ObjectRow {
     pub size: u64,
+    /// A commit names it.
+    pub named: bool,
     pub first_path: Option<String>,
     pub chunks: Option<Vec<ObjectId>>,
 }
@@ -20,9 +22,23 @@ impl ObjectRow {
     fn new(size: u64) -> Self {
         Self {
             size,
+            named: false,
             first_path: None,
             chunks: None,
         }
+    }
+
+    /// What it adds to the totals: nothing for a file kept in pieces.
+    pub(super) fn counted(&self) -> u64 {
+        match self.chunks {
+            Some(_) => 0,
+            None => self.size,
+        }
+    }
+
+    /// Whether it counts against the ceiling on uploads no commit names.
+    pub(super) fn is_unnamed_upload(&self) -> bool {
+        !self.named && self.first_path.is_none() && self.chunks.is_none()
     }
 }
 
@@ -117,6 +133,7 @@ impl State {
             let key = (repo.clone(), n.content);
             let mut pieces = Vec::new();
             if let Some(row) = self.objects.get_mut(&key) {
+                row.named = true;
                 row.first_path.get_or_insert_with(|| n.path.clone());
                 pieces = row.chunks.clone().unwrap_or_default();
             }

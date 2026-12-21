@@ -689,10 +689,10 @@ pub trait MetadataStore: Send + Sync {
     /// first parent's, including those a merge adopted from the other parent.
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>>;
 
-    /// Whether a revision of the repository, on any branch, has `content`.
+    /// Whether a commit of the repository, on any branch, names `content`; a piece of a file is not named.
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool>;
 
-    /// The recorded length of each of `contents` a revision of the repository holds; others are left out.
+    /// The recorded length of each of `contents` a commit of the repository names; others, or with none recorded, are left out.
     async fn content_sizes(
         &self,
         repo: &RepoId,
@@ -996,7 +996,7 @@ pub trait MetadataStore: Send + Sync {
         events: &[EventDraft],
     ) -> Result<RepoRecord>;
 
-    /// The distinct contents, with their lengths, of the revisions a `ForkCopy::DefaultBranch` fork of `repo` at `head`
+    /// The contents, with their lengths, of the trees and revisions a `ForkCopy::DefaultBranch` fork of `repo` at `head`
     /// keeps.
     async fn fork_contents(&self, repo: &RepoId, head: &ObjectId) -> Result<Vec<(ObjectId, u64)>>;
 
@@ -1107,21 +1107,11 @@ pub trait MetadataStore: Send + Sync {
     /// Pull request storage; the repository's data goes with it when the repository is deleted.
     fn pulls(&self) -> &dyn crate::pull::PullStore;
 
-    /// Repositories and stored bytes of everything the owner owns; `members` is left unset. Stored bytes count
-    /// each distinct content once per repository.
+    /// Repositories and bytes of everything the owner owns; `members` is left unset. Each piece of content counts
+    /// once per repository.
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage>;
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage>;
-
-    /// Only the failed-upload bytes of `repo`; stores override the full usage scan this defaults to.
-    async fn repo_failed_bytes(&self, repo: &RepoId) -> Result<u64> {
-        Ok(self.repo_usage(repo).await?.failed_bytes)
-    }
-
-    /// Only the failed-upload bytes of everything `owner` owns.
-    async fn owner_failed_bytes(&self, owner: &UserId) -> Result<u64> {
-        Ok(self.owner_usage(owner).await?.failed_bytes)
-    }
 
     /// `repo_usage` of each repository.
     async fn repo_usages(&self, repos: &[RepoId]) -> Result<HashMap<RepoId, RepoUsage>> {
@@ -1141,7 +1131,7 @@ pub trait MetadataStore: Send + Sync {
         Ok(out)
     }
 
-    /// Distinct stored bytes by top-level folder and the largest paths; empty for a repository with no revisions.
+    /// Counted bytes by top-level folder and the largest paths, by the path that first kept them.
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown>;
 
     /// Whether any revision in any repository was written by `author`; the comparison ignores case.

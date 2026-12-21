@@ -1168,7 +1168,7 @@ enum RepoCommand {
         #[arg(long)]
         breakdown: bool,
     },
-    /// Set the most distinct content a repository may store: bytes, or a size like 50G; `default` removes the cap.
+    /// Set the most space a repository may use: bytes, or a size like 50G; `default` removes the cap.
     /// Owner, server administrator or a service credential with manage_limits.
     StorageCap {
         /// `owner/name`.

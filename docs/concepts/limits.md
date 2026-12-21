@@ -19,31 +19,49 @@ An **owner** is a user or an organization: the namespace in `owner/name`.
 | `repositories` | repositories the owner has | users and organizations |
 | `members` | members of the organization (owners included) | organizations only; a user has no member limit |
 | `owned_orgs` | organizations the user owns (has the owner role in) | users only; an organization has none |
-| `storage_bytes` | bytes of distinct content across the owner's repositories | users and organizations; also [resource owners](#resource-owners) |
+| `storage_bytes` | the space the owner's repositories use | users and organizations; also [resource owners](#resource-owners) |
 
 Unset means unlimited. `0` is a valid limit and blocks growth entirely. Bandwidth is not limited: nothing measures it yet.
 
-Storage counts all content whatever its path's mode ([exclusive is not large-file storage](shared-and-exclusive.md#exclusive-is-not-large-file-storage)), each distinct content once per repository (the same bytes checked in at two paths, or restored, add
-nothing) and each repository separately, so deleting a repository frees its bytes. Revisions made before limits existed
-carry no recorded size and count as 0 bytes.
+Storage counts the **space a repository uses**: what is really kept, each piece of content once (decision #2531). It
+counts whatever the path's mode ([exclusive is not large-file storage](shared-and-exclusive.md#exclusive-is-not-large-file-storage)):
 
-LFS objects (see [Git LFS](lfs.md)) count too, per repository, next to revision content: the limit applies to
-`stored_bytes` plus `lfs_bytes`, and the usage reports show the two apart.
+- A file of up to 1 MiB counts its size once, however many versions, files, branches or tags use it.
+- A larger file is kept in [pieces](storage.md#chunking), and each piece counts once. Ten small edits of a 1 GB file count
+  as 1 GB and the pieces the edits changed, not as 11 GB.
+- Only content a commit names counts. An upload that is not committed yet does not.
+- LFS objects (see [Git LFS](lfs.md)) follow the same rule, apart from revision content: the limit applies to
+  `stored_bytes` plus `lfs_bytes`, and the usage reports show the two apart.
+- Each repository is counted on its own, so deleting a repository frees its space, and a fork is a full copy.
 
-A failed upload (a blob or chunk upload or an LFS upload), and a lapsed or cancelled resumable one opened before
-uploads had folders of their own, records the bytes it may have stored, per repository, at the database's time. Those `failed_bytes` count against the owner's, the
-[resource owner's](#resource-owners) and the repository's limit next to `stored_bytes` and `lfs_bytes`, so cutting
-uploads off and repeating cannot grow disk use past a limit: once failed bytes hold the space, a further upload that
-would pass the limit is refused. The usage reports show them apart ("failed uploads, kept until cleanup"), and
-cleanup lowers the count again when it reclaims the bytes. A resumable upload opened since keeps its parts in a folder
-of its own that is removed when it ends; until it is gone its bytes count, and they are not `failed_bytes`. Only bytes an upload newly created in the store count, with
-one exception: an upload cut off before the store reports (a dropped connection) counts what it read. A host
-administrator can clear the counts of an owner or a repository with `pyn-server reclaim-failed-uploads (--owner NAME |
---repo OWNER/NAME) --older-than AGE` (`30m`, `12h`, `7d`); the bytes stay in the store for garbage collection, so
-run it only after cleanup (see [operations](../deployment/operations.md#failed-uploads)). `pyn usage --repo` shows the
-count in its FAILED column.
+Sizes are counted before compression, so the same content counts the same on every kind of storage. Revisions made before
+limits existed carry no recorded size and count as 0 bytes. After an upgrade, large files that were stored before the
+pieces were recorded still count at their full size.
 
-Uploads no revision names yet are not part of `storage_bytes`; see [unreferenced uploads](#unreferenced-uploads).
+## Failed uploads
+
+A failed upload (a blob or chunk upload or an LFS upload), and a lapsed or cancelled resumable one opened before uploads
+had folders of their own, records the bytes it may have stored, per repository, at the database's time. These
+`failed_bytes` are leftovers: **no storage limit counts them**, since nobody can use or remove them. They have a ceiling
+of their own, per repository, set by `PYN_MAX_LEFTOVER_UPLOAD_BYTES` (a whole number of bytes, default 34359738368, 32
+GiB; `0` refuses every upload). When a repository has that much, a new upload is refused with
+`leftover_upload_limit_reached` naming the repository, until cleanup. A host administrator can clear the counts of an owner or a repository with
+`pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE` (`30m`, `12h`, `7d`); the bytes
+stay in the store for garbage collection, so run it only after cleanup (see
+[operations](../deployment/operations.md#failed-uploads)). Only bytes an upload newly created in the store are recorded,
+with one exception: an upload cut off before the store reports (a dropped connection) records what it read.
+
+## What the usage reports show
+
+`stored_bytes` (content commits name) and `lfs_bytes` add up to the space a repository uses, which `pyn repo usage`
+names in plain words. `failed_bytes` is shown beside them and is not part of it. Server administrators and `manage_limits`
+credentials also see what is on disk and no limit counts: `unnamed_bytes` (uploads no commit names yet) and
+`open_upload_bytes` (parts of open resumable uploads).
+
+The breakdown lists each top-level folder (`""` is the files at the repository root) by the path that **first** made the
+repository keep each piece, so the folders add up to `stored_bytes`, and a file renamed or copied later adds nothing to
+its new folder; a folder's file count is the files that first kept something there. It also lists the 20 paths that first kept the most, with the number of versions they kept. LFS is a line
+of its own.
 
 ## Unreferenced uploads
 
@@ -51,7 +69,8 @@ A repository may hold a fixed number of bytes in uploads that no revision names 
 revision ever names one, and the storage caps limit them instead. The server setting
 `PYN_MAX_UNREFERENCED_UPLOAD_BYTES` (a whole number of bytes, applied to every repository) sets it; unset, it is
 32 GiB (34359738368). An upload that would pass it is refused with `storage_limit_reached` until some are checked in
-(see [content storage](storage.md#per-repository-visibility)). Like the other limits, `0` blocks growth entirely: every
+(see [content storage](storage.md#per-repository-visibility)). A piece that the repository already keeps does not count
+again. Like the other limits, `0` blocks growth entirely: every
 non-empty upload is refused. A value that is not a whole number stops the server at start, and the effective value is
 written to the startup log. It is read at start; there is no way to change it while the server runs.
 
@@ -86,15 +105,18 @@ There is no way to exempt one owner from a default except a number large enough 
 ## Enforcement
 
 The server checks at the moment something grows, in the same atomic step as the write, so concurrent requests cannot
-overshoot. Each limit has its own error code and answers `409`:
+overshoot. A check before an LFS upload, before the body is sent, refuses when a limit is already reached (counting the
+parts of open resumable uploads) or cannot take the least the upload is taken to add ([LFS accounting](lfs.md#limits-and-accounting)),
+since the declared size says little about how much of it is new. Each limit has its own error code and answers `409`:
 
 | Code | When |
 | --- | --- |
 | `repo_limit_reached` | creating or forking a repository when the owner already has the limit |
 | `member_limit_reached` | adding or inviting a member to an organization at its limit; pending invitations, [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in it included, count when inviting |
 | `owned_org_limit_reached` | creating an organization, or becoming an owner of one, when the user already owns the limit; the message names the user and the cap |
+| `leftover_upload_limit_reached` | a new upload while failed uploads fill the repository's [leftover ceiling](#failed-uploads); an administrator frees it with `pyn-server reclaim-failed-uploads` |
 | `repo_storage_limit_reached` | a check-in, restore, push or merge that would add content past the repository's own [storage cap](#per-repository-storage-cap) |
-| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
+| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt) or an LFS upload when a limit is already reached or cannot take the least it is taken to add ([LFS accounting](lfs.md#limits-and-accounting)), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
 | `fork_limit_reached` | a fork past the server's cap on forks of one repository or forks one owner owns ([forks](repositories.md#forks)) |
 
 A frozen owner (below) is refused every write with `403 owner_frozen`, whatever its limits are.
@@ -274,7 +296,7 @@ not an owner gets `403 not_org_owner`. Only an administrator or a `manage_limits
 | --- | --- |
 | `GET /v1/owners/{owner}/limits` | `{owner_id, kind, effective, own, resource_owner}`: the limits in force, the owner's own and the [resource owner](#resource-owners) it shares a budget with (null if none); a null field is unlimited |
 | `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes, failed_bytes}, resource_owner_usage, repositories: [...]}` with each repository's usage, largest first, then by address |
-| `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap}` |
+| `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap}`, with `unnamed_bytes` and `open_upload_bytes` for an operator |
 
 ```bash
 pyn usage              # you
@@ -285,8 +307,8 @@ pyn repo usage alice/game
 ## Per-repository storage cap
 
 `storage_bytes` limits an owner across all its repositories. A repository may also have a cap of its own, so one
-asset-heavy repository cannot consume the whole allowance. The cap counts what the owner limit counts: bytes of distinct
-content, each counted once in the repository. No repository has a cap until the owner, a server administrator or a
+asset-heavy repository cannot consume the whole allowance. The cap counts what the owner limit counts: the space the
+repository uses. No repository has a cap until the owner, a server administrator or a
 service credential with `manage_limits` sets one; both caps apply, and whichever a write passes first refuses it (the
 owner's with `storage_limit_reached`, the repository's with `repo_storage_limit_reached`, which names the repository,
 the cap and the bytes in use).
@@ -302,10 +324,9 @@ atomic step as the write, so concurrent writes cannot pass the cap together.
 | `GET /v1/repos/{owner}/{name}/usage` | `{repository, repo_id, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap}`; readable by anyone who can read the repository |
 | `GET /v1/repos/{owner}/{name}/usage/breakdown` | `{repository, repo_id, stored_bytes, lfs_bytes, storage_cap, folders, largest_paths}`; repository admins only (`403 forbidden` otherwise) |
 
-The breakdown lists each top-level folder (`""` is the files at the repository root) with its distinct stored bytes and
-file count, largest first, and the 20 paths holding the most distinct bytes across their revisions. Content shared by
-several folders or paths counts in each, so their sums can pass `stored_bytes`. `lfs_bytes` is not part of the folders and paths. `GET /v1/owners/{owner}/usage` lists the
-owner's repositories largest first (then by address), each with its cap; a service credential with `manage_limits` reads it for any owner.
+See [what the usage reports show](#what-the-usage-reports-show) for the breakdown. `GET /v1/owners/{owner}/usage` lists
+the owner's repositories largest first (then by address), each with its cap; a service credential with `manage_limits`
+reads it for any owner.
 
 A change of cap is recorded as `repo_storage_cap_changed` in the repository's audit log and raises the
 [`repository.storage_cap_changed`](events/repositories.md#repositorystorage_cap_changed) event, which carries the owner's and the
@@ -328,8 +349,8 @@ what a group means (a plan, a company or a team are all the same to it); a host 
 Only `storage_bytes` can be set on a resource owner today. Bandwidth and download limits are not enforced anywhere yet,
 so there is nothing to group; they will join when they exist.
 
-**Usage** is the sum, over every member, of what the member's own usage is: distinct content per repository plus LFS
-objects, counted exactly as in [what can be limited](#what-can-be-limited). Moving an owner into a group adds its bytes
+**Usage** is the sum, over every member, of what the member's own usage is: the space each repository uses, LFS
+objects included, counted exactly as in [what can be limited](#what-can-be-limited). Moving an owner into a group adds its bytes
 to the group's total and moving it out takes them away; nothing is ever deleted, and a group already past its limit
 simply refuses growth until use falls under it.
 
@@ -346,8 +367,8 @@ of its own owner. Concurrent writes by different members, on this server copy or
 pass the limit together. Moving an owner in or out, or deleting a resource owner, waits for those writes in flight and
 holds new ones off while the membership changes, so a write always counts the membership it locked. One narrow case
 remains: a write by an owner that was in no group and had no other limit when it started is not checked against a group
-it is moved into while that write is running; the next write counts its bytes. An owner's upload that cannot fit is also
-refused up front (`lfs_admit`), counting the open resumable uploads of every member.
+it is moved into while that write is running; the next write counts its bytes. An owner's LFS upload when the group's limit is
+already reached is also refused up front (`lfs_admit`), counting the open resumable uploads of every member.
 
 | Route | Notes |
 | --- | --- |

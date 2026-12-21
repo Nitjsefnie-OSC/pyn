@@ -128,6 +128,15 @@ pub enum PynError {
         used: u64,
         needed: u64,
     },
+    #[error(
+        "leftover upload limit reached: failed uploads left {used} bytes in {repository}, which may hold {limit}; \
+         an administrator frees them with `pyn-server reclaim-failed-uploads` after storage cleanup"
+    )]
+    LeftoverUploadLimitReached {
+        repository: String,
+        limit: u64,
+        used: u64,
+    },
     #[error("fork limit reached: {what} may have at most {limit} forks on this server")]
     ForkLimitReached { what: String, limit: u64 },
     #[error("forking {0} is not allowed: {1}")]
@@ -620,6 +629,7 @@ impl PynError {
             Self::StorageLimitReached { .. } | Self::ForkStorageLimitReached { .. } => {
                 "storage_limit_reached"
             }
+            Self::LeftoverUploadLimitReached { .. } => "leftover_upload_limit_reached",
             Self::ForkLimitReached { .. } => "fork_limit_reached",
             Self::ForkForbidden(..) => "fork_forbidden",
             Self::RepoStorageLimitReached { .. } => "repo_storage_limit_reached",

@@ -150,8 +150,9 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **The server's version:** the rules the pushes are judged by are those of 0.4.6 and later, so an older server is refused before
   anything is sent. A server whose version is not a release number, such as a development build, counts as current. Only a
   missing capabilities route (404) means a server that is too old; any other failure of that request is reported as it is.
-- **Storage limits:** the owner's, its resource owner's and the repository's own storage cap are read first. A history whose
-  distinct file content would pass one is refused before anything is sent, naming the limit, what counts against it and
+- **Storage limits:** the owner's, its resource owner's and the repository's own storage cap are read first. A limit already
+  reached, or one that the history's files of up to 1 MiB plus the pieces of its largest larger file would pass (larger
+  files are kept in pieces that versions share), refuses it before anything is sent, naming the limit, what counts against it and
   what the history needs. If the limits cannot be read the command warns that it could not check and goes on.
 - **Times:** a commit whose author or commit time is out of range is refused before anything is sent.
 - **The policy file in history:** it is an exclusive file unless the policy lists it as shared, so the same holds for it: the

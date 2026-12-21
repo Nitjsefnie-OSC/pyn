@@ -367,6 +367,7 @@ pub struct Settings {
     pub webhook_worker: Option<WebhookWorker>,
     pub max_locks: Option<u32>,
     pub unreferenced_upload_cap: Option<u64>,
+    pub leftover_upload_cap: Option<u64>,
     pub uploads_per_user: u32,
     pub uploads_per_server: u32,
     pub merges: usize,
@@ -592,6 +593,10 @@ impl Settings {
             "PYN_MAX_UNREFERENCED_UPLOAD_BYTES",
             optional_number("PYN_MAX_UNREFERENCED_UPLOAD_BYTES"),
         );
+        let leftover_upload_cap = c.or(
+            "PYN_MAX_LEFTOVER_UPLOAD_BYTES",
+            optional_number("PYN_MAX_LEFTOVER_UPLOAD_BYTES"),
+        );
         let update_check = c.or("PYN_UPDATE_CHECK", on_off("PYN_UPDATE_CHECK", false));
         let cert_interval = c
             .take(
@@ -625,6 +630,7 @@ impl Settings {
             webhook_worker,
             max_locks,
             unreferenced_upload_cap,
+            leftover_upload_cap,
             uploads_per_user,
             uploads_per_server,
             merges,

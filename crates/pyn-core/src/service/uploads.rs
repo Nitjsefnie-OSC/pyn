@@ -50,6 +50,9 @@ const UPLOAD_HOLD_SECS: i64 = 6 * 3600;
 /// Default ceiling on the bytes a repository holds in uploads that no revision names yet.
 pub const DEFAULT_UNREFERENCED_UPLOAD_BYTES: u64 = 32 << 30;
 
+/// Default ceiling on the bytes failed uploads may leave in a repository.
+pub const DEFAULT_LEFTOVER_UPLOAD_BYTES: u64 = 32 << 30;
+
 impl RepoService {
     /// Overrides the ceiling on unreferenced uploads (default `DEFAULT_UNREFERENCED_UPLOAD_BYTES`).
     pub fn with_unreferenced_cap(mut self, bytes: u64) -> Self {
@@ -57,7 +60,13 @@ impl RepoService {
         self
     }
 
-    /// Records the `bytes` a failed upload may have stored, so they count against the storage caps until cleanup. A
+    /// Overrides the ceiling on what failed uploads leave (default `DEFAULT_LEFTOVER_UPLOAD_BYTES`).
+    pub fn with_leftover_cap(mut self, bytes: u64) -> Self {
+        self.leftover_cap = bytes;
+        self
+    }
+
+    /// Records the `bytes` a failed upload may have stored, for the leftover ceiling and until cleanup. A
     /// failed record is logged and leaves them uncounted: the upload's own error is the one to report.
     pub(super) async fn note_failed_upload(&self, bytes: u64) {
         if bytes > 0
@@ -68,7 +77,7 @@ impl RepoService {
     }
 
     /// Reserves `expect` bytes of the unreferenced budget, stores what `reader` yields and records it. The bytes this
-    /// call newly wrote stay for GC when recording fails, and count as failed-upload bytes meanwhile.
+    /// call newly wrote stay for GC when recording fails, and are failed-upload bytes meanwhile.
     pub async fn upload(
         &self,
         reader: ObjectReader,
@@ -76,7 +85,7 @@ impl RepoService {
         max: Option<u64>,
         expect: u64,
     ) -> Result<ObjectId> {
-        self.admit_upload(expect, true).await?;
+        self.admit_upload().await?;
         let (reader, read) = Counted::wrap(reader);
         let hold = self
             .meta

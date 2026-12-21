@@ -177,14 +177,14 @@ pub(crate) async fn resource_owner_usage(
     let report = s.repos.resource_owner_report(&who, &name).await?;
     Ok(Json(api::ResourceOwnerUsage {
         resource_owner: resource_owner_dto(report.resource_owner),
-        usage: usage_dto(report.usage),
+        usage: usage_dto(report.usage, true),
         members: report
             .members
             .into_iter()
             .map(|(owner, kind, used)| api::ResourceOwnerMemberUsage {
                 owner: owner.to_string(),
                 kind: kind_dto(kind),
-                usage: usage_dto(used),
+                usage: usage_dto(used, true),
             })
             .collect(),
     }))

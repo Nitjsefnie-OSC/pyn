@@ -134,7 +134,7 @@ pub struct RepoRecord {
     pub name: String,
     pub visibility: Visibility,
     pub settings: RepoSettings,
-    /// Bytes of distinct content this repository may store; `None` is no cap of its own.
+    /// Bytes this repository may use; `None` is no cap of its own.
     pub storage_cap: Option<u64>,
     /// Fixed when the repository is created; a fork keeps its source's.
     pub object_format: ObjectFormat,
@@ -260,6 +260,22 @@ pub fn subtree_ids(id: &ObjectId, body: &[u8]) -> Result<Vec<ObjectId>> {
     Ok(entries
         .into_iter()
         .filter(|e| e.mode.is_tree())
+        .map(|e| e.id)
+        .collect())
+}
+
+/// The files and links that tree `id`, stored as `body`, names; submodule commits are not blobs.
+pub fn blob_ids(id: &ObjectId, body: &[u8]) -> Result<Vec<ObjectId>> {
+    let entries = pyn_object::parse_tree(id.algorithm(), body)
+        .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?;
+    Ok(entries
+        .into_iter()
+        .filter(|e| {
+            !matches!(
+                e.mode,
+                pyn_object::FileMode::Tree | pyn_object::FileMode::Gitlink
+            )
+        })
         .map(|e| e.id)
         .collect())
 }

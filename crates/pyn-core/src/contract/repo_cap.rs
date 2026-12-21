@@ -366,13 +366,10 @@ pub async fn usage_is_broken_down_by_folder_and_path_counting_content_once(store
         stored_bytes: bytes,
         files,
     };
+    // Each content counts under the path that first kept it; the copies add nothing.
     assert_eq!(
         report.folders,
-        vec![
-            folder("Source", 13, 1),
-            folder("Art", 10, 2),
-            folder("", 3, 1)
-        ]
+        vec![folder("Art", 10, 1), folder("Source", 3, 1)]
     );
     let paths = |p: &str, bytes, revisions| PathUsage {
         path: p.into(),
@@ -381,12 +378,7 @@ pub async fn usage_is_broken_down_by_folder_and_path_counting_content_once(store
     };
     assert_eq!(
         report.largest_paths,
-        vec![
-            paths("Source/c.cpp", 13, 2),
-            paths("Art/a.png", 10, 1),
-            paths("Art/b.png", 10, 1),
-            paths("README", 3, 1),
-        ]
+        vec![paths("Art/a.png", 10, 1), paths("Source/c.cpp", 3, 1),]
     );
     assert_eq!(
         store

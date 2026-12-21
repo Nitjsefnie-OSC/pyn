@@ -1103,3 +1103,61 @@ async fn damaged_objects_at_the_start_do_not_stall_the_scan() {
     assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 2);
     agree(&store, "stalled").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn content_the_backfill_has_not_named_still_reads_and_takes_no_upload_room() {
+    let store = store().await;
+    let repo = repo(&store, "unfilled").await;
+    for (path, n) in [("a", 5), ("b", 6)] {
+        commit(&store, &repo, vec![item(path, id(n), n, false, None)])
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE repo_objects SET named_at = NULL, first_path = NULL")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // One content has its old row, the other none at all.
+    sqlx::query("DELETE FROM repo_objects WHERE id = $1")
+        .bind(id(6).to_hex())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for n in [5, 6] {
+        assert!(store.has_content(&repo, &id(n)).await.unwrap(), "{n}");
+    }
+    let sizes = store.content_sizes(&repo, &[id(5), id(6)]).await.unwrap();
+    assert_eq!((sizes.get(&id(5)), sizes.get(&id(6))), (Some(&5), Some(&6)));
+    assert_eq!(
+        store.unknown_objects(&repo, &[id(5), id(6)]).await.unwrap(),
+        []
+    );
+    assert_eq!(store.unreferenced_bytes(&repo).await.unwrap(), 0);
+    store
+        .record_upload_pieces(&repo, &id(8), 3, &[], 3, UploadReservation(0))
+        .await
+        .unwrap();
+    store
+        .record_assembled(&repo, &id(9), 0, &[id(6)], 3)
+        .await
+        .unwrap();
+    // A row from before sizes were kept says 0: it is left out unless another of the same content knows.
+    sqlx::query("UPDATE revisions SET size = 0 WHERE content = $1")
+        .bind(id(6).to_hex())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let sizes = store.content_sizes(&repo, &[id(6)]).await.unwrap();
+    assert_eq!(sizes.get(&id(6)), None);
+    commit(&store, &repo, vec![item("c", id(6), 6, false, None)])
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repo_objects SET named_at = NULL WHERE id = $1")
+        .bind(id(6).to_hex())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let sizes = store.content_sizes(&repo, &[id(6)]).await.unwrap();
+    assert_eq!(sizes.get(&id(6)), Some(&6));
+}

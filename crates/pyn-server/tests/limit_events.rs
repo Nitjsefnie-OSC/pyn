@@ -468,7 +468,7 @@ async fn changeset_storage_refusal_records_the_owner_limit_event() {
             .checkin_changeset(&principal, entries, "write two paths".into())
             .await
             .unwrap_err();
-        assert_storage_error(&err, "alice", 3, 2);
+        assert_storage_error(&err, "alice", 3, 0);
     }
     assert_one_storage_event(&w, sub, 3).await;
 }
@@ -682,12 +682,12 @@ async fn an_upload_refused_at_recording_queues_nothing_and_leaves_the_storage_by
         )
         .await
         .unwrap_err();
-    assert_storage_error(&err, "alice", 1, 2);
+    assert_storage_error(&err, "alice", 1, 0);
     assert_one_storage_event(&w, sub, 1).await;
 }
 
 #[tokio::test]
-async fn an_assembly_refused_at_recording_queues_nothing_and_leaves_the_storage_bytes_slot_free() {
+async fn an_assembly_adds_no_bytes_and_a_refused_checkin_of_its_chunk_records_one_event() {
     use pyn_core::LimitsChange;
     use pyn_core::object::Keying;
 
@@ -713,12 +713,8 @@ async fn an_assembly_refused_at_recording_queues_nothing_and_leaves_the_storage_
         .await
         .unwrap();
     let sub = subscribe(&w).await;
-    let err = open
-        .service
-        .assemble(&[chunk, chunk], None)
-        .await
-        .unwrap_err();
-    assert_storage_error(&err, &open.record.id.to_string(), 3, 0);
+    // Its pieces are counted once already, so a repeated chunk does not reach the ceiling of 3.
+    open.service.assemble(&[chunk, chunk], None).await.unwrap();
     assert_eq!(deliveries(&w, sub).await, 0);
 
     w.access

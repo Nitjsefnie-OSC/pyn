@@ -43,8 +43,8 @@ What this means:
 - **Deduplication is within one repository.** The same bytes in two repositories are two objects. Per-repository records
   of the ids a repository may reference stay the isolation guarantee; the layout adds a physical separation under them.
 - **A fork is a full copy.** Forking copies the objects the fork's records name from the source's prefix to the fork's,
-  on the store's side (S3 `CopyObject`, a file copy on disk), and the bytes count for the forker ([limits](limits.md)). A
-  default-branch fork copies only what that branch reaches. The copy runs in a task that outlives the request, and an
+  on the store's side (S3 `CopyObject`, a file copy on disk), and the space counts for the forker ([limits](limits.md)). A
+  default-branch fork copies only what that branch reaches, the files of its trees and revisions with their pieces. The copy runs in a task that outlives the request, and an
   object the fork's records name that the source no longer holds fails the fork, which is then removed again. A server
   that stops in the middle of the copy cannot do that cleanup and leaves a fork with missing objects, which
   `check-objects` reports.
@@ -150,16 +150,18 @@ Each repository keeps its objects under its own [prefix](#layout), deduplicated 
 ids it may reference. An id enters the record when it is uploaded through that repository
 (`PUT .../objects`, `PUT .../objects/chunk`, `POST .../objects/assemble`, or a frame of a packed push or of
 `POST .../objects/packed`), and any content named by one of the
-repository's revisions counts as recorded. Check-in, changesets, pushed trees, restore and merge resolutions accept a
+repository's commits counts as recorded, as do the pieces of a large file. Check-in, changesets, pushed trees, restore and merge resolutions accept a
 content id only if the repository may reference it, and answer `400 object_missing` otherwise. `objects/missing` answers
 relative to the repository, so an id another repository uploaded is reported missing; the client uploads it and the bytes
 land under this repository's prefix. The answer is the same whether or not the store holds the id. Reading a blob by id
-(`GET .../objects/{id}`) still requires a revision of the repository to name it. Existing repositories are seeded from
+(`GET .../objects/{id}`) requires a commit of the repository to name it, so neither an upload not yet committed nor a
+single piece of a file can be read. Existing repositories are seeded from
 their revisions by the migration; the chunks of content from before the record existed are uploaded again on first use.
 
 An upload that no revision names yet is counted against the repository's unreferenced-upload ceiling (32 GiB by default; [`PYN_MAX_UNREFERENCED_UPLOAD_BYTES`](../configuration.md)). Past it,
-an upload is refused with `409 storage_limit_reached`, naming the repository. The bytes stop counting when a revision
-names them, and chunks stop counting once an assembled object holds them. Blobs an [LFS object](lfs.md) of the repository names
+an upload is refused with `409 storage_limit_reached`, naming the repository. The bytes stop counting when a commit
+names them. An assembled object counts through its chunks, each once, and pieces the repository already keeps do not
+count again. Blobs an [LFS object](lfs.md) of the repository names
 do not count either. These unreferenced records are also the input
 a future garbage collection works from.
 
@@ -186,8 +188,8 @@ every two minutes while it works, so a long join of a large file is never cut fr
 row simply runs out. A removal the store refused is held for ten minutes before the next try, so one that keeps
 failing never blocks the others. Opening an upload does not remove other uploads' folders; only the background sweep
 does. Removing a folder leaves the shared `uploads/` directory alone, so it cannot race another upload creating its
-own. A cancelled or lapsed upload counts toward the storage limits until its folder is gone; a finished one counts
-as the object it became.
+own. Parts count toward no storage limit; the check before a new LFS upload counts those of open uploads, and of
+cancelled or lapsed ones until their folder is gone. A finished upload counts as the object it became.
 
 An upload open before the upgrade keeps its parts among the LFS objects and finishes as before; what a cancelled or
 lapsed one of those leaves counts as `failed_bytes` until it is reclaimed.
@@ -196,8 +198,8 @@ lapsed one of those leaves counts as `failed_bytes` until it is reclaimed.
 unfinished upload is not content. `prune-orphaned-objects` lists and removes the upload folders of existing
 repositories that no open upload and no pending removal owns.
 
-Until then the bytes of a failed upload (and of a lapsed or cancelled resumable one opened before the upgrade) are recorded per repository and count against the storage
-limits as `failed_bytes` ([limits](limits.md)); reclaiming them lowers the count. They are recorded in the
+Until then the bytes of a failed upload (and of a lapsed or cancelled resumable one opened before the upgrade) are recorded per repository as `failed_bytes`, which have a ceiling of their own and count against no storage
+limit ([limits](limits.md#failed-uploads)); reclaiming them lowers the count. They are recorded in the
 metadata store, so the count survives a restart and is the same for every server copy.
 
 A chunk manifest is create-only on every store: a second put under the same id keeps the first and succeeds, because the

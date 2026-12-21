@@ -71,7 +71,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`repo visibility`](repo.md#pyn-repo-visibility) | `pyn repo visibility <NAME> <VISIBILITY>` | Make a repository public (anyone may read it) or private (members only). Owner and admin only. |
 | [`repo base-role`](repo.md#pyn-repo-base-role) | `pyn repo base-role <NAME> [ROLE]` | Show or set the role every member of the owning organization holds on a repository. Needs `manage_users`. |
 | [`repo usage`](repo.md#pyn-repo-usage) | `pyn repo usage [--breakdown] <NAME>` | Show the stored bytes, cap, files and revisions of a repository. |
-| [`repo storage-cap`](repo.md#pyn-repo-storage-cap) | `pyn repo storage-cap <NAME> <SIZE>` | Set the most distinct content a repository may store: bytes, or a size like 50G; `default` removes the cap. Owner, server administrator or a service credential with manage_limits. |
+| [`repo storage-cap`](repo.md#pyn-repo-storage-cap) | `pyn repo storage-cap <NAME> <SIZE>` | Set the most space a repository may use: bytes, or a size like 50G; `default` removes the cap. Owner, server administrator or a service credential with manage_limits. |
 | [`repo delete`](repo.md#pyn-repo-delete) | `pyn repo delete [--yes] <NAME>` | Delete a repository with its files, history, locks and access. Its audit log is kept. |
 | [`org`](org.md) | `pyn org <COMMAND>` | Create, inspect and delete organizations, and manage who belongs to them. |
 | [`org create`](org.md#pyn-org-create) | `pyn org create <NAME>` | Create an organization; you become its first owner. |

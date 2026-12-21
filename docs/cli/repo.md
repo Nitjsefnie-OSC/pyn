@@ -295,7 +295,7 @@ pyn repo usage [OPTIONS] <NAME>
 
 ## pyn repo storage-cap
 
-Set the most distinct content a repository may store: bytes, or a size like 50G; `default` removes the cap. Owner, server administrator or a service credential with manage_limits.
+Set the most space a repository may use: bytes, or a size like 50G; `default` removes the cap. Owner, server administrator or a service credential with manage_limits.
 
 ### Usage
 

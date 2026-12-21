@@ -57,7 +57,9 @@ use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
 };
 use crate::ratelimit::{RateLimitStore, RateState};
-use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate, Visibility, subtree_ids};
+use crate::repo::{
+    ForkCopy, ForkLimits, RepoRecord, RepoUpdate, Visibility, blob_ids, subtree_ids,
+};
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
@@ -115,8 +117,6 @@ struct State {
     removed_policies: BTreeMap<RepoId, RevisionId>,
     /// The policy revision each repository has had applied.
     applied_policies: BTreeMap<RepoId, RevisionId>,
-    /// Length of each distinct content in each repository.
-    sizes: HashMap<(RepoId, ObjectId), u64>,
     /// Every commit of each repository in the order written; the records carry no revisions.
     commits: HashMap<RepoId, Vec<Commit>>,
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
@@ -124,14 +124,10 @@ struct State {
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
     pointers: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
-    /// Uploads each repository may reference: size, and whether an assembled object already holds the chunk.
-    uploads: HashMap<(RepoId, ObjectId), (u64, bool)>,
     /// The object record: every stored piece of content of each repository.
     objects: HashMap<(RepoId, ObjectId), object_record::ObjectRow>,
     /// The pieces of the LFS objects stored in pieces: each piece counts once for its repository.
     lfs_lists: HashMap<(RepoId, String), Vec<(ObjectId, u64)>>,
-    /// The bytes of every upload of each repository, referenced or not: a bound that spares counting the unreferenced.
-    upload_bytes: HashMap<RepoId, u64>,
     lfs: HashMap<(RepoId, String), LfsObject>,
     tus: HashMap<(RepoId, String), TusSession>,
     tus_removals: Vec<TusRemoval>,
@@ -205,79 +201,84 @@ impl State {
         });
     }
 
-    fn stored_by(&self, owner: &UserId) -> u64 {
-        self.sizes
-            .iter()
-            .filter(|((r, _), _)| self.repos.get(r).is_some_and(|rec| &rec.owner == owner))
-            .map(|(_, size)| size)
+    /// What a storage limit counts of `repo`: content a commit names and LFS objects, each piece once.
+    fn counted(&self, repo: &RepoId) -> u64 {
+        let totals = self.storage_of(repo);
+        totals.named + totals.lfs
+    }
+
+    fn counted_by(&self, owner: &UserId) -> u64 {
+        self.repos
+            .values()
+            .filter(|r| &r.owner == owner)
+            .map(|r| self.counted(&r.id))
             .sum()
     }
 
-    fn group_used(&self, owners: &[UserId]) -> u64 {
-        owners
+    fn counted_by_all(&self, owners: &[UserId]) -> u64 {
+        owners.iter().map(|o| self.counted_by(o)).sum()
+    }
+
+    /// Refuses a write that added `added` counted bytes and left a total over a cap; `self` is after the write.
+    fn check_caps(&self, repo: &RepoId, cap: &StorageCap, added: u64) -> Result<()> {
+        if added == 0 {
+            return Ok(());
+        }
+        if let Some(max) = cap.max_bytes {
+            let total = self.counted_by(&cap.owner);
+            if total > max {
+                return Err(PynError::StorageLimitReached {
+                    owner: cap.owner.to_string(),
+                    limit: max,
+                    used: total.saturating_sub(added),
+                });
+            }
+        }
+        if let Some(group) = &cap.group {
+            let total = self.counted_by_all(&group.owners);
+            if total > group.max_bytes {
+                return Err(group.refusal(total.saturating_sub(added)));
+            }
+        }
+        if let Some(max) = cap.repo_max_bytes {
+            let total = self.counted(repo);
+            if total > max {
+                return Err(PynError::RepoStorageLimitReached {
+                    repository: cap.repository.clone(),
+                    limit: max,
+                    used: total.saturating_sub(added),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// What open resumable uploads of `repo` have sent, with the ended ones whose folders are not removed yet.
+    fn held_bytes(&self, repo: &RepoId) -> u64 {
+        let open: u64 = self
+            .tus
+            .values()
+            .filter(|s| &s.repo == repo)
+            .map(|s| s.offset)
+            .sum();
+        let waiting: u64 = self
+            .tus_removals
             .iter()
-            .map(|o| self.stored_by(o) + self.held_by(o))
-            .sum()
+            .filter(|r| &r.repo == repo && !r.finished)
+            .map(|r| r.size)
+            .sum();
+        open + waiting
     }
 
-    fn stored_in(&self, repo: &RepoId) -> u64 {
-        self.sizes
-            .iter()
-            .filter(|((r, _), _)| r == repo)
-            .map(|(_, size)| size)
-            .sum()
-    }
-
-    fn lfs_by(&self, owner: &UserId) -> u64 {
-        self.lfs
-            .iter()
-            .filter(|((r, _), _)| self.repos.get(r).is_some_and(|rec| &rec.owner == owner))
-            .map(|(_, o)| o.size)
-            .sum()
-    }
-
-    fn failed_by(&self, owner: &UserId) -> u64 {
-        self.failed
-            .iter()
-            .filter(|(r, _, _)| self.repos.get(r).is_some_and(|rec| &rec.owner == owner))
-            .map(|(_, bytes, _)| bytes)
-            .sum()
-    }
-
-    fn failed_in(&self, repo: &RepoId) -> u64 {
-        self.failed
-            .iter()
-            .filter(|(r, _, _)| r == repo)
-            .map(|(_, bytes, _)| bytes)
-            .sum()
-    }
-
-    /// LFS and failed-upload bytes: what counts against a cap besides revision content.
-    fn held_by(&self, owner: &UserId) -> u64 {
-        self.lfs_by(owner) + self.failed_by(owner)
-    }
-
-    fn held_in(&self, repo: &RepoId) -> u64 {
-        self.lfs_in(repo) + self.failed_in(repo)
-    }
-
-    fn lfs_in(&self, repo: &RepoId) -> u64 {
-        self.lfs
-            .iter()
-            .filter(|((r, _), _)| r == repo)
-            .map(|(_, o)| o.size)
-            .sum()
-    }
-
-    /// Whether a revision of `repo` names `id`: every content a revision names has its length in `sizes`.
-    fn names_content(&self, repo: &RepoId, id: &ObjectId) -> bool {
-        self.sizes.contains_key(&(repo.clone(), *id))
+    fn row(&self, repo: &RepoId, id: &ObjectId) -> Option<&object_record::ObjectRow> {
+        self.objects.get(&(repo.clone(), *id))
     }
 
     fn knows(&self, repo: &RepoId, id: &ObjectId) -> bool {
-        self.uploads.contains_key(&(repo.clone(), *id)) || self.names_content(repo, id)
+        self.row(repo, id).is_some()
     }
 
+    /// The bytes of uploads no commit names yet; blobs an LFS object names are left out.
     fn unreferenced(&self, repo: &RepoId) -> u64 {
         let lfs: HashSet<ObjectId> = self
             .lfs
@@ -285,43 +286,36 @@ impl State {
             .filter(|((r, _), _)| r == repo)
             .map(|(_, o)| o.object)
             .collect();
-        self.uploads
+        self.objects
             .iter()
-            .filter(|((r, id), (_, assembled))| {
-                r == repo && !assembled && !self.names_content(repo, id) && !lfs.contains(id)
-            })
-            .map(|(_, (size, _))| size)
+            .filter(|((r, id), row)| r == repo && row.is_unnamed_upload() && !lfs.contains(id))
+            .map(|(_, row)| row.size)
             .sum()
     }
 
-    fn uploaded(&self, repo: &RepoId) -> u64 {
-        self.upload_bytes.get(repo).copied().unwrap_or(0)
-    }
-
-    fn count_uploads(&mut self, repo: &RepoId) {
-        let total = self
-            .uploads
-            .iter()
-            .filter(|((r, _), _)| r == repo)
-            .map(|(_, (size, _))| size)
-            .sum();
-        self.upload_bytes.insert(repo.clone(), total);
-    }
-
-    fn record(&mut self, repo: &RepoId, id: &ObjectId, size: u64, cap: u64) -> Result<()> {
-        let key = (repo.clone(), *id);
-        if self.uploads.contains_key(&key) {
-            return Ok(());
-        }
-        self.uploads.insert(key.clone(), (size, false));
-        *self.upload_bytes.entry(repo.clone()).or_default() += size;
-        if self.uploaded(repo) <= cap {
+    /// Records an upload and its pieces, refused when it takes the unreferenced uploads past `cap`.
+    fn record(
+        &mut self,
+        repo: &RepoId,
+        id: &ObjectId,
+        size: u64,
+        pieces: &[(ObjectId, u64)],
+        cap: u64,
+    ) -> Result<()> {
+        let fresh: Vec<ObjectId> = std::iter::once(*id)
+            .chain(pieces.iter().map(|(p, _)| *p))
+            .filter(|i| self.row(repo, i).is_none())
+            .collect();
+        let new = fresh.first() == Some(id);
+        self.note_object(repo, id, size, pieces);
+        if !new {
             return Ok(());
         }
         let used = self.unreferenced(repo);
         if used > cap {
-            self.uploads.remove(&key);
-            self.count_uploads(repo);
+            for i in fresh {
+                self.objects.remove(&(repo.clone(), i));
+            }
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
                 limit: cap,
@@ -367,6 +361,7 @@ impl State {
     fn branch_pick(&self, repo: &RepoId, head: Option<&ObjectId>) -> Result<BranchPick> {
         let commits = head.map(|h| self.ancestors(repo, h)).unwrap_or_default();
         let mut trees = HashSet::new();
+        let mut tree_blobs = HashSet::new();
         let mut stack: Vec<ObjectId> = commits
             .iter()
             .filter_map(|c| self.commit_record(repo, c).map(|c| c.tree))
@@ -377,6 +372,7 @@ impl State {
             }
             if let Some(body) = self.trees.get(&(repo.clone(), id)) {
                 stack.extend(subtree_ids(&id, body)?);
+                tree_blobs.extend(blob_ids(&id, body)?);
             }
         }
         let mut last: HashMap<RepoPath, RevisionId> = HashMap::new();
@@ -409,6 +405,8 @@ impl State {
         for c in named.difference(&commits) {
             records.extend(self.ancestors(repo, c));
         }
+        let mut contents: HashSet<ObjectId> = contents;
+        contents.extend(tree_blobs);
         Ok(BranchPick {
             commits,
             trees,
@@ -889,52 +887,20 @@ impl State {
         }
     }
 
-    /// Appends every item's revision as revision of `commit`, or none: a failing item undoes the ones before it.
+    /// Appends every item's revision as revision of `commit`; the caller discards `self` when one fails.
     fn apply_items(
         &mut self,
         repo: &RepoId,
         items: Vec<ChangesetItem>,
         now: DateTime<Utc>,
-        cap: Option<&StorageCap>,
         commit: &ObjectId,
         (at_branch, merged_in): (&BTreeMap<RepoPath, RevisionId>, Option<&ObjectId>),
     ) -> Result<Vec<Revision>> {
         let (fresh, covered) = self.may_land_unlocked(repo, &items, now, at_branch, merged_in);
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
-        let undo: Vec<_> = items
-            .iter()
-            .map(|i| {
-                let key = (repo.clone(), i.revision.path.clone());
-                let size = (repo.clone(), i.revision.content);
-                let prior = (
-                    self.locks.get(&key).cloned(),
-                    self.revisions.get(&key).map_or(0, Vec::len),
-                    self.sizes.get(&size).copied(),
-                );
-                (key, size, prior)
-            })
-            .collect();
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            match self.commit(repo, item, now, cap, commit, (at_branch, &fresh)) {
-                Ok(rev) => out.push(rev),
-                Err(e) => {
-                    for (key, size, (lock, len, stored)) in undo {
-                        if let Some(v) = self.revisions.get_mut(&key) {
-                            v.truncate(len);
-                        }
-                        match lock {
-                            Some(l) => self.locks.insert(key, l),
-                            None => self.locks.remove(&key),
-                        };
-                        match stored {
-                            Some(n) => self.sizes.insert(size, n),
-                            None => self.sizes.remove(&size),
-                        };
-                    }
-                    return Err(e);
-                }
-            }
+            out.push(self.commit(repo, item, now, commit, (at_branch, &fresh))?);
         }
         if let Some(writer) = writer {
             self.release_spellings(repo, &writer, &covered, now);
@@ -950,7 +916,7 @@ impl State {
         commits: Vec<PushedCommit>,
         pusher: &Claimant,
         now: DateTime<Utc>,
-        (cap, import): (Option<&StorageCap>, bool),
+        import: bool,
     ) -> Result<Vec<Revision>> {
         if import && self.commits.get(repo).is_some_and(|c| !c.is_empty()) {
             return Err(PynError::NotFastForward(branch.to_string()));
@@ -1133,7 +1099,7 @@ impl State {
                     lock_holder: None,
                 })
                 .collect();
-            let revs = self.apply_items(repo, items, now, cap, &c.record.id, (&*at, None))?;
+            let revs = self.apply_items(repo, items, now, &c.record.id, (&*at, None))?;
             for r in &revs {
                 at.insert(r.path.clone(), r.id);
                 made.insert((c.record.id, r.path.clone()), r.clone());
@@ -1167,7 +1133,6 @@ impl State {
         repo: &RepoId,
         item: ChangesetItem,
         now: DateTime<Utc>,
-        cap: Option<&StorageCap>,
         commit: &ObjectId,
         (at_branch, fresh): (&BTreeMap<RepoPath, RevisionId>, &HashSet<RepoPath>),
     ) -> Result<Revision> {
@@ -1202,38 +1167,6 @@ impl State {
             });
         }
 
-        let size_key = (repo.clone(), revision.content);
-        if let Some(cap) = cap
-            && !st.sizes.contains_key(&size_key)
-        {
-            if let Some(max) = cap.max_bytes {
-                let used = st.stored_by(&cap.owner) + st.held_by(&cap.owner);
-                if used + revision.size > max {
-                    return Err(PynError::StorageLimitReached {
-                        owner: cap.owner.to_string(),
-                        limit: max,
-                        used,
-                    });
-                }
-            }
-            if let Some(group) = &cap.group {
-                let used = st.group_used(&group.owners);
-                if used + revision.size > group.max_bytes {
-                    return Err(group.refusal(used));
-                }
-            }
-            if let Some(max) = cap.repo_max_bytes {
-                let used = st.stored_in(repo) + st.held_in(repo);
-                if used + revision.size > max {
-                    return Err(PynError::RepoStorageLimitReached {
-                        repository: cap.repository.clone(),
-                        limit: max,
-                        used,
-                    });
-                }
-            }
-        }
-        st.sizes.insert(size_key, revision.size);
         let previous = st
             .revisions
             .get(&key)
@@ -1905,8 +1838,15 @@ impl MetadataStore for MemoryMetadataStore {
         let commit = &draft.record.id;
         let names = object_record::Naming::of(items.iter().map(|i| &i.revision));
         st.check_names(repo, &names)?;
-        let out = st.apply_items(repo, items, now, cap.as_ref(), commit, (&at_branch, None))?;
-        st.name_objects(repo, &names)?;
+        let before = st.storage_of(repo).named;
+        let mut work = st.clone();
+        let out = work.apply_items(repo, items, now, commit, (&at_branch, None))?;
+        work.name_objects(repo, &names)?;
+        if let Some(cap) = &cap {
+            let added = work.storage_of(repo).named.saturating_sub(before);
+            work.check_caps(repo, cap, added)?;
+        }
+        *st = work;
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             st.append_commit(repo, Some(branch), draft, &out);
@@ -1947,15 +1887,15 @@ impl MetadataStore for MemoryMetadataStore {
                 .flat_map(|c| c.items.iter()),
         );
         work.name_objects(repo, &names)?;
-        let out = work.push(
-            repo,
-            branch,
-            commits,
-            pusher,
-            now,
-            (cap.as_ref(), guard.import()),
-        )?;
+        let out = work.push(repo, branch, commits, pusher, now, guard.import())?;
         guarded?;
+        if let Some(cap) = &cap {
+            let added = work
+                .storage_of(repo)
+                .named
+                .saturating_sub(st.storage_of(repo).named);
+            work.check_caps(repo, cap, added)?;
+        }
         let freed: Vec<Lock> = held
             .iter()
             .map(|(_, lock)| lock)
@@ -2054,15 +1994,21 @@ impl MetadataStore for MemoryMetadataStore {
         )?;
         let names = object_record::Naming::of(merge.items.iter().map(|i| &i.revision));
         st.check_names(repo, &names)?;
-        let made = st.apply_items(
+        let before = st.storage_of(repo).named;
+        let mut work = st.clone();
+        let made = work.apply_items(
             repo,
             merge.items,
             now,
-            cap.as_ref(),
             &draft.record.id,
             (&at_branch, Some(&merge.other)),
         )?;
-        st.name_objects(repo, &names)?;
+        work.name_objects(repo, &names)?;
+        if let Some(cap) = &cap {
+            let added = work.storage_of(repo).named.saturating_sub(before);
+            work.check_caps(repo, cap, added)?;
+        }
+        *st = work;
         let commit = draft.record.id;
         let pointed: Vec<Revision> = merge
             .adopted
@@ -2595,7 +2541,7 @@ impl MetadataStore for MemoryMetadataStore {
         ids: &[ObjectId],
     ) -> Result<HashMap<ObjectId, u64>> {
         let st = self.state.locked();
-        let size = |id: &ObjectId| Some((*id, st.uploads.get(&(repo.clone(), *id))?.0));
+        let size = |id: &ObjectId| Some((*id, st.row(repo, id)?.size));
         Ok(ids.iter().filter_map(size).collect())
     }
 
@@ -2607,16 +2553,16 @@ impl MetadataStore for MemoryMetadataStore {
         let st = self.state.locked();
         Ok(contents
             .iter()
-            .filter_map(|c| st.sizes.get(&(repo.clone(), *c)).map(|n| (*c, *n)))
+            .filter_map(|c| st.row(repo, c).filter(|r| r.named).map(|r| (*c, r.size)))
             .collect())
     }
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool> {
-        let st = self.state.locked();
-        Ok(st
-            .revisions
-            .iter()
-            .any(|((r, _), revs)| r == repo && revs.iter().any(|v| &v.content == content)))
+        Ok(self
+            .state
+            .locked()
+            .row(repo, content)
+            .is_some_and(|r| r.named))
     }
 
     async fn record_upload_pieces(
@@ -2630,8 +2576,7 @@ impl MetadataStore for MemoryMetadataStore {
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        st.record(repo, id, size, cap)?;
-        st.note_object(repo, id, size, pieces);
+        st.record(repo, id, size, pieces, cap)?;
         // One budget count per byte: the hold leaves the reservation set in the same lock hold
         // that lands the bytes in `unreferenced`; a failed record keeps the hold releasable.
         st.reservations.remove(&reservation.0);
@@ -2651,38 +2596,17 @@ impl MetadataStore for MemoryMetadataStore {
         if st.lfs.contains_key(&key) {
             return Ok(false);
         }
-        if let Some(cap) = &cap {
-            if let Some(max) = cap.max_bytes {
-                let used = st.stored_by(&cap.owner) + st.held_by(&cap.owner);
-                if used.saturating_add(object.size) > max {
-                    return Err(PynError::StorageLimitReached {
-                        owner: cap.owner.to_string(),
-                        limit: max,
-                        used,
-                    });
-                }
-            }
-            if let Some(group) = &cap.group {
-                let used = st.group_used(&group.owners);
-                if used.saturating_add(object.size) > group.max_bytes {
-                    return Err(group.refusal(used));
-                }
-            }
-            if let Some(max) = cap.repo_max_bytes {
-                let used = st.stored_in(repo) + st.held_in(repo);
-                if used.saturating_add(object.size) > max {
-                    return Err(PynError::RepoStorageLimitReached {
-                        repository: cap.repository.clone(),
-                        limit: max,
-                        used,
-                    });
-                }
-            }
-        }
+        let before = st.storage_of(repo).lfs;
+        let mut work = st.clone();
         if !pieces.is_empty() {
-            st.lfs_lists.insert(key.clone(), pieces.to_vec());
+            work.lfs_lists.insert(key.clone(), pieces.to_vec());
         }
-        st.lfs.insert(key, object.clone());
+        work.lfs.insert(key, object.clone());
+        if let Some(cap) = &cap {
+            let added = work.storage_of(repo).lfs.saturating_sub(before);
+            work.check_caps(repo, cap, added)?;
+        }
+        *st = work;
         Ok(true)
     }
 
@@ -2696,7 +2620,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> Result<u64> {
-        Ok(self.state.locked().lfs_in(repo))
+        Ok(self.state.locked().storage_of(repo).lfs)
     }
 
     async fn tus_session(&self, repo: &RepoId, oid: &str) -> Result<Option<TusSession>> {
@@ -2913,20 +2837,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
-        let st = self.state.locked();
-        let open: u64 = st
-            .tus
-            .values()
-            .filter(|s| &s.repo == repo)
-            .map(|s| s.offset)
-            .sum();
-        let waiting: u64 = st
-            .tus_removals
-            .iter()
-            .filter(|r| &r.repo == repo && !r.finished)
-            .map(|r| r.size)
-            .sum();
-        Ok(open + waiting)
+        Ok(self.state.locked().held_bytes(repo))
     }
 
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> Result<u64> {
@@ -2956,7 +2867,7 @@ impl MetadataStore for MemoryMetadataStore {
         let st = self.state.locked();
         Ok(match area {
             crate::Area::Upload(_) => false,
-            crate::Area::Content => st.uploads.contains_key(&(repo.clone(), *id)),
+            crate::Area::Content => st.row(repo, id).is_some(),
             crate::Area::Lfs => st
                 .lfs
                 .iter()
@@ -2977,7 +2888,7 @@ impl MetadataStore for MemoryMetadataStore {
             }),
         );
         found.extend(
-            st.uploads
+            st.objects
                 .keys()
                 .map(|(r, id)| (r.clone(), Area::Content, *id)),
         );
@@ -3021,20 +2932,12 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(c) = chunks.iter().find(|c| !st.knows(repo, c)) {
             return Err(PynError::ObjectMissing(c.to_string()));
         }
-        let before = st.uploads.clone();
-        for c in chunks {
-            if let Some(u) = st.uploads.get_mut(&(repo.clone(), *c)) {
-                u.1 = true;
-            }
-        }
-        let recorded = st.record(repo, id, size, cap);
-        if recorded.is_err() {
-            st.uploads = before;
-        } else {
-            st.note_object(repo, id, size, &[]);
-            st.note_assembled(repo, id, chunks);
-        }
-        recorded
+        let pieces: Vec<(ObjectId, u64)> = chunks
+            .iter()
+            .map(|c| (*c, st.row(repo, c).map_or(0, |r| r.size)))
+            .collect();
+        st.record(repo, id, size, &pieces, cap)?;
+        Ok(())
     }
 
     async fn reserve_upload(
@@ -3054,11 +2957,7 @@ impl MetadataStore for MemoryMetadataStore {
             .filter(|(r, _, _)| r == repo)
             .map(|(_, b, _)| b)
             .sum();
-        let bound = st.uploaded(repo).saturating_add(held);
-        let used = match bound.saturating_add(bytes) > cap {
-            true => st.unreferenced(repo).saturating_add(held),
-            false => bound,
-        };
+        let used = st.unreferenced(repo).saturating_add(held);
         if used.saturating_add(bytes) > cap {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
@@ -3419,44 +3318,7 @@ impl MetadataStore for MemoryMetadataStore {
             pick.as_ref()
                 .is_none_or(|(p, _, _)| p.contents.contains(id))
         };
-        if limits.storage_bytes.is_some() || limits.group.is_some() {
-            let stored: u64 = st
-                .sizes
-                .iter()
-                .filter(|((r, c), _)| r == &source && keep_content(c))
-                .map(|(_, size)| size)
-                .sum();
-            let lfs: u64 = st
-                .lfs
-                .iter()
-                .filter(|((r, oid), _)| r == &source && keep_lfs(oid))
-                .map(|(_, o)| o.size)
-                .sum();
-            let needed = stored + lfs;
-            if let Some(limit) = limits.storage_bytes {
-                let used = st.stored_by(owner) + st.held_by(owner);
-                if used + needed > limit {
-                    return Err(PynError::ForkStorageLimitReached {
-                        owner: owner.to_string(),
-                        limit,
-                        used,
-                        needed,
-                    });
-                }
-            }
-            if let Some(group) = &limits.group {
-                let used = st.group_used(&group.owners);
-                if used + needed > group.max_bytes {
-                    return Err(PynError::ForkStorageLimitReached {
-                        owner: format!("resource owner {}", group.name),
-                        limit: group.max_bytes,
-                        used,
-                        needed,
-                    });
-                }
-            }
-        }
-        self.outbox.queue(events)?;
+        let mut work = st.clone();
         let (from, to) = (&source, &fork.id);
         fn copy_rows<K: Clone + Eq + std::hash::Hash, V: Clone>(
             map: &mut HashMap<K, V>,
@@ -3474,20 +3336,17 @@ impl MetadataStore for MemoryMetadataStore {
                 .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| id <= *last))
         };
         let revision = |path: &RepoPath, v: &Revision| revision_kept(path, v.id);
-        copy_rows(&mut st.revisions, |(r, p), revs| {
+        copy_rows(&mut work.revisions, |(r, p), revs| {
             let kept: Vec<_> = revs.iter().filter(|v| revision(p, v)).cloned().collect();
             swap(r)
                 .filter(|_| !kept.is_empty())
                 .map(|r| ((r, p.clone()), kept))
         });
-        copy_rows(&mut st.sizes, |(r, c), v| {
-            swap(r).filter(|_| keep_content(c)).map(|r| ((r, *c), *v))
-        });
-        copy_rows(&mut st.trees, |(r, c), v| {
+        copy_rows(&mut work.trees, |(r, c), v| {
             swap(r).filter(|_| tree(c)).map(|r| ((r, *c), v.clone()))
         });
         let record = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.records.contains(id));
-        copy_rows(&mut st.pointers, |(r, c), v| {
+        copy_rows(&mut work.pointers, |(r, c), v| {
             let kept: Vec<_> = v
                 .iter()
                 .filter(|(p, id)| revision_kept(p, *id))
@@ -3497,36 +3356,32 @@ impl MetadataStore for MemoryMetadataStore {
                 .filter(|_| record(c) && !kept.is_empty())
                 .map(|r| ((r, *c), kept))
         });
-        copy_rows(&mut st.uploads, |(r, c), v| {
-            swap(r).filter(|_| object(c)).map(|r| ((r, *c), *v))
-        });
-        st.count_uploads(to);
         let pieces: HashSet<ObjectId> = st
             .objects
             .iter()
             .filter(|((r, c), _)| r == from && object(c))
             .flat_map(|(_, row)| row.chunks.iter().flatten().copied())
             .collect();
-        copy_rows(&mut st.objects, |(r, c), v| {
+        copy_rows(&mut work.objects, |(r, c), v| {
             swap(r)
                 .filter(|_| object(c) || pieces.contains(c))
                 .map(|r| ((r, *c), v.clone()))
         });
-        copy_rows(&mut st.lfs_lists, |(r, o), v| {
+        copy_rows(&mut work.lfs_lists, |(r, o), v| {
             swap(r)
                 .filter(|_| keep_lfs(o))
                 .map(|r| ((r, o.clone()), v.clone()))
         });
-        copy_rows(&mut st.lfs, |(r, o), v| {
+        copy_rows(&mut work.lfs, |(r, o), v| {
             swap(r)
                 .filter(|_| keep_lfs(o))
                 .map(|r| ((r, o.clone()), v.clone()))
         });
-        copy_rows(&mut st.commits, |r, v| {
+        copy_rows(&mut work.commits, |r, v| {
             let kept = v.iter().filter(|c| record(&c.id)).cloned().collect();
             swap(r).map(|r| (r, kept))
         });
-        copy_rows(&mut st.branches, |r, v| {
+        copy_rows(&mut work.branches, |r, v| {
             let kept = match &pick {
                 None => v.clone(),
                 Some((_, (name, head), _)) => v
@@ -3541,16 +3396,41 @@ impl MetadataStore for MemoryMetadataStore {
             };
             swap(r).map(|r| (r, kept))
         });
-        copy_rows(&mut st.tags, |r, v| {
+        copy_rows(&mut work.tags, |r, v| {
             let kept = v.iter().filter(|t| commit(&t.commit)).cloned().collect();
             swap(r).map(|r| (r, kept))
         });
-        if let Some(mark) = st.applied_policies.get(from).copied() {
-            st.applied_policies.insert(to.clone(), mark);
+        if let Some(mark) = work.applied_policies.get(from).copied() {
+            work.applied_policies.insert(to.clone(), mark);
         }
-        st.redirects
+        let needed = work.counted(to);
+        if let Some(limit) = limits.storage_bytes {
+            let used = st.counted_by(owner);
+            if used.saturating_add(needed) > limit {
+                return Err(PynError::ForkStorageLimitReached {
+                    owner: owner.to_string(),
+                    limit,
+                    used,
+                    needed,
+                });
+            }
+        }
+        if let Some(group) = &limits.group {
+            let used = st.counted_by_all(&group.owners);
+            if used.saturating_add(needed) > group.max_bytes {
+                return Err(PynError::ForkStorageLimitReached {
+                    owner: format!("resource owner {}", group.name),
+                    limit: group.max_bytes,
+                    used,
+                    needed,
+                });
+            }
+        }
+        self.outbox.queue(events)?;
+        work.redirects
             .remove(&(fork.owner.clone(), fork.name.to_lowercase()));
-        st.repos.insert(fork.id.clone(), fork.clone());
+        work.repos.insert(fork.id.clone(), fork.clone());
+        *st = work;
         Ok(fork)
     }
 
@@ -3560,7 +3440,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(pick
             .contents
             .into_iter()
-            .map(|c| (c, st.sizes.get(&(repo.clone(), c)).copied().unwrap_or(0)))
+            .map(|c| (c, st.row(repo, &c).map_or(0, |r| r.size)))
             .collect())
     }
 
@@ -3754,7 +3634,6 @@ impl MetadataStore for MemoryMetadataStore {
         st.locks.retain(|(r, _), _| r != id);
         st.expiry_warned.retain(|(r, _), _| r != id);
         st.revisions.retain(|(r, _), _| r != id);
-        st.sizes.retain(|(r, _), _| r != id);
         st.commits.remove(id);
         st.trees.retain(|(r, _), _| r != id);
         st.branches.remove(id);
@@ -3762,10 +3641,8 @@ impl MetadataStore for MemoryMetadataStore {
         st.applied_policies.remove(id);
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
-        st.uploads.retain(|(r, _), _| r != id);
         st.objects.retain(|(r, _), _| r != id);
         st.lfs_lists.retain(|(r, _), _| r != id);
-        st.upload_bytes.remove(id);
         st.lfs.retain(|(r, _), _| r != id);
         st.tus.retain(|(r, _), _| r != id);
         st.failed.retain(|(r, _, _)| r != id);
@@ -3783,13 +3660,21 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage> {
         let st = self.state.locked();
+        let owned = || {
+            st.repos
+                .values()
+                .filter(|r| &r.owner == owner)
+                .map(|r| &r.id)
+        };
         Ok(Usage {
             repositories: st.repos.values().filter(|r| &r.owner == owner).count() as u64,
             members: None,
             owned_orgs: None,
-            stored_bytes: st.stored_by(owner),
-            lfs_bytes: st.lfs_by(owner),
-            failed_bytes: st.failed_by(owner),
+            stored_bytes: owned().map(|r| st.storage_of(r).named).sum(),
+            lfs_bytes: owned().map(|r| st.storage_of(r).lfs).sum(),
+            failed_bytes: owned().map(|r| st.storage_of(r).leftover).sum(),
+            unnamed_bytes: owned().map(|r| st.storage_of(r).unnamed).sum(),
+            open_upload_bytes: owned().map(|r| st.held_bytes(r)).sum(),
         })
     }
 
@@ -3805,34 +3690,35 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {
         let st = self.state.locked();
-        let mut folders: HashMap<String, (HashMap<ObjectId, u64>, u64)> = HashMap::new();
-        let mut paths = Vec::new();
-        for (_, revs) in st.revisions.iter().filter(|((r, _), _)| r == repo) {
-            let Some(first) = revs.first() else { continue };
-            let distinct: HashMap<ObjectId, u64> = revs
-                .iter()
-                .map(|v| {
-                    let size = st.sizes.get(&(repo.clone(), v.content));
-                    (v.content, size.copied().unwrap_or(0))
-                })
-                .collect();
-            let entry = folders
-                .entry(top_folder(first.path.as_str()).to_string())
-                .or_default();
-            entry.0.extend(distinct.iter().map(|(c, s)| (*c, *s)));
-            entry.1 += 1;
-            paths.push(PathUsage {
-                path: first.path.to_string(),
-                stored_bytes: distinct.values().sum(),
-                revisions: revs.len() as u64,
-            });
+        let mut paths: HashMap<&str, (u64, u64)> = HashMap::new();
+        for ((r, _), row) in &st.objects {
+            let Some(path) = row.first_path.as_deref().filter(|_| r == repo) else {
+                continue;
+            };
+            let entry = paths.entry(path).or_default();
+            entry.0 += row.counted();
+            entry.1 += u64::from(row.named);
+        }
+        let mut folders: HashMap<&str, (u64, u64)> = HashMap::new();
+        for (path, (bytes, versions)) in &paths {
+            let entry = folders.entry(top_folder(path)).or_default();
+            entry.0 += bytes;
+            entry.1 += u64::from(*versions > 0);
         }
         let folders = folders
             .into_iter()
-            .map(|(folder, (content, files))| FolderUsage {
-                folder,
-                stored_bytes: content.values().sum(),
+            .map(|(folder, (stored_bytes, files))| FolderUsage {
+                folder: folder.to_string(),
+                stored_bytes,
                 files,
+            })
+            .collect();
+        let paths = paths
+            .into_iter()
+            .map(|(path, (stored_bytes, revisions))| PathUsage {
+                path: path.to_string(),
+                stored_bytes,
+                revisions,
             })
             .collect();
         Ok(RepoBreakdown::new(folders, paths))
@@ -3841,15 +3727,13 @@ impl MetadataStore for MemoryMetadataStore {
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
         let st = self.state.locked();
         let in_repo = || st.revisions.iter().filter(|((r, _), _)| r == repo);
+        let totals = st.storage_of(repo);
         Ok(RepoUsage {
-            stored_bytes: st
-                .sizes
-                .iter()
-                .filter(|((r, _), _)| r == repo)
-                .map(|(_, size)| size)
-                .sum(),
-            lfs_bytes: st.lfs_in(repo),
-            failed_bytes: st.failed_in(repo),
+            stored_bytes: totals.named,
+            lfs_bytes: totals.lfs,
+            failed_bytes: totals.leftover,
+            unnamed_bytes: totals.unnamed,
+            open_upload_bytes: st.held_bytes(repo),
             files: in_repo().count() as u64,
             revisions: in_repo().map(|(_, revs)| revs.len() as u64).sum(),
         })

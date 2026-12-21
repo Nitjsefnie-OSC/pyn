@@ -25,7 +25,8 @@ pub(crate) fn kind_dto(kind: AccountKind) -> api::OwnerKind {
     }
 }
 
-pub(crate) fn usage_dto(u: pyn_core::Usage) -> api::Usage {
+/// `disk` adds the bytes on disk that no limit counts.
+pub(crate) fn usage_dto(u: pyn_core::Usage, disk: bool) -> api::Usage {
     api::Usage {
         repositories: u.repositories,
         members: u.members,
@@ -33,6 +34,8 @@ pub(crate) fn usage_dto(u: pyn_core::Usage) -> api::Usage {
         stored_bytes: u.stored_bytes,
         lfs_bytes: u.lfs_bytes,
         failed_bytes: u.failed_bytes,
+        unnamed_bytes: disk.then_some(u.unnamed_bytes),
+        open_upload_bytes: disk.then_some(u.open_upload_bytes),
     }
 }
 
@@ -121,27 +124,34 @@ pub(crate) async fn owner_usage(
         .repos
         .owner_report(&who, &UserId::new(owner.clone()))
         .await?;
+    let disk = s.access.sees_disk_usage(&who).await?;
     Ok(Json(api::OwnerUsage {
         owner,
         owner_id: report.limits.id.to_string(),
         limits: owner_limits_dto(report.limits),
-        usage: usage_dto(report.usage),
-        resource_owner_usage: report.resource_owner_usage.map(usage_dto),
+        usage: usage_dto(report.usage, disk),
+        resource_owner_usage: report.resource_owner_usage.map(|u| usage_dto(u, disk)),
         repositories: report
             .repositories
             .into_iter()
-            .map(|(record, used)| repo_usage_dto(&record, used))
+            .map(|(record, used)| repo_usage_dto(&record, used, disk))
             .collect(),
     }))
 }
 
-fn repo_usage_dto(record: &pyn_core::RepoRecord, used: pyn_core::RepoUsage) -> api::RepoUsage {
+fn repo_usage_dto(
+    record: &pyn_core::RepoRecord,
+    used: pyn_core::RepoUsage,
+    disk: bool,
+) -> api::RepoUsage {
     api::RepoUsage {
         repository: record.address(),
         repo_id: record.id.to_string(),
         stored_bytes: used.stored_bytes,
         lfs_bytes: used.lfs_bytes,
         failed_bytes: used.failed_bytes,
+        unnamed_bytes: disk.then_some(used.unnamed_bytes),
+        open_upload_bytes: disk.then_some(used.open_upload_bytes),
         files: used.files,
         revisions: used.revisions,
         storage_cap: record.storage_cap,
@@ -152,14 +162,22 @@ fn repo_usage_dto(record: &pyn_core::RepoRecord, used: pyn_core::RepoUsage) -> a
     responses((status = 200, body = api::RepoUsage, description = "readable by anyone who can read the repository")))]
 pub(crate) async fn repo_usage(
     State(s): State<AppState>,
-    RepoReader { repo: open, .. }: RepoReader,
+    RepoReader {
+        repo: open,
+        identity,
+        ..
+    }: RepoReader,
 ) -> ApiResult<Json<api::RepoUsage>> {
     let used = s.repos.repo_usage(&open.record).await?;
-    Ok(Json(repo_usage_dto(&open.record, used)))
+    let disk = match &identity {
+        Some(who) => s.access.sees_disk_usage(who).await?,
+        None => false,
+    };
+    Ok(Json(repo_usage_dto(&open.record, used, disk)))
 }
 
 #[utoipa::path(get, tag = "Usage and limits", summary = "Break down a repository's storage usage", path = "/v1/repos/{owner}/{name}/usage/breakdown", operation_id = "repo_usage_breakdown", params(RepoAddress),
-    responses((status = 200, body = api::RepoUsageBreakdown, description = "distinct stored bytes by top-level folder and the largest paths"),
+    responses((status = 200, body = api::RepoUsageBreakdown, description = "stored bytes by top-level folder and the largest paths"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the manage_roles permission (repository admin)"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
 pub(crate) async fn repo_usage_breakdown(

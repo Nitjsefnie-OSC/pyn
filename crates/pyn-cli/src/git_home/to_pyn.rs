@@ -744,9 +744,15 @@ fn check_storage(
     if found.is_empty() {
         return;
     }
-    let mut needed = 0u64;
+    // A larger file is kept in pieces that versions share, so of those only the largest says what is new at least.
+    let (mut needed, mut largest) = (0u64, Vec::new());
     for old in rw.blobs.keys() {
         match git.repo.blob(old) {
+            Ok(bytes) if bytes.len() > SMALL_OBJECT => {
+                if bytes.len() > largest.len() {
+                    largest = bytes;
+                }
+            }
             Ok(bytes) => needed += bytes.len() as u64,
             Err(e) => {
                 eprintln!("warning: could not size the files to check the storage limits ({e:#})");
@@ -754,6 +760,7 @@ fn check_storage(
             }
         }
     }
+    needed += convert_storage::distinct_bytes(&largest);
     if let Some(why) = convert_storage::over(needed, &found) {
         fatal(&format!("{why}. Nothing was changed"));
     }

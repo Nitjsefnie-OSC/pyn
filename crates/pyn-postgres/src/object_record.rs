@@ -76,8 +76,7 @@ async fn lock_rows(
     Ok(())
 }
 
-/// Records the pieces of `id`: a row for each piece that has none (marked assembled, so the readers that predate the
-/// record count nothing for them) and the list on `id`'s row when it has none.
+/// Records the pieces of `id`: a row for each piece that has none, and the list on `id`'s row when it has none.
 pub(crate) async fn record_pieces(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
@@ -98,8 +97,8 @@ pub(crate) async fn record_pieces(
             lens.push(column(*len, "size")?);
         }
         sqlx::query(
-            "INSERT INTO repo_objects (repo, id, size, assembled)
-             SELECT $1, t.id, t.size, true FROM UNNEST($2::text[], $3::bigint[]) AS t(id, size)
+            "INSERT INTO repo_objects (repo, id, size)
+             SELECT $1, t.id, t.size FROM UNNEST($2::text[], $3::bigint[]) AS t(id, size)
              ORDER BY t.id COLLATE \"C\" ON CONFLICT DO NOTHING",
         )
         .bind(repo.as_str())
@@ -176,18 +175,19 @@ impl Named {
 /// The naming step of every stored commit, inside its transaction after the repository hold and the owner's storage
 /// lock. Blobs the server made itself get their rows and lists; a client's id without a row is `ObjectMissing` and is
 /// never inserted. Then `named_at` and `first_path` are set where empty, and `first_path` on the pieces of the lists.
+/// Returns the bytes this adds to what the repository's named content counts.
 pub(crate) async fn name_objects(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     items: &[Named],
     first_new: u64,
-) -> Result<()> {
+) -> Result<u64> {
     let mut named: BTreeMap<String, &Named> = BTreeMap::new();
     for item in items {
         named.entry(item.content.to_hex()).or_insert(item);
     }
     if named.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     lock_totals(tx, repo).await?;
     // Objects of a v0.4.7 history may not be recorded yet when the backfill has not reached this repository. Only
@@ -196,6 +196,7 @@ pub(crate) async fn name_objects(
     for chunk in all.chunks(BATCH) {
         seed_from_revisions(tx, repo, chunk, Some(column(first_new, "commit number")?)).await?;
     }
+    let before = named_bytes(tx, repo).await?;
     let clients: Vec<&str> = named
         .iter()
         .filter(|(_, i)| i.from_client)
@@ -249,7 +250,12 @@ pub(crate) async fn name_objects(
         .await
         .map_err(db)?;
     }
-    name_pieces(tx, repo, &ids).await
+    name_pieces(tx, repo, &ids).await?;
+    Ok(named_bytes(tx, repo).await?.saturating_sub(before))
+}
+
+async fn named_bytes(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<u64> {
+    Ok(totals(&mut **tx, repo).await?.named)
 }
 
 /// Sets `first_path` on the pieces of the lists of `named` (content id, path), in id order and in batches.
@@ -351,12 +357,15 @@ pub(crate) async fn record_lfs_pieces(
     Ok(())
 }
 
-pub(crate) async fn totals(pool: &PgPool, repo: &RepoId) -> Result<RepoStorage> {
+pub(crate) async fn totals<'e>(
+    exec: impl sqlx::Executor<'e, Database = Postgres>,
+    repo: &RepoId,
+) -> Result<RepoStorage> {
     let row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT named_bytes, unnamed_bytes, lfs_bytes, leftover_bytes FROM repo_storage WHERE repo = $1",
     )
     .bind(repo.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
     .map_err(db)?;
     let Some((named, unnamed, lfs, leftover)) = row else {

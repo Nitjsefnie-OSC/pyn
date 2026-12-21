@@ -837,10 +837,9 @@ async fn a_repository_cap_refuses_lfs_uploads_per_object() {
     assert_eq!(r.0, StatusCode::OK, "{}", String::from_utf8_lossy(&r.1));
     assert_eq!(put(&w, &w.bob, b"123456").await.status, StatusCode::OK);
 
-    let r = batch(&w, &w.bob, upload_batch(vec![spec(b"abcdef"), spec(b"xy")])).await;
-    let objects = r.json()["objects"].as_array().unwrap().clone();
-    assert_eq!(objects[0]["error"]["code"], 413);
-    assert!(objects[1]["actions"]["upload"].is_object());
+    // Below the cap the declared size is not judged; the upload itself is refused.
+    let r = batch(&w, &w.bob, upload_batch(vec![spec(b"abcdef")])).await;
+    assert!(r.json()["objects"][0]["actions"]["upload"].is_object());
     let r = put(&w, &w.bob, b"abcdef").await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(r.json()["message"].as_str().unwrap().contains("alice/game"));
@@ -848,6 +847,9 @@ async fn a_repository_cap_refuses_lfs_uploads_per_object() {
         get_with(&w, &w.bob, &oid(b"abcdef"), None).await.status,
         StatusCode::NOT_FOUND
     );
+    assert_eq!(put(&w, &w.bob, b"wxyz").await.status, StatusCode::OK);
+    let r = batch(&w, &w.bob, upload_batch(vec![spec(b"xy")])).await;
+    assert_eq!(r.json()["objects"][0]["error"]["code"], 413);
 }
 
 #[tokio::test]

@@ -367,7 +367,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   owner or to public repositories gets null for a private source its user has a role in.
   `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name,
   [paged](#paged-lists) as `{repos, next_after}`. Pull requests between a fork and its source come later.
-- **Storage.** A fork counts in full against the forking owner's [storage limit](limits.md): the revision and LFS bytes it copies,
+- **Storage.** A fork counts in full against the forking owner's [storage limit](limits.md): the space its content and LFS objects use,
   as if uploaded, even where the server shares the stored objects; a default-branch fork counts only what it copied. A fork that would take the owner past the limit is refused with
   `409 storage_limit_reached`, whose message says how many bytes the fork needs, how many the owner uses and the limit, and nothing is
   created. The owner's repository limit applies too (`409 repo_limit_reached`).

@@ -4515,6 +4515,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; content_the_server_made_gets_a_record_and_a_clients_unknown_id_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_pieces_count_once_for_the_repository_and_leftovers_apart);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_full_fork_copies_the_record_as_it_is);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cap_counts_the_new_pieces_and_never_leftovers);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; folders_add_up_to_the_named_bytes_here_and_in_a_fork);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_forks_breakdown_holds_only_what_it_kept);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_unnamed_upload_and_a_piece_cannot_be_read_by_id);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_cannot_fit_is_refused_before_its_body_is_read);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_list_learned_after_the_naming_keeps_the_bytes_named);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_whose_only_piece_is_itself_counts_its_size);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_lock_or_policy_record);
@@ -4539,7 +4544,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cancel_cannot_remove_the_parts_of_an_append_in_flight);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_open_before_folders_keeps_its_parts_where_they_were);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_legacy_upload_that_is_cancelled_keeps_its_bytes_counted);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; failed_uploads_count_against_the_caps_until_reclaimed);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; failed_uploads_fill_their_own_ceiling_and_never_a_storage_cap);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; cancelled_and_lapsed_resumable_uploads_leave_no_part_and_count_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_append_holds_the_upload_until_it_ends_or_its_lease_lapses);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; open_resumable_uploads_are_limited_per_user_and_count_against_the_caps);

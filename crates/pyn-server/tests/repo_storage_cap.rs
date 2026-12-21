@@ -266,13 +266,13 @@ async fn the_breakdown_is_for_repository_admins_and_lists_folders_and_paths() {
         .iter()
         .map(|f| (f.folder.as_str(), f.stored_bytes, f.files))
         .collect();
-    assert_eq!(folders, [("Art", 10, 2), ("", 3, 1)]);
+    assert_eq!(folders, [("Art", 10, 1), ("", 3, 1)]);
     let paths: Vec<_> = report
         .largest_paths
         .iter()
         .map(|p| p.path.as_str())
         .collect();
-    assert_eq!(paths, ["Art/a.png", "Art/b.png", "notes"]);
+    assert_eq!(paths, ["Art/a.png", "notes"]);
 
     let r = send(
         &app,

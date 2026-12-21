@@ -25,7 +25,10 @@ use crate::repo::{
     Visibility,
 };
 use crate::rules::{Mode, POLICY_PATH, Rules, starter_policy};
-use crate::service::{DEFAULT_UNREFERENCED_UPLOAD_BYTES, LockLimit, RepoService, ServiceConfig};
+use crate::service::{
+    DEFAULT_LEFTOVER_UPLOAD_BYTES, DEFAULT_UNREFERENCED_UPLOAD_BYTES, LockLimit, RepoService,
+    ServiceConfig,
+};
 use crate::store::MetadataStore;
 use crate::sync::Locked;
 use crate::types::{Lock, RepoPath, UserId};
@@ -118,6 +121,7 @@ pub struct Repositories {
     initial_policy: Option<String>,
     default_max_locks: u32,
     unreferenced_cap: u64,
+    leftover_cap: u64,
     uploads: crate::gate::UploadGate,
     merge_slots: Arc<tokio::sync::Semaphore>,
     branch_stale_days: u32,
@@ -367,6 +371,7 @@ impl Repositories {
             initial_policy: None,
             default_max_locks: DEFAULT_MAX_LOCKS_PER_USER,
             unreferenced_cap: DEFAULT_UNREFERENCED_UPLOAD_BYTES,
+            leftover_cap: DEFAULT_LEFTOVER_UPLOAD_BYTES,
             uploads: crate::gate::UploadGate::default(),
             merge_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::merge::default_concurrent_merges(),
@@ -405,6 +410,16 @@ impl Repositories {
     pub fn with_unreferenced_upload_cap(mut self, bytes: u64) -> Self {
         self.unreferenced_cap = bytes;
         self
+    }
+
+    /// The most bytes of failed uploads one repository may hold before new uploads are refused; 0 refuses all.
+    pub fn with_leftover_upload_cap(mut self, bytes: u64) -> Self {
+        self.leftover_cap = bytes;
+        self
+    }
+
+    pub fn leftover_upload_cap(&self) -> u64 {
+        self.leftover_cap
     }
 
     /// The most uploads one user, and the whole process, may run at once.
@@ -529,6 +544,7 @@ impl Repositories {
                 .with_repo_storage_cap(record.address(), record.storage_cap)
                 .with_owner_writes(self.access.clone())
                 .with_unreferenced_cap(self.unreferenced_cap)
+                .with_leftover_cap(self.leftover_cap)
                 .with_merge_slots(self.merge_slots.clone()),
         );
         svc.load_policy().await?;
@@ -815,8 +831,8 @@ impl Repositories {
             })
             .collect();
         repositories.sort_by(|(a, x), (b, y)| {
-            (y.stored_bytes + y.lfs_bytes + y.failed_bytes, a.address())
-                .cmp(&(x.stored_bytes + x.lfs_bytes + x.failed_bytes, b.address()))
+            (y.stored_bytes + y.lfs_bytes, a.address())
+                .cmp(&(x.stored_bytes + x.lfs_bytes, b.address()))
         });
         let resource_owner_usage = match &limits.resource_owner {
             Some(group) => Some(self.group_usage(&group.id).await?.0),
@@ -840,6 +856,8 @@ impl Repositories {
             total.stored_bytes += used.stored_bytes;
             total.lfs_bytes += used.lfs_bytes;
             total.failed_bytes += used.failed_bytes;
+            total.unnamed_bytes += used.unnamed_bytes;
+            total.open_upload_bytes += used.open_upload_bytes;
             each.push((member, used));
         }
         Ok((total, each))

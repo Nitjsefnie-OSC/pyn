@@ -26,7 +26,7 @@ pub use lfs_tus::{
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
     TUS_SESSION_TTL_HOURS, TusAppended, TusError, TusStatus,
 };
-pub use uploads::DEFAULT_UNREFERENCED_UPLOAD_BYTES;
+pub use uploads::{DEFAULT_LEFTOVER_UPLOAD_BYTES, DEFAULT_UNREFERENCED_UPLOAD_BYTES};
 
 pub use archive::{
     ARCHIVE_PAGE, ArchiveLimits, ArchiveSize, DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES,
@@ -418,6 +418,7 @@ pub struct RepoService {
     writes: Option<Arc<dyn OwnerWrites>>,
     limit_events: (UserId, AccountId, Arc<dyn crate::LimitEvents>),
     unreferenced_cap: u64,
+    leftover_cap: u64,
     merge_slots: Arc<tokio::sync::Semaphore>,
     object_format: ObjectFormat,
     conversion_chunk: usize,
@@ -466,6 +467,7 @@ impl RepoService {
             writes: None,
             limit_events: (context.owner, context.owner_id, context.limit_events),
             unreferenced_cap: DEFAULT_UNREFERENCED_UPLOAD_BYTES,
+            leftover_cap: DEFAULT_LEFTOVER_UPLOAD_BYTES,
             merge_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::merge::default_concurrent_merges(),
             )),
@@ -529,7 +531,7 @@ impl RepoService {
         self
     }
 
-    /// Caps the bytes of distinct content the repository `address` may store.
+    /// Caps the bytes the repository `address` may use.
     pub fn with_repo_storage_cap(mut self, address: String, cap: Option<u64>) -> Self {
         self.repo_storage = cap.map(|c| (address, c));
         self
@@ -1657,9 +1659,10 @@ impl RepoService {
             let mut items = Vec::with_capacity(current.len());
             for rev in current {
                 rev.verify()?;
-                let size = *sizes
-                    .get(&rev.content)
-                    .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
+                let size = match sizes.get(&rev.content) {
+                    Some(size) => *size,
+                    None => self.stored_size(&rev.content).await?,
+                };
                 items.push(ChangesetItem {
                     expected_head: Some(rev.id),
                     lock_holder: None,
@@ -3279,7 +3282,7 @@ impl RepoService {
         self.read_stream_on(&default, path, revision, range).await
     }
 
-    /// A blob by id, or the byte `range` of it, if a revision of this repository has it.
+    /// A blob by id, or the byte `range` of it, if a commit of this repository names it.
     pub async fn read_blob(
         &self,
         id: &ObjectId,

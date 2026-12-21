@@ -1912,6 +1912,9 @@ fn push_branch(
         return print_pushed(backend, (published, to), (local, branch), &response);
     }
     check_resolved(ws, store, &outgoing, branch)?;
+    if current {
+        crate::edit_base::record_missed(ws, store, &local_tip)?;
+    }
     let sent = check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     let upstream = store.upstream(local)?;
     let again = || -> Result<Option<String>> {
@@ -1926,21 +1929,49 @@ fn push_branch(
             _ => Ok(None),
         }
     };
-    check_locks(
+    // A push that was killed once the server had it, before the branch here recorded that: it released the locks
+    // and left the branch behind, so a rerun is refused for either.
+    let arrived = || -> Result<bool> {
+        let there = backend
+            .pyn_server("push")
+            .and_then(|api| api.list_branches())
+            .is_ok_and(|heads| {
+                heads
+                    .iter()
+                    .any(|b| b.name == branch && b.commit == Some(tip.to_hex()))
+            });
+        if !there {
+            return Ok(false);
+        }
+        store.pushed(branch, &tip)?;
+        crate::edit_base::forget_pushed(ws, store, &sent)?;
+        if current {
+            crate::workspace_lock::take_after(
+                ws,
+                "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
+            )?;
+            sync::update_pulled(backend, ws, &tip.to_hex())?;
+        }
+        println!("Everything up-to-date");
+        Ok(true)
+    };
+    if let Err(refused) = check_locks(
         backend,
         store,
         &outgoing,
         (local, branch),
         on_server,
         &again,
-    )?;
+    ) {
+        return if arrived()? { Ok(()) } else { Err(refused) };
+    }
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
         .pyn_server("push")
         .ok()
         .filter(|api| packed::offered(api));
-    let response = match packed {
+    let answer = match packed {
         Some(api) => push_packed(api, store, branch, &blobs, (&commits, &trees)),
         None => {
             for (id, path) in &blobs {
@@ -1962,8 +1993,14 @@ fn push_branch(
                 trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
             })
         }
+    };
+    if let Err(e) = &answer
+        && is_code(e, "not_fast_forward")
+        && arrived()?
+    {
+        return Ok(());
     }
-    .map_err(|e| {
+    let response = answer.map_err(|e| {
         let again = if is_code(&e, "lock_required") {
             again().ok().flatten()
         } else {
@@ -1997,6 +2034,8 @@ fn push_branch(
     crate::edit_base::forget_pushed(ws, store, &sent)?;
     if current {
         adopt_pushed(backend, ws, store, (local, &tip), changed)?;
+        // As after a commit that was killed before it cleared what it took.
+        crate::staging::Index::drop_committed(ws)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
 }

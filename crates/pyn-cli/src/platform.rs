@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::workspace::LOCAL_ONLY;
+
 /// Lets a Windows console show the ANSI colour sequences the CLI writes; false when it will not, true elsewhere.
 pub fn enable_colour() -> bool {
     #[cfg(windows)]
@@ -92,10 +94,20 @@ pub fn refuse_linked_state(path: &Path) -> std::io::Result<()> {
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     refuse_linked_state(path)?;
+    // Asked of the path as given: `local_only` may itself be a link.
+    let dir = (path.parent()).filter(|d| d.ends_with(Path::new(LOCAL_ONLY).join("state")));
+    let dir = dir.map(Path::to_path_buf);
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.new", std::process::id()));
+    // A name of its own, so that writes of one file at once do not share it.
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    name.push(format!(".{n}.{}.new", std::process::id()));
     let new = path.with_file_name(name);
+    let _writing = match dir {
+        Some(dir) => crate::new_files::writing(&dir)?,
+        None => None,
+    };
     let written = (|| {
         let mut out = std::fs::File::create(&new)?;
         out.write_all(bytes)?;
@@ -115,6 +127,48 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_survive_a_sweep_beside_them_and_stay_readable() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("local_only/state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.toml");
+        write_whole(&file, b"state").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    crate::new_files::sweep(&dir);
+                }
+            });
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    // Error 33: a mandatory lock of Windows keeps the reader out.
+                    if let Err(e) = std::fs::read(&file) {
+                        assert!(!cfg!(windows) || e.raw_os_error() != Some(33), "{e}");
+                    }
+                }
+            });
+            let failed = (0..500).find_map(|_| write_whole(&file, b"state").err());
+            done.store(true, Ordering::Relaxed);
+            assert!(failed.is_none(), "{failed:?}");
+        });
+    }
+
+    #[test]
+    fn the_sweep_waits_for_writers_before_it_removes_anything() {
+        let root = tempfile::tempdir().unwrap();
+        let left = root.path().join("state.toml.0.1.new");
+        std::fs::write(&left, "part").unwrap();
+        let writing = crate::new_files::writing(root.path()).unwrap();
+        crate::new_files::sweep(root.path());
+        assert!(left.exists());
+        drop(writing);
+        crate::new_files::sweep(root.path());
+        assert!(!left.exists());
+    }
 
     #[test]
     fn a_read_only_file_is_replaced() {

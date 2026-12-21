@@ -406,6 +406,18 @@ wait for their turn only to record a result; a conversion keeps `fetch` and `pus
 - `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
   runs are not kept out.
 
+A command that is killed loses no edit, staged change or commit. What the next one does:
+
+- A killed `switch`, `merge` or `pull` can leave files already brought in, which the same command then lists as local
+  changes; as in git, put them back with `pyn checkout -- <path>` and run it again. Where `status` shows files as behind,
+  `pyn update` brings them in.
+- A `commit` killed after it was made leaves its changes shown as staged; `pyn commit` then says there is nothing to
+  commit and clears them. Without the [local store](#the-local-store) it says that the server already has the changes,
+  and `pyn update` clears them. `pyn push` in place of that second `pyn commit` sends the commit that was made.
+- A `push` killed after the server took the commits ends with `Everything up-to-date` when run again. It can name a lock
+  file of a ref to remove, as git does.
+- Temporary files left in `.pyn/local_only/` are removed by the next command that changes the workspace.
+
 The files in `.pyn/local_only/` are written whole and renamed into place, so an interrupted command leaves the old or the new
 one. One that is damaged all the same is dealt with as follows:
 

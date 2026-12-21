@@ -1100,6 +1100,8 @@ fn update_to(backend: &dyn Backend, ws: &Workspace, want: Request<'_>) -> Result
     plan.refuse("the update", false)?;
     let done = plan.apply(backend, ws, None)?;
     crate::local_store::refresh(backend, ws)?;
+    // As after a commit that reached the server before this workspace recorded it.
+    crate::staging::Index::drop_committed(ws)?;
     done.print();
     Ok(())
 }

@@ -320,6 +320,52 @@ pub fn record_commit(
     })
 }
 
+/// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a commit killed
+/// before it recorded that leaves it. Nothing is recorded when what made `tip` is not known.
+pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Result<()> {
+    let index = Index::load(ws)?;
+    if index.entries.is_empty() {
+        return Ok(());
+    }
+    let (state, written) = (ws.load_state()?, written(store, tip)?);
+    let known = Bases::load(ws)?;
+    let mut missed = Index::default();
+    for (path, staged) in index.entries {
+        let blob = if staged.deleted {
+            DELETED
+        } else {
+            &staged.hash
+        };
+        let recorded = match state.get(&path) {
+            Some(k) => !staged.deleted && k.hash == staged.hash && k.file_mode == staged.file_mode,
+            None => staged.deleted,
+        };
+        // A record made before the kill stands: an amend's may be older than the workspace's revision.
+        if !recorded
+            && known.get(&path, blob).is_none()
+            && written.get(&path).is_some_and(|w| *w == *blob)
+        {
+            missed.entries.insert(path, staged);
+        }
+    }
+    if missed.entries.is_empty() {
+        return Ok(());
+    }
+    match replaced_by(store, tip)? {
+        Some(replaced) => record_commit(ws, store, tip, replaced, &missed),
+        None => Ok(()),
+    }
+}
+
+/// The commit that `tip` amended, if it amended one, as `HEAD`'s log has it; `None` when the log does not say.
+fn replaced_by(store: &LocalStore, tip: &ObjectId) -> Result<Option<Option<ObjectId>>> {
+    let log = store.repo().refs().read_reflog("HEAD")?;
+    let made = log
+        .iter()
+        .find(|e| e.new == *tip && e.message.starts_with("commit"));
+    Ok(made.map(|e| e.message.starts_with("commit (amend)").then_some(e.old)))
+}
+
 /// Records, for the exclusive paths a commit replayed over `on` changed to content no record covers, the revision the
 /// server commit it lands on has, or the record of the local commit `on` has the path from. Content that a commit in
 /// `sources` the server lacks already had stays as it was. Best effort; an unrecorded path is refused at push.

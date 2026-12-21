@@ -8,6 +8,11 @@ shared-server = { max-threads = 1 }
 filter = 'package(pyn-cli) and binary(it) and (test(/^e2e::/) or test(/^e2e_second::/) or test(/^admin::/))'
 test-group = 'shared-server'
 
+# It starts commands on every core by itself (hundreds of kill points), so nothing runs beside it.
+[[profile.default.overrides]]
+filter = 'package(pyn-cli) and binary(it) and test(/^killed_commands::/)'
+threads-required = "num-test-threads"
+
 [profile.ci]
 fail-fast = false
 retries = 0

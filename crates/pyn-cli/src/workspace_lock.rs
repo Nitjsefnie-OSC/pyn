@@ -199,6 +199,8 @@ fn take_within(ws: &Workspace, wait: Duration) -> Result<()> {
     if held.workspace.is_none() {
         held.workspace = Some(acquire(ws, wait, system)?);
         crate::new_files::begin(ws);
+        crate::new_files::sweep(&ws.state_dir());
+        crate::staging::Index::sweep(ws);
     }
     Ok(())
 }

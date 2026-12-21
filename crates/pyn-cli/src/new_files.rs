@@ -111,6 +111,44 @@ fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
     None
 }
 
+/// The file that writers of `dir` and its sweep lock. The temporary files are never locked: one may be renamed into
+/// place at any moment, and a Windows lock would then keep readers out of the file it became.
+fn writers(dir: &Path) -> std::io::Result<File> {
+    let path = dir.join("new.lock");
+    crate::platform::refuse_linked_state(&path)?;
+    (OpenOptions::new().read(true).write(true).create(true))
+        .truncate(false)
+        .open(path)
+}
+
+/// Keeps the sweep of `dir` from removing anything until the result is dropped.
+pub fn writing(dir: &Path) -> std::io::Result<Option<File>> {
+    let file = writers(dir)?;
+    // A disk without locks fails this, and there the sweep removes nothing.
+    Ok(file.lock_shared().is_ok().then_some(file))
+}
+
+/// Removes the temporary files of [`crate::platform::write_whole`] in `dir`, unless a process is writing there.
+pub fn sweep(dir: &Path) {
+    let Ok(alone) = writers(dir) else {
+        return;
+    };
+    if alone.try_lock().is_err() {
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let owner = name.to_str().and_then(|n| n.strip_suffix(".new"));
+        let pid = owner.and_then(|n| n.rsplit_once('.')).map(|(_, p)| p);
+        if pid.is_none_or(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
 /// Removes this process's journals; every file they name has been renamed or removed by now.
 pub fn end() {
     let Ok(mut guard) = JOURNAL.try_lock() else {

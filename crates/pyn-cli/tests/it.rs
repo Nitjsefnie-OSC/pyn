@@ -256,6 +256,8 @@ mod git_writes;
 mod git_writes_edges;
 mod init_pyn;
 mod keys;
+#[cfg(target_os = "linux")]
+mod killed_commands;
 mod limits;
 mod listings;
 mod local_amend;

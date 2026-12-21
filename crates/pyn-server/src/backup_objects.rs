@@ -3,6 +3,7 @@
 //! database names, and the removal of content its owner deleted.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +15,7 @@ use pyn_core::{
     RepoScope, Space, UploadId, UserId,
 };
 use pyn_fs::FsObjectStore;
+use pyn_postgres::PgMetadataStore;
 use pyn_s3::{S3ObjectStore, S3Settings};
 
 use crate::host_admin::USAGE;
@@ -436,6 +438,10 @@ pub struct CheckReport {
     /// Each missing or unreadable object, as `<owner>/<repo> content|lfs <id>`, `<owner> avatar <id>` or the same
     /// with `chunk <id> of <id>`, with the reason.
     pub problems: Vec<String>,
+    /// Faults of the database's object record: no stored content is missing.
+    pub record: Vec<String>,
+    /// Repositories whose piece lists are unread, left out of the record checks.
+    pub unread: u64,
 }
 
 impl CheckReport {
@@ -446,18 +452,55 @@ impl CheckReport {
             self.chunks,
             self.problems.len()
         );
-        for p in self.problems.iter().take(PROBLEM_LIST_CAP) {
-            text.push_str(&format!("  {p}\n"));
-        }
-        if self.problems.len() > PROBLEM_LIST_CAP {
+        list(&mut text, &self.problems);
+        text.push_str(&format!("record faults: {}\n", self.record.len()));
+        list(&mut text, &self.record);
+        if self.unread > 0 {
             text.push_str(&format!(
-                "  and {} more\n",
-                self.problems.len() - PROBLEM_LIST_CAP
+                "not checked: the piece lists of {} repositories are not read yet (a running server reads them)\n",
+                self.unread
             ));
         }
         text
     }
 }
+
+fn list(text: &mut String, lines: &[String]) {
+    for line in lines.iter().take(PROBLEM_LIST_CAP) {
+        text.push_str(&format!("  {line}\n"));
+    }
+    if lines.len() > PROBLEM_LIST_CAP {
+        text.push_str(&format!("  and {} more\n", lines.len() - PROBLEM_LIST_CAP));
+    }
+}
+
+/// The piece lists the database records.
+#[async_trait::async_trait]
+pub trait PieceLists: Sync {
+    /// The pieces recorded for `id`, empty for a whole file; `None` when there is nothing to compare.
+    async fn recorded(
+        &self,
+        space: &Space,
+        id: &ObjectId,
+    ) -> pyn_core::Result<Option<Vec<ObjectId>>>;
+}
+
+#[async_trait::async_trait]
+impl PieceLists for PgMetadataStore {
+    async fn recorded(
+        &self,
+        space: &Space,
+        id: &ObjectId,
+    ) -> pyn_core::Result<Option<Vec<ObjectId>>> {
+        match space {
+            Space::Repo(scope, area) => self.recorded_pieces(&scope.repo, *area, id).await,
+            Space::Avatars(_) => Ok(None),
+        }
+    }
+}
+
+/// Exit status of `check-objects` when every object is there and only the record is wrong.
+const RECORD_FAULT_EXIT: i32 = 2;
 
 /// What the database names in one space: the space and the object's id.
 type Target = (Space, ObjectId);
@@ -478,11 +521,13 @@ fn describe(space: &Space) -> String {
 }
 
 /// The problems with one referenced object: absent, or a chunk its manifest names is absent. Chunks in `seen` were
-/// checked already and are skipped.
+/// checked already and are skipped. A list that differs from the manifest is added to `record`.
 async fn check_one(
     backend: &dyn ObjectBackend,
     (space, id): Target,
     seen: &Mutex<HashSet<Target>>,
+    lists: Option<&dyn PieceLists>,
+    record: &Mutex<Vec<String>>,
 ) -> (u64, Vec<String>) {
     let store = backend.store(&space);
     let what = describe(&space);
@@ -496,6 +541,22 @@ async fn check_one(
         Err(e) => return (0, vec![format!("{what} {id}: reading its manifest: {e}")]),
     };
     let (mut checked, mut problems) = (0, Vec::new());
+    if let Some(lists) = lists {
+        // A file whose only piece is itself has no list.
+        let expected: &[ObjectId] = if chunks.contains(&id) { &[] } else { &chunks };
+        match lists.recorded(&space, &id).await {
+            Ok(Some(listed)) if listed != expected => {
+                if let Ok(mut r) = record.lock() {
+                    r.push(format!(
+                        "{what} {id}: its list of pieces differs from its manifest"
+                    ));
+                }
+            }
+            Ok(_) => {}
+            // The check did not finish for this object, which is not a fault of the record.
+            Err(e) => problems.push(format!("{what} {id}: reading its list of pieces: {e}")),
+        }
+    }
     for chunk in chunks {
         let fresh = seen
             .lock()
@@ -521,12 +582,14 @@ pub async fn check(
     backend: &dyn ObjectBackend,
     jobs: usize,
     progress: &(dyn Fn(&str) + Sync),
+    lists: Option<&dyn PieceLists>,
 ) -> anyhow::Result<CheckReport> {
     let seen = &Mutex::new(HashSet::new());
+    let record = &Mutex::new(Vec::new());
     let mut report = CheckReport::default();
     let mut done = ids
         .map_err(|e| anyhow::anyhow!("reading the referenced objects: {e}"))
-        .map_ok(|target| async move { Ok(check_one(backend, target, seen).await) })
+        .map_ok(|target| async move { Ok(check_one(backend, target, seen, lists, record).await) })
         .try_buffer_unordered(jobs.max(1));
     while let Some((chunks, problems)) = done.try_next().await? {
         report.objects += 1;
@@ -540,6 +603,11 @@ pub async fn check(
             ));
         }
     }
+    drop(done);
+    report.record = record
+        .lock()
+        .map(|mut r| std::mem::take(&mut *r))
+        .unwrap_or_default();
     Ok(report)
 }
 
@@ -550,6 +618,7 @@ pub async fn check_against(
     backend: &dyn ObjectBackend,
     jobs: usize,
     progress: &(dyn Fn(&str) + Sync),
+    lists: Option<&dyn PieceLists>,
 ) -> anyhow::Result<CheckReport> {
     let owners: Mutex<HashMap<UserId, Option<AccountId>>> = Mutex::new(HashMap::new());
     let unknown: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -586,7 +655,7 @@ pub async fn check_against(
     let avatars = access
         .avatar_objects()
         .map_ok(|(owner, id)| (Space::Avatars(owner), id));
-    let mut report = check(repos.chain(avatars).boxed(), backend, jobs, progress).await?;
+    let mut report = check(repos.chain(avatars).boxed(), backend, jobs, progress, lists).await?;
     report
         .problems
         .extend(unknown.into_inner().unwrap_or_default());
@@ -893,10 +962,18 @@ pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
     let live = Live::from_env()?;
     let backend = ChunkedBackend::new(live.open(false).await?);
     eprintln!("checking {} against the database", live.name());
-    let report = check_against(meta.as_ref(), meta.as_ref(), &backend, args.jobs, &|line| {
-        eprintln!("{line}")
-    })
+    let mut report = check_against(
+        meta.as_ref(),
+        meta.as_ref(),
+        &backend,
+        args.jobs,
+        &|line| eprintln!("{line}"),
+        Some(meta.as_ref()),
+    )
     .await?;
+    let (faults, unread) = meta.record_faults().await?;
+    report.record.extend(faults);
+    report.unread = unread;
     print!("{}", report.summary());
     anyhow::ensure!(
         report.problems.is_empty(),
@@ -904,6 +981,14 @@ pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
         report.problems.len(),
         live.name()
     );
+    if !report.record.is_empty() {
+        std::io::stdout().flush()?;
+        eprintln!(
+            "{} fault(s) in the database's object record",
+            report.record.len()
+        );
+        std::process::exit(RECORD_FAULT_EXIT);
+    }
     Ok(())
 }
 
@@ -1340,7 +1425,7 @@ mod tests {
             size: 1,
         };
         access.set_avatar(&alice, Some(&avatar), now).await.unwrap();
-        let report = check_against(&meta, &access, &backend, 2, &|_| {})
+        let report = check_against(&meta, &access, &backend, 2, &|_| {}, None)
             .await
             .unwrap();
         assert_eq!(report.objects, 2);
@@ -1385,7 +1470,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let report = check_against(&meta, &access, &backend, 2, &|_| {})
+        let report = check_against(&meta, &access, &backend, 2, &|_| {}, None)
             .await
             .unwrap();
         assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
@@ -1414,7 +1499,7 @@ mod tests {
             .await
             .unwrap();
         let ids = futures_util::stream::iter([Ok((space("u1", "mine"), id))]).boxed();
-        let report = check(ids, &backend, 1, &|_| {}).await.unwrap();
+        let report = check(ids, &backend, 1, &|_| {}, None).await.unwrap();
         assert_eq!(report.problems, [format!("u1/mine content {id}: missing")]);
     }
 
@@ -1444,13 +1529,13 @@ mod tests {
             futures_util::stream::iter(list.into_iter().map(move |id| Ok((here.clone(), id))))
                 .boxed()
         };
-        let report = check(ids(vec![small, large]), &backend, 2, &|_| {})
+        let report = check(ids(vec![small, large]), &backend, 2, &|_| {}, None)
             .await
             .unwrap();
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!((report.objects, report.chunks), (2, chunks.len() as u64));
 
-        let report = check(ids(vec![small, absent]), &backend, 2, &|_| {})
+        let report = check(ids(vec![small, absent]), &backend, 2, &|_| {}, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1459,7 +1544,9 @@ mod tests {
         );
 
         memory.store(&here).delete(&chunks[1]).await.unwrap();
-        let report = check(ids(vec![large]), &backend, 2, &|_| {}).await.unwrap();
+        let report = check(ids(vec![large]), &backend, 2, &|_| {}, None)
+            .await
+            .unwrap();
         assert_eq!(
             report.problems,
             [format!(
@@ -1475,7 +1562,7 @@ mod tests {
         let backend = ChunkedBackend::new(Arc::new(MemoryObjectStore::new()));
         let ids =
             futures_util::stream::iter([Err(pyn_core::PynError::Storage("gone".into()))]).boxed();
-        let err = check(ids, &backend, 1, &|_| {}).await.unwrap_err();
+        let err = check(ids, &backend, 1, &|_| {}, None).await.unwrap_err();
         assert!(err.to_string().contains("gone"), "{err}");
     }
 

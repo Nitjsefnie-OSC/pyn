@@ -137,7 +137,12 @@ volume 'set -e; cd /data
 "${compose[@]}" up --detach --wait server
 # The dump may name content the archive lacks (deleted while the backup ran). A failure keeps the previous data.
 server_cmd() { "${compose[@]}" exec -T server pyn-server "$@" </dev/null; }
-if ! server_cmd check-objects; then
+# Status 2 is a fault in the object record only: every object is there, so the restore stands.
+checked=0
+server_cmd check-objects || checked=$?
+if [ "$checked" = 2 ]; then
+	echo "warning: check-objects reports faults in the object record; report them, the restored data is complete" >&2
+elif [ "$checked" != 0 ]; then
 	done_ok=1
 	cat >&2 <<'MSG'
 the restored objects do not match the restored database; the previous database (pyn_previous) and objects (/data/.pyn-previous) are kept

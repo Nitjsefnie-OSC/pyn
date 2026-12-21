@@ -105,6 +105,8 @@ pub struct Usage {
     pub unnamed_bytes: u64,
     /// Parts of open resumable uploads; not counted.
     pub open_upload_bytes: u64,
+    /// Large files stored before the upgrade still count at their full size.
+    pub still_counting: bool,
 }
 
 /// What one repository uses now.
@@ -123,6 +125,8 @@ pub struct RepoUsage {
     /// Paths with a head revision.
     pub files: u64,
     pub revisions: u64,
+    /// As `Usage::still_counting`.
+    pub still_counting: bool,
 }
 
 /// A resource owner's storage ceiling, shared by the owners in `owners`.

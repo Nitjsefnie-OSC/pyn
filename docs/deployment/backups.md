@@ -305,6 +305,11 @@ pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--rem
   names, with `HEAD` and the manifest `GET` only, without reading content. An object that only another repository holds
   counts as missing. A missing object is listed as `<owner id>/<repository id> content <id>` (or `lfs`, or `<owner id> avatar <id>`). The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
   by the first 20 missing ids; the exit status is 1 when anything is missing.
+- It also checks the [object record](../concepts/storage.md#the-object-record) and reports, under `record faults: N`: a
+  blob a commit names without a row, a list of pieces that differs from its manifest or names a piece without a row, an
+  unknown size, and totals that differ from a full sum. Totals are checked for every repository, the rest only where the
+  piece lists are read; the others are counted in a `not checked` line. With only record faults the exit status is 2:
+  no content is missing, so the restore scripts warn and carry on.
 - The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
   `--verify`), `kept` (when any) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.
 

@@ -750,9 +750,11 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("pyn-server listening on {bound} with {meta_kind} storage");
     if let Some(pg) = record_job {
         let (objects, access) = (size_objects, size_access);
+        let (lists_objects, lists_access) = (objects.clone(), access.clone());
         tasks.push(tokio::spawn(async move {
             // After the start-up probe is answered, so a large backfill or a hanging store cannot fail the start.
-            match pg.backfill_object_record().await {
+            let named = pg.backfill_object_record().await;
+            match &named {
                 Ok(0) => {}
                 Ok(named) => tracing::info!(objects = named, "named the stored objects the revisions name"),
                 Err(error) => tracing::warn!(%error, "naming the stored objects failed; the next start continues"),
@@ -781,6 +783,21 @@ async fn main() -> anyhow::Result<()> {
                 Ok(0) => {}
                 Ok(sized) => tracing::info!(objects = sized, "recorded the sizes of stored objects"),
                 Err(error) => tracing::warn!(%error, "recording the sizes of stored objects failed"),
+            }
+            // Lists mark a repository as complete, which it is not while rows may be missing.
+            if named.is_err() {
+                return;
+            }
+            let listed = pg
+                .read_piece_lists(lists_objects.as_ref(), |owner| {
+                    let access = lists_access.clone();
+                    async move { Ok(access.account(&owner).await?.map(|a| a.id)) }
+                })
+                .await;
+            match listed {
+                Ok(0) => {}
+                Ok(listed) => tracing::info!(files = listed, "recorded the piece lists of stored files"),
+                Err(error) => tracing::warn!(%error, "recording the piece lists failed; the next start continues"),
             }
         }));
     }

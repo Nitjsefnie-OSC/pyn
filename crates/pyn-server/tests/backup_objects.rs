@@ -367,10 +367,31 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
         ("PYN_DATABASE_ALLOW_UNVERIFIED".into(), "true".into()),
         ("PYN_DATA_DIR".into(), dir.path().to_str().unwrap().into()),
     ];
+
+    // The upload recorded no list for the file the store keeps in pieces.
+    let drifted = run(&["check-objects"], &vars);
+    assert_eq!(drifted.status.code(), Some(2), "{}", out(&drifted));
+    assert_eq!(count(&out(&drifted), "record faults"), 1);
+    assert!(
+        out(&drifted).contains("differs from its manifest"),
+        "{}",
+        out(&drifted)
+    );
+    let pieces = store.pieces_of(&held).await.unwrap();
+    meta.record_upload_pieces(
+        &RepoId::new("game"),
+        &held,
+        2 << 20,
+        &pieces,
+        u64::MAX,
+        UploadReservation(0),
+    )
+    .await
+    .unwrap();
+
     let ok = run(&["check-objects"], &vars);
     assert!(ok.status.success(), "{}", err(&ok));
     assert_eq!(count(&out(&ok), "missing"), 0);
-    assert_eq!(count(&out(&ok), "checked"), 2);
 
     store.delete(&gone).await.unwrap();
     let bad = run(&["check-objects"], &vars);

@@ -273,12 +273,18 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         }
     }
     println!("{}", table::shown(&["USED", "LIMIT", "RESOURCE"], &rows));
+    if u.still_counting {
+        println!("{STILL_COUNTING}");
+    }
     if !report.repositories.is_empty() {
         println!();
         println!("{}", repo_table(&report.repositories));
     }
     Ok(())
 }
+
+const STILL_COUNTING: &str =
+    "Still being worked out: large files stored before an upgrade count at their full size.";
 
 fn repo_table(repos: &[api::RepoUsage]) -> String {
     let rows: Vec<Vec<String>> = repos
@@ -319,6 +325,7 @@ pub fn repo_usage(api: &Api, owner: &str, name: &str, breakdown: bool) -> Result
         failed_bytes: failed,
         unnamed_bytes: unnamed,
         open_upload_bytes: open,
+        still_counting,
         ..
     } = used;
     println!("{}", repo_table(&[used]));
@@ -326,6 +333,9 @@ pub fn repo_usage(api: &Api, owner: &str, name: &str, breakdown: bool) -> Result
         "Space this repository uses: {}",
         bytes(stored.saturating_add(lfs))
     );
+    if still_counting {
+        println!("{STILL_COUNTING}");
+    }
     if let (Some(unnamed), Some(open)) = (unnamed, open) {
         println!(
             "Also on disk: {} failed uploads, {} not committed yet, {} in open uploads",

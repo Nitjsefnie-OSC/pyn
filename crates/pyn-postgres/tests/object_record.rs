@@ -1161,3 +1161,138 @@ async fn content_the_backfill_has_not_named_still_reads_and_takes_no_upload_room
     let sizes = store.content_sizes(&repo, &[id(6)]).await.unwrap();
     assert_eq!(sizes.get(&id(6)), Some(&6));
 }
+
+/// A file of `n` MiB in the store, recorded and committed without its list, as before the upgrade.
+async fn stored_large(
+    store: &PgMetadataStore,
+    content: &dyn pyn_core::ObjectStore,
+    repo: &RepoId,
+    path: &str,
+    seed: u64,
+) -> (ObjectId, u64) {
+    let mut rng = Rng(seed);
+    let bytes: Vec<u8> = (0..3 * MIB).map(|_| rng.next(256) as u8).collect();
+    let file = content.put(bytes).await.unwrap();
+    store
+        .record_upload(repo, &file, 3 * MIB, u64::MAX, UploadReservation(0))
+        .await
+        .unwrap();
+    commit(store, repo, vec![item(path, file, 3 * MIB, true, None)])
+        .await
+        .unwrap();
+    (file, 3 * MIB)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn lists_are_read_from_the_store_and_an_unreadable_manifest_leaves_only_its_repository_unread()
+ {
+    use pyn_core::{Area, ObjectBackend, RepoScope, Space};
+
+    let store = store().await;
+    let alice = UserId::new("alice");
+    pyn_core::AccessStore::create_user(store.as_ref(), &alice, Utc::now())
+        .await
+        .unwrap();
+    let account = pyn_core::AccessStore::account(store.as_ref(), &alice)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let raw: Arc<dyn ObjectBackend> = Arc::new(pyn_core::memory::MemoryObjectStore::default());
+    let backend = pyn_core::ChunkedBackend::new(raw.clone());
+    let space = |repo: &str| {
+        Space::repo(
+            &RepoScope::new(account.clone(), RepoId::new(repo)),
+            Area::Content,
+        )
+    };
+    let (good, bad) = (repo(&store, "good").await, repo(&store, "bad").await);
+    let content = backend.store(&space("good"));
+    let (file, size) = stored_large(&store, content.as_ref(), &good, "big.bin", 7).await;
+    stored_large(&store, backend.store(&space("bad")).as_ref(), &bad, "ok", 8).await;
+    for n in 77..90 {
+        let broken = id(n);
+        raw.store(&space("bad"))
+            .put_manifest(&broken, b"junk".to_vec())
+            .await
+            .unwrap();
+        store
+            .record_upload(&bad, &broken, 2 * MIB, u64::MAX, UploadReservation(0))
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE repo_storage SET pieces_read_at = NULL")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let counting = |repo: RepoId| {
+        let store = store.clone();
+        async move { store.repo_usage(&repo).await.unwrap().still_counting }
+    };
+    assert!(counting(good.clone()).await);
+
+    let account_of = |_| {
+        let account = account.clone();
+        async move { Ok(Some(account)) }
+    };
+    let read = store.read_piece_lists(&backend, account_of).await.unwrap();
+    assert_eq!(read, 2, "the readable files of both repositories");
+    assert!(!counting(good.clone()).await);
+    assert!(counting(bad.clone()).await);
+    let pieces = content.pieces_of(&file).await.unwrap();
+    assert!(pieces.len() > 1);
+    assert_eq!(
+        store
+            .recorded_pieces(&good, Area::Content, &file)
+            .await
+            .unwrap(),
+        Some(pieces.iter().map(|(p, _)| *p).collect())
+    );
+    assert_eq!(recorded(&store, "good").await, (size as i64, 0, 0, 0));
+    agree(&store, "good").await;
+    agree(&store, "bad").await;
+    assert_eq!(
+        store.read_piece_lists(&backend, account_of).await.unwrap(),
+        0,
+        "a second run has nothing left to record"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn each_planted_record_fault_is_reported() {
+    let store = store().await;
+    let name = repo(&store, "r").await;
+    commit(&store, &name, vec![item("a", id(1), 10, false, None)])
+        .await
+        .unwrap();
+    commit(&store, &name, vec![item("b", id(2), 20, false, None)])
+        .await
+        .unwrap();
+    assert_eq!(store.record_faults().await.unwrap(), (Vec::new(), 0));
+
+    for sql in [
+        "DELETE FROM repo_objects WHERE id = $1",
+        "UPDATE repo_objects SET size = 0 WHERE id = $2",
+        "UPDATE repo_storage SET named_bytes = named_bytes + 1 WHERE repo = 'r'",
+    ] {
+        sqlx::query(sql)
+            .bind(id(1).to_hex())
+            .bind(id(2).to_hex())
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let (faults, _) = store.record_faults().await.unwrap();
+    let found = |part: &str| faults.iter().filter(|f| f.contains(part)).count();
+    assert_eq!(
+        (
+            found("no named row"),
+            found("size is unknown"),
+            found("totals differ")
+        ),
+        (1, 1, 1),
+        "{faults:?}"
+    );
+}

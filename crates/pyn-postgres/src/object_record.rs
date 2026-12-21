@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use pyn_core::{NewRevision, ObjectId, PynError, RepoId, RepoStorage, Result};
+use pyn_core::{
+    AccountId, Area, NewRevision, ObjectBackend, ObjectId, ObjectStore, PynError, RepoId,
+    RepoScope, RepoStorage, Result, Space, StoredKind, UserId,
+};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db;
@@ -14,6 +17,9 @@ const BACKFILL_BATCH: i64 = 10_000;
 const PIECE: usize = 32;
 /// Failed lookups in a row after which `fill_unknown_sizes` gives up until the next start.
 const MAX_FAILED_LOOKUPS: u32 = 10;
+const STORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Most record faults one kind reports.
+const MAX_FAULTS: i64 = 1_000;
 
 /// The ids packed one after another, or `None` when one is not a 32-byte id.
 pub(crate) fn pack<'a>(ids: impl IntoIterator<Item = &'a ObjectId>) -> Option<Vec<u8>> {
@@ -303,6 +309,13 @@ async fn name_pieces(
     Ok(())
 }
 
+/// A store call that does not answer is a failure.
+async fn in_time<T>(call: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(STORE_TIMEOUT, call)
+        .await
+        .unwrap_or_else(|_| Err(PynError::Storage("the object store did not answer".into())))
+}
+
 fn hex_of(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes
@@ -590,6 +603,301 @@ impl crate::PgMetadataStore {
             }
             after = (repo, id);
         }
+    }
+
+    /// Reads the piece lists of the manifests in the store for every repository whose lists are unread, one short
+    /// transaction per file, and returns how many it recorded. Safe to stop and run again. A repository with an
+    /// unreadable manifest or a large file the store lacks stays unread.
+    pub async fn read_piece_lists<F, Fut>(
+        &self,
+        backend: &dyn ObjectBackend,
+        account_of: F,
+    ) -> Result<u64>
+    where
+        F: Fn(UserId) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<AccountId>>>,
+    {
+        let mut unfinished: Vec<String> = Vec::new();
+        let (mut recorded, mut failures) = (0u64, 0u32);
+        loop {
+            let next: Option<(String, String)> = sqlx::query_as(
+                "SELECT s.repo, r.owner FROM repo_storage s JOIN repositories r ON r.id = s.repo
+                 WHERE s.pieces_read_at IS NULL AND s.repo <> ALL($1) ORDER BY s.repo LIMIT 1",
+            )
+            .bind(&unfinished)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+            let Some((repo, owner)) = next else {
+                return Ok(recorded);
+            };
+            let repo_id = RepoId::new(repo.clone());
+            let Some(account) = account_of(UserId::new(owner)).await? else {
+                tracing::warn!(repo = %repo_id, "the owner has no account; its piece lists stay unread");
+                unfinished.push(repo);
+                continue;
+            };
+            let scope = RepoScope::new(account, repo_id.clone());
+            let mut complete = true;
+            for area in [Area::Content, Area::Lfs] {
+                let store = backend.store(&Space::repo(&scope, area));
+                complete &= self
+                    .read_area(&repo_id, area, store.as_ref(), &mut recorded, &mut failures)
+                    .await?;
+                if failures >= MAX_FAILED_LOOKUPS {
+                    tracing::warn!(
+                        "the object store keeps failing; the other piece lists are left for the next start"
+                    );
+                    return Ok(recorded);
+                }
+            }
+            if complete && self.mark_pieces_read(&repo_id).await? {
+                continue;
+            }
+            unfinished.push(repo);
+        }
+    }
+
+    /// The lists of one area; `false` when one could not be read.
+    async fn read_area(
+        &self,
+        repo: &RepoId,
+        area: Area,
+        store: &dyn ObjectStore,
+        recorded: &mut u64,
+        failures: &mut u32,
+    ) -> Result<bool> {
+        let unlisted = match area {
+            Area::Lfs => {
+                "SELECT oid, object FROM lfs_objects WHERE repo = $1 AND object = ANY($2) AND chunks IS NULL"
+            }
+            _ => {
+                "SELECT id, id FROM repo_objects WHERE repo = $1 AND id = ANY($2) AND chunks IS NULL"
+            }
+        };
+        let (mut after, mut complete) = (None::<String>, true);
+        loop {
+            let page = match in_time(store.list_keys(after.as_deref(), 1_000)).await {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::warn!(repo = %repo, %error, "listing the stored manifests failed");
+                    *failures += 1;
+                    return Ok(false);
+                }
+            };
+            let manifests: Vec<String> = page
+                .keys
+                .iter()
+                .filter(|k| k.kind == StoredKind::Manifest)
+                .map(|k| k.id.to_hex())
+                .collect();
+            let rows: Vec<(String, String)> = sqlx::query_as(unlisted)
+                .bind(repo.as_str())
+                .bind(&manifests)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+            for (key, id) in rows {
+                let object = crate::object_id(&id, "an object")?;
+                let pieces = match in_time(store.pieces_of(&object)).await {
+                    Ok(pieces) => pieces,
+                    Err(error) => {
+                        tracing::warn!(repo = %repo, object = %id, %error, "a manifest cannot be read");
+                        complete = false;
+                        continue;
+                    }
+                };
+                *failures = 0;
+                let mut tx = self.pool.begin().await.map_err(db)?;
+                if !crate::try_hold_repo(&mut tx, repo).await? {
+                    return Ok(false);
+                }
+                lock_totals(&mut tx, repo).await?;
+                match area {
+                    Area::Lfs => record_lfs_pieces(&mut tx, repo, &key, &pieces).await?,
+                    _ => record_pieces(&mut tx, repo, &object, &pieces).await?,
+                }
+                tx.commit().await.map_err(db)?;
+                *recorded += 1;
+            }
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok(complete && self.large_files_stored(repo, area, store).await?)
+    }
+
+    /// Whether the store has every large file left without a list, so a missing manifest is not taken for a whole file.
+    async fn large_files_stored(
+        &self,
+        repo: &RepoId,
+        area: Area,
+        store: &dyn ObjectStore,
+    ) -> Result<bool> {
+        let large = match area {
+            Area::Lfs => {
+                "SELECT object FROM lfs_objects WHERE repo = $1 AND chunks IS NULL AND size > $2 AND object > $3
+                 ORDER BY object LIMIT 500"
+            }
+            _ => {
+                "SELECT id FROM repo_objects WHERE repo = $1 AND chunks IS NULL AND size > $2 AND id > $3
+                 ORDER BY id LIMIT 500"
+            }
+        };
+        let mut after = String::new();
+        loop {
+            let ids: Vec<String> = sqlx::query_scalar(large)
+                .bind(repo.as_str())
+                .bind(column(pyn_core::chunking::SMALL_OBJECT as u64, "size")?)
+                .bind(&after)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+            let Some(last) = ids.last().cloned() else {
+                return Ok(true);
+            };
+            for id in ids {
+                let object = crate::object_id(&id, "an object")?;
+                if !matches!(in_time(store.exists(&object)).await, Ok(true)) {
+                    tracing::warn!(repo = %repo, object = %id, "a large file is not in the store");
+                    return Ok(false);
+                }
+            }
+            after = last;
+        }
+    }
+
+    async fn mark_pieces_read(&self, repo: &RepoId) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if !crate::try_hold_repo(&mut tx, repo).await? {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE repo_storage SET pieces_read_at = now() WHERE repo = $1")
+            .bind(repo.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
+    }
+
+    /// The pieces the record lists for the stored object `id`, empty for a whole file; `None` when there is nothing
+    /// to compare: no row, or lists not read yet.
+    pub async fn recorded_pieces(
+        &self,
+        repo: &RepoId,
+        area: Area,
+        id: &ObjectId,
+    ) -> Result<Option<Vec<ObjectId>>> {
+        let sql = match area {
+            Area::Lfs => {
+                "SELECT o.chunks FROM lfs_objects o JOIN repo_storage s USING (repo)
+                 WHERE o.repo = $1 AND o.object = $2 AND s.pieces_read_at IS NOT NULL LIMIT 1"
+            }
+            _ => {
+                "SELECT o.chunks FROM repo_objects o JOIN repo_storage s USING (repo)
+                 WHERE o.repo = $1 AND o.id = $2 AND s.pieces_read_at IS NOT NULL"
+            }
+        };
+        let row: Option<Option<Vec<u8>>> = sqlx::query_scalar(sql)
+            .bind(repo.as_str())
+            .bind(id.to_hex())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        row.map(|packed| {
+            packed
+                .unwrap_or_default()
+                .as_chunks::<PIECE>()
+                .0
+                .iter()
+                .map(|p| crate::object_id(&hex_of(p), "a piece"))
+                .collect()
+        })
+        .transpose()
+    }
+
+    /// What is wrong in the object record itself, one line each, and the repositories left unchecked because their
+    /// piece lists are unread. Totals are checked for every repository.
+    pub async fn record_faults(&self) -> Result<(Vec<String>, u64)> {
+        let empty = pyn_object::hash_object(pyn_core::REPO_ALGORITHM, pyn_object::Kind::Blob, b"")
+            .map_err(|e| PynError::Storage(e.to_string()))?
+            .to_hex();
+        let mut faults = Vec::new();
+        for (what, sql) in [
+            (
+                "a commit names it and it has no named row",
+                "SELECT DISTINCT r.repo, r.content FROM revisions r JOIN repo_storage s ON s.repo = r.repo
+                 WHERE s.pieces_read_at IS NOT NULL AND NOT r.deleted AND $1::text IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM repo_objects o
+                                   WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
+                 ORDER BY 1, 2 LIMIT $2",
+            ),
+            (
+                "a list names this piece and it has no row",
+                "SELECT DISTINCT o.repo, encode(substr(o.chunks, g * 32 + 1, 32), 'hex') AS piece
+                 FROM repo_objects o JOIN repo_storage s ON s.repo = o.repo
+                 CROSS JOIN LATERAL generate_series(0, octet_length(o.chunks) / 32 - 1) g
+                 WHERE s.pieces_read_at IS NOT NULL AND o.chunks IS NOT NULL AND $1::text IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM repo_objects p WHERE p.repo = o.repo
+                                   AND p.id = encode(substr(o.chunks, g * 32 + 1, 32), 'hex'))
+                 ORDER BY 1, 2 LIMIT $2",
+            ),
+            (
+                "its size is unknown",
+                "SELECT o.repo, o.id FROM repo_objects o JOIN repo_storage s ON s.repo = o.repo
+                 WHERE s.pieces_read_at IS NOT NULL AND o.size = 0 AND o.chunks IS NULL
+                   AND o.named_at IS NOT NULL AND o.id <> $1
+                 ORDER BY 1, 2 LIMIT $2",
+            ),
+        ] {
+            let rows: Vec<(String, String)> = sqlx::query_as(sql)
+                .bind(&empty)
+                .bind(MAX_FAULTS)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+            faults.extend(
+                rows.into_iter()
+                    .map(|(repo, id)| format!("repository {repo} object {id}: {what}")),
+            );
+        }
+        // One statement, so the totals and the rows are read from one snapshot.
+        let drifted: Vec<String> = sqlx::query_scalar(
+            "WITH sums AS (
+                 SELECT repo, SUM(n) AS n, SUM(u) AS u, SUM(l) AS l, SUM(f) AS f FROM (
+                     SELECT repo, CASE WHEN chunks IS NULL AND first_path IS NOT NULL THEN size ELSE 0 END AS n,
+                            CASE WHEN chunks IS NULL AND first_path IS NULL THEN size ELSE 0 END AS u,
+                            0 AS l, 0 AS f FROM repo_objects
+                     UNION ALL SELECT repo, 0, 0, CASE WHEN chunks IS NULL THEN size ELSE 0 END, 0 FROM lfs_objects
+                     UNION ALL SELECT repo, 0, 0, size, 0 FROM lfs_chunks
+                     UNION ALL SELECT repo, 0, 0, 0, bytes FROM failed_uploads
+                 ) x GROUP BY repo
+             )
+             SELECT repo FROM repo_storage t FULL JOIN sums s USING (repo)
+             WHERE (COALESCE(t.named_bytes, 0), COALESCE(t.unnamed_bytes, 0), COALESCE(t.lfs_bytes, 0),
+                    COALESCE(t.leftover_bytes, 0))
+                   IS DISTINCT FROM
+                   (COALESCE(s.n, 0), COALESCE(s.u, 0), COALESCE(s.l, 0), COALESCE(s.f, 0))
+             ORDER BY repo LIMIT $1",
+        )
+        .bind(MAX_FAULTS)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        faults.extend(
+            drifted
+                .into_iter()
+                .map(|repo| format!("repository {repo}: its totals differ from a full sum")),
+        );
+        let unread: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM repo_storage s JOIN repositories r ON r.id = s.repo WHERE s.pieces_read_at IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok((faults, stored(unread, "repositories")?))
     }
 
     async fn remember_scan(&self, repo: &RepoId, id: &str) -> Result<()> {

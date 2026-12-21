@@ -858,6 +858,7 @@ impl Repositories {
             total.failed_bytes += used.failed_bytes;
             total.unnamed_bytes += used.unnamed_bytes;
             total.open_upload_bytes += used.open_upload_bytes;
+            total.still_counting |= used.still_counting;
             each.push((member, used));
         }
         Ok((total, each))

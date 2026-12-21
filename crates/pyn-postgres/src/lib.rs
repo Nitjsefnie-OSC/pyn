@@ -5021,6 +5021,13 @@ impl MetadataStore for PgMetadataStore {
             Some(group) => Some(owners_used(&mut tx, &group.owners).await?),
             None => None,
         };
+        // Read before the rows are copied: lists recorded in between must not leave the fork marked as read.
+        let source_read: Option<Option<DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT pieces_read_at FROM repo_storage WHERE repo = $1")
+                .bind(source.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
         let picked = match copy {
             ForkCopy::All => None,
             ForkCopy::DefaultBranch { name, head, lfs } => {
@@ -5170,15 +5177,14 @@ impl MetadataStore for PgMetadataStore {
             }
         }
         // A fork counts as its source did, and says whether its lists are still to be read.
-        sqlx::query(
-            "UPDATE repo_storage f SET pieces_read_at = s.pieces_read_at FROM repo_storage s
-             WHERE s.repo = $1 AND f.repo = $2",
-        )
-        .bind(source.as_str())
-        .bind(fork.id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        if let Some(read_at) = source_read {
+            sqlx::query("UPDATE repo_storage SET pieces_read_at = $2 WHERE repo = $1")
+                .bind(fork.id.as_str())
+                .bind(read_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         if used.is_some() || group_used.is_some() {
             let needed = repo_used(&mut tx, &fork.id).await?;
             if let (Some(limit), Some(used)) = (limits.storage_bytes, used)
@@ -5530,7 +5536,8 @@ impl MetadataStore for PgMetadataStore {
         let row = sqlx::query(
             "SELECT COALESCE(SUM(s.named_bytes), 0)::bigint AS named, COALESCE(SUM(s.lfs_bytes), 0)::bigint AS lfs,
                     COALESCE(SUM(s.leftover_bytes), 0)::bigint AS failed,
-                    COALESCE(SUM(s.unnamed_bytes), 0)::bigint AS unnamed
+                    COALESCE(SUM(s.unnamed_bytes), 0)::bigint AS unnamed,
+                    COALESCE(bool_or(s.pieces_read_at IS NULL), false) AS counting
              FROM repo_storage s JOIN repositories p ON p.id = s.repo WHERE p.owner = $1",
         )
         .bind(owner.as_str())
@@ -5548,12 +5555,15 @@ impl MetadataStore for PgMetadataStore {
             failed_bytes: bytes("failed")?,
             unnamed_bytes: bytes("unnamed")?,
             open_upload_bytes: self.tus_held_by_owner(owner).await?,
+            still_counting: row.get("counting"),
         })
     }
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
         let row = sqlx::query(
-            "SELECT count(DISTINCT path) AS files, count(*) AS revisions FROM revisions WHERE repo = $1",
+            "SELECT count(DISTINCT path) AS files, count(*) AS revisions,
+                    COALESCE((SELECT pieces_read_at IS NULL FROM repo_storage WHERE repo = $1), false) AS counting
+             FROM revisions WHERE repo = $1",
         )
         .bind(repo.as_str())
         .fetch_one(&self.pool)
@@ -5566,6 +5576,7 @@ impl MetadataStore for PgMetadataStore {
             failed_bytes: totals.leftover,
             unnamed_bytes: totals.unnamed,
             open_upload_bytes: self.tus_held(repo).await?,
+            still_counting: row.get("counting"),
             files: stored(row.get::<i64, _>("files"), "files")?,
             revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
         })
@@ -5578,7 +5589,7 @@ impl MetadataStore for PgMetadataStore {
                     COALESCE(s.leftover_bytes, 0) AS failed, COALESCE(s.unnamed_bytes, 0) AS unnamed,
                     (COALESCE((SELECT SUM(received) FROM tus_sessions WHERE repo = t.repo), 0)
                    + COALESCE((SELECT SUM(size) FROM tus_removals WHERE repo = t.repo AND NOT finished), 0))::bigint AS open,
-                    c.files, c.revisions
+                    c.files, c.revisions, s.repo IS NOT NULL AND s.pieces_read_at IS NULL AS counting
              FROM unnest($1::text[]) AS t(repo)
              LEFT JOIN repo_storage s ON s.repo = t.repo
              CROSS JOIN LATERAL (SELECT count(DISTINCT path) AS files, count(*) AS revisions
@@ -5597,6 +5608,7 @@ impl MetadataStore for PgMetadataStore {
                     failed_bytes: bytes("failed")?,
                     unnamed_bytes: bytes("unnamed")?,
                     open_upload_bytes: bytes("open")?,
+                    still_counting: row.get("counting"),
                     files: bytes("files")?,
                     revisions: bytes("revisions")?,
                 };

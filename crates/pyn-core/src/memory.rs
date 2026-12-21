@@ -3675,6 +3675,7 @@ impl MetadataStore for MemoryMetadataStore {
             failed_bytes: owned().map(|r| st.storage_of(r).leftover).sum(),
             unnamed_bytes: owned().map(|r| st.storage_of(r).unnamed).sum(),
             open_upload_bytes: owned().map(|r| st.held_bytes(r)).sum(),
+            still_counting: false,
         })
     }
 
@@ -3736,6 +3737,7 @@ impl MetadataStore for MemoryMetadataStore {
             open_upload_bytes: st.held_bytes(repo),
             files: in_repo().count() as u64,
             revisions: in_repo().map(|(_, revs)| revs.len() as u64).sum(),
+            still_counting: false,
         })
     }
 }

@@ -35,8 +35,12 @@ counts whatever the path's mode ([exclusive is not large-file storage](shared-an
 - Each repository is counted on its own, so deleting a repository frees its space, and a fork is a full copy.
 
 Sizes are counted before compression, so the same content counts the same on every kind of storage. Revisions made before
-limits existed carry no recorded size and count as 0 bytes. After an upgrade, large files that were stored before the
-pieces were recorded still count at their full size.
+limits existed carry no recorded size and count as 0 bytes.
+
+After an upgrade, large files stored before the pieces were recorded count at their full size until the running server
+has read their lists from the store. Until then the usage reports carry `still_counting: true` and `pyn usage` says the
+numbers are still being worked out. A repository with an unreadable manifest or a missing large file stays that way;
+[`check-objects`](../deployment/backups.md#the-commands) names the file.
 
 ## Failed uploads
 
@@ -60,8 +64,8 @@ credentials also see what is on disk and no limit counts: `unnamed_bytes` (uploa
 
 The breakdown lists each top-level folder (`""` is the files at the repository root) by the path that **first** made the
 repository keep each piece, so the folders add up to `stored_bytes`, and a file renamed or copied later adds nothing to
-its new folder; a folder's file count is the files that first kept something there. It also lists the 20 paths that first kept the most, with the number of versions they kept. LFS is a line
-of its own.
+its new folder; a folder's file count is the files that first kept something there. It also lists the 20 paths that first
+kept the most, with the number of versions they kept. LFS is a line of its own.
 
 ## Unreferenced uploads
 
@@ -295,8 +299,8 @@ not an owner gets `403 not_org_owner`. Only an administrator or a `manage_limits
 | Route | Returns |
 | --- | --- |
 | `GET /v1/owners/{owner}/limits` | `{owner_id, kind, effective, own, resource_owner}`: the limits in force, the owner's own and the [resource owner](#resource-owners) it shares a budget with (null if none); a null field is unlimited |
-| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes, failed_bytes}, resource_owner_usage, repositories: [...]}` with each repository's usage, largest first, then by address |
-| `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap}`, with `unnamed_bytes` and `open_upload_bytes` for an operator |
+| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes, failed_bytes, still_counting}, resource_owner_usage, repositories: [...]}` with each repository's usage, largest first, then by address |
+| `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, failed_bytes, files, revisions, storage_cap, still_counting}`, with `unnamed_bytes` and `open_upload_bytes` for an operator |
 
 ```bash
 pyn usage              # you

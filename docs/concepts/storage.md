@@ -144,6 +144,19 @@ assembly is a frame of the packed push rather than its own request; its chunks s
 A refused upload names the file and its size, and says who refused it: the server (`413` with its `object_too_large` body) or
 something in front of it (a `413` without the server's error body, which the server never saw).
 
+## The object record
+
+The database keeps one row for every piece of content a repository stores: each whole file, and each
+[chunk](#chunking) of a larger one. A larger file's row carries the list of its chunks and counts nothing itself, so
+every piece is [counted](limits.md#what-can-be-limited) once. LFS objects have the same record of their own. Totals per
+repository are kept as rows change.
+
+A commit marks what it names. After an upgrade from a release without the record, the running server fills it in the
+background: first the rows, from the revisions, then the chunk lists, from the manifests in the store, one file at a
+time. It can be stopped at any point and continues at the next start. A repository whose manifests cannot all be read
+stays unread and is tried again at the next start. `pyn-server check-objects` compares the record with the store
+([the commands](../deployment/backups.md#the-commands)).
+
 ## Per-repository visibility
 
 Each repository keeps its objects under its own [prefix](#layout), deduplicated by id inside it, and a record of the object

@@ -36,6 +36,7 @@ pub(crate) fn usage_dto(u: pyn_core::Usage, disk: bool) -> api::Usage {
         failed_bytes: u.failed_bytes,
         unnamed_bytes: disk.then_some(u.unnamed_bytes),
         open_upload_bytes: disk.then_some(u.open_upload_bytes),
+        still_counting: u.still_counting,
     }
 }
 
@@ -152,6 +153,7 @@ fn repo_usage_dto(
         failed_bytes: used.failed_bytes,
         unnamed_bytes: disk.then_some(used.unnamed_bytes),
         open_upload_bytes: disk.then_some(used.open_upload_bytes),
+        still_counting: used.still_counting,
         files: used.files,
         revisions: used.revisions,
         storage_cap: record.storage_cap,

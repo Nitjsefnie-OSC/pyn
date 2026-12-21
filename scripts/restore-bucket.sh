@@ -114,7 +114,14 @@ if [ "$replace" = 1 ]; then
 	aside=1
 fi
 unseal "$src/db.dump$sealed" | "${pg_restore[@]}" --dbname "$PYN_DATABASE_URL" --no-owner --exit-on-error --single-transaction
-"${server[@]}" check-objects
+# Status 2 is a fault in the object record only: every object is there, so the restore stands.
+checked=0
+"${server[@]}" check-objects || checked=$?
+if [ "$checked" = 2 ]; then
+	echo "warning: check-objects reports faults in the object record; report them, the restored data is complete" >&2
+elif [ "$checked" != 0 ]; then
+	exit "$checked"
+fi
 if [ "$replace" = 1 ]; then
 	aside=0
 	ask 'DROP SCHEMA pyn_before_restore CASCADE;' ||

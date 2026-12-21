@@ -29773,6 +29773,10 @@
             "format": "int64",
             "minimum": 0
           },
+          "still_counting": {
+            "type": "boolean",
+            "description": "The numbers are still being worked out: large files stored before an upgrade count at their full size."
+          },
           "storage_cap": {
             "type": [
               "integer",
@@ -32457,6 +32461,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "still_counting": {
+            "type": "boolean",
+            "description": "The numbers are still being worked out: large files stored before an upgrade count at their full size."
           },
           "stored_bytes": {
             "type": "integer",

@@ -3499,6 +3499,9 @@ pub struct Usage {
     /// Bytes of open resumable uploads. Server administrators and `manage_limits` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_upload_bytes: Option<u64>,
+    /// The numbers are still being worked out: large files stored before an upgrade count at their full size.
+    #[serde(default)]
+    pub still_counting: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -3520,6 +3523,9 @@ pub struct RepoUsage {
     /// Bytes of open resumable uploads. Server administrators and `manage_limits` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_upload_bytes: Option<u64>,
+    /// The numbers are still being worked out: large files stored before an upgrade count at their full size.
+    #[serde(default)]
+    pub still_counting: bool,
     /// Paths with a head revision.
     pub files: u64,
     pub revisions: u64,

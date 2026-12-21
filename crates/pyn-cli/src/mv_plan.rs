@@ -92,6 +92,7 @@ impl World<'_> {
         if src == dst {
             return Err("destination exists");
         }
+        let alias = pyn_gitwork::same_entry(self.root, src, dst) && !self.tracked.contains(dst);
         let files = if found.is_dir() {
             if under(dst, src) {
                 return Err("can not move directory into itself");
@@ -108,7 +109,7 @@ impl World<'_> {
             if moving.is_empty() {
                 return Err("source directory is empty");
             }
-            if let Some(m) = meta(self.root, dst) {
+            if let Some(m) = meta(self.root, dst).filter(|_| !alias) {
                 return Err(if m.is_dir() {
                     "destination exists"
                 } else {
@@ -124,7 +125,7 @@ impl World<'_> {
                     "not under version control"
                 });
             }
-            match meta(self.root, dst) {
+            match meta(self.root, dst).filter(|_| !alias) {
                 Some(m) if m.is_dir() || !self.force => return Err("destination exists"),
                 None if self.tracked.contains(dst) && !self.force => {
                     return Err("destination exists");

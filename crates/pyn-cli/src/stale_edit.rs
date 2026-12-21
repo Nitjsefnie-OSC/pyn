@@ -86,7 +86,7 @@ fn clear(ws: &Workspace, path: &str) -> Result<()> {
     save_all(ws, all)
 }
 
-fn built_on(base: u64) -> String {
+pub fn built_on(base: u64) -> String {
     match base {
         0 => "your copy is not based on a revision of the server".to_string(),
         base => format!("your changes are on revision {base}"),
@@ -144,12 +144,29 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
     known.hash = head.content.clone();
     known.legacy = false;
     known.file_mode = head.file_mode;
+    // The copy is now this path's: another spelling of its name on a disk that ignores case is the same file.
+    let others: Vec<String> = state
+        .keys()
+        .filter(|k| pyn_gitwork::same_entry(&ws.root, k.as_bytes(), head.path.as_bytes()))
+        .cloned()
+        .collect();
+    for other in &others {
+        state.remove(other);
+    }
     ws.save_state(&state)?;
     let mut index = Index::load(ws)?;
+    let moved: Vec<_> = others
+        .iter()
+        .filter(|o| **o != head.path)
+        .filter_map(|o| index.entries.remove(o))
+        .collect();
+    if let Some(staged) = moved.into_iter().rfind(|e| !e.deleted) {
+        index.entries.insert(head.path.clone(), staged);
+    }
     if let Some(staged) = index.entries.get_mut(&head.path) {
         staged.base_revision = Some(head.id);
-        index.save(ws)?;
     }
+    index.save(ws)?;
     clear(ws, &head.path)?;
     crate::local_store::refresh(backend, ws)
 }

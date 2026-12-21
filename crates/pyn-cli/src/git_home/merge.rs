@@ -1290,7 +1290,12 @@ pub(super) fn apply_merge_as(
             .filter(|p| !pyn_gitwork::is_local_state(p))
     };
     check_writes(git, wanted())?;
-    check_collisions(git, wanted())?;
+    let kept = merged
+        .paths
+        .iter()
+        .filter(|(p, r)| !matches!(r, Resolved::Take(None)) && !pyn_gitwork::is_local_state(p))
+        .map(|(p, _)| p);
+    check_collisions(git, kept)?;
     let head_leaves = git.repo.flatten(ours_tree, &Pathspec::default())?;
 
     let mut blocked = Blocked::default();
@@ -1388,7 +1393,11 @@ pub(super) fn apply_merge_as(
             .paths
             .values()
             .any(|r| matches!(r, Resolved::Conflict(_)));
-    for (path, resolved) in &merged.paths {
+    // Removals first, so a case-only rename does not delete the file it just wrote.
+    let gone = |r: &Resolved| matches!(r, Resolved::Take(None));
+    let ordered = (merged.paths.iter().filter(|(_, r)| gone(r)))
+        .chain(merged.paths.iter().filter(|(_, r)| !gone(r)));
+    for (path, resolved) in ordered {
         if talk && notes && merged.line_merged.contains(path) {
             say(&format!("Auto-merging {}", path_string(path)));
         }

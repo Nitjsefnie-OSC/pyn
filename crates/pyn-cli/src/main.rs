@@ -3998,9 +3998,9 @@ fn run(cli: Cli) -> Result<()> {
                         extra = match side {
                             None => {
                                 said.push(format!(
-                                    "{path} has your changes on revision {}, and the lock was taken at revision {}; \
+                                    "{path}: {}, and the lock was taken at revision {}; \
                                      commit and push refuse it until you keep one side: {}",
-                                    pending.base,
+                                    stale_edit::built_on(pending.base),
                                     pending.head,
                                     stale_edit::how_to_resolve(&path)
                                 ));

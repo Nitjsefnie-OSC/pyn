@@ -818,9 +818,45 @@ impl LocalStore {
             conflicts: BTreeMap::new(),
             kept: Vec::new(),
             tangled: Vec::new(),
+            moves: Vec::new(),
         };
-        let paths: std::collections::BTreeSet<&Vec<u8>> =
-            b.keys().chain(o.keys()).chain(t.keys()).collect();
+        let fold = judge
+            .records
+            .is_some_and(|w| w.case_insensitive().unwrap_or(false));
+        let moves = if fold {
+            case_moves(&b, &o, &t)
+        } else {
+            Vec::new()
+        };
+        let moved: std::collections::BTreeSet<&Vec<u8>> =
+            moves.iter().flat_map(|m| [&m.old, &m.new]).collect();
+        for m in &moves {
+            joined.moves.push((
+                String::from_utf8_lossy(&m.old).into_owned(),
+                String::from_utf8_lossy(&m.new).into_owned(),
+            ));
+            let sides = (b.get(&m.old).copied(), m.ours, m.theirs);
+            set_entry(&mut joined.files, &m.old, None);
+            match self.join_path(remote, judge, &m.new, sides, false, labels)? {
+                Step::Take(entry) => set_entry(&mut joined.files, &m.new, entry),
+                Step::Kept(entry) => {
+                    set_entry(&mut joined.files, &m.new, entry);
+                    joined
+                        .kept
+                        .push(String::from_utf8_lossy(&m.new).into_owned());
+                }
+                Step::Conflict(c) => {
+                    set_entry(&mut joined.files, &m.new, c.placeholder);
+                    joined.conflicts.insert(m.new.clone(), c);
+                }
+            }
+        }
+        let paths: std::collections::BTreeSet<&Vec<u8>> = b
+            .keys()
+            .chain(o.keys())
+            .chain(t.keys())
+            .filter(|p| !moved.contains(p))
+            .collect();
         for path in paths {
             let sides = (
                 b.get(path).copied(),
@@ -943,6 +979,43 @@ impl LocalStore {
     }
 }
 
+/// A file one side renamed to the same name in another case, with the entries of the old and new name on the sides.
+struct CaseMove {
+    old: Vec<u8>,
+    new: Vec<u8>,
+    ours: Option<Entry>,
+    theirs: Option<Entry>,
+}
+
+/// The files the other side renamed to the same name in another case while this side edited them, which are one file on
+/// a disk that ignores case: the edit follows the rename.
+fn case_moves(b: &Files, o: &Files, t: &Files) -> Vec<CaseMove> {
+    let mut found: Vec<CaseMove> = Vec::new();
+    for (old, base) in b {
+        let edited = o.get(old).is_some_and(|ours| ours != base);
+        let key = fold_of(old);
+        if !edited || t.contains_key(old) || key.is_none() {
+            continue;
+        }
+        let new = t
+            .keys()
+            .find(|n| !b.contains_key(*n) && !o.contains_key(*n) && fold_of(n) == key);
+        if let Some(new) = new.filter(|n| !found.iter().any(|m| m.new == **n)) {
+            found.push(CaseMove {
+                old: old.clone(),
+                new: new.clone(),
+                ours: o.get(old).copied(),
+                theirs: t.get(new).copied(),
+            });
+        }
+    }
+    found
+}
+
+fn fold_of(path: &[u8]) -> Option<String> {
+    std::str::from_utf8(path).ok().map(pyn_object::fold_key)
+}
+
 /// What a path becomes when no more than one side changed it, or both did the same.
 fn only_side(
     base: Option<Entry>,
@@ -1030,6 +1103,8 @@ pub(crate) struct Joined {
     pub conflicts: BTreeMap<Vec<u8>, Conflict>,
     pub kept: Vec<String>,
     pub tangled: Vec<String>,
+    /// Files renamed to another case on one side while the other edited them, as old and new name.
+    pub moves: Vec<(String, String)>,
 }
 
 /// What the server says about paths of one commit, asked only when a path needs it.
@@ -1382,9 +1457,10 @@ fn integrate(
     let tip = repo
         .objects()
         .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
-    let (merged, edited) = merged_files(store, ws, local, theirs, tip)?;
+    let (merged, edited) = merged_files(store, ws, (local, theirs, tip), &joined.moves)?;
     let want = Request {
         tip: Some(tip),
+        carried: &joined.moves,
         ..want
     };
     let mut plan = Plan::make(backend, ws, want)?;
@@ -1419,9 +1495,8 @@ type MergedFile = (String, Entry, Seen);
 fn merged_files(
     store: &LocalStore,
     ws: &Workspace,
-    local: ObjectId,
-    theirs: ObjectId,
-    tip: ObjectId,
+    (local, theirs, tip): (ObjectId, ObjectId, ObjectId),
+    moves: &[(String, String)],
 ) -> Result<(Vec<MergedFile>, Vec<String>)> {
     let tree = |c| store.tree_of(Some(c));
     let (local_tree, tip_tree, their_tree) = (tree(local)?, tree(tip)?, tree(theirs)?);
@@ -1429,21 +1504,45 @@ fn merged_files(
         .repo()
         .flatten_work(their_tree.as_ref(), &Pathspec::default())?;
     let state = ws.load_state()?;
+    let index = crate::staging::Index::load(ws)?;
+    let local_files = store
+        .repo()
+        .flatten_work(local_tree.as_ref(), &Pathspec::default())?;
     let (mut out, mut edited) = (Vec::new(), Vec::new());
     for change in
         store
             .repo()
             .diff_trees(local_tree.as_ref(), tip_tree.as_ref(), &Pathspec::default())?
     {
-        let (Some(_), Some(new)) = (change.old, change.new) else {
-            continue;
-        };
-        if pyn_gitwork::skip_entry(&change.path, new.mode)
+        let path = String::from_utf8_lossy(&change.path).into_owned();
+        let carried = moves
+            .iter()
+            .find(|(_, new)| *new == path)
+            .map(|(old, _)| old);
+        let Some(new) = change.new else { continue };
+        if (change.old.is_none() && carried.is_none())
+            || pyn_gitwork::skip_entry(&change.path, new.mode)
             || theirs_files.get(&change.path) == Some(&new)
         {
             continue;
         }
-        let path = String::from_utf8_lossy(&change.path).into_owned();
+        if let Some(old) = carried {
+            let seen = Seen::at(ws, old)?;
+            let was = local_files.get(old.as_bytes());
+            let staged = index.entries.contains_key(old.as_str());
+            let unchanged = match was {
+                Some(was) => {
+                    let id = hash_of(&store.repo().blob(&was.id)?);
+                    seen.is(api_mode(was.mode)?, &id)
+                }
+                None => false,
+            };
+            if staged || (seen.exists() && !unchanged) {
+                edited.push(old.clone());
+            }
+            out.push((path, new, Seen::NOTHING));
+            continue;
+        }
         let seen = Seen::at(ws, &path)?;
         if seen.exists() && !seen.recorded(ws, &path, state.get(&path))? {
             edited.push(path.clone());

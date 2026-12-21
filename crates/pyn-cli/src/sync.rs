@@ -1,6 +1,6 @@
 //! Keeping a workspace and the server in step: cloning, reporting differences and fetching newer revisions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -23,7 +23,7 @@ use crate::taken;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
 use crate::{packed, transfer, workspace};
 use pyn_gitwork::Pathspec;
-use pyn_object::{Kind, ObjectId};
+use pyn_object::{Kind, ObjectId, fold_key};
 
 pub fn mode_name(mode: api::Mode) -> &'static str {
     match mode {
@@ -435,6 +435,71 @@ pub struct StatusView<'a> {
     pub cwd: &'a Path,
 }
 
+/// The files on disk by the name pyn tracks them under, and the names they are spelled with that are not it: on a disk that ignores case a file kept after a case-only
+/// rename (or a lock under the new case) is still spelled the old way, and is one file with the tracked name.
+fn under_known_names(
+    ws: &Workspace,
+    scanned: Vec<String>,
+    state: &BTreeMap<String, FileState>,
+    index: &staging::Index,
+) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let names: BTreeSet<String> = scanned.into_iter().collect();
+    if !ws.case_insensitive()? {
+        return Ok((names, BTreeSet::new()));
+    }
+    let live = |k: &String| {
+        index
+            .entries
+            .get(k)
+            .map_or(state.contains_key(k), |s| !s.deleted)
+    };
+    let known = |k: &String| state.contains_key(k) || index.entries.contains_key(k);
+    let mut tracked: HashMap<String, Vec<&String>> = HashMap::new();
+    for k in state.keys().chain(index.entries.keys()) {
+        tracked.entry(fold_key(k)).or_default().push(k);
+    }
+    let (mut out, mut away) = (BTreeSet::new(), BTreeSet::new());
+    for disk in &names {
+        let gone = !live(disk) && known(disk) || !known(disk);
+        let spelled = gone
+            .then(|| {
+                tracked.get(&fold_key(disk))?.iter().copied().find(|k| {
+                    *k != disk
+                        && live(k)
+                        && !names.contains(*k)
+                        && pyn_gitwork::same_entry(&ws.root, disk.as_bytes(), k.as_bytes())
+                })
+            })
+            .flatten();
+        if spelled.is_some() {
+            away.insert(disk.clone());
+        }
+        out.insert(spelled.unwrap_or(disk).clone());
+    }
+    // A staged removal whose name the disk now spells in another case is not on disk under it.
+    let mut on_disk: HashMap<String, Vec<&String>> = HashMap::new();
+    for n in &names {
+        on_disk.entry(fold_key(n)).or_default().push(n);
+    }
+    for gone in index
+        .entries
+        .iter()
+        .filter(|(_, s)| s.deleted)
+        .map(|(k, _)| k)
+    {
+        if !names.contains(gone)
+            && on_disk.get(&fold_key(gone)).is_some_and(|spellings| {
+                spellings
+                    .iter()
+                    .any(|n| pyn_gitwork::same_entry(&ws.root, n.as_bytes(), gone.as_bytes()))
+            })
+        {
+            away.insert(gone.clone());
+        }
+    }
+    Ok((out, away))
+}
+
 /// Lists what differs between the workspace and the server as a table; clean, unlocked files are left out.
 pub fn status(
     backend: &dyn Backend,
@@ -483,7 +548,7 @@ pub fn status(
     }
     let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
-    let local: BTreeSet<String> = ws.scan()?.into_iter().collect();
+    let (local, away) = under_known_names(ws, ws.scan()?, &state, &index)?;
     let unmerged = crate::merging::unmerged(ws)?;
     let merged = crate::merging::merged_cleanly(ws);
     let merge_removed = crate::merging::removed_by_merge(ws);
@@ -559,7 +624,7 @@ pub fn status(
     let mut json_files: Vec<serde_json::Value> = Vec::new();
     for path in paths {
         let (known, entry) = (state.get(path), entries.get(path));
-        let on_disk = ws.has(path);
+        let on_disk = ws.has(path) && !away.contains(path);
         let mut notes: Vec<String> = Vec::new();
         let mut states: Vec<&str> = Vec::new();
         let mut work = ' ';

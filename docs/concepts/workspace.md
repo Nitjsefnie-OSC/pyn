@@ -618,7 +618,10 @@ A workspace finds that out once with a probe file and keeps the answer in `.pyn/
 On a disk that ignores case, a file or folder that a teammate renamed only in case (`Arena.txt` to `arena.txt`) is renamed
 here too, and untracked files in such a folder move along. An edit, staged or not, of the file under its old name stops that
 like any other incoming change, or makes `pyn update` skip an exclusive file. When your local commits changed the file under its old
-name, `pyn pull` refuses and names both, as the merge would have to keep the two.
+name, `pyn pull` merges them into the new name, as git does; `pyn update` leaves the file under its old name. `pyn mv Arena.txt
+arena.txt` renames a file to another case of its own name, as `git mv` does, and `pyn status` lists the old name only as removed
+and the new one as added, whichever case the disk keeps. `pyn lock arena.txt` before the rename arrived keeps your copy of `Arena.txt`
+as an edit of the new path with `--keep-mine`.
 
 A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file
 that is a link where a new version arrives is replaced rather than followed. Links themselves are made as git makes them,

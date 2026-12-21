@@ -126,6 +126,8 @@ pub(crate) struct Request<'a> {
     pub tip: Option<ObjectId>,
     /// Leaves an exclusive file alone that is here at a newer revision, which a lock brought in meanwhile.
     pub keep_newer: bool,
+    /// Files edited here that the merge moved to another case of their name, as old and new name.
+    pub carried: &'a [(String, String)],
 }
 
 /// The content ids of the listed files, read only when a local change has to be compared with them.
@@ -265,6 +267,13 @@ impl Plan {
                 plan.drop(ws, path, (known, index.entries.get(path)))?;
             }
         }
+        for (old, new) in want.carried {
+            let Some(entry) = entries.iter().find(|e| e.path == *new) else {
+                continue;
+            };
+            let content = contents.of(new, entry.revision.unwrap_or_default())?;
+            plan.carry(ws, (old, new), (entry, content))?;
+        }
         let update = want.tip.is_none() && !want.keep_newer;
         plan.leave_kept_names(ws, &entries, |path| update && held.contains_key(path));
         if let (Some(store), Some(tip), false) = (&store, tip, plan.blocked.gone.is_empty()) {
@@ -345,6 +354,33 @@ impl Plan {
             self.blocked.shared.insert(path.to_string(), held);
         }
         self.act(path, Act::Skip { why, exclusive });
+        Ok(())
+    }
+
+    /// A file edited here that the merge brings to another case of its name: the old name goes, the new one is recorded,
+    /// and the merge writes its content.
+    fn carry(
+        &mut self,
+        ws: &Workspace,
+        (old, new): (&str, &str),
+        (entry, content): (&api::FileEntry, Option<String>),
+    ) -> Result<()> {
+        for path in [old, new] {
+            self.blocked.shared.remove(path);
+            self.blocked.exclusive.remove(path);
+        }
+        let seen = self.names.seen(ws, old)?;
+        self.act(old, Act::Remove(seen));
+        let content = content.unwrap_or_default();
+        self.act(
+            new,
+            Act::Adopt {
+                entry: entry.clone(),
+                content,
+                edited: true,
+                unstage: false,
+            },
+        );
         Ok(())
     }
 

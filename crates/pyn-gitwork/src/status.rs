@@ -1,6 +1,7 @@
 //! `git status` semantics: HEAD against the index (staged), the index against the work tree (unstaged) and the
 //! files git does not know about (untracked), with ignore rules applied.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -72,6 +73,43 @@ pub fn fs_path(root: &Path, path: &[u8]) -> PathBuf {
         );
         out
     }
+}
+
+/// Whether `dst` is `src` spelled in another case on a disk that ignores case: both exist and the first component where
+/// they differ is one directory entry, not two.
+pub fn same_entry(root: &Path, src: &[u8], dst: &[u8]) -> bool {
+    let (Ok(a), Ok(b)) = (std::str::from_utf8(src), std::str::from_utf8(dst)) else {
+        return false;
+    };
+    if a == b || pyn_object::fold_key(a) != pyn_object::fold_key(b) {
+        return false;
+    }
+    if !(fs_path(root, src).symlink_metadata().is_ok()
+        && fs_path(root, dst).symlink_metadata().is_ok())
+    {
+        return false;
+    }
+    let mut dir = Vec::new();
+    for (x, y) in a.split('/').zip(b.split('/')) {
+        if x != y {
+            let Ok(entries) = std::fs::read_dir(fs_path(root, &dir)) else {
+                return false;
+            };
+            let listed: Vec<_> = entries
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .collect();
+            return !(listed.iter().any(|n| n == x) && listed.iter().any(|n| n == y));
+        }
+        dir = {
+            let mut d = dir;
+            if !d.is_empty() {
+                d.push(b'/');
+            }
+            d.extend_from_slice(x.as_bytes());
+            d
+        };
+    }
+    false
 }
 
 fn is_missing(e: &std::io::Error) -> bool {
@@ -605,17 +643,18 @@ impl Repo {
     pub fn untracked_in(&self, index: &Index, spec: &Pathspec) -> Result<Vec<Vec<u8>>> {
         let root = self.root()?;
         let ignore = self.ignore()?;
-        let mut files: HashSet<&[u8]> = HashSet::new();
-        let mut dirs: HashSet<Vec<u8>> = HashSet::new();
-        let mut gitlinks: HashSet<&[u8]> = HashSet::new();
+        let fold = self.bool_setting("core.ignorecase", false);
+        let mut files: HashSet<Cow<[u8]>> = HashSet::new();
+        let mut dirs: HashSet<Cow<[u8]>> = HashSet::new();
+        let mut gitlinks: HashSet<Cow<[u8]>> = HashSet::new();
         for e in &index.entries {
-            files.insert(&e.path);
+            files.insert(name_key(&e.path, fold));
             if e.mode == GITLINK {
-                gitlinks.insert(&e.path);
+                gitlinks.insert(name_key(&e.path, fold));
             }
             for (i, _) in e.path.iter().enumerate().filter(|(_, b)| **b == b'/') {
                 if let Some(dir) = e.path.get(..i) {
-                    dirs.insert(dir.to_vec());
+                    dirs.insert(name_key(dir, fold));
                 }
             }
         }
@@ -625,6 +664,7 @@ impl Repo {
             files: &files,
             dirs: &dirs,
             gitlinks: &gitlinks,
+            fold,
             spec,
         };
         let mut out = Vec::new();
@@ -647,13 +687,27 @@ struct Scan {
 struct Walk<'a> {
     root: &'a Path,
     ignore: &'a Ignore,
-    files: &'a HashSet<&'a [u8]>,
-    dirs: &'a HashSet<Vec<u8>>,
-    gitlinks: &'a HashSet<&'a [u8]>,
+    files: &'a HashSet<Cow<'a, [u8]>>,
+    dirs: &'a HashSet<Cow<'a, [u8]>>,
+    gitlinks: &'a HashSet<Cow<'a, [u8]>>,
+    /// The disk ignores case (`core.ignorecase`): names match the index regardless of it.
+    fold: bool,
     spec: &'a Pathspec,
 }
 
+/// The name as the index is searched: folded where the disk ignores case.
+fn name_key(path: &[u8], fold: bool) -> Cow<'_, [u8]> {
+    match std::str::from_utf8(path) {
+        Ok(text) if fold => Cow::Owned(pyn_object::fold_key(text).into_bytes()),
+        _ => Cow::Borrowed(path),
+    }
+}
+
 impl Walk<'_> {
+    fn has(&self, set: &HashSet<Cow<'_, [u8]>>, path: &[u8]) -> bool {
+        set.contains(&name_key(path, self.fold))
+    }
+
     fn level(&self, dir: &[u8]) -> Result<Option<Level>> {
         let file = fs_path(self.root, dir).join(".gitignore");
         match std::fs::symlink_metadata(&file) {
@@ -710,10 +764,10 @@ impl Walk<'_> {
             }
             let path = Self::child(dir, &name);
             if kind.is_dir() {
-                if self.gitlinks.contains(path.as_slice()) || self.ignored(levels, &path, true) {
+                if self.has(self.gitlinks, &path) || self.ignored(levels, &path, true) {
                     continue;
                 }
-                if self.dirs.contains(&path) {
+                if self.has(self.dirs, &path) {
                     if self.spec.may_contain(&path) {
                         self.folder(&path, levels, out)?;
                     }
@@ -731,7 +785,7 @@ impl Walk<'_> {
                     }
                     DirMatch::Whole => {}
                 }
-            } else if !self.files.contains(path.as_slice())
+            } else if !self.has(self.files, &path)
                 && self.spec.matches(&path)
                 && !self.ignored(levels, &path, false)
             {

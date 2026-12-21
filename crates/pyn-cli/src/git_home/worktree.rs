@@ -213,6 +213,13 @@ pub(super) fn blocking_path(
     let Some(meta) = lexists(&fs_path(root, path)) else {
         return Ok(None);
     };
+    // A removed path spelled in another case is this file on a disk that ignores case.
+    if removed
+        .iter()
+        .any(|r| pyn_gitwork::same_entry(root, r, path))
+    {
+        return Ok(None);
+    }
     if meta.is_dir() {
         let mut below = Vec::new();
         files_under(root, path, &mut below)?;

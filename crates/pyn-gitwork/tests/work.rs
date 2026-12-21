@@ -227,6 +227,22 @@ fn unchanged_content_with_a_new_stat_is_clean() {
     assert_eq!(fx.unstaged(), []);
 }
 
+#[test]
+fn untracked_in_folds_names_only_where_core_ignorecase_is_set() {
+    for (folds, untracked) in [(true, false), (false, true)] {
+        let fx = Fx::new(Algorithm::Sha1);
+        fx.file("foo.txt", "x");
+        let mut index = Index::new(2);
+        index.entries = vec![fx.entry("foo.txt", "x")];
+        index.entries[0].path = b"Foo.txt".to_vec();
+        let config = fx.root.join(".git/config");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}\tignoreCase = {folds}\n")).unwrap();
+        let found = fx.repo().untracked_in(&index, &Pathspec::default());
+        assert_eq!(found.unwrap().iter().any(|p| p == b"foo.txt"), untracked);
+    }
+}
+
 // Symbolic links and the executable bit are Unix file system features.
 #[cfg(unix)]
 #[test]
@@ -428,6 +444,20 @@ fn core_ignorecase_folds_the_pattern_match() {
     let text = fs::read_to_string(&config).unwrap();
     fs::write(&config, format!("{text}\tignoreCase = true\n")).unwrap();
     assert!(!fx.status().iter().any(|r| r.0 == "readme"));
+}
+
+#[test]
+fn core_ignorecase_matches_untracked_names_with_the_index() {
+    let fx = Fx::new(Algorithm::Sha1);
+    fx.file("arena.txt", "x");
+    fx.index(vec![fx.entry("arena.txt", "x")]);
+    fs::remove_file(fx.root.join("arena.txt")).unwrap();
+    fx.file("Arena.txt", "x");
+    assert!(fx.status().iter().any(|r| r.0 == "Arena.txt"));
+    let config = fx.root.join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}\tignoreCase = true\n")).unwrap();
+    assert!(!fx.status().iter().any(|r| r.0 == "Arena.txt"));
 }
 
 // Symbolic links and the executable bit are Unix file system features.

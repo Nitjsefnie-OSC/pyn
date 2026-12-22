@@ -1,10 +1,11 @@
 //! A path's log as `git log -- <path>` simplifies history, plus the commits holding an exclusive revision of it; the
-//! expected lists were recorded by running git on the same graph.
+//! expected lists were recorded by running git on the same graphs.
 
 use super::push::{Built, Files, build, build_merge, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness, path, put_on, who};
-use crate::CommitFilter;
+use crate::{CommitFilter, ObjectId};
+use std::collections::HashMap;
 
 const NAMES: [&str; 7] = ["a", "b", "c", "d", "e", "p", "g"];
 
@@ -236,4 +237,203 @@ pub async fn a_path_log_keeps_the_conversion_to_exclusive(store: Store) {
     };
     assert_eq!(ids("Source/a.cpp").await, vec![converted, added]);
     assert_eq!(ids("Source/b.cpp").await.len(), 1);
+}
+
+/// Commits as (name, parents, files), each made after the one before it. Main is m1 to m4, the feature f1 to f4 with
+/// merges of main in it (`fm1`, `fm2`, a side-taking `ours` and `theirs`), and `top` joins them.
+const RANGE_GRAPH: [(&str, &str, &str); 15] = [
+    ("base", "", "a=1 b=1 c=1 d=1 x/p=1 x/q=1"),
+    ("m1", "base", "a=1 b=2 c=1 d=1 x/p=1 x/q=1"),
+    ("f1", "base", "a=2 b=1 c=1 d=1 x/p=1 x/q=1"),
+    ("f2", "f1", "a=2 b=1 c=2 d=1 x/p=2 x/q=1"),
+    ("fm1", "f2 m1", "a=3 b=2 c=2 d=1 x/p=2 x/q=1"),
+    ("m2", "m1", "a=4 b=2 c=1 d=1 x/p=1 x/q=2"),
+    ("f3", "fm1", "a=3 b=2 c=2 x/p=2 x/q=1"),
+    ("fm2", "f3 m2", "a=3 b=2 c=2 x/p=2 x/q=1"),
+    ("m3", "m2", "a=4 b=2 c=3 d=1 x/p=1 x/q=2"),
+    ("f4", "fm2", "a=3 b=3 c=2 x/p=2 x/q=1"),
+    ("ours", "f4 m3", "a=3 b=3 c=2 x/p=2 x/q=1"),
+    ("theirs", "m3 f4", "a=3 b=3 c=2 x/p=2 x/q=1"),
+    ("m4", "m3", "a=4 b=2 c=3 d=2 x/p=1 x/q=2"),
+    ("top", "ours m4", "a=4 b=3 c=3 d=2 x/p=2 x/q=2"),
+    ("end", "top theirs", "a=4 b=3 c=3 d=2 x/p=2 x/q=2"),
+];
+
+const RANGE_PATHS: [&str; 8] = ["a", "b", "c", "d", "x", "x/p", "x/q", "none"];
+
+/// `git log --format=%s <to>..<from> -- <path>` on the graph above, per path of `RANGE_PATHS`.
+const RANGE_LOGS: [(&str, &str, [&str; 8]); 10] = [
+    (
+        "m2",
+        "fm2",
+        ["fm1 f1", "fm1", "f2", "f3", "f2", "f2", "", ""],
+    ),
+    (
+        "m3",
+        "f4",
+        ["fm1 f1", "f4 fm1", "f2", "f3", "f2", "f2", "", ""],
+    ),
+    ("m1", "f4", ["fm1 f1", "f4", "f2", "f3", "f2", "f2", "", ""]),
+    (
+        "m1",
+        "top",
+        ["m2", "f4", "m3", "m4", "top m2 f2", "f2", "m2", ""],
+    ),
+    ("base", "m3", ["m2", "m1", "m3", "", "m2", "", "m2", ""]),
+    ("f4", "m3", ["", "", "m3", "", "", "", "", ""]),
+    (
+        "m3",
+        "theirs",
+        ["fm1 f1", "f4 fm1", "f2", "f3", "f2", "f2", "", ""],
+    ),
+    ("m4", "top", ["", "f4 fm1", "", "", "top f2", "f2", "", ""]),
+    (
+        "fm1",
+        "top",
+        ["m2", "f4", "m3", "m4", "top m2", "", "m2", ""],
+    ),
+    (
+        "m1",
+        "end",
+        ["m2", "f4", "m3", "m4", "top m2 f2", "f2", "m2", ""],
+    ),
+];
+
+async fn range_history(h: &Harness) -> HashMap<&'static str, ObjectId> {
+    let (mut ids, mut built) = (HashMap::new(), Vec::new());
+    for (n, (name, parents, held)) in RANGE_GRAPH.iter().enumerate() {
+        let mut files = Files::new();
+        for kv in held.split_whitespace() {
+            let (file, v) = kv.split_once('=').unwrap();
+            let id = blob(h, &format!("{file}{v}")).await;
+            set(&mut files, file, id);
+        }
+        let parents: Vec<ObjectId> = parents.split_whitespace().map(|p| ids[p]).collect();
+        let at = i64::try_from(n).unwrap() + 1;
+        let b = build_merge(&files, parents, name, at);
+        ids.insert(*name, b.id);
+        built.push(b);
+    }
+    push(h, "alice", &built.iter().collect::<Vec<_>>())
+        .await
+        .unwrap();
+    ids
+}
+
+async fn range_log(
+    h: &Harness,
+    (to, from): (&ObjectId, &ObjectId),
+    p: &str,
+    limit: Option<usize>,
+) -> Vec<String> {
+    let f = CommitFilter {
+        path: Some(path(p)),
+        exclude: Some(*to),
+        ..CommitFilter::default()
+    };
+    let (mut out, mut before) = (Vec::new(), None);
+    loop {
+        let page = h
+            .svc
+            .commits_filtered("main", Some(from), &f, before.as_ref(), limit)
+            .await
+            .unwrap();
+        out.extend(page.commits.iter().map(|c| c.message.trim().to_string()));
+        match page.next {
+            Some(next) if limit.is_some() => before = Some(next),
+            _ => return out,
+        }
+    }
+}
+
+/// A parent in `to`'s history never makes a commit "same as its parent", except `to` itself, so the merges and
+/// feature commits that subtracting main's history afterwards would lose stay.
+pub async fn a_path_log_with_an_exclude_range_follows_git(store: Store) {
+    let h = harness(store);
+    let ids = range_history(&h).await;
+    for (to, from, lists) in RANGE_LOGS {
+        for (p, list) in RANGE_PATHS.iter().zip(lists) {
+            let want: Vec<&str> = list.split_whitespace().collect();
+            let range = (&ids[to], &ids[from]);
+            for limit in [None, Some(1), Some(2)] {
+                assert_eq!(
+                    range_log(&h, range, p, limit).await,
+                    want,
+                    "{to}..{from} -- {p} ({limit:?})"
+                );
+            }
+        }
+    }
+}
+
+/// (merge, its date, [(`to`, commits shown)]): the merge is shown or not by its date alone, as git's walk marks `to`'s
+/// side by then.
+type Skewed = (&'static str, i64, [(&'static str, &'static str); 3]);
+const SKEWED: [Skewed; 3] = [
+    ("fmA", 100, [("m4", ""), ("m3", ""), ("m2", "fmA f1")]),
+    ("fmB", 45, [("m4", ""), ("m3", ""), ("m2", "fmB f1")]),
+    (
+        "fmC",
+        35,
+        [("m4", "fmC f1"), ("m3", "fmC f1"), ("m2", "fmC f1")],
+    ),
+];
+
+pub async fn a_path_log_with_an_exclude_range_follows_git_when_commits_are_dated_out_of_order(
+    store: Store,
+) {
+    let h = harness(store);
+    let with = async |a: &str, k: &str| {
+        let mut out = Files::new();
+        set(&mut out, "a", blob(&h, a).await);
+        set(&mut out, "k", blob(&h, k).await);
+        out
+    };
+    let mut built: Vec<Built> = Vec::new();
+    let mut ids: HashMap<&str, ObjectId> = HashMap::new();
+    let line = [
+        ("base", "1", 10),
+        ("m1", "2", 20),
+        ("m2", "2", 30),
+        ("m3", "2", 40),
+    ];
+    for (name, a, at) in line.into_iter().chain([("m4", "2", 50), ("f1", "3", 15)]) {
+        let parent = match name {
+            "base" => None,
+            "f1" => Some(ids["base"]),
+            _ => built.last().map(|b| b.id),
+        };
+        let b = build(&with(a, name).await, parent, name, at);
+        ids.insert(name, b.id);
+        built.push(b);
+    }
+    let joins = [
+        ("fmA", 100, ["f1", "m1"]),
+        ("fmB", 45, ["f1", "m1"]),
+        ("join1", 201, ["fmB", "fmA"]),
+        ("fmC", 35, ["f1", "m1"]),
+        ("join2", 202, ["fmC", "join1"]),
+        ("join3", 203, ["join2", "m4"]),
+    ];
+    for (name, at, parents) in joins {
+        let parents = parents.iter().map(|p| ids[p]).collect();
+        let b = build_merge(&with("2", name).await, parents, name, at);
+        ids.insert(name, b.id);
+        built.push(b);
+    }
+    push(&h, "alice", &built.iter().collect::<Vec<_>>())
+        .await
+        .unwrap();
+    for (name, _, rows) in SKEWED {
+        for (to, want) in rows {
+            let want: Vec<&str> = want.split_whitespace().collect();
+            for limit in [None, Some(1)] {
+                assert_eq!(
+                    range_log(&h, (&ids[to], &ids[name]), "a", limit).await,
+                    want,
+                    "{to}..{name} ({limit:?})"
+                );
+            }
+        }
+    }
 }

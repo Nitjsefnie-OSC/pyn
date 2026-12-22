@@ -4381,6 +4381,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_a_merge_whose_folder_equals_the_second_parents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_lists_a_commit_reached_only_by_an_older_dated_side_chain);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_keeps_the_conversion_to_exclusive);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_with_an_exclude_range_follows_git);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_with_an_exclude_range_follows_git_when_commits_are_dated_out_of_order);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_tag_points_at_a_commit_and_never_moves);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tag_names_follow_ref_rules_and_a_tag_must_start_at_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_tag_frees_its_name_and_leaves_the_commit);

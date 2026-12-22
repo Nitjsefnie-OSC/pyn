@@ -53,6 +53,7 @@ pub mod preferences;
 pub mod profile;
 pub mod profiles;
 pub mod pull;
+pub mod range_walk;
 pub mod ratelimit;
 pub mod read_at;
 pub mod relying_party;

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::merge::MergeWrite;
+use pyn_core::range_walk::{RangeGraph, RangeWalk, judge};
 use pyn_core::tree_index::decode;
 use pyn_core::{
     ChangesetItem, FileMode, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId, RepoPath,
@@ -453,6 +454,9 @@ struct Model {
     entries: Vec<Entries>,
     ids: Vec<String>,
     parents: Vec<Vec<usize>>,
+    times: Vec<i64>,
+    /// Dates commits up to 60 seconds off their place, so a parent can be newer than its child.
+    skew: bool,
 }
 
 fn tree_of(
@@ -519,18 +523,21 @@ impl Model {
             .await
             .unwrap();
         }
+        let jitter = if self.skew { seq * 7919 % 120 - 60 } else { 0 };
+        let time = seq * 10 + jitter;
         let id = blob(10_000 + seq as u64).to_hex();
         let named: Vec<String> = parents.iter().map(|p| self.ids[*p].clone()).collect();
         sqlx::query(
             "INSERT INTO commits (repo, seq, id, parent, parents, tree, author_name, author_email, author_offset,
                  committer_name, committer_email, committer_offset, created_at, authored_at, message, raw)
-             VALUES ('r', $1, $2, $3, $4, $5, 'a', 'a@a', 0, 'a', 'a@a', 0, now(), now(), 'm', '\\x')",
+             VALUES ('r', $1, $2, $3, $4, $5, 'a', 'a@a', 0, 'a', 'a@a', 0, to_timestamp($6), now(), 'm', '\\x')",
         )
         .bind(seq)
         .bind(&id)
         .bind(named.first())
         .bind(&named)
         .bind(root.to_hex())
+        .bind(time as f64)
         .execute(store.pool())
         .await
         .unwrap();
@@ -546,6 +553,7 @@ impl Model {
         self.entries.push(entries);
         self.ids.push(id);
         self.parents.push(parents);
+        self.times.push(time);
         self.ids.len() - 1
     }
 
@@ -635,7 +643,10 @@ fn mutate(files: &mut BTreeMap<String, u64>, rng: &mut Rng) {
 
 async fn random_history(store: &PgMetadataStore, seed: u64, commits: usize) -> Model {
     let mut rng = Rng(seed);
-    let mut m = Model::default();
+    let mut m = Model {
+        skew: true,
+        ..Model::default()
+    };
     for n in 0..commits {
         let mut parents = Vec::new();
         if n > 0 {
@@ -703,14 +714,87 @@ fn git_log(m: &Model, path: &str) -> BTreeSet<usize> {
     shown
 }
 
+/// `git log to..from -- path` from the trees, walked as git does: see `pyn_core::range_walk`.
+fn git_range(m: &Model, (from, to): (usize, usize), path: &str) -> BTreeSet<usize> {
+    let graph = RangeGraph {
+        time: m.times.clone(),
+        up: m.parents.clone(),
+    };
+    let mut walk = RangeWalk::new(graph, Some(to), &[from]);
+    let mut shown = Vec::new();
+    while let Some(at) = walk.pop() {
+        let parents: Vec<_> = walk
+            .parents(at)
+            .into_iter()
+            .map(|(p, relevant)| (p, relevant, m.entries[p].get(path)))
+            .collect();
+        let verdict = judge(&m.entries[at].get(path), &parents);
+        walk.follow(at, &verdict);
+        if verdict.shown {
+            shown.push(at);
+        }
+    }
+    shown.into_iter().filter(|c| !walk.is_out(*c)).collect()
+}
+
+async fn ranges_agree_with_the_trees(store: &PgMetadataStore, m: &Model, names: &BTreeSet<&str>) {
+    let n = m.ids.len();
+    let id = |i: usize| ObjectId::from_hex(pyn_object::Algorithm::Sha256, &m.ids[i]).unwrap();
+    let repo = RepoId::new("r");
+    for from in [n - 1, n / 2, n / 3] {
+        for to in [0, n / 5, n / 3, n / 2, 2 * n / 3, n - 2] {
+            for path in names {
+                let filter = pyn_core::CommitFilter {
+                    path: Some(RepoPath::new(*path).unwrap()),
+                    exclude: Some(id(to)),
+                    ..Default::default()
+                };
+                let page = |before: Option<ObjectId>, limit| {
+                    let (store, repo, filter) = (store, &repo, &filter);
+                    async move {
+                        store
+                            .commits_matching(repo, Some(&id(from)), before.as_ref(), filter, limit)
+                            .await
+                            .unwrap()
+                    }
+                };
+                let all = page(None, 10_000).await;
+                let got: BTreeSet<usize> = all
+                    .iter()
+                    .filter_map(|c| m.ids.iter().position(|i| *i == c.id.to_hex()))
+                    .collect();
+                assert_eq!(
+                    got,
+                    git_range(m, (from, to), path),
+                    "{from} excluding {to}: the log of {path}"
+                );
+                let (mut paged, mut before) = (Vec::new(), None);
+                loop {
+                    let found = page(before, 3).await;
+                    before = found.last().map(|c| c.id);
+                    paged.extend(found.iter().map(|c| c.id));
+                    if found.len() < 3 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    paged,
+                    all.iter().map(|c| c.id).collect::<Vec<_>>(),
+                    "{from} excluding {to}: {path} three at a time"
+                );
+            }
+        }
+    }
+}
+
 async fn agrees_with_the_trees(store: &PgMetadataStore, m: &Model) {
     assert_eq!(missing(store).await, 0);
     let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
     let mut names: BTreeSet<&str> = POOL.iter().chain(&FOLDERS).copied().collect();
     names.insert("Nope/x");
-    for path in names {
+    for path in &names {
         let filter = pyn_core::CommitFilter {
-            path: Some(RepoPath::new(path).unwrap()),
+            path: Some(RepoPath::new(*path).unwrap()),
             ..Default::default()
         };
         let found = store
@@ -723,6 +807,7 @@ async fn agrees_with_the_trees(store: &PgMetadataStore, m: &Model) {
             .collect();
         assert_eq!(got, git_log(m, path), "the log of {path}");
     }
+    ranges_agree_with_the_trees(store, m, &names).await;
     let stored: BTreeSet<(String, i64)> =
         sqlx::query_as("SELECT path, seq FROM path_events WHERE repo = 'r'")
             .fetch_all(store.pool())
@@ -868,14 +953,23 @@ async fn page_cost(
     path: &str,
     limit: usize,
 ) -> (usize, Vec<i64>, Option<ObjectId>) {
-    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
     let filter = pyn_core::CommitFilter {
         path: Some(RepoPath::new(path).unwrap()),
         ..Default::default()
     };
+    page_cost_of(store, (tip, before), &filter, limit).await
+}
+
+async fn page_cost_of(
+    store: &PgMetadataStore,
+    (tip, before): (&ObjectId, Option<&ObjectId>),
+    filter: &pyn_core::CommitFilter,
+    limit: usize,
+) -> (usize, Vec<i64>, Option<ObjectId>) {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
     let found = store
-        .commits_matching(&RepoId::new("r"), Some(tip), before, &filter, limit)
+        .commits_matching(&RepoId::new("r"), Some(tip), before, filter, limit)
         .await
         .unwrap();
     drop(guard);
@@ -976,4 +1070,33 @@ async fn the_pages_of_a_path_changed_rarely_take_a_read_for_each_change_shown() 
     // Each change shown costs one read of 2 statements a level, plus a fixed part.
     assert!(cost > 0, "nothing was counted");
     assert!(cost <= 2 * depth * (changes + 1) + 30, "{cost}");
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_path_log_of_a_long_straight_range_reads_it_in_windows() {
+    let store = store().await;
+    repo(&store).await;
+    let (commits, depth) = (3600usize, 2usize);
+    let mut m = Model::default();
+    for at in 0..commits {
+        let files = BTreeMap::from([
+            ("keep".to_string(), at as u64 + 1),
+            ("Dir/rare".to_string(), (at / 600) as u64 + 1),
+        ]);
+        m.add(&store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    let id = |i: usize| ObjectId::from_hex(pyn_object::Algorithm::Sha256, &m.ids[i]).unwrap();
+    let filter = pyn_core::CommitFilter {
+        path: Some(RepoPath::new("Dir/rare").unwrap()),
+        exclude: Some(id(0)),
+        ..Default::default()
+    };
+    let (cost, seqs, _) = page_cost_of(&store, (&id(commits - 1), None), &filter, 100).await;
+    assert_eq!(seqs.len(), commits / 600 - 1);
+    // One read of 2 statements a level for each window of the range, plus a fixed part.
+    assert!(cost > 0, "nothing was counted");
+    assert!(cost <= 2 * depth * (commits / 512 + 2) + 30, "{cost}");
 }

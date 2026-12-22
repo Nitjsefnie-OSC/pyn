@@ -412,9 +412,9 @@ pub struct CommitFilter {
     /// Case-insensitive substring of the message.
     pub grep: Option<String>,
     /// Commits that changed this path, or a path under it, as `git log -- <path>` simplifies history, and commits that
-    /// made an exclusive revision of it; with `exclude` set, commits that made a revision of it.
+    /// made an exclusive revision of it.
     pub path: Option<RepoPath>,
-    /// Drops this commit and its ancestors.
+    /// Drops this commit and its ancestors, which also stay out of the walk that simplifies history for `path`.
     pub exclude: Option<ObjectId>,
 }
 
@@ -428,19 +428,6 @@ impl CommitFilter {
             && self.since.is_none_or(|t| c.authored_at >= t)
             && self.until.is_none_or(|t| c.authored_at <= t)
             && self.grep.as_deref().is_none_or(|g| has(&c.message, g))
-    }
-
-    /// Whether the commit made a revision of `path` or of a path under it; what a listing with `exclude` set answers by.
-    pub fn made_revision(&self, c: &Commit) -> bool {
-        self.path.as_ref().is_none_or(|p| {
-            c.revisions.iter().any(|r| {
-                r.path == *p
-                    || r.path
-                        .as_str()
-                        .strip_prefix(p.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-        })
     }
 
     /// Whether the commit made an exclusive revision of `path` or of a path under it, which a path listing keeps

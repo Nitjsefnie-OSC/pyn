@@ -159,6 +159,7 @@ pub(crate) struct Named {
     path: String,
     size: u64,
     from_client: bool,
+    deleted: bool,
     pieces: Vec<(ObjectId, u64)>,
 }
 
@@ -166,12 +167,12 @@ impl Named {
     pub(crate) fn of<'a>(items: impl IntoIterator<Item = &'a NewRevision>) -> Vec<Named> {
         items
             .into_iter()
-            .filter(|i| !i.deleted)
             .map(|i| Named {
                 content: i.content,
                 path: i.path.as_str().to_string(),
                 size: i.size,
                 from_client: i.from_client,
+                deleted: i.deleted,
                 pieces: i.pieces.clone(),
             })
             .collect()
@@ -188,8 +189,9 @@ pub(crate) async fn name_objects(
     items: &[Named],
     first_new: u64,
 ) -> Result<u64> {
+    count_versions(tx, repo, items).await?;
     let mut named: BTreeMap<String, &Named> = BTreeMap::new();
-    for item in items {
+    for item in items.iter().filter(|i| !i.deleted) {
         named.entry(item.content.to_hex()).or_insert(item);
     }
     if named.is_empty() {
@@ -258,6 +260,110 @@ pub(crate) async fn name_objects(
     }
     name_pieces(tx, repo, &ids).await?;
     Ok(named_bytes(tx, repo).await?.saturating_sub(before))
+}
+
+/// Adds one version to each path of `items`, deletions included, in path order.
+async fn count_versions(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    items: &[Named],
+) -> Result<()> {
+    let mut per_path: BTreeMap<&str, i64> = BTreeMap::new();
+    for item in items {
+        *per_path.entry(item.path.as_str()).or_default() += 1;
+    }
+    let all: Vec<(&str, i64)> = per_path.into_iter().collect();
+    for chunk in all.chunks(BATCH) {
+        sqlx::query(
+            "INSERT INTO path_versions AS v (repo, path, versions)
+             SELECT $1, t.path, t.n FROM UNNEST($2::text[], $3::bigint[]) AS t(path, n) ORDER BY t.path COLLATE \"C\"
+             ON CONFLICT (repo, path) DO UPDATE SET versions = v.versions + EXCLUDED.versions",
+        )
+        .bind(repo.as_str())
+        .bind(chunk.iter().map(|(p, _)| *p).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, n)| *n).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Fills `path_versions` from the revisions for each repository not filled since its last commit, one transaction each
+/// under the row lock every writer takes first, so no version is counted twice or missed. A repository an older server
+/// wrote to after its fill is counted again. Returns the repositories filled.
+pub(crate) async fn fill_path_versions(pool: &PgPool) -> Result<u64> {
+    let repos: Vec<String> = sqlx::query_scalar(
+        "SELECT r.id FROM repositories r
+         LEFT JOIN derived_filled f ON f.repo = r.id AND f.kind = 'path_versions'
+         LEFT JOIN repo_commits c ON c.repo = r.id
+         WHERE f.repo IS NULL OR f.at < COALESCE(c.last, 0)
+         ORDER BY r.id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut done = 0;
+    for repo in repos {
+        let repo = RepoId::new(repo);
+        let mut attempt = 0;
+        loop {
+            match fill_paths_of(pool, &repo).await {
+                Err(e) if crate::is_deadlock(&e) && attempt < crate::DEADLOCK_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
+                        .await;
+                }
+                Err(e) => {
+                    tracing::warn!("counting the versions of {repo} failed: {e}");
+                    break;
+                }
+                Ok(filled) => {
+                    done += u64::from(filled);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(done)
+}
+
+async fn fill_paths_of(pool: &PgPool, repo: &RepoId) -> Result<bool> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    if !crate::try_hold_repo(&mut tx, repo).await? {
+        return Ok(false);
+    }
+    let last: i64 = sqlx::query_scalar(
+        "INSERT INTO repo_commits (repo, last) VALUES ($1, 0)
+         ON CONFLICT (repo) DO UPDATE SET last = repo_commits.last RETURNING last",
+    )
+    .bind(repo.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    let marked = sqlx::query(
+        "INSERT INTO derived_filled (repo, kind, at) VALUES ($1, 'path_versions', $2)
+         ON CONFLICT (repo, kind) DO UPDATE SET at = EXCLUDED.at WHERE derived_filled.at < EXCLUDED.at",
+    )
+    .bind(repo.as_str())
+    .bind(last)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if marked == 1 {
+        sqlx::query(
+            "INSERT INTO path_versions (repo, path, versions)
+             SELECT repo, path, count(*) FROM revisions WHERE repo = $1 GROUP BY repo, path ORDER BY path COLLATE \"C\"
+             ON CONFLICT (repo, path) DO UPDATE SET versions = EXCLUDED.versions",
+        )
+        .bind(repo.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    tx.commit().await.map_err(db)?;
+    Ok(marked == 1)
 }
 
 async fn named_bytes(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<u64> {
@@ -511,6 +617,12 @@ impl crate::PgMetadataStore {
     #[doc(hidden)]
     pub async fn backfill_objects_in(&self, size: i64, batches: usize) -> Result<u64> {
         backfill_in(&self.pool, size, batches).await
+    }
+
+    /// Counts the versions of each path of the repositories not counted yet (migration 0119); safe beside serving and to
+    /// run again.
+    pub async fn fill_path_versions(&self) -> Result<u64> {
+        fill_path_versions(&self.pool).await
     }
 
     /// Names what the revisions already name (the backfill of migration 0117); safe beside serving and to run again.

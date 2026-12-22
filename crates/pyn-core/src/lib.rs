@@ -72,6 +72,7 @@ pub mod sync;
 pub mod tag;
 pub mod totp;
 pub mod tree;
+pub mod tree_index;
 pub mod two_factor;
 pub mod types;
 pub mod watch;

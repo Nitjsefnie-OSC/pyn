@@ -121,6 +121,7 @@ struct Rows {
     pointers: Vec<(ObjectId, RepoPath, i64)>,
     /// Bytes of the commits waiting, each with its message twice.
     commit_bytes: usize,
+    index: crate::tree_index::Indexer,
 }
 
 impl Rows {
@@ -168,7 +169,9 @@ impl Rows {
         if !rows.is_empty() {
             insert_revisions(tx, repo, &rows).await?;
         }
-        for chunk in std::mem::take(&mut self.trees).chunks(CHUNK) {
+        let trees = std::mem::take(&mut self.trees);
+        self.index.seed(&trees);
+        for chunk in trees.chunks(CHUNK) {
             sqlx::query(
                 "INSERT INTO trees (repo, id, body) SELECT $1, * FROM UNNEST($2::text[], $3::bytea[])
                  ON CONFLICT DO NOTHING",
@@ -183,6 +186,15 @@ impl Rows {
         self.commit_bytes = 0;
         for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
             insert_commits(tx, repo, chunk).await?;
+            for (seq, c, _) in chunk {
+                let indexed = crate::tree_index::Indexed {
+                    seq: *seq,
+                    id: &c.id,
+                    tree: &c.tree,
+                    parents: &c.parents,
+                };
+                self.index.index_commit(tx, repo, &indexed).await?;
+            }
         }
         for chunk in std::mem::take(&mut self.pointers).chunks(CHUNK) {
             sqlx::query(
@@ -197,6 +209,7 @@ impl Rows {
             .await
             .map_err(db)?;
         }
+        self.index.flush(tx, repo).await?;
         Ok(())
     }
 }

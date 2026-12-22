@@ -32,9 +32,19 @@ pub(crate) struct Pushed {
     /// Whether a revision is a deletion, and whether it is exclusive.
     shapes: HashMap<(String, i64), (bool, bool)>,
     kept: HashMap<ObjectId, Kept>,
+    index: crate::tree_index::Indexer,
 }
 
 impl Pushed {
+    /// Writes the index rows the commits stored so far left waiting.
+    pub(crate) async fn finish(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        repo: &RepoId,
+    ) -> Result<()> {
+        self.index.flush(tx, repo).await
+    }
+
     /// Stores the revisions of one commit, numbered after the newest of each path.
     pub(crate) async fn revisions(
         &mut self,
@@ -163,7 +173,8 @@ impl Pushed {
             .map_err(db)?;
         }
         let kept = self.count(tx, repo, draft, pointed, priors).await?;
-        insert_commit(tx, repo, seq, &draft.record, Some(&kept)).await?;
+        self.index.seed(&draft.trees);
+        insert_commit(tx, repo, seq, &draft.record, Some(&kept), &mut self.index).await?;
         for chunk in pointed.chunks(CHUNK) {
             let mut ids = Vec::with_capacity(chunk.len());
             for r in chunk {

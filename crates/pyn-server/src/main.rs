@@ -784,6 +784,16 @@ async fn main() -> anyhow::Result<()> {
                 Ok(sized) => tracing::info!(objects = sized, "recorded the sizes of stored objects"),
                 Err(error) => tracing::warn!(%error, "recording the sizes of stored objects failed"),
             }
+            match pg.fill_path_versions().await {
+                Ok(0) => {}
+                Ok(filled) => tracing::info!(repositories = filled, "counted the versions of each path"),
+                Err(error) => tracing::warn!(%error, "counting the versions of each path failed; the next start continues"),
+            }
+            match pg.fill_commit_index().await {
+                Ok(0) => {}
+                Ok(filled) => tracing::info!(commits = filled, "indexed the stored commits"),
+                Err(error) => tracing::warn!(%error, "indexing the stored commits failed; the next start continues"),
+            }
             // Lists mark a repository as complete, which it is not while rows may be missing.
             if named.is_err() {
                 return;

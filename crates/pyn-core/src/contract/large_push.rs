@@ -71,3 +71,51 @@ pub async fn large_push(store: Store, commits: usize, files: usize) -> LargePush
         ),
     }
 }
+
+/// Pushes a commit that creates `folders` folders of one file, then another that edits every one.
+pub async fn wide_push(store: Store, folders: usize) {
+    let h = harness(store);
+    let blobs = [blob(&h, "a").await, blob(&h, "b").await];
+    let mut tree = Files::new();
+    let mut tip = None;
+    for (n, content) in blobs.into_iter().enumerate() {
+        for i in 0..folders {
+            set(&mut tree, &format!("Source/d{i:05}/f"), content);
+        }
+        let built = build(&tree, tip, "w", n as i64);
+        tip = Some(built.id);
+        let mut push = PushObjects::default();
+        push.commits.push((built.id, built.raw));
+        push.trees.extend(built.trees);
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", push)
+            .await
+            .unwrap();
+    }
+}
+
+/// Pushes three commits to `main`, then the last two to a new branch, which the repository already holds.
+pub async fn push_known_commits(store: Store) -> RepoId {
+    let h = harness(store);
+    let content = blob(&h, "a").await;
+    let (mut tree, mut tip) = (Files::new(), None);
+    let mut push = PushObjects::default();
+    for n in 0..3 {
+        set(&mut tree, &format!("Source/f{n}"), content);
+        let built = build(&tree, tip, "k", n);
+        tip = Some(built.id);
+        push.commits.push((built.id, built.raw));
+        push.trees.extend(built.trees);
+    }
+    let alice = who("alice");
+    h.svc
+        .push_commits_recorded(&alice, "main", push.clone())
+        .await
+        .unwrap();
+    push.commits.remove(0);
+    h.svc
+        .push_commits_recorded(&alice, "side", push)
+        .await
+        .unwrap();
+    h.svc.repo().clone()
+}

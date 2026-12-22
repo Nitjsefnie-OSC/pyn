@@ -17,6 +17,7 @@ mod account_deletion;
 mod agents;
 mod audit;
 mod bootstrap;
+mod commit_index;
 mod contract;
 mod database_time;
 mod default_branch;

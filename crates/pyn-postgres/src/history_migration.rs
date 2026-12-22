@@ -93,14 +93,18 @@ impl PgMetadataStore {
                     .map_err(db)?;
                     trees.insert(id, body);
                 }
+                let mut index = crate::tree_index::Indexer::default();
+                index.seed(&draft.trees);
                 insert_commit(
                     &mut tx,
                     &repo_id,
                     stored(g.seq, "commit_no")?,
                     &draft.record,
                     None,
+                    &mut index,
                 )
                 .await?;
+                index.flush(&mut tx, &repo_id).await?;
                 for (path, id) in &g.rows {
                     sqlx::query(
                         "UPDATE revisions SET commit_id = $4 WHERE repo = $1 AND path = $2 AND id = $3",

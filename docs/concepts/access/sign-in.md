@@ -17,7 +17,7 @@ A person who cannot sign in resets the password with a link mailed to a verified
   password and a verified address gets a message; an address still waiting for its confirmation never does. Asking again replaces the
   earlier link. Attempts count against the same per-client and per-name limits as sign-in (`429 too_many_attempts`, with `Retry-After`), whether or not the name exists, and one address gets at most three mails an hour.
 - The link is `{public_url}/reset-password?token=...`, works once and expires after 30 minutes. It also stops working when its address leaves the account.
-- `POST /v1/password-reset/{token}` takes `{new}` and answers `204`. The new password follows the sign-up rules; one that does not
+- `POST /v1/password-reset/confirm` takes `{token, new}` and answers `204`. The new password follows the sign-up rules; one that does not
   (`400 invalid_request`) leaves the link usable. An unknown, used or expired link is `400 invalid_password_reset`. The reset ends every
   web session and sign-in token of the account, as a password change does, and starts no session: the person signs in again.
   A second factor stays in force at that sign-in, so a reset never replaces it, and access tokens, SSH keys and passkeys are untouched.

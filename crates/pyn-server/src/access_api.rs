@@ -365,8 +365,7 @@ pub(crate) async fn request_password_reset(
     Ok(StatusCode::ACCEPTED)
 }
 
-#[utoipa::path(post, tag = "Sign-in", summary = "Set a new password with a reset link's token", path = "/v1/password-reset/{token}",
-    params(("token" = String, Path, description = "the token from the emailed link")),
+#[utoipa::path(post, tag = "Sign-in", summary = "Set a new password with a reset link's token", path = "/v1/password-reset/confirm",
     request_body = api::PasswordResetConfirm, responses(
     (status = 204, description = "the password is set and every session and sign-in token of the account has ended; a second factor stays in force and no session is started"),
     (status = 400, body = api::ErrorBody, description = "invalid_password_reset: the link is unknown, used or expired; or invalid_request for a password that breaks the rules (the link stays usable)"),
@@ -376,11 +375,10 @@ pub(crate) async fn request_password_reset(
 pub(crate) async fn reset_password(
     State(s): State<AppState>,
     Client(client): Client,
-    Path(token): Path<String>,
     Json(req): Json<api::PasswordResetConfirm>,
 ) -> ApiResult<StatusCode> {
     s.access
-        .reset_password(&token, &req.new, client.as_deref())
+        .reset_password(&req.token, &req.new, client.as_deref())
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

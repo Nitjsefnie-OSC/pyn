@@ -10106,24 +10106,13 @@
         "x-pyn-reach": "open"
       }
     },
-    "/v1/password-reset/{token}": {
+    "/v1/password-reset/confirm": {
       "post": {
         "tags": [
           "Sign-in"
         ],
         "summary": "Set a new password with a reset link's token",
         "operationId": "reset_password",
-        "parameters": [
-          {
-            "name": "token",
-            "in": "path",
-            "description": "the token from the emailed link",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -27421,12 +27410,17 @@
       "PasswordResetConfirm": {
         "type": "object",
         "required": [
+          "token",
           "new"
         ],
         "properties": {
           "new": {
             "type": "string",
             "description": "The new password; the same rules as at sign-up."
+          },
+          "token": {
+            "type": "string",
+            "description": "The token from the emailed link."
           }
         }
       },

@@ -1089,18 +1089,22 @@ async fn a_forgotten_password_is_reset_by_email() {
     assert_eq!(s.mail.sent().len(), sent + 1);
 
     let token = reset_token(&s.mail);
-    let url = format!("/v1/password-reset/{token}");
+    let url = "/v1/password-reset/confirm";
     let weak = send(
         &s.app,
-        post(&url, serde_json::json!({"new": "short"}), None),
+        post(
+            url,
+            serde_json::json!({"token": token, "new": "short"}),
+            None,
+        ),
     )
     .await;
     assert_eq!(weak.status, StatusCode::BAD_REQUEST);
     let done = send(
         &s.app,
         post(
-            &url,
-            serde_json::json!({"new": "a brand new passphrase"}),
+            url,
+            serde_json::json!({"token": token, "new": "a brand new passphrase"}),
             None,
         ),
     )
@@ -1124,8 +1128,8 @@ async fn a_forgotten_password_is_reset_by_email() {
     let again = send(
         &s.app,
         post(
-            &url,
-            serde_json::json!({"new": "one more passphrase"}),
+            url,
+            serde_json::json!({"token": token, "new": "one more passphrase"}),
             None,
         ),
     )

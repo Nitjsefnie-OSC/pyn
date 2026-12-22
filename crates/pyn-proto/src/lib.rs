@@ -2712,10 +2712,19 @@ pub struct PasswordResetRequest {
     pub account: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct PasswordResetConfirm {
+    /// The token from the emailed link.
+    pub token: String,
     /// The new password; the same rules as at sign-up.
     pub new: String,
+}
+
+impl std::fmt::Debug for PasswordResetConfirm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordResetConfirm")
+            .finish_non_exhaustive()
+    }
 }
 
 /// An account as an administrator sees it.

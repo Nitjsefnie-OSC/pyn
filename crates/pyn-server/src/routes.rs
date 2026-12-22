@@ -317,7 +317,7 @@ fn table() -> Vec<Entry> {
             access_api::request_password_reset,
         ),
         post(
-            "/v1/password-reset/{token}",
+            "/v1/password-reset/confirm",
             Reach::Open,
             access_api::reset_password,
         ),

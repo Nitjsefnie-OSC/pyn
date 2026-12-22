@@ -411,7 +411,8 @@ pub struct CommitFilter {
     pub until: Option<DateTime<Utc>>,
     /// Case-insensitive substring of the message.
     pub grep: Option<String>,
-    /// Commits that made a revision of this path, or of a path under it.
+    /// Commits that changed this path, or a path under it, as `git log -- <path>` simplifies history, and commits that
+    /// made an exclusive revision of it; with `exclude` set, commits that made a revision of it.
     pub path: Option<RepoPath>,
     /// Drops this commit and its ancestors.
     pub exclude: Option<ObjectId>,
@@ -429,8 +430,8 @@ impl CommitFilter {
             && self.grep.as_deref().is_none_or(|g| has(&c.message, g))
     }
 
-    /// Whether the commit made a revision of `path` or of a path under it.
-    pub fn matches_path(&self, c: &Commit) -> bool {
+    /// Whether the commit made a revision of `path` or of a path under it; what a listing with `exclude` set answers by.
+    pub fn made_revision(&self, c: &Commit) -> bool {
         self.path.as_ref().is_none_or(|p| {
             c.revisions.iter().any(|r| {
                 r.path == *p
@@ -438,6 +439,21 @@ impl CommitFilter {
                         .as_str()
                         .strip_prefix(p.as_str())
                         .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+    }
+
+    /// Whether the commit made an exclusive revision of `path` or of a path under it, which a path listing keeps
+    /// whatever the tree says.
+    pub fn holds_exclusive(&self, c: &Commit) -> bool {
+        self.path.as_ref().is_some_and(|p| {
+            c.revisions.iter().any(|r| {
+                r.mode == Some(Mode::Exclusive)
+                    && (r.path == *p
+                        || r.path
+                            .as_str()
+                            .strip_prefix(p.as_str())
+                            .is_some_and(|rest| rest.starts_with('/')))
             })
         })
     }

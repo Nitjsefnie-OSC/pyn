@@ -11925,7 +11925,7 @@
           {
             "name": "path",
             "in": "query",
-            "description": "keep commits that made a revision of this path or of a path under it",
+            "description": "keep commits that changed this path or a path under it, as `git log -- <path>` shows them, and commits that made an exclusive revision of it",
             "required": false,
             "schema": {
               "type": "string"

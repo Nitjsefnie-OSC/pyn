@@ -180,6 +180,7 @@ struct Walk {
     authors: HashMap<ObjectId, String>,
     states: Vec<(ObjectId, BTreeMap<String, File>, Policy)>,
     known: HashSet<ObjectId>,
+    parents: HashMap<ObjectId, Vec<ObjectId>>,
     side: Option<Side>,
     /// Merge commits a path's log may list beside the commits they bring in; git lists only the latter.
     merges: HashSet<ObjectId>,
@@ -1311,6 +1312,57 @@ impl Walk {
         ids
     }
 
+    /// Reads the parents of every commit made, and of those below them, once.
+    async fn load_parents(&mut self) {
+        let mut todo: Vec<ObjectId> = self.states.iter().map(|(c, ..)| *c).collect();
+        while !todo.is_empty() {
+            todo.retain(|c| !self.parents.contains_key(c));
+            todo.sort_by_key(ObjectId::to_hex);
+            todo.dedup();
+            let mut next = Vec::new();
+            for some in todo.chunks(16) {
+                let made = some.iter().map(|c| self.h.svc.get_commit(c));
+                for (c, made) in some.iter().zip(futures_util::future::join_all(made).await) {
+                    let parents = made.unwrap().parents;
+                    next.extend(parents.iter().copied());
+                    self.parents.insert(*c, parents);
+                }
+            }
+            todo = next;
+        }
+    }
+
+    fn below(&self, from: &ObjectId, c: &ObjectId) -> bool {
+        let (mut stack, mut seen) = (vec![*from], HashSet::new());
+        while let Some(id) = stack.pop() {
+            if id == *c {
+                return true;
+            }
+            if seen.insert(id) {
+                stack.extend(self.parents.get(&id).into_iter().flatten().copied());
+            }
+        }
+        false
+    }
+
+    fn entry_at(&self, commit: &ObjectId, p: &str) -> Option<Option<ObjectId>> {
+        let (_, files, _) = self.states.iter().find(|(c, ..)| c == commit)?;
+        Some(files.get(p).map(|f| f.id))
+    }
+
+    /// Whether a merge below which `c` lies took, at `p`, the entry of a parent that does not have `c`.
+    fn left_out_by_a_merge(&self, c: &ObjectId, p: &str) -> bool {
+        self.merges.iter().any(|m| {
+            self.below(m, c)
+                && self.parents.get(m).into_iter().flatten().any(|q| {
+                    !self.below(q, c)
+                        && self
+                            .entry_at(q, p)
+                            .is_some_and(|at| Some(at) == self.entry_at(m, p))
+                })
+        })
+    }
+
     async fn check_path(&mut self, p: &str) {
         let text = self.ctx();
         let ctx = || &text;
@@ -1324,6 +1376,24 @@ impl Walk {
             .get(p)
             .map(|log| log.iter().map(|w| w.commit).collect())
             .unwrap_or_default();
+        // A merge that takes one side's entry leaves that side's commits out, as git does; an exclusive revision stays.
+        let missing: Vec<_> = want.iter().filter(|c| !seen.contains(c)).collect();
+        if !missing.is_empty() {
+            self.load_parents().await;
+        }
+        for c in missing {
+            let numbered = revs.as_ref().is_ok_and(|revs| {
+                revs.iter()
+                    .any(|r| r.commit == *c && r.mode == Some(Mode::Exclusive))
+            });
+            assert!(
+                !numbered && self.left_out_by_a_merge(c, p),
+                "{p}: {} is missing\n{}",
+                &c.to_hex()[..6],
+                ctx()
+            );
+        }
+        want.retain(|c| seen.contains(c));
         if self.misdated {
             seen.sort_by_key(ObjectId::to_hex);
             want.sort_by_key(ObjectId::to_hex);
@@ -1509,6 +1579,7 @@ async fn walk(store: &Store, seed: u64, steps: Option<usize>) -> Seen {
         authors: HashMap::new(),
         states: Vec::new(),
         known: HashSet::new(),
+        parents: HashMap::new(),
         side: None,
         merges: HashSet::new(),
         removed_shared: BTreeSet::new(),

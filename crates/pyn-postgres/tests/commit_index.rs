@@ -405,6 +405,45 @@ async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_
     assert_eq!(store.fill_path_versions().await.unwrap(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_path_log_of_a_partly_indexed_history_is_read_from_the_revisions() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let tip = head(&store, &repo, "main").await;
+    let log = || {
+        let (store, repo) = (store.clone(), repo.clone());
+        async move {
+            let filter = pyn_core::CommitFilter {
+                path: Some(RepoPath::new("a").unwrap()),
+                ..Default::default()
+            };
+            let found = store
+                .commits_matching(&repo, Some(&tip), None, &filter, 100)
+                .await
+                .unwrap();
+            found.iter().map(|c| c.id).collect::<Vec<_>>()
+        }
+    };
+    let indexed = log().await;
+    sqlx::query(
+        "DELETE FROM commit_index WHERE commit_id = (SELECT id FROM commits WHERE repo = $1 ORDER BY seq LIMIT 1)",
+    )
+    .bind(repo.as_str())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let partly = log().await;
+    sqlx::query("DELETE FROM commit_index")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // The revisions answer for both; a merge counts only for the revisions it wrote.
+    assert_eq!(partly, log().await);
+    assert!(!indexed.is_empty());
+}
+
 type Entries = BTreeMap<String, (FileMode, ObjectId)>;
 
 /// A history made of whole trees: what each commit holds, with every folder's id, and its parents.
@@ -638,8 +677,52 @@ async fn random_history(store: &PgMetadataStore, seed: u64, commits: usize) -> M
     m
 }
 
+/// What `git log -- path` shows from the last commit: one that differs at the path from every parent, reached by
+/// following only the first parent that equals it.
+fn git_log(m: &Model, path: &str) -> BTreeSet<usize> {
+    let (mut stack, mut seen, mut shown) =
+        (vec![m.ids.len() - 1], BTreeSet::new(), BTreeSet::new());
+    while let Some(at) = stack.pop() {
+        if !seen.insert(at) {
+            continue;
+        }
+        let mine = m.entries[at].get(path);
+        match m.parents[at]
+            .iter()
+            .find(|p| m.entries[**p].get(path) == mine)
+        {
+            Some(same) => stack.push(*same),
+            None => {
+                if !(m.parents[at].is_empty() && mine.is_none()) {
+                    shown.insert(at);
+                }
+                stack.extend(&m.parents[at]);
+            }
+        }
+    }
+    shown
+}
+
 async fn agrees_with_the_trees(store: &PgMetadataStore, m: &Model) {
     assert_eq!(missing(store).await, 0);
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    let mut names: BTreeSet<&str> = POOL.iter().chain(&FOLDERS).copied().collect();
+    names.insert("Nope/x");
+    for path in names {
+        let filter = pyn_core::CommitFilter {
+            path: Some(RepoPath::new(path).unwrap()),
+            ..Default::default()
+        };
+        let found = store
+            .commits_matching(&RepoId::new("r"), Some(&tip), None, &filter, 10_000)
+            .await
+            .unwrap();
+        let got: BTreeSet<usize> = found
+            .iter()
+            .filter_map(|c| m.ids.iter().position(|id| *id == c.id.to_hex()))
+            .collect();
+        assert_eq!(got, git_log(m, path), "the log of {path}");
+    }
     let stored: BTreeSet<(String, i64)> =
         sqlx::query_as("SELECT path, seq FROM path_events WHERE repo = 'r'")
             .fetch_all(store.pool())
@@ -733,4 +816,164 @@ pyn_core::path_events_contract_tests!(meta(), #[ignore = "needs PYN_DATABASE_URL
 
 async fn meta() -> pyn_core::contract::Store {
     store().await
+}
+
+/// Counts the statements sqlx logs on this thread.
+struct Statements(Arc<std::sync::atomic::AtomicUsize>);
+
+impl tracing::Subscriber for Statements {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+const LATE: &str = "Late/x";
+const GONE: &str = "Gone/x";
+
+/// A straight history of `n` commits: `Gone/x` is there from the second to the last but six, `Late/x` from the last
+/// but three.
+async fn straight(store: &PgMetadataStore, n: usize) -> Model {
+    let mut m = Model::default();
+    for at in 0..n {
+        let mut files = BTreeMap::from([("keep".to_string(), at as u64 + 1)]);
+        if (1..n - 6).contains(&at) {
+            files.insert(GONE.to_string(), 1);
+        }
+        if at >= n - 3 {
+            files.insert(LATE.to_string(), 1);
+        }
+        m.add(store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    m
+}
+
+/// The statements and the commit numbers a page of a path's log takes, newest first.
+async fn page_cost(
+    store: &PgMetadataStore,
+    (tip, before): (&ObjectId, Option<&ObjectId>),
+    path: &str,
+    limit: usize,
+) -> (usize, Vec<i64>, Option<ObjectId>) {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
+    let filter = pyn_core::CommitFilter {
+        path: Some(RepoPath::new(path).unwrap()),
+        ..Default::default()
+    };
+    let found = store
+        .commits_matching(&RepoId::new("r"), Some(tip), before, &filter, limit)
+        .await
+        .unwrap();
+    drop(guard);
+    let last = found.last().map(|c| c.id);
+    let seqs: Vec<i64> = sqlx::query_scalar(
+        "SELECT seq FROM commits WHERE repo = 'r' AND id = ANY($1) ORDER BY seq DESC",
+    )
+    .bind(found.iter().map(|c| c.id.to_hex()).collect::<Vec<_>>())
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    (
+        counted.load(std::sync::atomic::Ordering::Relaxed),
+        seqs,
+        last,
+    )
+}
+
+async fn log_cost(store: &PgMetadataStore, tip: &ObjectId, path: &str) -> (usize, Vec<i64>) {
+    let (n, seqs, _) = page_cost(store, (tip, None), path, 100).await;
+    (n, seqs)
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_path_log_takes_as_many_statements_in_a_long_history_as_in_a_short_one() {
+    let mut seen: Vec<Vec<(usize, Vec<i64>)>> = Vec::new();
+    for n in [100usize, 1000] {
+        let store = store().await;
+        repo(&store).await;
+        let m = straight(&store, n).await;
+        let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+        let mut costs = Vec::new();
+        for path in [LATE, GONE, "Lat/x", "Nope/y", "Gone/y"] {
+            costs.push(log_cost(&store, &tip, path).await);
+        }
+        let n = n as i64;
+        assert_eq!(costs[0].1, [n - 2], "late-added");
+        assert_eq!(costs[1].1, [n - 5, 2], "deleted");
+        assert!(costs[2].1.is_empty() && costs[3].1.is_empty(), "mistyped");
+        assert!(costs[4].1.is_empty(), "missing under a folder");
+        seen.push(costs);
+    }
+    let counts = |c: &Vec<(usize, Vec<i64>)>| c.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+    assert_eq!(counts(&seen[0]), counts(&seen[1]));
+    assert!(
+        counts(&seen[1]).iter().all(|n| *n > 0),
+        "nothing was counted"
+    );
+    assert!(counts(&seen[1]).iter().all(|n| *n <= 30), "{seen:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_pages_of_a_path_changed_often_take_a_bounded_number_of_statements() {
+    let store = store().await;
+    repo(&store).await;
+    let mut m = Model::default();
+    for at in 0..600usize {
+        let files = BTreeMap::from([
+            ("keep".to_string(), at as u64 + 1),
+            ("Dir/hot".to_string(), at as u64 / 5 + 1),
+        ]);
+        m.add(&store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    let (first, seqs, last) = page_cost(&store, (&tip, None), "Dir/hot", 50).await;
+    assert_eq!(seqs.len(), 50);
+    let (second, more, _) = page_cost(&store, (&tip, last.as_ref()), "Dir/hot", 50).await;
+    assert_eq!(more.len(), 50);
+    assert!(more[0] < seqs[49]);
+    assert!(first > 0 && second > 0, "nothing was counted");
+    assert!(first <= 30 && second <= 30, "{first} {second}");
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_pages_of_a_path_changed_rarely_take_a_read_for_each_change_shown() {
+    let store = store().await;
+    repo(&store).await;
+    let (commits, every, depth) = (3600usize, 600usize, 2usize);
+    let mut m = Model::default();
+    for at in 0..commits {
+        let files = BTreeMap::from([
+            ("keep".to_string(), at as u64 + 1),
+            ("Dir/rare".to_string(), (at / every) as u64 + 1),
+        ]);
+        m.add(&store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    let (cost, seqs, _) = page_cost(&store, (&tip, None), "Dir/rare", 100).await;
+    let changes = commits / every;
+    assert_eq!(seqs.len(), changes);
+    // Each change shown costs one read of 2 statements a level, plus a fixed part.
+    assert!(cost > 0, "nothing was counted");
+    assert!(cost <= 2 * depth * (changes + 1) + 30, "{cost}");
 }

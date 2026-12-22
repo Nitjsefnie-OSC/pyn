@@ -341,6 +341,68 @@ impl State {
         crate::log_order::log_order(&nodes, tip)
     }
 
+    /// The mode and id `tree` holds at `path`; `None` when nothing is there or a folder above is a file.
+    fn held(
+        &self,
+        repo: &RepoId,
+        tree: &ObjectId,
+        path: &str,
+    ) -> Option<(pyn_object::FileMode, ObjectId)> {
+        let mut at = (pyn_object::FileMode::Tree, *tree);
+        for name in path.split('/') {
+            if !at.0.is_tree() {
+                return None;
+            }
+            let body = self.trees.get(&(repo.clone(), at.1))?;
+            let entry = pyn_object::parse_tree(at.1.algorithm(), body)
+                .ok()?
+                .into_iter()
+                .find(|e| e.name == name.as_bytes())?;
+            at = (entry.mode, entry.id);
+        }
+        Some(at)
+    }
+
+    /// The commits `git log -- path` shows from `tip`: one that differs at the path from every parent, reached by
+    /// following only the first parent that equals it.
+    fn path_log(&self, repo: &RepoId, tip: Option<&ObjectId>, path: &str) -> HashSet<ObjectId> {
+        let all = self.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let by_id: HashMap<&ObjectId, &Commit> = all.iter().map(|c| (&c.id, c)).collect();
+        let mut stack: Vec<ObjectId> = match tip {
+            Some(t) => vec![*t],
+            None => {
+                let parents: HashSet<&ObjectId> = all.iter().flat_map(|c| &c.parents).collect();
+                all.iter()
+                    .filter(|c| !parents.contains(&c.id))
+                    .map(|c| c.id)
+                    .collect()
+            }
+        };
+        let (mut seen, mut shown) = (HashSet::new(), HashSet::new());
+        while let Some(id) = stack.pop() {
+            let Some(c) = by_id.get(&id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            let mine = self.held(repo, &c.tree, path);
+            let above: Vec<_> = c
+                .parents
+                .iter()
+                .map(|p| by_id.get(p).and_then(|p| self.held(repo, &p.tree, path)))
+                .collect();
+            if c.parents.is_empty() {
+                if mine.is_some() {
+                    shown.insert(id);
+                }
+            } else if let Some(equal) = c.parents.iter().zip(&above).find(|(_, a)| **a == mine) {
+                stack.push(*equal.0);
+            } else {
+                shown.insert(id);
+                stack.extend(&c.parents);
+            }
+        }
+        shown
+    }
+
     /// `tip` and everything reachable from it through any parent.
     fn ancestors(&self, repo: &RepoId, tip: &ObjectId) -> HashSet<ObjectId> {
         let mut seen = HashSet::new();
@@ -2371,13 +2433,21 @@ impl MetadataStore for MemoryMetadataStore {
         let st = self.state.locked();
         let excluded = filter.exclude.as_ref().map(|e| st.ancestors(repo, e));
         let order = st.log_order(repo, tip);
+        let shown = filter
+            .path
+            .as_ref()
+            .filter(|_| filter.exclude.is_none())
+            .map(|p| st.path_log(repo, tip, p.as_str()));
         Ok(after_cursor(&order, before)
             .iter()
             .filter(|id| excluded.as_ref().is_none_or(|x| !x.contains(id)))
             .filter_map(|id| st.commit_record(repo, id))
             .filter(|c| filter.matches_record(c))
             .filter_map(|c| st.full_commit(repo, &c.id))
-            .filter(|c| filter.matches_path(c))
+            .filter(|c| match &shown {
+                Some(s) => s.contains(&c.id) || filter.holds_exclusive(c),
+                None => filter.made_revision(c),
+            })
             .take(limit)
             .collect())
     }

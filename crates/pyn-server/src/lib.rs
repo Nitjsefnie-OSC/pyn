@@ -2215,7 +2215,7 @@ async fn revision_param(
            ("since" = Option<String>, Query, description = "keep commits authored at or after this RFC 3339 instant"),
            ("until" = Option<String>, Query, description = "keep commits authored at or before this RFC 3339 instant"),
            ("grep" = Option<String>, Query, description = "keep commits whose message contains this text, ignoring case"),
-           ("path" = Option<String>, Query, description = "keep commits that made a revision of this path or of a path under it"),
+           ("path" = Option<String>, Query, description = "keep commits that changed this path or a path under it, as `git log -- <path>` shows them, and commits that made an exclusive revision of it"),
            ("from" = Option<String>, Query, description = "list the commits reachable from this commit (an id or unique abbreviation) instead of a branch; not with `branch`"),
            ("to" = Option<String>, Query, description = "leave out this commit and its ancestors (an id or unique abbreviation), like git's `to..from`")),
     responses((status = 200, body = api::CommitPage),

@@ -342,6 +342,9 @@ impl AccessState {
         if self.password_change.remove(user) {
             self.password_change.insert(new.clone());
         }
+        for reset in self.password_resets.values_mut() {
+            swap(&mut reset.user);
+        }
         if let Some(l) = self.limits.remove(user) {
             self.limits.insert(new.clone(), l);
         }

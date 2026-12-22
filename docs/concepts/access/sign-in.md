@@ -8,6 +8,28 @@ audience: user
 
 Part of [Access](../access.md). How a person proves who they are: web sessions, two-factor authentication and SSH keys.
 
+## Forgotten password
+
+A person who cannot sign in resets the password with a link mailed to a verified address of the account, with no administrator.
+
+- `POST /v1/password-reset` takes `{account}`, a user name or a verified address, and answers `202` with the same empty body
+  whether or not an account matched, so it never says which names or addresses exist. Only an active account that has a
+  password and a verified address gets a message; an address still waiting for its confirmation never does. Asking again replaces the
+  earlier link. Attempts count against the same per-client and per-name limits as sign-in (`429 too_many_attempts`, with `Retry-After`), whether or not the name exists, and one address gets at most three mails an hour.
+- The link is `{public_url}/reset-password?token=...`, works once and expires after 30 minutes. It also stops working when its address leaves the account.
+- `POST /v1/password-reset/{token}` takes `{new}` and answers `204`. The new password follows the sign-up rules; one that does not
+  (`400 invalid_request`) leaves the link usable. An unknown, used or expired link is `400 invalid_password_reset`. The reset ends every
+  web session and sign-in token of the account, as a password change does, and starts no session: the person signs in again.
+  A second factor stays in force at that sign-in, so a reset never replaces it, and access tokens, SSH keys and passkeys are untouched.
+  The address gets a notice that the password was reset.
+- The server audit log records `password_reset_requested` and `password_reset`, with the account as actor. Ending every session of the server with
+  `pyn-server revoke-all-sessions` ([recovery](../../deployment/recovery.md)) also drops open reset links.
+- It is on by default and needs a mailer that sends (`PYN_MAILER` other than `none`) and password sign-in for everyone. `PYN_PASSWORD_RESET=false` turns it
+  off; `GET /v1/sign-in-options` reports `password_reset`, which is false when it is off or no mail can be sent, and a client then
+  hides its "Forgot password?" link. While off, both routes answer `404 password_reset_off`.
+- The reset is tied to mail: with `PYN_MAILER=log` the link is written to the server log, which is why that sender is refused on a
+  non-loopback address.
+
 ## Web sessions
 
 The web signs in with `POST /v1/session` (user name and password, throttled like `pyn login`). The server keeps the session

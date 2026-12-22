@@ -868,3 +868,43 @@ async fn host_recovery_removes_the_factors_so_a_lost_device_cannot_lock_the_admi
     let status = w.access.two_factor_status(&session("root")).await.unwrap();
     assert_eq!((status.factors.len(), status.recovery_codes_left), (0, 0));
 }
+
+#[tokio::test]
+async fn a_password_reset_keeps_the_second_factor_in_force() {
+    let w = world(Some(test_key()));
+    let mail = Arc::new(pyn_core::MemoryEmailSender::new());
+    let svc = AccessService::new(
+        w.store.clone(),
+        w.clock.clone(),
+        Arc::new(pyn_core::MemoryLimitEvents::new()),
+    )
+    .with_config(AccessConfig {
+        registration: RegistrationMode::Open,
+        ..AccessConfig::default()
+    })
+    .with_email(mail.clone())
+    .with_audit(w.audit.clone());
+    let link_token = |page: &str| {
+        let body = mail.sent().last().unwrap().body.clone();
+        let rest = body.split_once(&format!("{page}?token=")).unwrap().1;
+        rest.split_whitespace().next().unwrap().to_string()
+    };
+    let mut request = Registration::new("alice", PASSWORD);
+    request.email = Some("alice@example.com");
+    svc.register(request).await.unwrap();
+    svc.verify_email(&link_token("verify-email")).await.unwrap();
+    enrol(&w, "alice").await;
+
+    svc.request_password_reset("alice", None).await.unwrap();
+    svc.reset_password(
+        &link_token("reset-password"),
+        "a brand new passphrase",
+        None,
+    )
+    .await
+    .unwrap();
+    is(
+        svc.login("alice", "a brand new passphrase", None).await,
+        "second_factor_required",
+    );
+}

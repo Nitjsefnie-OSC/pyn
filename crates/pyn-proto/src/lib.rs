@@ -2706,6 +2706,18 @@ pub struct ResendVerificationRequest {
     pub email: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PasswordResetRequest {
+    /// A user name or a verified email address.
+    pub account: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PasswordResetConfirm {
+    /// The new password; the same rules as at sign-up.
+    pub new: String,
+}
+
 /// An account as an administrator sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AccountInfo {
@@ -3294,6 +3306,10 @@ pub struct SignInOptions {
     /// WebAuthn accepts.
     #[serde(default)]
     pub passkeys: bool,
+    /// Whether a forgotten password can be reset by email (`POST /v1/password-reset`): the setting is on, the server
+    /// sends mail and password sign-in is open to everyone. Show a "Forgot password?" link only when true.
+    #[serde(default)]
+    pub password_reset: bool,
     /// The configured external provider; null when the server has none.
     pub external: Option<ExternalProviderInfo>,
 }

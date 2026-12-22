@@ -157,6 +157,36 @@ pub(crate) fn test_message(to: &str) -> EmailMessage {
     }
 }
 
+/// The link that sets a new password.
+pub(crate) fn password_reset_message(
+    to: &str,
+    user: &str,
+    link: &str,
+    expires_minutes: i64,
+) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "Reset your PYN password".into(),
+        body: format!(
+            "Someone asked to reset the password of the account {user}. To choose a new one, open this link:\n\n{link}\n\n\
+             The link works once and expires in {}. If you did not ask for it, ignore this message: your password has not changed.\n",
+            counted(expires_minutes, "minute")
+        ),
+    }
+}
+
+/// Sent after a password reset, so an owner who did not do it learns of it.
+pub(crate) fn password_reset_done_message(to: &str, user: &str) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "Your PYN password was reset".into(),
+        body: format!(
+            "The password of the account {user} was just reset with a link sent to this address, and every sign-in was ended. \
+             If that was not you, contact the administrator of this server.\n"
+        ),
+    }
+}
+
 fn counted(n: i64, unit: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{n} {unit}{plural}")

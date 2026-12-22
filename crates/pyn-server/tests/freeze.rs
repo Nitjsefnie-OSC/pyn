@@ -779,6 +779,8 @@ const EXEMPT: &[(&str, &str)] = &[
         "sign-up; an invitation to a frozen owner is refused in core",
     ),
     ("resend_verification", "sign-up"),
+    ("request_password_reset", "account recovery"),
+    ("reset_password", "account recovery"),
     ("verify_email", "sign-up"),
     ("complete_setup", "first-run setup"),
 ];

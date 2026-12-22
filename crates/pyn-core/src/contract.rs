@@ -8008,6 +8008,10 @@ pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when
         .put_verification(verification("link", "alice", 100))
         .await
         .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 100))
+        .await
+        .unwrap();
     store.put_oidc_flow(flow("state", 100)).await.unwrap();
     store
         .put_challenge(crate::two_factor::ChallengeRecord {
@@ -8045,6 +8049,7 @@ pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when
     assert!(store.get_session("one").await.unwrap().is_none());
     assert!(store.org_invitations(&acme).await.unwrap().is_empty());
     assert!(store.take_verification("link").await.unwrap().is_none());
+    assert!(store.take_password_reset("reset").await.unwrap().is_none());
     assert!(store.take_oidc_flow("state").await.unwrap().is_none());
     let challenge = store.take_challenge("challenge", at(6)).await.unwrap();
     assert!(challenge.is_none());
@@ -9097,6 +9102,167 @@ pub async fn verifications_are_single_use_and_replace_earlier_ones(store: Access
         Some(verification("two", "alice", 60))
     );
     assert!(store.take_verification("two").await.unwrap().is_none());
+}
+
+pub async fn password_resets_are_single_use_and_replace_earlier_ones(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .put_verification(verification("signup", "alice", 60))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("one", "alice", 60))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("two", "alice", 60))
+        .await
+        .unwrap();
+    assert!(store.take_password_reset("one").await.unwrap().is_none());
+    assert!(
+        store.take_password_reset("signup").await.unwrap().is_none(),
+        "a sign-up link is no reset link"
+    );
+    assert!(store.take_verification("two").await.unwrap().is_none());
+    assert_eq!(
+        store.take_password_reset("two").await.unwrap(),
+        Some(verification("two", "alice", 60))
+    );
+    assert!(store.take_password_reset("two").await.unwrap().is_none());
+    assert!(store.take_verification("signup").await.unwrap().is_some());
+}
+
+pub async fn a_rename_keeps_an_open_password_reset_link(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 60))
+        .await
+        .unwrap();
+    let outcome = store
+        .rename_account(&user("alice"), &user("alicia"), at(5), &[])
+        .await
+        .unwrap();
+    assert!(matches!(outcome, crate::RenameOutcome::Renamed { .. }));
+    assert_eq!(
+        store
+            .take_password_reset("reset")
+            .await
+            .unwrap()
+            .unwrap()
+            .user,
+        user("alicia")
+    );
+}
+
+pub async fn setting_a_password_drops_the_open_reset_link(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 60))
+        .await
+        .unwrap();
+    store
+        .set_password_hash(&user("alice"), "hash")
+        .await
+        .unwrap();
+    assert!(store.password_reset("reset").await.unwrap().is_none());
+}
+
+pub async fn completing_a_reset_uses_the_link_and_ends_sign_ins_together(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .set_password_hash(&user("alice"), "old")
+        .await
+        .unwrap();
+    store
+        .set_password_change_required(&user("alice"), true)
+        .await
+        .unwrap();
+    store.ensure_user(&user("bob"), at(0)).await.unwrap();
+    for (id, name) in [("s-alice", "alice"), ("s-bob", "bob")] {
+        store
+            .create_session(SessionRecord {
+                id_hash: id.into(),
+                user: user(name),
+                csrf_token: "csrf".into(),
+                created_at: at(0),
+                expires_at: at(60),
+                last_used_at: at(0),
+            })
+            .await
+            .unwrap();
+    }
+    let mut sign_in = token("aaaaaaaaaaaa", "alice", 0);
+    sign_in.sign_in = true;
+    store.create_token(sign_in).await.unwrap();
+    store
+        .create_token(token("bbbbbbbbbbbb", "alice", 0))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 60))
+        .await
+        .unwrap();
+    assert!(store.password_reset("reset").await.unwrap().is_some());
+    assert!(
+        store
+            .complete_password_reset("reset", "new", at(1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .password_hash(&user("alice"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+    assert!(
+        !store
+            .password_change_required(&user("alice"))
+            .await
+            .unwrap()
+    );
+    assert!(store.get_session("s-alice").await.unwrap().is_none());
+    assert!(store.get_session("s-bob").await.unwrap().is_some());
+    let revoked = |id: &str| {
+        let store = store.clone();
+        let id = TokenId(id.into());
+        async move { store.get_token(&id).await.unwrap().unwrap().revoked_at }
+    };
+    assert_eq!(revoked("aaaaaaaaaaaa").await, Some(at(1)));
+    assert_eq!(
+        revoked("bbbbbbbbbbbb").await,
+        None,
+        "ordinary tokens stay, as for a password change"
+    );
+    assert!(
+        !store
+            .complete_password_reset("reset", "again", at(2))
+            .await
+            .unwrap(),
+        "a link works once"
+    );
+    assert_eq!(
+        store
+            .password_hash(&user("alice"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
 }
 
 pub async fn unverified_accounts_with_no_live_verification_are_swept(store: Access) {
@@ -12637,6 +12803,10 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; disabling_an_administrator_keeps_another_active_one);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_disable_and_revoke_leave_one_active_administrator);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; verifications_are_single_use_and_replace_earlier_ones);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; password_resets_are_single_use_and_replace_earlier_ones);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_keeps_an_open_password_reset_link);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; setting_a_password_drops_the_open_reset_link);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; completing_a_reset_uses_the_link_and_ends_sign_ins_together);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; unverified_accounts_with_no_live_verification_are_swept);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_accounts_sessions_leaves_others);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_other_sessions_keeps_the_named_one);

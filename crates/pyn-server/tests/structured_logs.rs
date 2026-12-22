@@ -11,8 +11,8 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuditAction, AuditScope, AuditStore, AuthProvider, NewAuditEvent,
-    RegistrationMode, Repositories, Rules, SystemClock, UserId,
+    AccessConfig, AccessService, AuditAction, AuditScope, AuditStore, AuthProvider, EmailSender,
+    NewAuditEvent, NullEmailSender, RegistrationMode, Repositories, Rules, SystemClock, UserId,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -68,8 +68,26 @@ fn capture(format: LogFormat) -> (Capture, tracing::subscriber::DefaultGuard) {
 }
 
 fn app(log: LogConfig) -> Router {
+    let config = AccessConfig {
+        registration: RegistrationMode::Open,
+        require_email_verification: false,
+        ..AccessConfig::default()
+    };
+    app_with(
+        log,
+        config,
+        Arc::new(MemoryAuditStore::new()),
+        Arc::new(NullEmailSender),
+    )
+}
+
+fn app_with(
+    log: LogConfig,
+    config: AccessConfig,
+    audit: Arc<dyn AuditStore>,
+    email: Arc<dyn EmailSender>,
+) -> Router {
     let clock = Arc::new(SystemClock);
-    let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new());
     let objects = Arc::new(MemoryObjectStore::new());
     let access = Arc::new(
@@ -78,11 +96,8 @@ fn app(log: LogConfig) -> Router {
             clock.clone(),
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
-        .with_config(AccessConfig {
-            registration: RegistrationMode::Open,
-            require_email_verification: false,
-            ..AccessConfig::default()
-        })
+        .with_config(config)
+        .with_email(email)
         .with_registry(meta.clone())
         .with_audit(audit.clone()),
     );
@@ -402,4 +417,133 @@ async fn health_checks_are_not_logged_but_other_requests_are() {
             "{out}"
         );
     }
+}
+
+/// Records until `broken` is set, then fails every write as a storage fault would.
+struct FlakyAudit {
+    inner: MemoryAuditStore,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl AuditStore for FlakyAudit {
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        None
+    }
+
+    async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> pyn_core::Result<()> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(pyn_core::PynError::Storage("audit store is down".into()));
+        }
+        self.inner.record(scope, event).await
+    }
+
+    async fn list(
+        &self,
+        scope: &AuditScope,
+        query: &pyn_core::AuditQuery,
+    ) -> pyn_core::Result<Vec<pyn_core::AuditEvent>> {
+        self.inner.list(scope, query).await
+    }
+
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &pyn_core::AuditQuery,
+    ) -> pyn_core::Result<Vec<(AuditScope, pyn_core::AuditEvent)>> {
+        self.inner.list_across(scopes, query).await
+    }
+
+    async fn actor_appears(&self, actor: &UserId) -> pyn_core::Result<bool> {
+        self.inner.actor_appears(actor).await
+    }
+}
+
+async fn post_json(app: &Router, uri: &str, body: Value) -> axum::response::Response {
+    let req = Request::post(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+fn link_token(mail: &pyn_core::MemoryEmailSender, marker: &str) -> String {
+    let body = mail.sent().last().expect("a message").body.clone();
+    let (_, rest) = body.split_once(marker).expect("a link");
+    rest.split_whitespace().next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_failed_password_reset_logs_the_route_not_the_link_token() {
+    let (cap, _guard) = capture(LogFormat::Json);
+    let audit = Arc::new(FlakyAudit {
+        inner: MemoryAuditStore::new(),
+        broken: Default::default(),
+    });
+    let mail = Arc::new(pyn_core::MemoryEmailSender::new());
+    let app = app_with(
+        LogConfig::default(),
+        AccessConfig {
+            registration: RegistrationMode::Open,
+            public_url: "https://pyn.example".into(),
+            ..AccessConfig::default()
+        },
+        audit.clone(),
+        mail.clone(),
+    );
+    let register = post_json(
+        &app,
+        "/v1/register",
+        serde_json::json!({"username": "alice", "password": "correct horse battery", "email": "alice@example.org"}),
+    )
+    .await;
+    assert!(register.status().is_success());
+    let verify = post_json(
+        &app,
+        "/v1/register/verify",
+        serde_json::json!({"token": link_token(&mail, "verify-email?token=")}),
+    )
+    .await;
+    assert!(verify.status().is_success());
+    let asked = post_json(
+        &app,
+        "/v1/password-reset",
+        serde_json::json!({"account": "alice"}),
+    )
+    .await;
+    assert_eq!(asked.status(), StatusCode::ACCEPTED);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !mail
+            .sent()
+            .last()
+            .is_some_and(|m| m.body.contains("reset-password?token="))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the reset message was sent");
+    let token = link_token(&mail, "reset-password?token=");
+
+    audit
+        .broken
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let res = post_json(
+        &app,
+        &format!("/v1/password-reset/{token}"),
+        serde_json::json!({"new": "a brand new passphrase"}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let failed: Vec<_> = cap
+        .json_lines()
+        .into_iter()
+        .filter(|l| l["message"] == "request failed")
+        .collect();
+    assert_eq!(failed.len(), 1, "{}", cap.text());
+    assert_eq!(failed[0]["path"], "/v1/password-reset/{token}");
+    assert!(
+        !cap.text().contains(&token),
+        "the link token reached the log"
+    );
 }

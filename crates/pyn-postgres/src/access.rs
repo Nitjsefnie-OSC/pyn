@@ -1654,12 +1654,20 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn set_password_hash(&self, user: &UserId, hash: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        // Same lock order as complete_password_reset: reset rows before the user row.
+        sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
+            .bind(user.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
             .bind(user.as_str())
             .bind(hash)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(())
     }
 
@@ -2508,6 +2516,7 @@ impl AccessStore for PgMetadataStore {
             .rows_affected();
         for statement in [
             "DELETE FROM oidc_flows",
+            "DELETE FROM password_resets",
             "DELETE FROM webauthn_challenges",
             "DELETE FROM fresh_checks",
         ] {
@@ -3966,6 +3975,11 @@ impl AccessStore for PgMetadataStore {
             .execute(&self.pool)
             .await
             .map_err(db)?;
+        sqlx::query("DELETE FROM password_resets WHERE expires_at <= $1")
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         sqlx::query(
             "DELETE FROM users
              WHERE signup = 'pending_verification' AND disabled_at IS NULL AND created_at < $1
@@ -4015,6 +4029,107 @@ impl AccessStore for PgMetadataStore {
             })
         })
         .transpose()
+    }
+
+    async fn put_password_reset(&self, record: VerificationRecord) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO password_resets (user_id, token_hash, email, expires_at, hash_scheme) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (user_id) DO UPDATE SET
+                token_hash = EXCLUDED.token_hash, email = EXCLUDED.email, expires_at = EXCLUDED.expires_at,
+                hash_scheme = EXCLUDED.hash_scheme",
+        )
+        .bind(record.user.as_str())
+        .bind(record.token_hash)
+        .bind(record.email)
+        .bind(record.expires_at)
+        .bind(HashScheme::CURRENT.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn take_password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
+        let row = sqlx::query(
+            "DELETE FROM password_resets WHERE token_hash = $1
+             RETURNING token_hash, user_id, email, expires_at, hash_scheme",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.map(|r| {
+            schemes::check_hash_scheme(&r)?;
+            Ok(VerificationRecord {
+                token_hash: r.get("token_hash"),
+                user: UserId::new(r.get::<String, _>("user_id")),
+                email: r.get("email"),
+                expires_at: r.get("expires_at"),
+            })
+        })
+        .transpose()
+    }
+
+    async fn password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
+        let row = sqlx::query(
+            "SELECT token_hash, user_id, email, expires_at, hash_scheme FROM password_resets WHERE token_hash = $1",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.map(|r| {
+            schemes::check_hash_scheme(&r)?;
+            Ok(VerificationRecord {
+                token_hash: r.get("token_hash"),
+                user: UserId::new(r.get::<String, _>("user_id")),
+                email: r.get("email"),
+                expires_at: r.get("expires_at"),
+            })
+        })
+        .transpose()
+    }
+
+    async fn complete_password_reset(
+        &self,
+        token_hash: &str,
+        password_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let user: Option<String> = sqlx::query_scalar(
+            "DELETE FROM password_resets WHERE token_hash = $1 RETURNING user_id",
+        )
+        .bind(token_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(user) = user else {
+            return Ok(false);
+        };
+        sqlx::query(
+            "UPDATE users SET password_hash = $2, password_change_required = false WHERE id = $1",
+        )
+        .bind(&user)
+        .bind(password_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "UPDATE tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1 AND sign_in",
+        )
+        .bind(&user)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(&user)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()> {

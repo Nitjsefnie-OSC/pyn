@@ -322,6 +322,10 @@ pub enum PynError {
     },
     #[error("invalid verification: {0}")]
     InvalidVerification(String),
+    #[error("invalid password reset: {0}")]
+    InvalidPasswordReset(String),
+    #[error("password reset is turned off on this server")]
+    PasswordResetOff,
     #[error("no account {0}")]
     UserNotFound(String),
     #[error("no user or organization {0}")]
@@ -704,6 +708,8 @@ impl PynError {
             Self::AccountFrozen(_) => "account_frozen",
             Self::AccountOwnsResources { .. } => "account_owns_resources",
             Self::InvalidVerification(_) => "invalid_verification",
+            Self::InvalidPasswordReset(_) => "invalid_password_reset",
+            Self::PasswordResetOff => "password_reset_off",
             Self::UserNotFound(_) => "user_not_found",
             Self::OwnerNotFound(_) => "owner_not_found",
             Self::ResourceOwnerNotFound(_) => "resource_owner_not_found",

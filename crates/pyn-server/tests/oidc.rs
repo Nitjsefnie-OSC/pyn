@@ -261,6 +261,7 @@ async fn sign_in_options_name_the_provider() {
         api::SignInOptions {
             password: true,
             passkeys: true,
+            password_reset: false,
             external: Some(api::ExternalProviderInfo {
                 name: "Acme SSO".into(),
                 sign_in_url: "/v1/oidc/authorize".into(),
@@ -282,6 +283,7 @@ async fn a_server_without_a_provider_is_unchanged() {
         api::SignInOptions {
             password: true,
             passkeys: true,
+            password_reset: false,
             external: None
         }
     );

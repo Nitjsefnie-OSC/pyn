@@ -28,6 +28,14 @@ struct Server {
 }
 
 fn server_with(trust_forwarded: bool, config: impl FnOnce(&mut AccessConfig)) -> Server {
+    server_using(trust_forwarded, config, |mail| mail)
+}
+
+fn server_using(
+    trust_forwarded: bool,
+    config: impl FnOnce(&mut AccessConfig),
+    wrap: impl FnOnce(Arc<MemoryEmailSender>) -> Arc<dyn pyn_core::EmailSender>,
+) -> Server {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -45,7 +53,7 @@ fn server_with(trust_forwarded: bool, config: impl FnOnce(&mut AccessConfig)) ->
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
         .with_config(cfg)
-        .with_email(mail.clone())
+        .with_email(wrap(mail.clone()))
         .with_audit(audit.clone()),
     );
     let repos = Arc::new(Repositories::new(
@@ -941,4 +949,219 @@ async fn an_owner_name_answers_its_kind_and_every_other_name_the_same_not_found(
     ] {
         assert_eq!(answer(name).await, missing, "{why}");
     }
+}
+
+fn reset_token(mail: &MemoryEmailSender) -> String {
+    let body = mail.sent().last().expect("a message").body.clone();
+    let (_, rest) = body.split_once("reset-password?token=").expect("a link");
+    rest.split_whitespace().next().unwrap().to_string()
+}
+
+async fn wait_for_mail(mail: &MemoryEmailSender, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while mail.sent().len() < count {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the message was sent");
+}
+
+/// Holds every message once `blocked` is set, until `release` is notified.
+struct SlowMail {
+    inner: Arc<MemoryEmailSender>,
+    blocked: Arc<std::sync::atomic::AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl pyn_core::EmailSender for SlowMail {
+    async fn send(&self, message: pyn_core::EmailMessage) -> pyn_core::Result<()> {
+        if self.blocked.load(std::sync::atomic::Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        self.inner.send(message).await
+    }
+}
+
+#[tokio::test]
+async fn asking_for_a_reset_answers_before_the_message_is_sent() {
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (b, r) = (blocked.clone(), release.clone());
+    let s = server_using(
+        true,
+        |_| {},
+        move |inner| {
+            Arc::new(SlowMail {
+                inner,
+                blocked: b,
+                release: r,
+            })
+        },
+    );
+    send(
+        &s.app,
+        post("/v1/register", sign_up("alice", "alice@example.org"), None),
+    )
+    .await;
+    send(
+        &s.app,
+        post(
+            "/v1/register/verify",
+            serde_json::json!({"token": token_in(&s.mail)}),
+            None,
+        ),
+    )
+    .await;
+    let sent = s.mail.sent().len();
+    blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let ask = send(
+        &s.app,
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "alice"}),
+            None,
+        ),
+    );
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), ask)
+        .await
+        .expect("answered while the sender is stuck");
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert_eq!(s.mail.sent().len(), sent);
+    release.notify_one();
+    wait_for_mail(&s.mail, sent + 1).await;
+}
+
+async fn sign_in_options(app: &Router) -> api::SignInOptions {
+    send(
+        app,
+        Request::get("/v1/sign-in-options")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .json()
+}
+
+#[tokio::test]
+async fn a_forgotten_password_is_reset_by_email() {
+    let s = server();
+    assert!(sign_in_options(&s.app).await.password_reset);
+    send(
+        &s.app,
+        post("/v1/register", sign_up("alice", "alice@example.org"), None),
+    )
+    .await;
+    send(
+        &s.app,
+        post(
+            "/v1/register/verify",
+            serde_json::json!({"token": token_in(&s.mail)}),
+            None,
+        ),
+    )
+    .await;
+    let sent = s.mail.sent().len();
+
+    let known = send(
+        &s.app,
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "alice"}),
+            None,
+        ),
+    )
+    .await;
+    let unknown = send(
+        &s.app,
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "nobody"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(known.status, StatusCode::ACCEPTED);
+    assert_eq!((known.status, &known.body), (unknown.status, &unknown.body));
+    wait_for_mail(&s.mail, sent + 1).await;
+    assert_eq!(s.mail.sent().len(), sent + 1);
+
+    let token = reset_token(&s.mail);
+    let url = format!("/v1/password-reset/{token}");
+    let weak = send(
+        &s.app,
+        post(&url, serde_json::json!({"new": "short"}), None),
+    )
+    .await;
+    assert_eq!(weak.status, StatusCode::BAD_REQUEST);
+    let done = send(
+        &s.app,
+        post(
+            &url,
+            serde_json::json!({"new": "a brand new passphrase"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT);
+    let login = |password: &str| {
+        post(
+            "/v1/login",
+            serde_json::json!({"username": "alice", "password": password}),
+            None,
+        )
+    };
+    assert_eq!(
+        send(&s.app, login("a brand new passphrase")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&s.app, login(PASSWORD)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let again = send(
+        &s.app,
+        post(
+            &url,
+            serde_json::json!({"new": "one more passphrase"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        (again.status, again.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_password_reset")
+    );
+}
+
+#[tokio::test]
+async fn asking_for_resets_is_rate_limited_and_can_be_turned_off() {
+    let s = server();
+    let limit = RateLimits::default().sign_in_per_account;
+    let ask = || {
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "nobody"}),
+            None,
+        )
+    };
+    for _ in 0..limit {
+        assert_eq!(send(&s.app, ask()).await.status, StatusCode::ACCEPTED);
+    }
+    let r = send(&s.app, ask()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts")
+    );
+    assert!(r.retry_after.is_some());
+
+    let off = server_with(true, |c| c.password_reset = false);
+    assert!(!sign_in_options(&off.app).await.password_reset);
+    let r = send(&off.app, ask()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::NOT_FOUND, "password_reset_off")
+    );
 }

@@ -10061,6 +10061,117 @@
         "x-pyn-reach": "full_scope_or_service:manage_limits"
       }
     },
+    "/v1/password-reset": {
+      "post": {
+        "tags": [
+          "Sign-in"
+        ],
+        "summary": "Ask for a password-reset link",
+        "operationId": "request_password_reset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "always, whether or not an account matched or a message was sent; the link goes to the account's verified address, works once and expires in 30 minutes"
+          },
+          "404": {
+            "description": "password_reset_off: turned off, or the server cannot send mail (`password_reset` in `GET /v1/sign-in-options` is false)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts, counted per client and per name like sign-in; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "open"
+      }
+    },
+    "/v1/password-reset/{token}": {
+      "post": {
+        "tags": [
+          "Sign-in"
+        ],
+        "summary": "Set a new password with a reset link's token",
+        "operationId": "reset_password",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "the token from the emailed link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "the password is set and every session and sign-in token of the account has ended; a second factor stays in force and no session is started"
+          },
+          "400": {
+            "description": "invalid_password_reset: the link is unknown, used or expired; or invalid_request for a password that breaks the rules (the link stays usable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "password_reset_off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "open"
+      }
+    },
     "/v1/register": {
       "post": {
         "tags": [
@@ -27307,6 +27418,30 @@
           }
         }
       },
+      "PasswordResetConfirm": {
+        "type": "object",
+        "required": [
+          "new"
+        ],
+        "properties": {
+          "new": {
+            "type": "string",
+            "description": "The new password; the same rules as at sign-up."
+          }
+        }
+      },
+      "PasswordResetRequest": {
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "A user name or a verified email address."
+          }
+        }
+      },
       "PathUsage": {
         "type": "object",
         "description": "Distinct stored bytes of one path across its revisions.",
@@ -31147,6 +31282,10 @@
           "password": {
             "type": "boolean",
             "description": "Whether anyone may sign in with a password. When false, server administrators still can."
+          },
+          "password_reset": {
+            "type": "boolean",
+            "description": "Whether a forgotten password can be reset by email (`POST /v1/password-reset`): the setting is on, the server\nsends mail and password sign-in is open to everyone. Show a \"Forgot password?\" link only when true."
           }
         }
       },

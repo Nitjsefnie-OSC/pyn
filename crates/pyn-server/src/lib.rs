@@ -172,6 +172,8 @@ struct RepoAddress {
         access_api::register,
         access_api::verify_email,
         access_api::resend_verification,
+        access_api::request_password_reset,
+        access_api::reset_password,
         access_api::login,
         session_api::sign_in,
         session_api::current,
@@ -638,6 +640,8 @@ struct RepoAddress {
         api::Registered,
         api::VerifyEmailRequest,
         api::ResendVerificationRequest,
+        api::PasswordResetRequest,
+        api::PasswordResetConfirm,
         api::AccountInfo,
         api::DisableAccountRequest,
         api::LoginRequest,
@@ -921,7 +925,10 @@ pub(crate) struct InternalDetail(pub(crate) String);
 
 async fn log_internal(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let method = request.method().clone();
-    let path = request.uri().path().to_string();
+    let path = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "unmatched".into(), |m| m.as_str().to_string());
     let response = next.run(request).await;
     if let Some(InternalDetail(detail)) = response.extensions().get::<InternalDetail>() {
         tracing::error!(%method, %path, status = response.status().as_u16(), %detail, "request failed");
@@ -1079,6 +1086,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::OidcNotConfigured
         | PynError::ExternalIdentityNotFound(_)
         | PynError::SessionNotFound(_)
+        | PynError::PasswordResetOff
         | PynError::RepoNotFound(_)
         | PynError::OrgNotFound(_)
         | PynError::OrgMemberNotFound { .. }
@@ -1104,6 +1112,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::InvalidTagName(_)
         | PynError::InvalidInvite(_)
         | PynError::InvalidVerification(_)
+        | PynError::InvalidPasswordReset(_)
         | PynError::InvalidRepoName(_)
         | PynError::ReservedName(_)
         | PynError::NotOrgRepo(_)

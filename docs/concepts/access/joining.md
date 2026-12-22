@@ -30,7 +30,7 @@ existing tokens keep working. LFS uploads, verify, locks and tus, and the organi
 
 These stay open in both modes, because a signed-out visitor needs them to reach a server at all: `GET /healthz`, `GET /readyz`,
 `GET /openapi.json`, `GET /v1/capabilities`, `GET`/`POST /v1/setup`, `GET /v1/registration`,
-`POST /v1/register`, `POST /v1/register/verify`, `POST /v1/register/resend`, `POST /v1/login`, `POST`/`DELETE /v1/session`,
+`POST /v1/register`, `POST /v1/register/verify`, `POST /v1/register/resend`, `POST /v1/password-reset`, `POST /v1/password-reset/{token}`, `POST /v1/login`, `POST`/`DELETE /v1/session`,
 `POST /v1/session/passkey/begin` and `finish`, `DELETE /v1/session/access`,
 `GET /v1/sign-in-options`, `GET /v1/oidc/authorize`, `GET /v1/oidc/callback`, and the tus `OPTIONS` preflight. Accepting an
 organization or repository invitation needs a signed-in account on both modes. They carry reach `open`.

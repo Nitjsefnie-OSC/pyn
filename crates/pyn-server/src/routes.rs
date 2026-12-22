@@ -311,6 +311,16 @@ fn table() -> Vec<Entry> {
             Reach::Open,
             access_api::resend_verification,
         ),
+        post(
+            "/v1/password-reset",
+            Reach::Open,
+            access_api::request_password_reset,
+        ),
+        post(
+            "/v1/password-reset/{token}",
+            Reach::Open,
+            access_api::reset_password,
+        ),
         get(
             "/v1/admin/users",
             Reach::Service(ServiceScope::ManageAccounts),

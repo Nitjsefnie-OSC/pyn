@@ -465,6 +465,8 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::AccessSessionEnded,
     AuditAction::PullReviewDismissed,
     AuditAction::ReviewRuleChanged,
+    AuditAction::PasswordResetRequested,
+    AuditAction::PasswordReset,
 ];
 
 #[test]

@@ -985,6 +985,8 @@ impl Settings {
             allowed_origins,
             webauthn_rp_id: var("PYN_WEBAUTHN_RP_ID").filter(|id| !id.trim().is_empty()),
             verification_ttl: defaults.verification_ttl,
+            password_reset: c.switch("PYN_PASSWORD_RESET", defaults.password_reset),
+            password_reset_ttl: defaults.password_reset_ttl,
             org_creation,
             org_member_add,
             org_invitation_ttl: invitation,

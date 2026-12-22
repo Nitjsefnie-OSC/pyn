@@ -347,6 +347,44 @@ pub(crate) async fn resend_verification(
     Ok(StatusCode::ACCEPTED)
 }
 
+#[utoipa::path(post, tag = "Sign-in", summary = "Ask for a password-reset link", path = "/v1/password-reset", request_body = api::PasswordResetRequest, responses(
+    (status = 202, description = "always, whether or not an account matched or a message was sent; the link goes to the account's verified address, works once and expires in 30 minutes"),
+    (status = 404, body = api::ErrorBody, description = "password_reset_off: turned off, or the server cannot send mail (`password_reset` in `GET /v1/sign-in-options` is false)"),
+    (status = 429, body = api::ErrorBody, description = "too_many_attempts, counted per client and per name like sign-in; Retry-After says how many seconds to wait"),
+))]
+pub(crate) async fn request_password_reset(
+    State(s): State<AppState>,
+    Client(client): Client,
+    Json(req): Json<api::PasswordResetRequest>,
+) -> ApiResult<StatusCode> {
+    s.access
+        .check_password_reset_request(&req.account, client.as_deref())
+        .await?;
+    let access = s.access.clone();
+    tokio::spawn(async move { access.send_password_reset(&req.account).await });
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[utoipa::path(post, tag = "Sign-in", summary = "Set a new password with a reset link's token", path = "/v1/password-reset/{token}",
+    params(("token" = String, Path, description = "the token from the emailed link")),
+    request_body = api::PasswordResetConfirm, responses(
+    (status = 204, description = "the password is set and every session and sign-in token of the account has ended; a second factor stays in force and no session is started"),
+    (status = 400, body = api::ErrorBody, description = "invalid_password_reset: the link is unknown, used or expired; or invalid_request for a password that breaks the rules (the link stays usable)"),
+    (status = 404, body = api::ErrorBody, description = "password_reset_off"),
+    (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
+))]
+pub(crate) async fn reset_password(
+    State(s): State<AppState>,
+    Client(client): Client,
+    Path(token): Path<String>,
+    Json(req): Json<api::PasswordResetConfirm>,
+) -> ApiResult<StatusCode> {
+    s.access
+        .reset_password(&token, &req.new, client.as_deref())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(post, tag = "Sign-in", summary = "Sign in with a password and receive a token", path = "/v1/login", request_body = api::LoginRequest, responses(
     (status = 200, body = api::CreatedToken, description = "an account its owner scheduled for deletion signs in too, but the token works only on /v1/account/deletion until the account is restored; every other route answers account_pending_deletion"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid"),

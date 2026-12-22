@@ -104,7 +104,8 @@ fn day_settings_outside_their_range_are_problems_not_a_panic() {
 
 #[test]
 fn a_switch_takes_only_true_or_false() {
-    const SWITCHES: [&str; 6] = [
+    const SWITCHES: [&str; 7] = [
+        "PYN_PASSWORD_RESET",
         "PYN_REQUIRE_APPROVAL",
         "PYN_PASSWORD_SIGN_IN",
         "PYN_OIDC_CREATE_ACCOUNTS",

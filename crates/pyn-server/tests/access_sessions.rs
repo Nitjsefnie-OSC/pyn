@@ -1051,6 +1051,8 @@ async fn every_route_that_touches_account_security_refuses_a_session() {
             "GET /v1/oidc/callback",
             "GET /v1/setup",
             "POST /v1/login",
+            "POST /v1/password-reset",
+            "POST /v1/password-reset/{token}",
             "POST /v1/register",
             "POST /v1/register/resend",
             "POST /v1/register/verify",

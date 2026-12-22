@@ -6,7 +6,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use pyn_core::tree_index::{Answer, Before, Slot, decode, encode, resolve};
+use pyn_core::tree_index::{
+    Answer, Before, PathEvent, Slot, decode, diff_level, encode, join, prefixes, resolve,
+};
 use pyn_core::{ObjectId, PynError, RepoId, Result};
 use pyn_object::{TreeEntry, parse_tree};
 use sqlx::{PgConnection, PgPool, Row};
@@ -41,6 +43,7 @@ pub(crate) struct Indexer {
     spare: Vec<i64>,
     records_waiting: Vec<(i64, String, Vec<u8>)>,
     roots_waiting: Vec<(String, i64)>,
+    events_waiting: Vec<(String, i64)>,
     /// Set by the background fill alone: a commit it sees fail gets the end state `SKIPPED`; a push leaves it unwritten.
     skip_failed: bool,
 }
@@ -105,8 +108,9 @@ impl Indexer {
             };
             above.push(*found);
         }
-        let mark = self.records_waiting.len();
-        let root = if above.iter().any(|(_, record)| *record == SKIPPED) {
+        let (mark, events_mark) = (self.records_waiting.len(), self.events_waiting.len());
+        let first = above.first().map(|(tree, _)| *tree);
+        let mut root = if above.iter().any(|(_, record)| *record == SKIPPED) {
             None
         } else {
             self.prefetch(
@@ -120,10 +124,14 @@ impl Indexer {
             .await?;
             self.build(conn, repo, *c.tree, above, c.seq).await?
         };
+        if root.is_some() && !self.presence(conn, repo, first, *c.tree, c.seq).await? {
+            root = None;
+        }
         let Some(root) = root else {
             for (record, ..) in self.records_waiting.drain(mark..) {
                 self.records.remove(&record);
             }
+            self.events_waiting.truncate(events_mark);
             if self.skip_failed {
                 self.roots_waiting.push((c.id.to_hex(), SKIPPED));
                 self.roots.insert(c.id.to_hex(), (*c.tree, SKIPPED));
@@ -132,6 +140,55 @@ impl Indexer {
         };
         self.roots_waiting.push((c.id.to_hex(), root));
         self.roots.insert(c.id.to_hex(), (*c.tree, root));
+        Ok(true)
+    }
+
+    /// Queues the presence events of a commit against its first parent's tree: the topmost name of each entry that
+    /// appears, vanishes or changes between file and folder. False when a tree cannot be read.
+    async fn presence(
+        &mut self,
+        conn: &mut PgConnection,
+        repo: &RepoId,
+        old: Option<ObjectId>,
+        new: ObjectId,
+        seq: u64,
+    ) -> Result<bool> {
+        let seq: i64 = stored(seq, "commit number")?;
+        let mut level = vec![(String::new(), old, new)];
+        while !level.is_empty() {
+            level.retain(|(_, old, new)| *old != Some(*new));
+            let ids = level
+                .iter()
+                .flat_map(|(_, old, new)| old.iter().chain(std::iter::once(new)))
+                .copied()
+                .collect();
+            self.prefetch(conn, repo, ids, &[]).await?;
+            let mut next = Vec::new();
+            for (prefix, old, new) in level {
+                let Some(now) = self.load_tree(conn, repo, &new).await? else {
+                    return Ok(false);
+                };
+                let before = match old {
+                    Some(id) => match self.load_tree(conn, repo, &id).await? {
+                        Some(tree) => tree,
+                        None => return Ok(false),
+                    },
+                    None => Arc::default(),
+                };
+                let step = diff_level(&before, &now);
+                for name in &step.changed {
+                    if let Some(path) = join(&prefix, name) {
+                        self.events_waiting.push((path, seq));
+                    }
+                }
+                for (name, o, n) in step.below {
+                    if let Some(path) = join(&prefix, &name) {
+                        next.push((path, Some(o), n));
+                    }
+                }
+            }
+            level = next;
+        }
         Ok(true)
     }
 
@@ -220,6 +277,18 @@ impl Indexer {
             .await
             .map_err(db)?;
         }
+        for chunk in std::mem::take(&mut self.events_waiting).chunks(500) {
+            sqlx::query(
+                "INSERT INTO path_events (repo, path, seq)
+                 SELECT $1, * FROM UNNEST($2::text[], $3::bigint[]) ON CONFLICT DO NOTHING",
+            )
+            .bind(repo.as_str())
+            .bind(chunk.iter().map(|r| r.0.as_str()).collect::<Vec<_>>())
+            .bind(chunk.iter().map(|r| r.1).collect::<Vec<_>>())
+            .execute(&mut *conn)
+            .await
+            .map_err(db)?;
+        }
         Ok(())
     }
 
@@ -282,7 +351,7 @@ impl Indexer {
             let (mut level, mut level_records) = (Vec::new(), Vec::new());
             for (entry, answer) in entries.iter().zip(&answers) {
                 plan.push(match answer {
-                    Answer::Own { dirs } if entry.mode.is_tree() => {
+                    Answer::Own { dirs } | Answer::Rebuilt { dirs, .. } if entry.mode.is_tree() => {
                         let below: Vec<(ObjectId, i64)> = dirs
                             .iter()
                             .filter_map(|&(p, at)| {
@@ -310,6 +379,17 @@ impl Indexer {
             for ((entry, answer), below) in entries.iter().zip(answers).zip(plan) {
                 slots.push(match answer {
                     Answer::Kept(slot) => slot,
+                    Answer::Rebuilt { last, .. } => {
+                        let below = below.unwrap_or_default();
+                        let Some(child) = self.build(conn, repo, entry.id, below, seq).await?
+                        else {
+                            return Ok(None);
+                        };
+                        Slot {
+                            last,
+                            child: stored(child, "index record")?,
+                        }
+                    }
                     Answer::Own { .. } if !entry.mode.is_tree() => Slot {
                         last: seq,
                         child: 0,
@@ -326,6 +406,11 @@ impl Indexer {
                         }
                     }
                 });
+            }
+            for ((id, record), (_, theirs)) in parents.iter().zip(&loaded) {
+                if *id == tree && **theirs == slots {
+                    return Ok(Some(*record));
+                }
             }
             let record = self.next_record(conn).await?;
             self.records_waiting
@@ -536,6 +621,27 @@ async fn fill_once(
 }
 
 impl crate::PgMetadataStore {
+    /// The presence events of `path` and each folder above it, outermost first, then oldest first.
+    pub(crate) async fn path_events_of(&self, repo: &RepoId, path: &str) -> Result<Vec<PathEvent>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT path, seq FROM path_events WHERE repo = $1 AND path = ANY($2)
+             ORDER BY length(path), seq",
+        )
+        .bind(repo.as_str())
+        .bind(prefixes(path))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(path, seq)| {
+                Ok(PathEvent {
+                    path,
+                    seq: stored(seq, "commit number")?,
+                })
+            })
+            .collect()
+    }
+
     /// Indexes the commits no record names yet (the fill of migration 0119); safe beside serving and to run again.
     pub async fn fill_commit_index(&self) -> Result<u64> {
         fill(&self.pool).await

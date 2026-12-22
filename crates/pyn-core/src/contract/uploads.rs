@@ -1588,6 +1588,14 @@ impl MetadataStore for BudgetGateStore {
         self.inner.get_tree(repo, id).await
     }
 
+    async fn path_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+    ) -> crate::Result<Vec<crate::tree_index::PathEvent>> {
+        self.inner.path_events(repo, path).await
+    }
+
     async fn snapshot(
         &self,
         repo: &RepoId,

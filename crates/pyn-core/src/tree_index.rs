@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 use pyn_object::TreeEntry;
 
+use crate::ObjectId;
+
 use crate::error::{PynError, Result};
 
 /// The answer for one entry; `child` is 0 for anything but a folder.
@@ -30,6 +32,12 @@ pub enum Answer {
     /// Changed by this commit; a folder is indexed in turn against these (parent, entry) positions, the parents' folders
     /// of the same name.
     Own { dirs: Vec<(usize, usize)> },
+    /// A folder equal to a later parent's while an earlier parent has a different folder of that name: it keeps the
+    /// later parent's last change, and its record is built against the folders of `dirs`, in parent order, that parent last.
+    Rebuilt {
+        last: u64,
+        dirs: Vec<(usize, usize)>,
+    },
 }
 
 /// Answers each of `entries` against `parents`, in parent order: the first parent holding an equal entry (same mode and
@@ -59,6 +67,13 @@ pub fn resolve(entries: &[TreeEntry], parents: &[Before<'_>]) -> Vec<Answer> {
                 };
                 if old.mode == e.mode && old.id == e.id {
                     if let Some(slot) = parent.slots.get(at) {
+                        if e.mode.is_tree() && !dirs.is_empty() {
+                            dirs.push((p, at));
+                            return Answer::Rebuilt {
+                                last: slot.last,
+                                dirs,
+                            };
+                        }
                         return Answer::Kept(*slot);
                     }
                 } else if old.mode.is_tree() && e.mode.is_tree() {
@@ -68,6 +83,101 @@ pub fn resolve(entries: &[TreeEntry], parents: &[Before<'_>]) -> Vec<Answer> {
             Answer::Own { dirs }
         })
         .collect()
+}
+
+/// What one level of two folder trees differs by, against the old one.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Level {
+    /// Names that appear, vanish or change between file and folder.
+    pub changed: Vec<Vec<u8>>,
+    /// Folders on both sides with different contents: name, old tree, new tree.
+    pub below: Vec<(Vec<u8>, ObjectId, ObjectId)>,
+}
+
+/// Compares two trees by name, as the presence events of a commit are made against its first parent.
+#[must_use]
+pub fn diff_level(old: &[TreeEntry], new: &[TreeEntry]) -> Level {
+    let before: HashMap<&[u8], &TreeEntry> = old.iter().map(|e| (e.name.as_slice(), e)).collect();
+    let mut level = Level::default();
+    for e in new {
+        match before.get(e.name.as_slice()) {
+            None => level.changed.push(e.name.clone()),
+            Some(o) if o.mode.is_tree() != e.mode.is_tree() => level.changed.push(e.name.clone()),
+            Some(o) if e.mode.is_tree() && o.id != e.id => {
+                level.below.push((e.name.clone(), o.id, e.id));
+            }
+            Some(_) => {}
+        }
+    }
+    let now: std::collections::HashSet<&[u8]> = new.iter().map(|e| e.name.as_slice()).collect();
+    level.changed.extend(
+        old.iter()
+            .filter(|e| !now.contains(e.name.as_slice()))
+            .map(|e| e.name.clone()),
+    );
+    level
+}
+
+/// The name of an entry under `prefix` as a path; None for a name that is not UTF-8.
+#[must_use]
+pub fn join(prefix: &str, name: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(name).ok()?;
+    Some(if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}/{name}")
+    })
+}
+
+/// The presence events of a commit's tree `new` against its first parent's `old` (none for a root commit): the topmost
+/// name of each entry that appears, vanishes or changes between file and folder. None when a tree cannot be read.
+pub fn presence_events(
+    old: Option<ObjectId>,
+    new: ObjectId,
+    trees: &mut dyn FnMut(&ObjectId) -> Option<Vec<TreeEntry>>,
+) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut level = vec![(String::new(), old, new)];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for (prefix, old, new) in level {
+            if old == Some(new) {
+                continue;
+            }
+            let now = trees(&new)?;
+            let before = match old {
+                Some(id) => trees(&id)?,
+                None => Vec::new(),
+            };
+            let step = diff_level(&before, &now);
+            out.extend(step.changed.iter().filter_map(|n| join(&prefix, n)));
+            for (name, o, n) in step.below {
+                if let Some(path) = join(&prefix, &name) {
+                    next.push((path, Some(o), n));
+                }
+            }
+        }
+        level = next;
+    }
+    Some(out)
+}
+
+/// A commit, by its number in the repository, at which a path first named by an event changed presence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathEvent {
+    pub path: String,
+    pub seq: u64,
+}
+
+/// `path` and each folder above it, outermost first.
+#[must_use]
+pub fn prefixes(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = path
+        .match_indices('/')
+        .filter_map(|(i, _)| path.get(..i).map(str::to_string))
+        .collect();
+    out.push(path.to_string());
+    out
 }
 
 /// Packs a record: for each entry, its last change and its folder record, as LEB128 numbers.
@@ -184,6 +294,89 @@ mod tests {
                 Answer::Own { dirs: Vec::new() }
             ]
         );
+    }
+
+    #[test]
+    fn a_folder_equal_to_a_later_parent_but_not_an_earlier_one_is_rebuilt_against_both() {
+        let first = [entry("d", FileMode::Tree, 1)];
+        let second = [entry("d", FileMode::Tree, 2)];
+        let new = [entry("d", FileMode::Tree, 2)];
+        let slots = [Slot { last: 5, child: 7 }];
+        let parents = [
+            Before {
+                entries: &first,
+                slots: &[Slot { last: 3, child: 6 }],
+            },
+            Before {
+                entries: &second,
+                slots: &slots,
+            },
+        ];
+        assert_eq!(
+            resolve(&new, &parents),
+            vec![Answer::Rebuilt {
+                last: 5,
+                dirs: vec![(0, 0), (1, 0)]
+            }]
+        );
+        let file = [entry("d", FileMode::Regular, 1)];
+        let parents = [
+            Before {
+                entries: &file,
+                slots: &[Slot { last: 3, child: 0 }],
+            },
+            parents[1],
+        ];
+        assert_eq!(
+            resolve(&new, &parents),
+            vec![Answer::Kept(slots[0])],
+            "an earlier file of that name does not matter"
+        );
+    }
+
+    #[test]
+    fn only_the_topmost_name_is_an_event_and_equal_folders_are_not_entered() {
+        let trees: HashMap<ObjectId, Vec<TreeEntry>> = [
+            (
+                entry("", FileMode::Tree, 1).id,
+                vec![
+                    entry("a", FileMode::Tree, 2),
+                    entry("same", FileMode::Tree, 9),
+                    entry("flip", FileMode::Tree, 8),
+                    entry("gone", FileMode::Regular, 3),
+                ],
+            ),
+            (
+                entry("", FileMode::Tree, 11).id,
+                vec![
+                    entry("a", FileMode::Tree, 12),
+                    entry("same", FileMode::Tree, 9),
+                    entry("flip", FileMode::Regular, 8),
+                    entry("new", FileMode::Tree, 13),
+                ],
+            ),
+            (
+                entry("", FileMode::Tree, 2).id,
+                vec![entry("x", FileMode::Regular, 4)],
+            ),
+            (
+                entry("", FileMode::Tree, 12).id,
+                vec![
+                    entry("x", FileMode::Regular, 5),
+                    entry("y", FileMode::Regular, 6),
+                ],
+            ),
+        ]
+        .into();
+        let mut read = |id: &ObjectId| trees.get(id).cloned();
+        let id = |n| entry("", FileMode::Tree, n).id;
+        let mut got = presence_events(Some(id(1)), id(11), &mut read).unwrap();
+        got.sort();
+        assert_eq!(got, ["a/y", "flip", "gone", "new"]);
+        let mut all = presence_events(None, id(2), &mut read).unwrap();
+        all.sort();
+        assert_eq!(all, ["x"]);
+        assert_eq!(prefixes("a/b/c"), ["a", "a/b", "a/b/c"]);
     }
 
     #[test]

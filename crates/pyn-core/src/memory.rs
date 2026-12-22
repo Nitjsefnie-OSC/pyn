@@ -2996,6 +2996,40 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(st.trees.get(&(repo.clone(), *id)).cloned())
     }
 
+    async fn path_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+    ) -> Result<Vec<crate::tree_index::PathEvent>> {
+        let st = self.state.locked();
+        let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let mut read = |id: &ObjectId| {
+            let body = st.trees.get(&(repo.clone(), *id))?;
+            pyn_object::parse_tree(id.algorithm(), body).ok()
+        };
+        let wanted = crate::tree_index::prefixes(path.as_str());
+        let mut found = Vec::new();
+        for (n, commit) in all.iter().enumerate() {
+            let first = commit
+                .parents
+                .first()
+                .and_then(|p| all.iter().find(|c| &c.id == p))
+                .map(|c| c.tree);
+            let Some(events) = crate::tree_index::presence_events(first, commit.tree, &mut read)
+            else {
+                continue;
+            };
+            for event in events.into_iter().filter(|e| wanted.contains(e)) {
+                found.push(crate::tree_index::PathEvent {
+                    path: event,
+                    seq: u64::try_from(n).unwrap_or(u64::MAX).saturating_add(1),
+                });
+            }
+        }
+        found.sort_by_key(|a| (a.path.len(), a.seq));
+        Ok(found)
+    }
+
     async fn snapshot(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let st = self.state.locked();
         Ok(st

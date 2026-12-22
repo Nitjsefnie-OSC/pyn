@@ -87,6 +87,8 @@ mod first_push;
 pub use first_push::*;
 mod large_push;
 pub use large_push::*;
+mod path_events;
+pub use path_events::*;
 mod import_histories;
 pub use import_histories::*;
 mod pushed_trees;
@@ -6152,6 +6154,14 @@ impl MetadataStore for HookedMeta {
 
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> crate::Result<Option<Vec<u8>>> {
         self.inner.get_tree(repo, id).await
+    }
+
+    async fn path_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+    ) -> crate::Result<Vec<crate::tree_index::PathEvent>> {
+        self.inner.path_events(repo, path).await
     }
 
     async fn snapshot(

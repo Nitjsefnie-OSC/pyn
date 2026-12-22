@@ -4669,6 +4669,14 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)
     }
 
+    async fn path_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+    ) -> Result<Vec<pyn_core::tree_index::PathEvent>> {
+        self.path_events_of(repo, path.as_str()).await
+    }
+
     async fn snapshot(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{CHAIN}, latest AS (
@@ -5720,6 +5728,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM trees WHERE repo = $1",
             "DELETE FROM tree_index WHERE repo = $1",
             "DELETE FROM commit_index WHERE repo = $1",
+            "DELETE FROM path_events WHERE repo = $1",
             "DELETE FROM path_versions WHERE repo = $1",
             "DELETE FROM derived_filled WHERE repo = $1",
             "DELETE FROM repo_objects WHERE repo = $1",

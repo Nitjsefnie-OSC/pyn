@@ -94,6 +94,16 @@ asks `Backend::pyn_server(feature)`, so a git home refuses it with a message; ac
    must be under the pusher's live lock and based on the current revision (`lock_required`, `lock_held`, `stale_base` otherwise), the locks
    it consumes are released, and the events are queued with the change. A refused push leaves nothing behind.
 
+## The last-change index
+
+Beside each stored folder tree, an index record names the commit that last changed each entry, found as git's history
+simplification does: the first parent holding an equal entry gives the answer. A folder equal to a later parent's, while an
+earlier parent has a different folder of that name, keeps that parent's last change and builds its record against every
+parent up to it, in order. Presence events (`MetadataStore::path_events`) say where a path appeared, vanished or changed
+between file and folder against a commit's first parent, under the topmost name only: a folder that appears is one event,
+not one per file in it. Both are derived from the commits, written in the transaction that stores a commit, and rebuilt by
+the start-up fill, so they are an index and never a second history. A release that does not know them ignores their tables.
+
 ## The web app and the component library
 
 The web app ([pyn-web](https://github.com/avalon-initiative/pyn-web)) is a Vue 3 client of the same API. It generates its

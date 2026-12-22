@@ -893,6 +893,15 @@ pub trait MetadataStore: Send + Sync {
     /// The body of a stored git tree, as `commit.tree` and the entries inside it name them.
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>>;
 
+    /// The commits of every branch at which `path` or a folder above it appeared, vanished or changed between file and
+    /// folder against the commit's first parent, under the topmost name only: outermost name first, then oldest. Derived
+    /// data, complete once the start-up fill of the commit index has run.
+    async fn path_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+    ) -> Result<Vec<crate::tree_index::PathEvent>>;
+
     /// The repository's state as of `commit`: for every path it holds, its highest-numbered revision made in `commit`
     /// or an ancestor, ordered by path. A path whose revision deletes it is left out. `commit` must exist.
     async fn snapshot(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>>;

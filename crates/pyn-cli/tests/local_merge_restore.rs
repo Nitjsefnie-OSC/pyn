@@ -278,6 +278,128 @@ fn an_exclusive_file_both_changed_needs_the_lock_even_when_held_before() {
 }
 
 #[test]
+fn new_files_the_initial_policy_shares_conflict_as_in_git() {
+    let (env, ws, direct) = seeded();
+    let (text, binary) = ("Source/new.cpp", "Source/new.bin");
+    let add = |name: &str| {
+        write(&ws, text, &format!("{name}\n"));
+        write(&ws, binary, &format!("\0{name}"));
+        env.ok(&ws, "alice", &["add", text, binary]);
+        env.ok(&ws, "alice", &["commit", "-m", name]);
+    };
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    add("theirs");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    add("ours");
+
+    let out = env.run(&ws, "alice", &["merge", "topic"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    for line in [
+        format!("CONFLICT (content): Merge conflict in {text}\n"),
+        format!("CONFLICT (binary or file mode): {binary} cannot be merged"),
+    ] {
+        assert!(said.contains(&line), "{said}");
+    }
+    assert!(!said.contains("exclusive"), "{said}");
+    assert!(!said.contains("pyn lock"), "{said}");
+    let marked = read(&ws, text);
+    assert!(marked.contains("<<<<<<< HEAD\nours\n"), "{marked}");
+    assert!(
+        marked.contains("=======\ntheirs\n>>>>>>> topic\n"),
+        "{marked}"
+    );
+    assert_eq!(read(&ws, binary), "\0ours");
+
+    write(&ws, text, "both\n");
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", binary]);
+    env.ok(&ws, "alice", &["add", text, binary]);
+    env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, text), "both\n");
+    assert_eq!(published(&env, &direct, binary), "\0theirs");
+}
+
+#[test]
+fn a_policy_file_on_either_side_decides_for_a_file_both_sides_added() {
+    let (env, ws, _direct) = seeded();
+    let (listed, unlisted) = ("Source/listed.cpp", "Source/unlisted.cpp");
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    let policy = format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"{listed}\"]\n");
+    commit(&env, &ws, ".pyn/pyn.toml", &policy);
+    commit(&env, &ws, listed, "topic\n");
+    commit(&env, &ws, unlisted, "topic\n");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit(&env, &ws, listed, "main\n");
+    commit(&env, &ws, unlisted, "main\n");
+
+    let exclusive = |path: &str| format!("CONFLICT (exclusive): {path} is exclusive");
+    let content = format!("CONFLICT (content): Merge conflict in {unlisted}\n");
+    // Only `topic` has a policy file, so on `main` every unpublished file is exclusive.
+    for (here, other, second) in [
+        ("topic", "main", content),
+        ("main", "topic", exclusive(unlisted)),
+    ] {
+        env.ok(&ws, "alice", &["switch", here]);
+        let out = env.run(&ws, "alice", &["merge", other]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(&exclusive(listed)), "{said}");
+        assert!(said.contains(&second), "{said}");
+        env.ok(&ws, "alice", &["merge", "--abort"]);
+    }
+}
+
+/// Commits a file the server does not have, then edits its first line on `topic` and its last on `main`.
+fn new_file_edited_on_two_branches(env: &Env, ws: &Path, path: &str) {
+    commit(env, ws, path, "one\ntwo\nthree\n");
+    env.ok(ws, "alice", &["switch", "-c", "topic"]);
+    commit(env, ws, path, "ONE\ntwo\nthree\n");
+    env.ok(ws, "alice", &["switch", "main"]);
+    commit(env, ws, path, "one\ntwo\nTHREE\n");
+}
+
+#[test]
+fn a_new_file_the_initial_policy_makes_exclusive_is_not_merged_by_content() {
+    let (env, ws, direct) = seeded();
+    let path = "Content/new.obj";
+    new_file_edited_on_two_branches(&env, &ws, path);
+
+    let out = env.run(&ws, "alice", &["merge", "topic"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    for line in [
+        format!("CONFLICT (exclusive): {path} is exclusive"),
+        "choose a side, then `pyn lock <path>`".to_string(),
+    ] {
+        assert!(said.contains(&line), "{said}");
+    }
+    assert_eq!(read(&ws, path), "one\ntwo\nTHREE\n");
+
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", path]);
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["lock", path]);
+    env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, path), "ONE\ntwo\nthree\n");
+}
+
+#[test]
+fn a_new_file_is_exclusive_when_only_the_server_has_a_policy_file() {
+    let (env, ws, _direct) = seeded();
+    let path = "Source/new.cpp";
+    new_file_edited_on_two_branches(&env, &ws, path);
+    let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+    env.seed("alice", ".pyn/pyn.toml", rules, None);
+
+    let out = env.run(&ws, "alice", &["merge", "topic"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let line = format!("CONFLICT (exclusive): {path} is exclusive");
+    assert!(said.contains(&line), "{said}");
+}
+
+#[test]
 fn no_commit_stops_before_the_merge_commit() {
     let (env, ws, direct) = seeded();
     server_branch(&env, &direct, "feature", &[("Source/b.cpp", "theirs\n")]);

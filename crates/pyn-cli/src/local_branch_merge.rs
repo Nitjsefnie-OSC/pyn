@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use pyn_git::Expect;
 use pyn_gitwork::Pathspec;
 use pyn_object::{Commit, Kind, ObjectId, Signature};
+use pyn_proto::{ActivePolicy, PolicySource};
 
 use crate::backend::Backend;
 use crate::client::Api;
@@ -112,10 +113,22 @@ fn files_of(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
         .collect())
 }
 
+/// The policy the server applies to commits that have no policy file; `None` once its default branch has a file, as it
+/// then names only that one.
+fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
+    let active: ActivePolicy = api.send(api.get(&api.repo_route("/policy")?))?.json()?;
+    Ok(match active.source {
+        PolicySource::Initial => Policy::of_active(&active),
+        PolicySource::File => None,
+    })
+}
+
 /// Per path whether it is shared, under the later policy of the two sides' newest server commits; a path neither has
-/// takes the mode the local branch's policy file gives it, and is shared when neither side has a policy file.
+/// takes the mode the local branch's policy file gives it. When neither side has a policy file, the server's policy for
+/// such commits decides, and with no server the path is shared. A path left out is exclusive.
 fn modes(
     backend: &dyn Backend,
+    api: &Api,
     store: &LocalStore,
     here: &str,
     (ours, theirs): (ObjectId, ObjectId),
@@ -142,18 +155,29 @@ fn modes(
         .map(|e| (e.path, e.mode == pyn_proto::Mode::Shared))
         .collect();
     let (mine, other) = (files_of(store, Some(ours))?, files_of(store, Some(theirs))?);
+    let unlisted: Vec<String> = mine
+        .keys()
+        .chain(other.keys())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .filter(|path| !modes.contains_key(path))
+        .collect();
+    if unlisted.is_empty() {
+        return Ok(modes);
+    }
     let filed = [&mine, &other]
         .iter()
         .any(|files| files.contains_key(POLICY_PATH.as_bytes()));
-    let policy = match filed {
-        true => store.policy_at_tip(here)?,
-        false => Some(Policy::shared()),
+    let policy = if filed {
+        store.policy_at_tip(here)?
+    } else if store.standalone() {
+        Some(Policy::shared())
+    } else {
+        unfiled_policy(api)?
     };
     if let Some(policy) = policy {
-        for path in mine.keys().chain(other.keys()) {
-            let path = String::from_utf8_lossy(path).into_owned();
+        for path in unlisted {
             let shared = policy.mode_for(&path) == pyn_proto::Mode::Shared;
-            modes.entry(path).or_insert(shared);
+            modes.insert(path, shared);
         }
     }
     Ok(modes)
@@ -397,7 +421,7 @@ pub fn run(
     let first = bases.first().copied();
     let needed = bases.len() > 1 || both_changed(&store, first, ours, theirs)?;
     let modes = match needed {
-        true => modes(backend, &store, &here, (ours, theirs))?,
+        true => modes(backend, api, &store, &here, (ours, theirs))?,
         false => HashMap::new(),
     };
     let how = (&modes, ws.case_insensitive()?);

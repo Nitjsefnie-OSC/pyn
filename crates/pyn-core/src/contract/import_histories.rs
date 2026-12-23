@@ -1029,9 +1029,14 @@ pub async fn an_import_is_bound_in_its_paths_and_not_its_messages(store: Store) 
     assert_eq!(h.svc.head_of("main").await.unwrap(), None);
 }
 
-/// An import for a service whose owner has a storage cap, ready to push.
-pub async fn a_capped_import(store: Store, audit: Audit) -> (Arc<crate::RepoService>, PushObjects) {
-    let (svc, import, _) = an_import_and_a_push(store, audit).await;
+/// An import for a service whose owner has a storage cap, ready to push. The repository is `name` and its owner
+/// `alice-<name>`, so callers sharing a database share no lock key.
+pub async fn a_capped_import(
+    store: Store,
+    audit: Audit,
+    name: &str,
+) -> (Arc<crate::RepoService>, PushObjects) {
+    let (svc, import, _) = an_import_and_a_push(store, audit, name).await;
     (svc, import)
 }
 
@@ -1039,16 +1044,18 @@ pub async fn a_capped_import(store: Store, audit: Audit) -> (Arc<crate::RepoServ
 pub async fn an_import_and_a_push(
     store: Store,
     audit: Audit,
+    name: &str,
 ) -> (Arc<crate::RepoService>, PushObjects, PushObjects) {
+    let owner = format!("alice-{name}");
     store
-        .create_repo(super::repo_record("game", "alice", "game"))
+        .create_repo(super::repo_record(name, &owner, name))
         .await
         .unwrap();
     let h = harness(store.clone());
-    let h = keeping_its_log(&h, RepoId::new("game"), store, audit);
+    let h = keeping_its_log(&h, RepoId::new(name), store, audit);
     let svc = Arc::into_inner(h.svc).expect("one holder");
     let cap = Arc::new(super::FixedCap(Some(1 << 40)));
-    let svc = Arc::new(svc.with_storage_caps(super::user("alice"), cap));
+    let svc = Arc::new(svc.with_storage_caps(super::user(&owner), cap));
     let mut files = Files::new();
     let mut parts = Parts::default();
     let mut tip = None;

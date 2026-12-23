@@ -32,7 +32,7 @@ impl PgMetadataStore {
                     true,
                     COALESCE((SELECT p.created_at FROM repositories p WHERE p.id = r.repo), now()),
                     COALESCE((SELECT p.owner FROM repositories p WHERE p.id = r.repo), '')
-             FROM (SELECT id AS repo FROM repositories UNION SELECT repo FROM commits) r
+             FROM (SELECT id AS repo FROM repositories) r
              ON CONFLICT DO NOTHING",
         )
         .bind(pyn_core::DEFAULT_BRANCH)
@@ -44,6 +44,7 @@ impl PgMetadataStore {
             "INSERT INTO commit_pointers (repo, commit_id, path, revision)
              SELECT r.repo, r.commit_id, r.path, r.id FROM revisions r
              WHERE r.commit_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM repositories p WHERE p.id = r.repo)
                AND NOT EXISTS (SELECT 1 FROM commit_pointers p WHERE p.repo = r.repo AND p.commit_id = r.commit_id)",
         )
         .execute(&mut *tx)

@@ -254,6 +254,28 @@ database), the migration leaves the key `NOT VALID` (new rows are still checked)
 them with `SELECT id, owner FROM repositories WHERE owner NOT IN (SELECT id FROM users)`, give each an owner or remove it,
 then run `ALTER TABLE repositories VALIDATE CONSTRAINT repositories_owner_fk`.
 
+### Repository keys and value checks
+
+The history, locks, branches, trees, objects and pull requests of a repository carry a foreign key to `repositories`
+(`<table>_repo_fk`, `ON DELETE CASCADE`), and the enum-like columns (`memberships.role`, `users.kind`, `users.signup`,
+`repositories.visibility`, `repositories.object_format`, `tokens.repo_access`) a `CHECK`. They are added `NOT VALID` and
+validated in a following migration without blocking writes. Where existing rows break one (rows of a repository that no
+longer exists, a value no release wrote), it stays `NOT VALID`, still checks new rows, and a notice names it. Repair the
+rows, then run `ALTER TABLE <table> VALIDATE CONSTRAINT <name>`. Indexes on the large tables (`revisions`, `locks`,
+`audit_events`, `webhook_deliveries`, `watch_notifications`, `lfs_objects`) are built `CONCURRENTLY`, so a migration on a
+big database takes time but does not block writes; the server drops an index left `INVALID` by an interrupted build at the
+next start, and the migration builds it again.
+
+The other indexes and the keys take one table's lock at a time and commit after each, never waiting for a second lock
+while holding one, so they cannot deadlock with a server still running the release before. A step that cannot get its
+lock within a few seconds lets go and tries again, with growing pauses, up to 120 times. Every step commits, so a
+restart after a failure or a kill resumes where it stopped. Servers starting together take turns on the migrations.
+
+A migration waits for what holds a table, so the server can take minutes to answer its health check after an upgrade
+(it answers only once the migrations are done; the chart's startup probe allows five minutes). A running `pg_dump` or an
+anti-wraparound autovacuum on a large table holds builds up the longest: do not upgrade during a backup, and give a
+very large database a longer startup probe.
+
 ### Upgrading to a verified database certificate
 
 Releases after v0.4.7 refuse to start on a database on another machine (any host but `localhost` and loopback, a container

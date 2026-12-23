@@ -21,11 +21,13 @@ async fn an_import_holds_the_storage_lock_only_at_the_end() {
             .unwrap(),
     );
     let schema = store.scratch_schema().unwrap().to_string();
-    let (svc, objects) = pyn_core::contract::a_capped_import(store.clone(), store.clone()).await;
+    let (svc, objects) =
+        pyn_core::contract::a_capped_import(store.clone(), store.clone(), "import_end").await;
 
     let pool = PgPool::connect(&url).await.unwrap();
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('pyn:storage:alice', 0))")
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind("pyn:storage:alice-import_end")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -74,9 +76,10 @@ async fn a_capped_commit_during_an_import_does_not_deadlock_with_it() {
             .unwrap(),
     );
     let schema = store.scratch_schema().unwrap().to_string();
-    let (svc, objects) = pyn_core::contract::a_capped_import(store.clone(), store.clone()).await;
+    let (svc, objects) =
+        pyn_core::contract::a_capped_import(store.clone(), store.clone(), "import_deadlock").await;
     let alice = Principal::unrestricted(UserId::new("alice"));
-    let game = RepoId::new("game");
+    let game = RepoId::new("import_deadlock");
 
     // Holding the repository's audit log stops the import after its writes and before the storage lock.
     let pool = PgPool::connect(&url).await.unwrap();
@@ -114,11 +117,11 @@ async fn a_capped_commit_during_an_import_does_not_deadlock_with_it() {
                 lock_holder: None,
             };
             let cap = StorageCap {
-                owner: UserId::new("alice"),
+                owner: UserId::new("alice-import_deadlock"),
                 group: None,
                 max_bytes: Some(1 << 40),
                 repo_max_bytes: None,
-                repository: "alice/game".into(),
+                repository: "alice-import_deadlock/import_deadlock".into(),
             };
             store
                 .commit_changeset_on(&game, "main", vec![item], Utc::now(), Some(cap))
@@ -143,7 +146,8 @@ async fn an_upload_does_not_wait_for_a_push_that_is_writing() {
     );
     let schema = store.scratch_schema().unwrap().to_string();
     let (svc, import, push) =
-        pyn_core::contract::an_import_and_a_push(store.clone(), store.clone()).await;
+        pyn_core::contract::an_import_and_a_push(store.clone(), store.clone(), "import_upload")
+            .await;
     let alice = Principal::unrestricted(UserId::new("alice"));
     svc.push_commits_recorded(&alice, "main", import)
         .await
@@ -153,7 +157,7 @@ async fn an_upload_does_not_wait_for_a_push_that_is_writing() {
     let pool = PgPool::connect(&url).await.unwrap();
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(AuditScope::Repo(RepoId::new("game")).key())
+        .bind(AuditScope::Repo(RepoId::new("import_upload")).key())
         .execute(&mut *holder)
         .await
         .unwrap();

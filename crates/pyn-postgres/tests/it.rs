@@ -31,6 +31,7 @@ mod object_record;
 mod owner_keys;
 mod pool;
 mod ratelimit;
+mod repo_keys;
 mod resource_owner_moves;
 mod scratch;
 mod starter_policy;

@@ -29,7 +29,8 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<()> {
     }
     let paths: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT r.repo, r.path FROM revisions r
-         WHERE NOT EXISTS (SELECT 1 FROM path_keys k WHERE k.repo = r.repo AND k.path = r.path)",
+         WHERE EXISTS (SELECT 1 FROM repositories p WHERE p.id = r.repo)
+           AND NOT EXISTS (SELECT 1 FROM path_keys k WHERE k.repo = r.repo AND k.path = r.path)",
     )
     .fetch_all(pool)
     .await

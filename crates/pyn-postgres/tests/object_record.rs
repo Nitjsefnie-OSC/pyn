@@ -444,7 +444,8 @@ async fn capped_writers_an_import_deletes_and_the_backfill_neither_deadlock_nor_
         }
         made
     };
-    let (svc, objects) = pyn_core::contract::a_capped_import(store.clone(), store.clone()).await;
+    let (svc, objects) =
+        pyn_core::contract::a_capped_import(store.clone(), store.clone(), "game").await;
     let game = RepoId::new("game");
 
     let mut tasks = Vec::new();

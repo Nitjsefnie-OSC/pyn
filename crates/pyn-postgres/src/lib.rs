@@ -2013,12 +2013,36 @@ impl PgMetadataStore {
         ] {
             sqlx::query(sql).execute(store.pool()).await.map_err(db)?;
         }
+        // Likewise for rows naming a repository that was never created; repo_keys.rs checks the keys.
+        for table in REPO_KEYED {
+            sqlx::query(AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP CONSTRAINT {table}_repo_fk"
+            )))
+            .execute(store.pool())
+            .await
+            .map_err(db)?;
+        }
         store.scratch_schema = Some(schema);
         store.scratch_url = Some(url.to_string());
         store.time = TimeSource::Caller;
         Ok(store)
     }
 }
+
+/// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
+pub const REPO_KEYED: [&str; 11] = [
+    "locks",
+    "revisions",
+    "path_keys",
+    "repo_commits",
+    "commits",
+    "commit_pointers",
+    "branches",
+    "trees",
+    "repo_objects",
+    "lfs_objects",
+    "pull_requests",
+];
 
 fn seconds(d: chrono::Duration) -> f64 {
     d.num_milliseconds() as f64 / 1000.0
@@ -4913,7 +4937,7 @@ impl MetadataStore for PgMetadataStore {
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT {REVISION_COLUMNS} FROM
-                 (SELECT r.*, c.seq AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
+                 (SELECT r.*, r.commit_no AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
                   FROM revisions r JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
@@ -5908,6 +5932,8 @@ mod tests {
             .await
             .unwrap();
         for stmt in [
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at) VALUES
+               ('r', 'o', 'r', 'private', 8, now())",
             "INSERT INTO locks (repo, path, owner, acquired_at, expires_at) VALUES ('r', 'A/Map.UMAP', 'amy', now(), now() + interval '1 hour')",
             "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no) VALUES ('r', 'A/Hero.PNG', 1, 'c', 'amy', 'm', now(), 0, 1, 1)",
         ] {
@@ -6427,6 +6453,8 @@ mod tests {
             "DROP TABLE repo_commits",
             "ALTER TABLE revisions DROP COLUMN commit_no",
             "DELETE FROM _sqlx_migrations WHERE version = 22",
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at) VALUES
+               ('r', 'o', 'r', 'private', 8, now()), ('other', 'o', 'other', 'private', 8, now())",
             "INSERT INTO revisions (repo, path, id, content, author, message, created_at, changeset, hash_version) VALUES
                ('r', 'a', 1, repeat('1', 64), 'u', 'm', now() - interval '3 hours', NULL, 1),
                ('r', 'b', 1, repeat('2', 64), 'u', 'm', now() - interval '2 hours', 'cs', 1),

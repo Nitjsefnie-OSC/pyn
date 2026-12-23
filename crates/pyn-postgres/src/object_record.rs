@@ -576,6 +576,7 @@ async fn backfill_batch(
         "WITH nxt AS (
              SELECT r.repo FROM revisions r
              WHERE (r.repo, r.content) > ($1, $2)
+               AND EXISTS (SELECT 1 FROM repositories p WHERE p.id = r.repo)
                AND NOT EXISTS (SELECT 1 FROM repo_objects o
                                WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
              ORDER BY r.repo, r.content LIMIT 1)

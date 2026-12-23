@@ -41,7 +41,9 @@ impl PgMetadataStore {
             .await
             .map_err(db)?;
         let repos: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT repo FROM revisions WHERE commit_id IS NULL ORDER BY repo",
+            "SELECT DISTINCT r.repo FROM revisions r
+             WHERE r.commit_id IS NULL AND EXISTS (SELECT 1 FROM repositories p WHERE p.id = r.repo)
+             ORDER BY r.repo",
         )
         .fetch_all(&mut *tx)
         .await

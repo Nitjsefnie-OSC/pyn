@@ -16,6 +16,8 @@ use crate::num::{column_i32, stored};
 use crate::schemes;
 use crate::{PgMetadataStore, db};
 
+const PURGE_BATCH: i64 = 5000;
+
 const SUBSCRIPTION: &str =
     "id, repo_id, org_id, name, url, event_types, enabled, created_at, updated_at, created_by";
 const SECRET: &str =
@@ -849,15 +851,25 @@ impl WebhookStore for PgMetadataStore {
     }
 
     async fn purge(&self, retention: Duration, now: DateTime<Utc>) -> Result<u64> {
-        let done = sqlx::query(
-            "DELETE FROM webhook_events
-             WHERE created_at < COALESCE($1::timestamptz, now()) - make_interval(secs => $2)",
-        )
-        .bind(self.bound_now(now))
-        .bind(retention.num_milliseconds() as f64 / 1000.0)
-        .execute(&self.pool)
-        .await
-        .map_err(db)?;
-        Ok(done.rows_affected())
+        let mut purged = 0;
+        loop {
+            let done = sqlx::query(
+                "DELETE FROM webhook_events WHERE id IN (
+                     SELECT id FROM webhook_events
+                     WHERE created_at < COALESCE($1::timestamptz, now()) - make_interval(secs => $2)
+                     ORDER BY id LIMIT $3)",
+            )
+            .bind(self.bound_now(now))
+            .bind(retention.num_milliseconds() as f64 / 1000.0)
+            .bind(PURGE_BATCH)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?
+            .rows_affected();
+            purged += done;
+            if done < PURGE_BATCH as u64 {
+                return Ok(purged);
+            }
+        }
     }
 }

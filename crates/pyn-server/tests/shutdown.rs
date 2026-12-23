@@ -110,14 +110,22 @@ async fn start(env: &[(&str, &str)]) -> Running {
 struct SlowUpload(TcpStream);
 
 impl SlowUpload {
+    /// Returns once the request is in flight: the server sends `100 Continue` only when it starts to read the body.
     fn begin(server: &Running) -> Self {
         let mut tcp = TcpStream::connect(&server.addr).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         write!(
             tcp,
-            "PUT /v1/repos/root/r/objects HTTP/1.1\r\nHost: x\r\nx-pyn-user: root\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello"
+            "PUT /v1/repos/root/r/objects HTTP/1.1\r\nHost: x\r\nx-pyn-user: root\r\nContent-Length: 10\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
         )
         .unwrap();
+        let mut interim = [0; 25];
+        tcp.read_exact(&mut interim).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&interim),
+            "HTTP/1.1 100 Continue\r\n\r\n"
+        );
+        tcp.write_all(b"hello").unwrap();
         Self(tcp)
     }
 
@@ -141,7 +149,6 @@ impl SlowUpload {
 async fn sigterm_lets_a_slow_request_finish_then_exits_zero_and_refuses_connections() {
     let mut server = start(&[]).await;
     let upload = SlowUpload::begin(&server);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     server.signal("-TERM");
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -216,7 +223,6 @@ async fn a_lock_stream_ends_on_drain_instead_of_holding_the_shutdown() {
 async fn when_the_grace_runs_out_the_exit_is_non_zero_and_names_the_cut_off() {
     let mut server = start(&[("PYN_SHUTDOWN_GRACE_SECS", "1")]).await;
     let upload = SlowUpload::begin(&server);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let signalled = Instant::now();
     server.signal("-TERM");
     let status = server.exit(Duration::from_secs(10));
@@ -234,9 +240,8 @@ async fn when_the_grace_runs_out_the_exit_is_non_zero_and_names_the_cut_off() {
 async fn a_second_signal_exits_without_waiting_for_the_grace() {
     let mut server = start(&[("PYN_SHUTDOWN_GRACE_SECS", "60")]).await;
     let _upload = SlowUpload::begin(&server);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     server.signal("-TERM");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_refused(&server, Duration::from_secs(5)).await;
     assert!(server.child.try_wait().unwrap().is_none());
     server.signal("-TERM");
     assert_eq!(
@@ -251,7 +256,6 @@ async fn a_second_signal_exits_without_waiting_for_the_grace() {
 async fn no_grace_cuts_a_running_request_at_once_and_an_idle_server_exits_zero() {
     let mut busy = start(&[("PYN_SHUTDOWN_GRACE_SECS", "0")]).await;
     let _upload = SlowUpload::begin(&busy);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     busy.signal("-TERM");
     assert_eq!(
         busy.exit(Duration::from_secs(5)).code(),
@@ -289,6 +293,23 @@ async fn wait_refused(server: &Running, within: Duration) {
     }
 }
 
+/// Waits until the server has handled the first signal and logged that its drain delay runs. The deadline only guards
+/// against a hang.
+async fn wait_delay_started(server: &Running) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !server
+        .log()
+        .contains("still accepting connections until the drain delay ends")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the drain delay never started: {}",
+            server.log()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn during_the_drain_delay_the_server_is_unready_but_serves_and_then_closes_after_the_grace() {
     let mut server = start(&[
@@ -299,7 +320,7 @@ async fn during_the_drain_delay_the_server_is_unready_but_serves_and_then_closes
     let http = reqwest::Client::new();
     let signalled = Instant::now();
     server.signal("-TERM");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_delay_started(&server).await;
 
     let ready = http.get(server.url("/readyz")).send().await.unwrap();
     assert_eq!(ready.status().as_u16(), 503);
@@ -341,7 +362,7 @@ async fn the_grace_counts_from_the_close_of_the_listener_not_from_the_signal() {
     .await;
     let signalled = Instant::now();
     server.signal("-TERM");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_delay_started(&server).await;
     let _upload = SlowUpload::begin(&server);
     let status = server.exit(Duration::from_secs(10));
     assert_eq!(status.code(), Some(1), "{}", server.log());
@@ -367,9 +388,8 @@ async fn a_second_signal_during_the_delay_skips_the_rest_of_it_and_keeps_the_gra
     ])
     .await;
     let upload = SlowUpload::begin(&server);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     server.signal("-TERM");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_delay_started(&server).await;
     assert!(server.accepts(), "the delay should still be running");
     server.signal("-TERM");
     wait_refused(&server, Duration::from_secs(5)).await;
@@ -391,7 +411,7 @@ async fn a_second_signal_during_the_delay_skips_the_rest_of_it_and_keeps_the_gra
 async fn an_idle_server_with_a_long_delay_and_a_second_signal_exits_zero_at_once() {
     let mut server = start(&[("PYN_SHUTDOWN_DRAIN_DELAY_SECS", "60")]).await;
     server.signal("-INT");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_delay_started(&server).await;
     assert!(server.child.try_wait().unwrap().is_none());
     server.signal("-INT");
     assert_eq!(

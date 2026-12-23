@@ -328,6 +328,41 @@ async fn path_versions_count_every_revision_and_the_fill_agrees() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn usage_reads_a_current_count_and_the_revisions_behind_one() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let counted = || async {
+        let one = store.repo_usage(&repo).await.unwrap();
+        let many = store
+            .repo_usages(std::slice::from_ref(&repo))
+            .await
+            .unwrap();
+        assert_eq!(many[&repo], one);
+        (one.files, one.revisions)
+    };
+    let (files, revisions) = counted().await;
+    assert!(files > 0 && revisions > files);
+    assert_eq!(store.fill_path_versions().await.unwrap(), 1);
+    assert_eq!(counted().await, (files, revisions));
+    sqlx::query("UPDATE path_versions SET versions = versions + 1 WHERE path = 'b'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        counted().await,
+        (files, revisions + 1),
+        "a current count is what is read"
+    );
+    sqlx::query("UPDATE derived_filled SET at = at - 1 WHERE kind = 'path_versions'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(counted().await, (files, revisions));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn a_commit_that_cannot_be_indexed_is_skipped_once_and_never_fails_the_fill() {
     let store = store().await;
     let repo = repo(&store).await;

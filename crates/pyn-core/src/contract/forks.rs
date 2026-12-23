@@ -153,6 +153,15 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         "{err}"
     );
 
+    let counted = |id: RepoId| {
+        let store = store.clone();
+        async move {
+            let used = store.repo_usage(&id).await.unwrap();
+            (used.files, used.revisions)
+        }
+    };
+    assert_eq!(counted(fork.id.clone()).await, (1, 1));
+
     h.copy_to_fork(&fork.id).await;
     let f = harness_on(store.clone(), h.objects.clone(), fork.id.clone(), RULES);
     let files: Vec<_> = f.svc.files(None, 100).await.unwrap();

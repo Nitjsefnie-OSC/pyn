@@ -352,18 +352,37 @@ async fn fill_paths_of(pool: &PgPool, repo: &RepoId) -> Result<bool> {
     .map_err(db)?
     .rows_affected();
     if marked == 1 {
-        sqlx::query(
-            "INSERT INTO path_versions (repo, path, versions)
-             SELECT repo, path, count(*) FROM revisions WHERE repo = $1 GROUP BY repo, path ORDER BY path COLLATE \"C\"
-             ON CONFLICT (repo, path) DO UPDATE SET versions = EXCLUDED.versions",
-        )
-        .bind(repo.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        count_revisions(&mut tx, repo).await?;
     }
     tx.commit().await.map_err(db)?;
     Ok(marked == 1)
+}
+
+async fn count_revisions(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO path_versions (repo, path, versions)
+         SELECT repo, path, count(*) FROM revisions WHERE repo = $1 GROUP BY repo, path ORDER BY path COLLATE \"C\"
+         ON CONFLICT (repo, path) DO UPDATE SET versions = EXCLUDED.versions",
+    )
+    .bind(repo.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Counts the versions of the revisions a fork just copied, as current as its last commit.
+pub(crate) async fn count_fork(tx: &mut Transaction<'_, Postgres>, fork: &RepoId) -> Result<()> {
+    count_revisions(tx, fork).await?;
+    sqlx::query(
+        "INSERT INTO derived_filled (repo, kind, at)
+         VALUES ($1, 'path_versions', COALESCE((SELECT last FROM repo_commits WHERE repo = $1), 0))",
+    )
+    .bind(fork.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 async fn named_bytes(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<u64> {

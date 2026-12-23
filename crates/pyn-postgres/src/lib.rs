@@ -935,6 +935,21 @@ fn commit_from(row: &PgRow) -> Result<Commit> {
     })
 }
 
+/// `files` and `revisions` of repository `repo` from `path_versions`, or from the revisions while that count is behind
+/// the repository's last commit.
+fn version_counts(repo: &str) -> String {
+    let current = format!(
+        "EXISTS (SELECT 1 FROM derived_filled f WHERE f.repo = {repo} AND f.kind = 'path_versions'
+             AND f.at >= COALESCE((SELECT last FROM repo_commits WHERE repo = {repo}), 0))"
+    );
+    format!(
+        "SELECT count(*) AS files, COALESCE(sum(n), 0)::bigint AS revisions FROM (
+             SELECT versions AS n FROM path_versions WHERE repo = {repo} AND {current}
+             UNION ALL
+             SELECT count(*) FROM revisions WHERE repo = {repo} AND NOT {current} GROUP BY path) counted"
+    )
+}
+
 /// Takes the repository's next commit number; the row lock serializes the repository's writes until the transaction ends.
 async fn next_commit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &RepoId) -> Result<u64> {
     let n: i64 = sqlx::query_scalar(
@@ -5289,6 +5304,7 @@ impl MetadataStore for PgMetadataStore {
             }
             q.execute(&mut *tx).await.map_err(db)?;
         }
+        object_record::count_fork(&mut tx, &fork.id).await?;
         sqlx::query(
             "INSERT INTO path_keys (repo, path, key, fold_key)
              SELECT $2, path, key, fold_key FROM path_keys WHERE repo = $1",
@@ -5705,11 +5721,12 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
-        let row = sqlx::query(
-            "SELECT count(DISTINCT path) AS files, count(*) AS revisions,
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT c.files, c.revisions,
                     COALESCE((SELECT pieces_read_at IS NULL FROM repo_storage WHERE repo = $1), false) AS counting
-             FROM revisions WHERE repo = $1",
-        )
+             FROM ({}) c",
+            version_counts("$1")
+        )))
         .bind(repo.as_str())
         .fetch_one(&self.pool)
         .await
@@ -5729,7 +5746,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn repo_usages(&self, repos: &[RepoId]) -> Result<HashMap<RepoId, RepoUsage>> {
         let ids: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
-        let rows = sqlx::query(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT t.repo, COALESCE(s.named_bytes, 0) AS named, COALESCE(s.lfs_bytes, 0) AS lfs,
                     COALESCE(s.leftover_bytes, 0) AS failed, COALESCE(s.unnamed_bytes, 0) AS unnamed,
                     (COALESCE((SELECT SUM(received) FROM tus_sessions WHERE repo = t.repo), 0)
@@ -5737,9 +5754,9 @@ impl MetadataStore for PgMetadataStore {
                     c.files, c.revisions, s.repo IS NOT NULL AND s.pieces_read_at IS NULL AS counting
              FROM unnest($1::text[]) AS t(repo)
              LEFT JOIN repo_storage s ON s.repo = t.repo
-             CROSS JOIN LATERAL (SELECT count(DISTINCT path) AS files, count(*) AS revisions
-                                 FROM revisions WHERE repo = t.repo) c",
-        )
+             CROSS JOIN LATERAL ({}) c",
+            version_counts("t.repo")
+        )))
         .bind(&ids)
         .fetch_all(&self.pool)
         .await

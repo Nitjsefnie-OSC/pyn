@@ -113,8 +113,8 @@ fn files_of(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
         .collect())
 }
 
-/// The policy the server applies to commits that have no policy file; `None` once its default branch has a file, as it
-/// then names only that one.
+/// The policy the server applies to commits that have no policy file; `None` once its default branch has a valid file,
+/// as it then names only that one, and when a rule does not compile.
 fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
     let active: ActivePolicy = api.send(api.get(&api.repo_route("/policy")?))?.json()?;
     Ok(match active.source {
@@ -125,7 +125,8 @@ fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
 
 /// Per path whether it is shared, under the later policy of the two sides' newest server commits; a path neither has
 /// takes the mode the local branch's policy file gives it. When neither side has a policy file, the server's policy for
-/// such commits decides, and with no server the path is shared. A path left out is exclusive.
+/// such commits decides, and with no server the path is shared. A path left out is exclusive, or has its old name's mode
+/// when only its case changed.
 fn modes(
     backend: &dyn Backend,
     api: &Api,

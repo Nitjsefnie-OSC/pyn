@@ -5,6 +5,7 @@ use crate::common;
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::lfssrv::{LfsServer, sha256_hex};
 use pyn_git::Config;
@@ -580,6 +581,99 @@ fn a_refused_tus_upload_is_reported_and_basic_is_used_when_tus_is_off() {
     assert_eq!(srv.state.lock().unwrap().offered, [["basic".to_string()]]);
     assert_eq!(srv.count("PUT"), 1);
     assert_eq!(srv.count("PATCH"), 0);
+}
+
+#[test]
+fn an_object_over_the_part_size_goes_up_in_parts_without_asking_between_them() {
+    let srv = LfsServer::start();
+    srv.state.lock().unwrap().tus = true;
+    let dir = tempdir().unwrap();
+    let (data, o) = tus_upload_fixture(dir.path(), 95_000);
+    let mut c = client(&srv.url("/lfs"), "", &[], dir.path());
+    c.limit_part_size(10_000);
+    assert_eq!(upload_one(&mut c, dir.path(), &o).unwrap(), 1);
+    assert_eq!(srv.has(&o.oid).unwrap(), data);
+    let mut parts = vec![10_000; 9];
+    parts.push(5_000);
+    assert_eq!(srv.state.lock().unwrap().patched, parts);
+    assert_eq!(srv.count("HEAD"), 1);
+}
+
+#[test]
+fn parts_that_arrive_renew_the_attempts() {
+    let srv = LfsServer::start();
+    srv.state.lock().unwrap().tus = true;
+    let dir = tempdir().unwrap();
+    let (data, o) = tus_upload_fixture(dir.path(), 60_000);
+    let mut c = client(&srv.url("/lfs"), "", &[], dir.path());
+    c.limit_part_size(10_000);
+    let opened = AtomicUsize::new(0);
+    let sent = c
+        .upload(std::slice::from_ref(&o), &|o| {
+            // Every part fails once before it is sent: more failures than one upload has attempts.
+            if opened.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+                return Err(std::io::Error::other("cut off"));
+            }
+            fs::File::open(dir.path().join(&o.oid))
+        })
+        .unwrap();
+    assert_eq!(sent, 1);
+    assert_eq!(srv.has(&o.oid).unwrap(), data);
+    assert_eq!(srv.state.lock().unwrap().patched, [10_000; 6]);
+}
+
+#[test]
+fn a_server_that_never_gets_further_ends_the_upload() {
+    let dir = tempdir().unwrap();
+    let (_, o) = tus_upload_fixture(dir.path(), 25_000);
+    let run = |set: fn(&mut common::lfssrv::Inner)| {
+        let srv = LfsServer::start();
+        {
+            let mut st = srv.state.lock().unwrap();
+            st.tus = true;
+            set(&mut st);
+        }
+        let mut c = client(&srv.url("/lfs"), "", &[], dir.path());
+        c.limit_part_size(10_000);
+        let err = upload_one(&mut c, dir.path(), &o).unwrap_err().to_string();
+        assert!(err.contains("could not be completed"), "{err}");
+        srv.count("PATCH")
+    };
+    assert_eq!(run(|st| st.tus_accept_limit = Some(0)), 4);
+    // Each part it confirms is gone when the next one comes.
+    assert_eq!(run(|st| st.tus_forgets = true), 8);
+}
+
+#[test]
+fn a_413_for_an_uploads_bytes_says_whether_the_server_answered() {
+    let page = "<html>413 Request Entity Too Large</html>";
+    let json = r#"{"message":"over the limit"}"#;
+    let dir = tempdir().unwrap();
+    let (_, o) = tus_upload_fixture(dir.path(), 25_000);
+    for (tus, answer, server) in [
+        (true, (true, ""), Some("413 Payload Too Large")),
+        (true, (true, json), Some("over the limit")),
+        (true, (false, page), None),
+        (false, (false, json), Some("over the limit")),
+        (false, (false, page), None),
+    ] {
+        let srv = LfsServer::start();
+        {
+            let mut st = srv.state.lock().unwrap();
+            st.tus = tus;
+            st.too_large = Some(answer);
+        }
+        let mut c = client(&srv.url("/lfs"), "", &[], dir.path());
+        c.limit_part_size(10_000);
+        let Err(Error::LfsTooLarge(e)) = upload_one(&mut c, dir.path(), &o) else {
+            panic!("no 413 for {answer:?}");
+        };
+        assert_eq!(e.server.as_deref(), server, "{answer:?}");
+        assert_eq!(
+            (e.oid, e.sent, e.whole, e.more),
+            (o.oid.clone(), if tus { 10_000 } else { 25_000 }, !tus, 0)
+        );
+    }
 }
 
 fn many(n: usize) -> Vec<Vec<u8>> {

@@ -47,6 +47,12 @@ pub struct Inner {
     pub partial: HashMap<String, Vec<u8>>,
     /// The most bytes one PATCH accepts.
     pub tus_accept_limit: Option<usize>,
+    /// The body size of each PATCH.
+    pub patched: Vec<usize>,
+    /// Confirms each PATCH without keeping its bytes.
+    pub tus_forgets: bool,
+    /// Answers each object PUT and PATCH with 413 and this body, with a `Tus-Resumable` header when `true`.
+    pub too_large: Option<(bool, &'static str)>,
     /// The declared length of each upload in progress.
     pub tus_lengths: HashMap<String, usize>,
     /// Holds each object GET and PUT this long, so overlapping transfers can be seen.
@@ -241,6 +247,16 @@ async fn handle(State(state): State<Arc<Mutex<Inner>>>, req: Request) -> Respons
     let Some(oid) = path.rsplit_once("/objects/").map(|(_, o)| o.to_owned()) else {
         return reply(404, r#"{"message":"not found"}"#);
     };
+    if let Some((tus, text)) = st.too_large
+        && matches!(parts.method, Method::PUT | Method::PATCH)
+    {
+        let builder = if tus {
+            tus_reply(413)
+        } else {
+            Response::builder().status(413)
+        };
+        return builder.body(Body::from(text)).unwrap();
+    }
     if let Some(oid) = oid.strip_suffix("/tus") {
         return tus_route(&mut st, &parts, oid, body, &host, &prefix);
     }
@@ -347,6 +363,7 @@ fn tus_route(
                 .unwrap()
         }
         "PATCH" => {
+            st.patched.push(body.len());
             let offset: usize = parts
                 .headers
                 .get("upload-offset")
@@ -362,6 +379,12 @@ fn tus_route(
             let take = st
                 .tus_accept_limit
                 .map_or(body.len(), |l| l.min(body.len()));
+            if st.tus_forgets {
+                return tus_reply(204)
+                    .header("upload-offset", have + take)
+                    .body(Body::empty())
+                    .unwrap();
+            }
             st.partial
                 .get_mut(oid)
                 .unwrap()

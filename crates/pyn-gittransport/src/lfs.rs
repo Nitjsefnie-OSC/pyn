@@ -30,13 +30,28 @@ const BATCH_SIZE: usize = 100;
 const MAX_REDIRECTS: usize = 10;
 const DEFAULT_CONCURRENCY: usize = 8;
 const TUS_VERSION: &str = "1.0.0";
-/// Passes at one object's upload (HEAD, then PATCH) before an interruption is reported.
+/// Passes at one object's upload (HEAD, then PATCH) that bring the server no further before the upload is given up.
 const TUS_ATTEMPTS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object {
     pub oid: String,
     pub size: u64,
+}
+
+/// A 413 for the bytes of an object's upload.
+#[derive(Debug, thiserror::Error)]
+#[error("{oid}: the upload was refused with 413 Payload Too Large")]
+pub struct TooLarge {
+    pub oid: String,
+    /// The size of the refused request.
+    pub sent: u64,
+    /// What the LFS server said; `None` when the answer came from something in front of it.
+    pub server: Option<String>,
+    /// The transfer sends each object in one request, so no part size makes the request smaller.
+    pub whole: bool,
+    /// How many other objects failed.
+    pub more: usize,
 }
 
 pub(crate) fn lfs(msg: impl Into<String>) -> Error {
@@ -144,6 +159,7 @@ pub struct Client {
     extra_headers: Vec<(String, String)>,
     concurrency: usize,
     tus: bool,
+    part_size: u64,
     deadline: Option<std::time::Instant>,
 }
 
@@ -244,6 +260,7 @@ impl Client {
             extra_headers,
             concurrency,
             tus,
+            part_size: u64::MAX,
             deadline: None,
         })
     }
@@ -292,6 +309,11 @@ impl Client {
     /// Limits every request from now on to `limit` in total.
     pub fn limit_total_time(&mut self, limit: std::time::Duration) {
         self.deadline = Some(std::time::Instant::now() + limit);
+    }
+
+    /// Limits the bytes one tus PATCH carries; without a limit each sends the rest of the object.
+    pub fn limit_part_size(&mut self, bytes: u64) {
+        self.part_size = bytes.max(1);
     }
 
     /// Sends the request `make` builds; credentials go only to the endpoint's host, and a 401 asks the next source.
@@ -486,7 +508,7 @@ impl Client {
             );
             for (object, outcome) in chunk.iter().zip(outcomes) {
                 if let Some(e) = outcome {
-                    failures.push(format!("{}: {e}", object.oid));
+                    failures.push((object.oid.clone(), e));
                 }
             }
         }
@@ -587,7 +609,7 @@ impl Client {
             );
             for (object, outcome) in chunk.iter().zip(outcomes) {
                 if let Some(e) = outcome {
-                    failures.push(format!("{}: {e}", object.oid));
+                    failures.push((object.oid.clone(), e));
                 }
             }
         }
@@ -609,15 +631,13 @@ impl Client {
                 .body(Body::sized(open(object)?, object.size)))
         })?;
         if !resp.status().is_success() {
-            let code = resp.status().as_u16();
-            let text = resp.text().unwrap_or_default();
-            return Err(status_error(code, &text, &RemoteUrl::Http(url).display()));
+            return Err(refusal(resp, object, object.size, Transfer::Basic, url));
         }
         Ok(())
     }
 
-    /// Uploads over tus: ask where the server stands (creating the upload if it is new), send the rest, and after an
-    /// interruption ask again and continue from there.
+    /// Uploads over tus: ask where the server stands (creating the upload if it is new), send the rest in parts, and
+    /// after an interruption ask again and continue from there.
     fn tus_one(
         &self,
         object: &Object,
@@ -628,16 +648,24 @@ impl Client {
         let mut headers: Vec<_> = put.header.clone().into_iter().collect();
         headers.push(("Tus-Resumable".into(), TUS_VERSION.into()));
         let mut interrupted = None;
-        for attempt in 0..TUS_ATTEMPTS {
-            if attempt > 0 {
-                // The server may still be finishing the request that broke off.
-                std::thread::sleep(Duration::from_millis(200 * attempt as u64));
-            }
-            let offset = match self.tus_offset(&url, &headers, object)? {
+        let mut confirmed = None;
+        // Only passing the furthest offset renews the attempts, or a server that loses parts would keep this going.
+        let (mut furthest, mut stalled) = (0, 0);
+        while stalled < TUS_ATTEMPTS {
+            let offset = match confirmed.take() {
                 Some(offset) => offset,
                 None => {
-                    url = self.tus_create(&url, &headers, object)?;
-                    0
+                    if stalled > 0 {
+                        // The server may still be finishing the request that broke off.
+                        std::thread::sleep(Duration::from_millis(200 * stalled as u64));
+                    }
+                    match self.tus_offset(&url, &headers, object)? {
+                        Some(offset) => offset,
+                        None => {
+                            url = self.tus_create(&url, &headers, object)?;
+                            0
+                        }
+                    }
                 }
             };
             if offset > object.size {
@@ -646,34 +674,40 @@ impl Client {
             if offset == object.size && object.size > 0 {
                 return Ok(());
             }
+            if offset > furthest {
+                (furthest, stalled, interrupted) = (offset, 0, None);
+            }
+            let len = (object.size - offset).min(self.part_size);
             let patch = self.send(&url, &headers, &|c| {
                 let mut file = open(object)?;
                 file.seek(SeekFrom::Start(offset))?;
                 Ok(c.patch(url.clone())
                     .header(CONTENT_TYPE, "application/offset+octet-stream")
                     .header("Upload-Offset", offset)
-                    .header(CONTENT_LENGTH, object.size - offset)
-                    .body(Body::sized(file, object.size - offset)))
+                    .header(CONTENT_LENGTH, len)
+                    // `sized` may read past `len` when the file goes on.
+                    .body(Body::sized(file.take(len), len)))
             });
             let resp = match patch {
                 Ok(resp) => resp,
                 Err(e) => {
                     interrupted = Some(e);
+                    stalled += 1;
                     continue;
                 }
             };
-            let code = resp.status().as_u16();
-            if matches!(code, 200 | 204) {
-                match header_u64(&resp, "upload-offset") {
+            match resp.status().as_u16() {
+                200 | 204 => match header_u64(&resp, "upload-offset") {
                     Some(n) if n >= object.size => return Ok(()),
-                    _ => continue,
-                }
+                    Some(n) if n == offset + len => confirmed = Some(n),
+                    Some(n) if n > furthest => {
+                        (furthest, stalled, interrupted) = (n, 0, None);
+                    }
+                    _ => stalled += 1,
+                },
+                409 => stalled += 1,
+                _ => return Err(refusal(resp, object, len, Transfer::Tus, url)),
             }
-            if code == 409 {
-                continue;
-            }
-            let text = resp.text().unwrap_or_default();
-            return Err(status_error(code, &text, &RemoteUrl::Http(url).display()));
         }
         Err(interrupted.unwrap_or_else(|| lfs("the upload could not be completed")))
     }
@@ -810,11 +844,32 @@ fn object_error(e: &ObjectError) -> Error {
     ))
 }
 
+/// The `message` of an LFS server's error body.
+fn server_message(body: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(redact_text(body.get("message")?.as_str()?))
+}
+
+/// The error for a refused upload request that carried `sent` bytes of `object`.
+fn refusal(resp: Response, object: &Object, sent: u64, transfer: Transfer, url: Url) -> Error {
+    let code = resp.status().as_u16();
+    let tus = resp.headers().contains_key("tus-resumable");
+    let text = resp.text().unwrap_or_default();
+    if code != 413 {
+        return status_error(code, &text, &RemoteUrl::Http(url).display());
+    }
+    Error::LfsTooLarge(TooLarge {
+        oid: object.oid.clone(),
+        sent,
+        server: server_message(&text).or_else(|| tus.then(|| "413 Payload Too Large".into())),
+        whole: matches!(transfer, Transfer::Basic),
+        more: 0,
+    })
+}
+
 pub(crate) fn status_error(code: u16, body: &str, what: &str) -> Error {
-    let message = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("message")?.as_str().map(str::to_owned))
-        .map(|m| format!(": {}", redact_text(&m)))
+    let message = server_message(body)
+        .map(|m| format!(": {m}"))
         .unwrap_or_default();
     lfs(match code {
         401 => format!("Authentication failed for '{what}'"),
@@ -824,10 +879,13 @@ pub(crate) fn status_error(code: u16, body: &str, what: &str) -> Error {
     })
 }
 
-fn summarize(failures: Vec<String>) -> Result<()> {
-    match failures.as_slice() {
-        [] => Ok(()),
-        [one] => Err(lfs(one.clone())),
-        [first, rest @ ..] => Err(lfs(format!("{first} (and {} more failed)", rest.len()))),
+/// The first of `failures`, each an object id and its error, with a count of the rest.
+fn summarize(failures: Vec<(String, Error)>) -> Result<()> {
+    let more = failures.len().saturating_sub(1);
+    match failures.into_iter().next() {
+        None => Ok(()),
+        Some((_, Error::LfsTooLarge(first))) => Err(Error::LfsTooLarge(TooLarge { more, ..first })),
+        Some((oid, first)) if more == 0 => Err(lfs(format!("{oid}: {first}"))),
+        Some((oid, first)) => Err(lfs(format!("{oid}: {first} (and {more} more failed)"))),
     }
 }

@@ -2894,15 +2894,10 @@ fn run(cli: Cli) -> Result<()> {
             branch,
             follows_upstream,
             on_git,
-            part_size: resolve(
-                None,
+            part_size: transfer::part_size(
                 mine.upload_part_size.as_ref(),
                 yours.upload_part_size.as_ref(),
-                None,
-            )
-            .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
-                transfer::parse_part_size(&v)
-            })?,
+            )?,
         }
     };
     if let Some(w) = &ws

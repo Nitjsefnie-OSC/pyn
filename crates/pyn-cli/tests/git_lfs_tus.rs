@@ -221,3 +221,44 @@ fn a_git_push_refused_by_a_front_names_the_file_and_the_part_size() {
     let got = fetch(&mut client(&env, &home), &object(&data), &home);
     assert!(got == data, "the server holds other bytes");
 }
+
+#[test]
+fn a_front_that_refuses_a_whole_object_is_not_blamed_on_the_part_size() {
+    let env = common::start();
+    let dir = git_home(&env, &noise(2 * MIB, 3));
+    run(&dir, &["config", "lfs.tustransfers", "false"]);
+    env.front.cap(Some(MIB));
+
+    let err = env.fails(&dir, "alice", &["push", "origin", "main"]);
+    assert!(err.contains("Source/big.bin (2.0 MiB)"), "{err}");
+    assert!(err.contains("in front of"), "{err}");
+    assert!(err.contains("each object in one request"), "{err}");
+    assert!(err.contains("docs/deployment/operations.md"), "{err}");
+    assert!(!err.contains("upload_part_size"), "{err}");
+}
+
+#[test]
+fn the_part_size_is_the_users_unless_the_repository_sets_one() {
+    let env = common::start();
+    let data = noise(9 * MIB, 4);
+    let dir = git_home(&env, &data);
+    env.ok(
+        &dir,
+        "alice",
+        &["config", "set", "--global", "upload_part_size", "4MiB"],
+    );
+    env.front.record();
+    env.ok(&dir, "alice", &["lfs", "push", "origin"]);
+    let seen = env.front.take();
+    let sizes: Vec<usize> = patches(&seen, "").iter().map(|s| s.size).collect();
+    assert_eq!(sizes, [4 * MIB, 4 * MIB, MIB]);
+
+    let local = dir.join(".pyn/local_only");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("config.toml"), "upload_part_size = \"1MiB\"\n").unwrap();
+    let err = env.fails(&dir, "alice", &["lfs", "push", "origin"]);
+    assert!(
+        err.contains("upload_part_size is at least 4.0 MiB"),
+        "{err}"
+    );
+}

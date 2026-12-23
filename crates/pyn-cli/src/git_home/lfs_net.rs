@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use pyn_git::{Config, Remote, Repository, remote_names};
 use pyn_gittransport::credential::{Prompt, SystemPrompt};
-use pyn_gittransport::lfs::{Client, Object};
+use pyn_gittransport::lfs::{Client, Object, TooLarge};
 use pyn_gittransport::lfs_ssh::resolve;
 use pyn_gittransport::{Env, user_config};
 use pyn_gitwork::Pathspec;
@@ -14,6 +14,9 @@ use pyn_gitwork::lfs::{Context, Pointer, Store, lfsconfig_layer};
 use pyn_object::{FileMode, ObjectId};
 
 use super::GitHome;
+use crate::transfer;
+use crate::userconfig;
+use crate::workspace::Settings;
 
 /// Lets a smudge download absent LFS objects.
 pub fn install() {
@@ -143,12 +146,13 @@ pub(super) fn remote_or_default(git: &GitHome, named: Option<&str>) -> Result<St
     Ok(name)
 }
 
-/// The pointers a push of `tips` adds to `remote_tips`: those in blobs a new commit changes.
+/// The pointers a push of `tips` adds to `remote_tips`, by object id with a path each: those in blobs a new commit
+/// changes.
 fn new_pointers(
     git: &GitHome,
     tips: &[ObjectId],
     remote_tips: &[ObjectId],
-) -> Result<BTreeMap<String, Pointer>> {
+) -> Result<BTreeMap<String, (Vec<u8>, Pointer)>> {
     let db = git.repo.objects();
     let stop: HashSet<ObjectId> = remote_tips
         .iter()
@@ -166,16 +170,63 @@ fn new_pointers(
         let changes =
             git.repo
                 .diff_trees(base.as_ref(), Some(&commit.tree), &Pathspec::default())?;
-        for entry in changes.into_iter().filter_map(|c| c.new) {
+        for change in changes {
+            let Some(entry) = change.new else { continue };
             if !matches!(entry.mode, FileMode::Regular | FileMode::Executable) {
                 continue;
             }
             if let Some(p) = Pointer::parse(&git.repo.blob(&entry.id)?) {
-                found.insert(p.oid.clone(), p);
+                found.insert(p.oid.clone(), (change.path, p));
             }
         }
     }
     Ok(found)
+}
+
+/// `upload_part_size` of this repository's `.pyn`, else the user's, else the default, as in a workspace.
+fn part_size(git: &GitHome) -> Result<usize> {
+    let user = userconfig::path()
+        .ok()
+        .map(|p| Settings::load(&p))
+        .transpose()
+        .context("the user settings cannot be read")?
+        .unwrap_or_default();
+    transfer::part_size(
+        git.ws.settings().upload_part_size.as_ref(),
+        user.upload_part_size.as_ref(),
+    )
+}
+
+/// Says who refused the upload of the file at `path`, and what helps when that was something before the server.
+fn explain_too_large(refused: &TooLarge, path: &[u8], size: u64) -> anyhow::Error {
+    let request = format!("a {} request", transfer::size_text(refused.sent));
+    let why = match &refused.server {
+        Some(message) => format!("the LFS server refused {request}: {message}"),
+        None => {
+            let advice = if refused.whole {
+                format!(
+                    "the server takes each object in one request (the `basic` transfer), so the front's request body \
+                     limit must allow the whole file: see {}",
+                    transfer::LIMITS_DOC
+                )
+            } else if refused.sent <= pyn_chunk::MAX_CHUNK as u64 {
+                transfer::allow_a_chunk()
+            } else {
+                transfer::lower_part_size()
+            };
+            let front = transfer::refused_by_front("the LFS server", &request);
+            format!("{front}; {advice}")
+        }
+    };
+    let more = match refused.more {
+        0 => String::new(),
+        n => format!(" (and {n} more failed)"),
+    };
+    anyhow::anyhow!(
+        "uploading {} ({}): {why}{more}",
+        super::path_string(path),
+        transfer::size_text(size)
+    )
 }
 
 /// Uploads the LFS objects that commits reachable from `tips` and not from `remote_tips` point at, so the server has
@@ -198,10 +249,18 @@ pub(super) fn upload_for_push(
     let env = Env::process();
     let config = layered(&env, git.repo.git().work_tree(), git.config())?;
     let mut client = client(&env, &config, remote, Some(url), true)?;
+    client.limit_part_size(part_size(git)? as u64);
     client
-        .upload(&to_objects(pointers.values()), &|o| {
+        .upload(&to_objects(pointers.values().map(|(_, p)| p)), &|o| {
             std::fs::File::open(store.object_path(&o.oid))
                 .map_err(|e| std::io::Error::new(e.kind(), "the object is not in the local store"))
         })
-        .context("uploading Git LFS objects")
+        .map_err(|e| {
+            if let pyn_gittransport::Error::LfsTooLarge(refused) = &e
+                && let Some((path, p)) = pointers.get(&refused.oid)
+            {
+                return explain_too_large(refused, path, p.size);
+            }
+            anyhow::Error::new(e).context("uploading Git LFS objects")
+        })
 }

@@ -56,7 +56,37 @@ pub fn parse_part_size(text: &str) -> Result<usize> {
     Ok(size)
 }
 
-fn size_text(bytes: u64) -> String {
+/// The part size in force: the workspace's `upload_part_size`, else the user's, else the default.
+pub fn part_size(workspace: Option<&String>, user: Option<&String>) -> Result<usize> {
+    crate::workspace::resolve(None, workspace, user, None)
+        .map_or(Ok(DEFAULT_PART_SIZE), |v| parse_part_size(&v))
+}
+
+/// Says that a front, not `server`, answered `request` with a 413.
+pub fn refused_by_front(server: &str, request: &str) -> String {
+    format!(
+        "a proxy or tunnel in front of {server} refused {request} with 413 Payload Too Large (the server's own error \
+         body was missing, so the server never saw it)"
+    )
+}
+
+/// What to do about a front that refuses a request `upload_part_size` can make smaller.
+pub fn lower_part_size() -> String {
+    format!(
+        "lower `upload_part_size` below its request body limit (for example `pyn config set upload_part_size 16MiB`) \
+         or raise the limit: see {LIMITS_DOC}"
+    )
+}
+
+/// What to do about a front that refuses a request already as small as they get.
+pub fn allow_a_chunk() -> String {
+    format!(
+        "its request body limit must allow at least {} per request: see {LIMITS_DOC}",
+        size_text(MAX_CHUNK as u64)
+    )
+}
+
+pub fn size_text(bytes: u64) -> String {
     if bytes < 1 << 20 {
         return format!("{bytes} bytes");
     }
@@ -78,11 +108,12 @@ impl std::fmt::Display for TooLarge {
             Some(message) => write!(f, "the pyn server refused it: {message}"),
             None => write!(
                 f,
-                "a proxy or tunnel in front of the pyn server refused a {} request with 413 Payload Too Large \
-                 (the server's own error body was missing, so the server never saw it); its request body limit \
-                 must allow at least {} per request: see {LIMITS_DOC}",
-                size_text(self.sent as u64),
-                size_text(MAX_CHUNK as u64)
+                "{}; {}",
+                refused_by_front(
+                    "the pyn server",
+                    &format!("a {} request", size_text(self.sent as u64))
+                ),
+                allow_a_chunk()
             ),
         }
     }

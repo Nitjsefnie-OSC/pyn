@@ -211,7 +211,9 @@ There is one upload per oid and repository.
   The tus `checksum` extension is not implemented; the sha256 `oid` is checked on completion.
 
 The client (`pyn lfs push`, a push on a git home) offers `["tus", "basic"]` for uploads, asks `HEAD` where the server stands
-(creating the upload on `404`), sends the rest in one `PATCH` and after an interruption asks again, up to four passes; with
+(creating the upload on `404`) and sends the rest in `PATCH`es of at most `upload_part_size` (32 MiB by default,
+[request body limits](../deployment/operations.md#request-body-limits)), each following the last without another `HEAD`. After
+an interruption it asks again, and gives up after four passes in a row that bring the server no further. With
 `lfs.tustransfers = false` it offers `basic` only. Stock git-lfs offers `tus` only when `lfs.tustransfers` is true.
 
 ### Limits and accounting

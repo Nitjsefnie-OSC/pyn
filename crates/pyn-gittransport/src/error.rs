@@ -16,6 +16,8 @@ pub enum Error {
     InvalidCredential(String),
     #[error("{0}")]
     Lfs(String),
+    #[error("{0}")]
+    LfsTooLarge(crate::lfs::TooLarge),
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
 }

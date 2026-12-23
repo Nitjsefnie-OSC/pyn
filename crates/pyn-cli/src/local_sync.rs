@@ -1608,11 +1608,9 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         .is_some_and(|e| e.status == 413)
     {
         return anyhow::anyhow!(
-            "a proxy or tunnel in front of the pyn server refused the push request with 413 Payload Too Large (the \
-             server's own error body was missing, so the server never saw it); lower `upload_part_size` below its \
-             request body limit (for example `pyn config set upload_part_size 16MiB`) or raise the limit: see {}\n\
-             nothing was pushed; the server is unchanged",
-            transfer::LIMITS_DOC
+            "{}; {}\nnothing was pushed; the server is unchanged",
+            transfer::refused_by_front("the pyn server", "the push request"),
+            transfer::lower_part_size()
         );
     }
     let Some(e) = err.downcast_ref::<ApiError>() else {

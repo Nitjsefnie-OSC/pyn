@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use common::{Env, REPO, start, start_without_packed};
 use pyn_testkit::front::Seen;
 
-const MIB: usize = 1 << 20;
+pub(crate) const MIB: usize = 1 << 20;
 
 /// Bytes that neither compress nor repeat (splitmix64).
-fn noise(len: usize, seed: u64) -> Vec<u8> {
+pub(crate) fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut x = seed;
     let mut out = Vec::with_capacity(len + 8);
     while out.len() < len {
@@ -53,7 +53,7 @@ fn chunk_puts(seen: &[Seen]) -> Vec<&Seen> {
         .collect()
 }
 
-fn largest(seen: &[Seen]) -> usize {
+pub(crate) fn largest(seen: &[Seen]) -> usize {
     seen.iter().map(|s| s.size).max().unwrap_or(0)
 }
 

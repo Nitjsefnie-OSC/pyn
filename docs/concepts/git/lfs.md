@@ -38,10 +38,12 @@ file is written to the work tree. The warning wording is not part of the contrac
 
 **Upload before push.** `push` (unless `--no-verify`, as for git's `pre-push` hook) looks at the files the commits being sent
 change, finds the ones that are pointer files, and offers them to the server (`upload` operation) before the refs move. For
-each object the server lacks it sends a `PUT` (in parallel, see Settings) of the stored file with its `Content-Length`, then calls the `verify` action when
+each object the server lacks it sends the stored file (in parallel, see Settings), in parts over `tus` when the server picks that
+adapter and else in one `PUT` with its `Content-Length`, then calls the `verify` action when
 the server names one. Objects the server already has are not sent. A repository with no local LFS store skips this step. A
 failed upload fails the push before any ref is updated; an object that the server wants but the local store lacks is an error
-that names it.
+that names it. A `413` to a request that carries the file's bytes names the file, its size and whether the server or a proxy in
+front of it refused the request.
 
 **The endpoint.** For a download, the remote is `origin`, else the only remote; for a push, the remote being pushed to. The URL is
 the first of these that is set:
@@ -78,7 +80,8 @@ is refused.
 positive integer, and 0, a negative number or text is an error that names the setting. Each batch request is made first, so
 credentials are resolved once and shared by the transfers; objects are installed as they finish, and every
 failed object is reported (the first in object order is named, with a count of the rest), so the outcome and the exit status do
-not depend on the setting. There is no environment variable for it. `lfs.storage` moves the local store (the default is `lfs` in the common directory; a relative value is relative to
+not depend on the setting. There is no environment variable for it. The pyn setting `upload_part_size` (32 MiB by default, from the
+repository's `.pyn`, then the user file: [settings](../workspace.md#settings)) is the most one `tus` request carries. `lfs.storage` moves the local store (the default is `lfs` in the common directory; a relative value is relative to
 that directory). `lfs.fetchinclude` and `lfs.fetchexclude` take comma-separated path patterns that decide which paths a smudge
 downloads for: a pattern without a slash matches at any depth, a leading slash anchors it at the root, a trailing slash matches
 everything below the folder, and `*`, `?` and `**` work as in `.gitignore`. A pointer whose path is not allowed stays a pointer.
@@ -152,12 +155,13 @@ A server that answers `verify` with `404` or `501` is not checked; `lfs.locksver
 `lockable` files, or whose remote has no derivable LFS endpoint, makes no request.
 
 Covered by `crates/pyn-gittransport/tests/lfs.rs` (the client against a local Batch server: endpoints, verified and resumed
-downloads, uploads, tus uploads and their resume, credentials, and `git-lfs-authenticate` through a stand-in ssh client), `crates/pyn-cli/tests/git_lfs_tus.rs` (the client's tus upload against a pyn server, including one cut off midway), `crates/pyn-cli/tests/git_lfs_remote.rs` (smudge, push, settings, `.lfsconfig`), `crates/pyn-cli/tests/git_lfs_commands.rs` (the `pyn lfs` commands),
+downloads, uploads, tus uploads and their resume, credentials, and `git-lfs-authenticate` through a stand-in ssh client), `crates/pyn-cli/tests/git_lfs_tus.rs` (the client's tus upload against a pyn server, including one cut off midway, and a push in parts through a front with a body limit), `crates/pyn-cli/tests/git_lfs_remote.rs` (smudge, push, settings, `.lfsconfig`), `crates/pyn-cli/tests/git_lfs_commands.rs` (the `pyn lfs` commands),
 `crates/pyn-cli/tests/git_lfs_client.rs` (the pointer bytes are also compared with `git lfs pointer` when `git-lfs` is installed
 and skipped otherwise) `crates/pyn-gittransport/tests/lfs_locks.rs` (the Locks client against a local Locks server), `crates/pyn-cli/tests/git_lfs_locks.rs`
 (`lockable`, `lock`, `unlock`, `locks`, the pre-push check; #786) and `crates/pyn-cli/tests/git_lfs.rs`.
 
-Uploads use the `tus` transfer adapter when the server picks it from `transfers: ["tus", "basic"]`, and continue from the server's offset
+Uploads use the `tus` transfer adapter when the server picks it from `transfers: ["tus", "basic"]`, send each object in parts of
+at most `upload_part_size`, and continue from the server's offset
 after an interruption; `lfs.tustransfers = false` offers `basic` only. A pyn server serves it (see [Git LFS API](../lfs.md#the-tus-transfer-adapter)).
 Downloads always use `basic`.
 

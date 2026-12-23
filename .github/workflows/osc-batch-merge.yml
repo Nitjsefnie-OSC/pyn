@@ -3,7 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step):
-#   - merge [test-run steps: Local merge tests] (from osc-batch-lfs.yml, filter local_merge_restore::)
+#   - merge [test-run steps: Local merge tests] (from osc-batch-lfs.yml, filters local_merge_restore:: and standalone::)
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -71,7 +71,7 @@ jobs:
     - name: Build the it test targets
       run: cargo test --locked -p pyn-cli --test it --no-run
     - name: Local merge tests
-      run: 'cargo test --locked --no-fail-fast -p pyn-cli --test it local_merge_restore::'
+      run: 'cargo test --locked --no-fail-fast -p pyn-cli --test it -- local_merge_restore:: standalone::'
       id: osc_test_run
     - name: Mutant verdict (killed)
       if: always() && steps.osc_test_run.outcome == 'failure'

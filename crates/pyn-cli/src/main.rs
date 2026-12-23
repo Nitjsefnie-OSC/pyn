@@ -5463,7 +5463,8 @@ fn restore(
     }
     let body = api::RestoreRequest {
         path: path.clone(),
-        revision,
+        revision: Some(revision),
+        commit: None,
         base_revision: head.id.unwrap_or_default(),
         confirm: format!("{path}@r{}", head.id.unwrap_or_default()),
         message,

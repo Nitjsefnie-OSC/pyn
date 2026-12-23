@@ -186,6 +186,10 @@ Making an older revision the working version again is a **restore**: `pyn restor
 for `pyn get --rev` and `--base`. Only an exclusive file can be restored; for a shared one, `pyn checkout <commit> -- <path>`
 brings the old content back.
 
+Over the API, `POST .../restore` names the version with `revision` or with `commit` (any commit id or unique prefix, which
+wins): the file that commit holds becomes the new head, whether or not it has a revision number. `base_revision` and
+`confirm` are the same either way.
+
 In a workspace with local commits, the default, it follows `git restore --source` and publishes nothing: the working copy
 takes that revision's content, to be staged, committed and pushed like any edit. `--staged` stages it and leaves the file,
 `--staged --worktree` does both. No lock is needed to restore; publishing needs it, as for any change to an exclusive file.

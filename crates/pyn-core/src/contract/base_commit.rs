@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use super::{CountingStore, Harness, Store, blob, harness, path, user, who};
 use crate::{
-    Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, Result, RevisionId,
+    Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, RepoPath, RestoreSource,
+    Result, RevisionId,
 };
 
 const S: &str = "Source/s.txt";
@@ -53,18 +54,31 @@ fn stale(result: Result<Recorded>) {
 }
 
 async fn delete(h: &Harness, commit: &ObjectId) -> Result<()> {
-    let deletion = Deletion {
-        path: path(S),
-        base: None,
-    };
     let commits = BTreeMap::from([(path(S), commit.to_hex())]);
+    delete_on(h, S, None, &commits).await
+}
+
+async fn delete_numbered(h: &Harness, p: &str, base: u64) -> Result<()> {
+    delete_on(h, p, Some(RevisionId(base)), &BTreeMap::new()).await
+}
+
+async fn delete_on(
+    h: &Harness,
+    p: &str,
+    base: Option<RevisionId>,
+    commits: &BTreeMap<RepoPath, String>,
+) -> Result<()> {
+    let deletion = Deletion {
+        path: path(p),
+        base,
+    };
     h.svc
         .checkin_changes_from(
             "main",
             &who("alice"),
             Vec::<ChangeEntry>::new(),
             vec![deletion],
-            &commits,
+            commits,
             "delete".into(),
         )
         .await
@@ -81,6 +95,25 @@ pub async fn a_shared_change_made_and_undone_is_not_stale(store: Store) {
     write_from(&h, S, "one", &two.commit).await.unwrap();
     let made = write_from(&h, S, "mine", &one).await.unwrap().revision;
     assert_eq!(made.base, Some(RevisionId(3)), "the head it replaced");
+}
+
+/// An older client still sends a number for a shared path; it stands for the file that revision holds.
+pub async fn a_revision_number_on_a_shared_path_is_compared_by_content(store: Store) {
+    let h = harness(store);
+    let numbered = |n| Base::Revision(Some(RevisionId(n)));
+    add(&h, S, "one").await;
+    write(&h, S, "two", FileMode::Regular, numbered(1))
+        .await
+        .unwrap();
+    stale(write(&h, S, "mine", FileMode::Regular, numbered(1)).await);
+    stale(write(&h, S, "mine", FileMode::Regular, numbered(9)).await);
+    stale(write(&h, S, "mine", FileMode::Regular, Base::Revision(None)).await);
+    write(&h, S, "one", FileMode::Regular, numbered(2))
+        .await
+        .unwrap();
+    write(&h, S, "mine", FileMode::Regular, numbered(1))
+        .await
+        .unwrap();
 }
 
 pub async fn a_shared_path_is_stale_when_its_mode_or_presence_differs(store: Store) {
@@ -110,6 +143,37 @@ pub async fn a_deletion_names_its_base_commit(store: Store) {
     let err = delete(&h, &one).await.unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     delete(&h, &two.commit).await.unwrap();
+}
+
+pub async fn a_numbered_deletion_is_compared_as_a_write_is(store: Store) {
+    let h = harness(store);
+    let refused = |result: Result<()>| {
+        let err = result.unwrap_err();
+        assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+    };
+    let lock = async |base: Option<u64>| {
+        h.svc
+            .checkout(&path(E), &user("alice"), base.map(RevisionId))
+            .await
+            .unwrap();
+    };
+    lock(None).await;
+    for p in [S, E] {
+        add(&h, p, "one").await;
+    }
+    for (n, text) in [(1, "two"), (2, "one")] {
+        lock(Some(n)).await;
+        for p in [S, E] {
+            let base = Base::Revision(Some(RevisionId(n)));
+            write(&h, p, text, FileMode::Regular, base).await.unwrap();
+        }
+    }
+    lock(Some(3)).await;
+    refused(delete_numbered(&h, S, 2).await);
+    // Revision 1 holds what the branch does: enough for a shared path only.
+    refused(delete_numbered(&h, E, 1).await);
+    delete_numbered(&h, S, 1).await.unwrap();
+    delete_numbered(&h, E, 3).await.unwrap();
 }
 
 pub async fn two_writes_from_one_commit_on_a_shared_path_take_one(store: Store) {
@@ -176,6 +240,45 @@ pub async fn a_changeset_reads_each_base_commit_once(store: Store) {
         .await
         .unwrap();
     assert_eq!(counting.take_base_reads(), 4, "two commits, each once");
+}
+
+pub async fn a_restore_names_a_version_by_commit(store: Store) {
+    let h = harness(store);
+    let lock = async |base: Option<u64>| {
+        h.svc
+            .checkout(&path(E), &user("alice"), base.map(RevisionId))
+            .await
+            .unwrap();
+    };
+    lock(None).await;
+    let one = add(&h, E, "one").await;
+    let without = add(&h, S, "other").await;
+    lock(Some(1)).await;
+    let two = write_from(&h, E, "two", &without).await.unwrap().revision;
+    lock(Some(2)).await;
+    let restore = async |commit: &ObjectId| {
+        let source = RestoreSource::Commit(commit.to_hex());
+        h.svc
+            .restore_recorded(
+                "main",
+                &who("alice"),
+                &path(E),
+                source,
+                RevisionId(2),
+                &format!("{E}@r2"),
+                None,
+            )
+            .await
+    };
+    assert_eq!(
+        restore(&two.commit).await.unwrap_err().code(),
+        "invalid_request"
+    );
+    // The commit that only wrote another file still holds the first version.
+    let made = restore(&without).await.unwrap().revision;
+    assert_eq!(made.restored_from, Some(RevisionId(1)));
+    assert_eq!(h.svc.read(&path(E), None).await.unwrap().1, b"one");
+    assert_ne!(made.commit, one);
 }
 
 pub async fn a_base_commit_must_name_a_commit(store: Store) {

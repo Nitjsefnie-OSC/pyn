@@ -30337,7 +30337,6 @@
         "type": "object",
         "required": [
           "path",
-          "revision",
           "base_revision",
           "confirm"
         ],
@@ -30355,6 +30354,13 @@
             ],
             "description": "The branch the restore is committed on; the default branch if omitted."
           },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A commit of any branch (id or unique prefix) whose version of the file becomes the new head; wins over `revision`."
+          },
           "confirm": {
             "type": "string",
             "description": "`<path>@r<base_revision>`, confirming the caller knows which head is being replaced."
@@ -30369,9 +30375,12 @@
             "type": "string"
           },
           "revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "The older revision whose content becomes the new head.",
+            "description": "The older revision whose content becomes the new head; this or `commit` is required.",
             "minimum": 0
           }
         }

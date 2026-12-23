@@ -228,8 +228,8 @@ pub use service::{
     DiffOptions, DiffStatus, FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES,
     FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines, Folders,
     LINES_MAX, LockLimit, LockView, POLICY_UPGRADE_ACTOR, PathChange, PolicyPreview, PushObjects,
-    Pushed, Recorded, RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
-    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
+    Pushed, Recorded, RepoService, RepoServiceContext, RestoreSource, ServiceConfig, Snapshot,
+    SnapshotEntry, TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
     TUS_SESSION_TTL_HOURS, Taking, TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET,
     is_lfs_oid,
 };

@@ -120,8 +120,9 @@ The base is compared by revision, not by content. So the rollback cases go as fo
 | A deleted or not yet added path | A commit without the file, the branch without it either | Granted. |
 | | A commit without the file, the branch with it (or the reverse) | `stale_base`. |
 
-A request without `base_commit` may still name the revision itself (`base_revision`, which must be the branch's current
-one); that form is deprecated and kept only for older clients.
+A request without `base_commit` may still name the revision itself (`base_revision`); that form is deprecated and kept
+only for older clients. For an exclusive path the number must be the branch's current one. For a shared path it stands
+for the file that revision holds, compared like `base_commit`; no number means no file.
 
 The base check sees only what the client states. A commit recorded in a local store names its parent, and a push is
 accepted when that parent is the head. If the content was edited from an older revision and committed on top of the head,

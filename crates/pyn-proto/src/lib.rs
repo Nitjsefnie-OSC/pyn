@@ -737,8 +737,10 @@ pub struct CheckoutRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RestoreRequest {
     pub path: String,
-    /// The older revision whose content becomes the new head.
-    pub revision: u64,
+    /// The older revision whose content becomes the new head; this or `commit` is required.
+    pub revision: Option<u64>,
+    /// A commit of any branch (id or unique prefix) whose version of the file becomes the new head; wins over `revision`.
+    pub commit: Option<String>,
     /// The current head the caller is looking at; must still be the head.
     pub base_revision: u64,
     /// `<path>@r<base_revision>`, confirming the caller knows which head is being replaced.

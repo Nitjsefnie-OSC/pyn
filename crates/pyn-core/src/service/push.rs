@@ -870,7 +870,7 @@ impl RepoService {
     }
 
     /// A tree's entries, from the push first, then the server, and whether it came from the push.
-    async fn load_tree(
+    pub(super) async fn load_tree(
         &self,
         id: &ObjectId,
         pushed: &HashMap<ObjectId, Vec<u8>>,

@@ -11,7 +11,7 @@ use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Claimant, Deletion,
     HistoryCursor, Identity, Keying, ObjectBackend, PathFilter, PathSeek, Permission, Principal,
-    PynError, RepoPath, Repositories, RevisionId, VERIFY_BUDGET, decode_path_cursor,
+    PynError, RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET, decode_path_cursor,
     encode_path_cursor,
 };
 use pyn_proto as api;
@@ -1746,6 +1746,13 @@ async fn restore(
     }: RepoCaller,
     Json(req): Json<api::RestoreRequest>,
 ) -> ApiResult<Json<api::Revision>> {
+    let source = match (req.commit, req.revision) {
+        (Some(commit), _) => RestoreSource::Commit(commit),
+        (None, Some(id)) => RestoreSource::Revision(RevisionId(id)),
+        (None, None) => {
+            return Err(PynError::InvalidRequest("name a `revision` or a `commit`".into()).into());
+        }
+    };
     let recorded = repo
         .service
         .restore_recorded(
@@ -1755,7 +1762,7 @@ async fn restore(
                 .await?,
             &who,
             &RepoPath::new(req.path)?,
-            RevisionId(req.revision),
+            source,
             RevisionId(req.base_revision),
             &req.confirm,
             req.message,

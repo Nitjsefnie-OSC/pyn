@@ -278,7 +278,7 @@ fn an_exclusive_file_both_changed_needs_the_lock_even_when_held_before() {
 }
 
 #[test]
-fn new_files_both_sides_added_are_shared_without_a_policy_file() {
+fn new_files_the_initial_policy_shares_conflict_as_in_git() {
     let (env, ws, direct) = seeded();
     let (text, binary) = ("Source/new.cpp", "Source/new.bin");
     let add = |name: &str| {

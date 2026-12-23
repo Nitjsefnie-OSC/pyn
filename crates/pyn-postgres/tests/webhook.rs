@@ -128,7 +128,7 @@ async fn a_failed_outbox_append_does_not_consume_admission() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
 async fn limit_admission_and_outbox_use_database_time_with_skewed_callers() {
-    use chrono::{Duration, Utc};
+    use chrono::{DateTime, Duration, Utc};
     use pyn_core::{UserId, WebhookStore};
     use pyn_postgres::TimeSource;
 
@@ -137,9 +137,13 @@ async fn limit_admission_and_outbox_use_database_time_with_skewed_callers() {
         .await
         .unwrap()
         .with_time_source(TimeSource::Database);
-    let real = Utc::now();
-    let behind = real - Duration::days(1);
-    let ahead = real + Duration::days(1);
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let before: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let behind = before - Duration::days(1);
+    let ahead = before + Duration::days(1);
     let owner = UserId::new("alice");
     let event = store
         .append_limit_reached(
@@ -152,8 +156,12 @@ async fn limit_admission_and_outbox_use_database_time_with_skewed_callers() {
         .await
         .unwrap()
         .unwrap();
-    assert!(event.created_at >= real);
-    assert!(event.created_at < ahead);
+    let after: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(event.created_at >= before);
+    assert!(event.created_at <= after);
     assert!(
         store
             .append_limit_reached(
@@ -167,6 +175,7 @@ async fn limit_admission_and_outbox_use_database_time_with_skewed_callers() {
             .unwrap()
             .is_none()
     );
+    pool.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -818,8 +818,10 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn show <commit>:<path>` and
   `pyn get <path> --commit <commit>` read a file at one the same way: `HEAD` while the branch has unpublished commits, `HEAD~N`
   from there, a local tag, and the hash of an unpublished commit on any local branch come from the store (a blob it lacks is
-  read from the server by id); anything else, and `HEAD` with nothing unpublished, is read from the server. A path the commit
-  does not have, or a folder, fails. `pyn log` and
+  read from the server by id); anything else is read from the server. A path the commit does not have, or a folder, fails.
+- `HEAD` is the tip of the workspace's branch in the store, as in git, not the server's newest commit: with commits not yet
+  pushed or pulled, `pyn checkout HEAD -- <path>` and `pyn update --revision HEAD` take the local tip (`update` refuses one
+  the server does not have), and `pyn log HEAD`, `HEAD~N` and ranges of them list unpushed commits. Without a store, `HEAD` is the server's newest commit on the branch. `pyn log` and
   `pyn log <path>` list an unpublished commit with one row per changed path (for a merge, the paths that differ from every parent), the commit's abbreviated hash, `local` as the `REV`
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
 - `pyn commit --amend` replaces the tip of the branch while it is an unpublished local commit, as `git commit --amend` does: the

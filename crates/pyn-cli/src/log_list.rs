@@ -264,7 +264,8 @@ impl<'a> Walk<'a> {
             head,
             alone,
             published: Published::new(tips),
-            ahead_due: !alone && store.upstream(branch)?.is_some(),
+            // A named start lists its own history only.
+            ahead_due: !alone && narrow.from.is_none() && store.upstream(branch)?.is_some(),
             ahead: VecDeque::new(),
             ahead_rest: None,
             ours: None,
@@ -797,7 +798,11 @@ pub fn commits(
         Ok(out)
     };
     let online = || match source(store, branch, narrow) {
-        Some(store) => read(store, store.standalone() || branch == DETACHED),
+        // The server cannot be asked to exclude a commit it does not have.
+        Some(store) => read(
+            store,
+            store.standalone() || branch == DETACHED || narrow.local_to,
+        ),
         None => commits_from_server(backend, narrow, limit),
     };
     log_offline::or_stored(store, online, |store| read(store, true))

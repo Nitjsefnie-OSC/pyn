@@ -333,15 +333,28 @@ fn an_untracked_exclusive_file_stops_every_pull_until_one_side_is_kept() {
     }
 }
 
+/// The server's newest commit, read through a clone that has just been made.
+fn server_tip(env: &Env) -> String {
+    let fresh = clone_with(env, "tip", &[]);
+    let out = env.ok(&fresh, "alice", &["log", "-n", "1", "--format=%H"]);
+    out.trim().to_string()
+}
+
 #[test]
 fn a_staged_new_file_stops_an_update_that_brings_another_one() {
     for extra in MODES {
         for cmd in [&["update"][..], &["update", "--revision", "HEAD"][..]] {
             let (env, ws) = seeded(extra);
             env.seed("bob", "u.txt", "bob\n", None);
+            // With a store `HEAD` is the local tip, so the server's is named by its hash.
+            let tip = server_tip(&env);
+            let cmd: Vec<&str> = cmd
+                .iter()
+                .map(|a| if *a == "HEAD" { tip.as_str() } else { a })
+                .collect();
             write(&ws, "u.txt", "mine\n");
             env.ok(&ws, "alice", &["add", "u.txt"]);
-            let err = refused(&env, &ws, cmd);
+            let err = refused(&env, &ws, &cmd);
             assert!(err.contains("u.txt"), "{err}");
             assert_eq!(read(&ws, "u.txt"), "mine\n");
             // Without the store this is the server's to refuse.
@@ -803,7 +816,7 @@ fn an_edit_of_a_shared_file_updated_on_its_own_moves_with_a_new_branch_and_a_sta
 #[test]
 fn a_lock_does_not_make_an_edit_of_the_older_map_win() {
     let (env, ws) = taken_map(true);
-    env.ok(&ws, "alice", &["update", "--revision", "HEAD~2", MAP]);
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]);
     assert_eq!(read(&ws, MAP), "first");
     commit(&env, &ws, MAP, "first, then alice");
     let err = refused(&env, &ws, &["pull", "--no-rebase"]);

@@ -21,6 +21,9 @@ pub struct CommitFilter {
     pub path: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// `from` or `to` is an unpublished commit reached from HEAD, which only the store can list.
+    pub local_from: bool,
+    pub local_to: bool,
 }
 
 impl CommitFilter {
@@ -40,10 +43,12 @@ impl CommitFilter {
     }
 }
 
-/// Whether the store decides what is listed: always with no server, otherwise for HEAD's own history. A named start is
-/// the server's to read, and so is an excluded commit where the upstream is listed too.
+/// Whether the store decides what is listed: always with no server, otherwise for HEAD's own history, unpublished
+/// commits included. Another named start is the server's to read, as is an exclusion where the upstream is listed too.
 pub fn reads_store(store: &LocalStore, branch: &str, narrow: &CommitFilter) -> bool {
     store.standalone()
+        || narrow.local_from
+        || narrow.local_to
         || (narrow.from.is_none()
             && (narrow.to.is_none() || matches!(store.upstream(branch), Ok(None))))
 }
@@ -81,35 +86,37 @@ pub fn too_many_paths(path: Option<&str>, args: &GitLogArgs, cwd: &Path) -> bool
     items.skip_while(|a| is_rev(a, cwd, &tags)).count() > 1
 }
 
-/// A revision argument resolved to a full commit id; the empty side of `..` is `HEAD`.
-/// The commit must be published, as the listing is the server's, unless the server cannot be reached.
+/// A revision argument as a full commit id and whether it is unpublished; the empty side of `..` is `HEAD`.
+/// Only `HEAD` and its ancestors may be unpublished, unless the server cannot be reached.
 fn resolve(
     backend: &dyn Backend,
     store: Option<&LocalStore>,
     cwd: &Path,
     text: &str,
-) -> Result<String> {
+) -> Result<(String, bool)> {
     let name = if text.is_empty() { "HEAD" } else { text };
     log_offline::or_stored(
         store,
         || resolve_online(backend, cwd, text),
-        |store| Ok(log_offline::commit(store, name)?.to_hex()),
+        |store| Ok((log_offline::commit(store, name)?.to_hex(), false)),
     )
 }
 
-fn resolve_online(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
+fn resolve_online(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<(String, bool)> {
     let rev = match local_tags::expand_at(cwd, text)? {
         Some(named) => named.rev,
         None if text.is_empty() => "HEAD".to_string(),
         None => text.to_string(),
     };
     let id = snapshot::resolve(backend, &rev)?;
-    if !local_tags::listed_at(backend, cwd, &id)? {
+    let unpublished = !local_tags::listed_at(backend, cwd, &id)?;
+    let of_head = text.is_empty() || text.split(['~', '^']).next() == Some("HEAD");
+    if unpublished && !of_head {
         bail!(
             "'{text}' names an unpublished local commit; `pyn log` revisions read the server's history, so push first"
         );
     }
-    Ok(id)
+    Ok((id, unpublished))
 }
 
 /// Builds the `/commits` filter from the options, the revision arguments and the path.
@@ -133,26 +140,53 @@ pub fn build(
         paths = items.split_off(revs);
     }
     let (mut from, mut to) = (None, None);
-    let set = |slot: &mut Option<String>, id: String, what: &str| -> Result<()> {
+    let set = |slot: &mut Option<String>,
+               local: &mut bool,
+               (id, unpublished): (String, bool),
+               what: &str|
+     -> Result<()> {
         if slot.replace(id).is_some() {
             bail!("`pyn log` takes one {what} revision on a pyn server");
         }
+        *local = unpublished;
         Ok(())
     };
+    let (mut local_from, mut local_to) = (false, false);
     for item in items {
         if item.contains("...") {
             bail!("`pyn log {item}` (symmetric difference) is not available on a pyn server");
         } else if let Some((a, b)) = item.split_once("..") {
-            set(&mut to, resolve(backend, store, cwd, a)?, "excluded")?;
-            set(&mut from, resolve(backend, store, cwd, b)?, "starting")?;
+            set(
+                &mut to,
+                &mut local_to,
+                resolve(backend, store, cwd, a)?,
+                "excluded",
+            )?;
+            set(
+                &mut from,
+                &mut local_from,
+                resolve(backend, store, cwd, b)?,
+                "starting",
+            )?;
         } else if let Some(rest) = item.strip_prefix('^') {
-            set(&mut to, resolve(backend, store, cwd, rest)?, "excluded")?;
+            set(
+                &mut to,
+                &mut local_to,
+                resolve(backend, store, cwd, rest)?,
+                "excluded",
+            )?;
         } else {
-            set(&mut from, resolve(backend, store, cwd, item)?, "starting")?;
+            set(
+                &mut from,
+                &mut local_from,
+                resolve(backend, store, cwd, item)?,
+                "starting",
+            )?;
         }
     }
     filter.from = from;
     filter.to = to;
+    (filter.local_from, filter.local_to) = (local_from, local_to);
     filter.path = paths.first().map(|p| repo_path(p)).transpose()?;
     Ok(filter)
 }

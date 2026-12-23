@@ -85,6 +85,11 @@ pub trait Backend {
     /// The newest commit's id; `None` when the repository has none.
     fn head_commit(&self) -> Result<Option<String>>;
 
+    /// The commit `HEAD` names; a home with a local store beside a server answers from the store.
+    fn head(&self) -> Result<Option<String>> {
+        self.head_commit()
+    }
+
     /// Commits newest first, strictly older than `before` (an id or abbreviation) when given.
     fn commit_page(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage>;
 

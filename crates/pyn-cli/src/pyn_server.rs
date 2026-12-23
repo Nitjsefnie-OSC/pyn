@@ -21,6 +21,8 @@ pub struct PynServer {
     store: Option<LocalStore>,
     /// The workspace's branch, whose tip is `HEAD` in a repository with no server.
     branch: String,
+    /// The command is for a repository other than the store's, so `HEAD` is not the store's.
+    foreign: bool,
 }
 
 impl PynServer {
@@ -29,12 +31,18 @@ impl PynServer {
             api,
             store: None,
             branch: String::new(),
+            foreign: false,
         }
     }
 
     pub fn with_store(mut self, store: Option<LocalStore>, branch: String) -> Self {
         self.store = store;
         self.branch = branch;
+        self
+    }
+
+    pub fn for_other_repo(mut self, foreign: bool) -> Self {
+        self.foreign = foreign;
         self
     }
 
@@ -139,6 +147,18 @@ impl Backend for PynServer {
             .send(api.on_branch(api.get(&api.repo_route("/commits")?).query(&[("limit", 1)])))?
             .json()?;
         Ok(page.commits.into_iter().next().map(|c| c.id))
+    }
+
+    fn head(&self) -> Result<Option<String>> {
+        if let Some(store) = self.store.as_ref().filter(|_| !self.foreign) {
+            if let Some(tip) = store.tip(&self.branch)? {
+                return Ok(Some(tip.to_hex()));
+            }
+            if store.unborn(&self.branch)? {
+                return Ok(None);
+            }
+        }
+        self.head_commit()
     }
 
     fn commit_page(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {

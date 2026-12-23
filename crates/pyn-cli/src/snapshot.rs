@@ -105,7 +105,7 @@ pub fn resolve(backend: &dyn Backend, text: &str) -> Result<String> {
         bail!("{text} is not a commit; use HEAD, HEAD~N, HEAD^ or a commit hash");
     };
     let id = match &found.base {
-        Base::Head => match backend.head_commit()? {
+        Base::Head => match backend.head()? {
             Some(head) => head,
             None => bail!("the repository has no commits yet"),
         },

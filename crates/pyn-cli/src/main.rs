@@ -2950,7 +2950,9 @@ fn run(cli: Cli) -> Result<()> {
             ));
         }
     }
-    let backend = backend.with_store(store, branch::name(ws.as_ref()));
+    let backend = backend
+        .with_store(store, branch::name(ws.as_ref()))
+        .for_other_repo(!own_repo);
     // After the lock and the store are there, and before anything reads what is damaged.
     if let Some(w) = ws.as_ref().filter(|_| own_home && !named)
         && !runs_anywhere(&cli.command)
@@ -3661,6 +3663,7 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(w) = &ws {
                 merging::refuse_during_merge(w, "update")?;
             }
+            let head = revision.as_deref() == Some("HEAD");
             let commit = revision
                 .map(|r| {
                     let w = in_workspace("update")?;
@@ -3671,9 +3674,13 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(id) = &commit
                 && !local_tags::listed_at(&backend, &cwd, id)?
             {
+                // Going to `HEAD` moves nothing, so its files are what there is to take.
+                let hint = match head {
+                    true => "`pyn checkout HEAD -- <path>` takes its files",
+                    false => "`pyn checkout` goes to it",
+                };
                 bail!(
-                    "commit {} is not on the server, so `pyn update` cannot bring its files; `pyn checkout` goes to it; \
-                     nothing was changed",
+                    "commit {} is not on the server, so `pyn update` cannot bring its files; {hint}; nothing was changed",
                     snapshot::short(id)
                 );
             }
@@ -5249,7 +5256,6 @@ fn read_at_commit(
     }
     let api = backend.pyn_server(feature)?;
     let at = match rev {
-        "HEAD" => None,
         r if snapshot::parse_commit(r).is_some() => Some(snapshot::resolve(backend, r)?),
         r => Some(r.to_string()),
     };

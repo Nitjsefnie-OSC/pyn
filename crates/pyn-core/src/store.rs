@@ -887,6 +887,13 @@ pub trait MetadataStore: Send + Sync {
     /// revisions. Says nothing about what the object store holds.
     async fn unknown_objects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<ObjectId>>;
 
+    /// The recorded lengths of `ids` in `repo`; one with no record or a length of 0 is left out.
+    async fn recorded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, u64>>;
+
     /// Bytes `repo` holds in uploads that no revision of it names yet, assembled chunks excluded.
     async fn unreferenced_bytes(&self, repo: &RepoId) -> Result<u64>;
 

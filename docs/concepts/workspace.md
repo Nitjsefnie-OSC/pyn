@@ -981,9 +981,9 @@ merge takes, because the local commit that changed it is pushed too (see
 
 ### Limits on what a server may send
 
-The CLI reads at most 256 MiB of JSON from one API response, waits at most 15 seconds to connect and 120 seconds for a response
-or for the next chunk of a body (a long download is not cut off while data keeps arriving), and follows a redirect only on
-the same host, so credentials never go elsewhere. One fetch stores at most 1,000,000 commits or 10,000 pages of history, and
+The CLI reads at most 256 MiB of JSON from one API response, waits at most 15 seconds to connect, and gives up after 120
+seconds with no progress: nothing more of a body sent, no response, or no next chunk of one (a long upload or download is
+not cut off while data keeps moving). It follows a redirect only on the same host, so credentials never go elsewhere. One fetch stores at most 1,000,000 commits or 10,000 pages of history, and
 nesting deeper than 1024 folders is refused.
 
 ## The user configuration file

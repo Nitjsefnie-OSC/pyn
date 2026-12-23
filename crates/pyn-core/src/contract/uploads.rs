@@ -1538,6 +1538,14 @@ impl MetadataStore for BudgetGateStore {
         self.inner.referenced_objects(repo)
     }
 
+    async fn recorded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        self.inner.recorded_sizes(repo, ids).await
+    }
+
     async fn unknown_objects(
         &self,
         repo: &RepoId,

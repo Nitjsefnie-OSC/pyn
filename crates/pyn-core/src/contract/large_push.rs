@@ -1,10 +1,19 @@
 //! A push of many commits to a repository that already has history, for measuring and bounding its cost.
 
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+
 use super::push::{Files, build, set};
-use super::{Store, blob, harness, who};
-use crate::{ObjectId, PushObjects, RepoId};
+use super::{RULES, Store, blob, harness, harness_over, who};
+use crate::memory::MemoryObjectStore;
+use crate::{
+    Keying, MappedBackend, ObjectId, ObjectRead, ObjectReader, ObjectStore, PushObjects, RepoId,
+    Result,
+};
 
 /// What `large_push` pushed, and how long it took.
 pub struct LargePush {
@@ -118,4 +127,77 @@ pub async fn push_known_commits(store: Store) -> RepoId {
         .await
         .unwrap();
     h.svc.repo().clone()
+}
+
+/// An object store that counts the lengths asked of it.
+struct CountSizes(Arc<dyn ObjectStore>, Arc<AtomicUsize>);
+
+#[async_trait]
+impl ObjectStore for CountSizes {
+    async fn put_stream(
+        &self,
+        reader: ObjectReader,
+        keying: Keying,
+        max: Option<u64>,
+    ) -> Result<ObjectId> {
+        self.0.put_stream(reader, keying, max).await
+    }
+
+    async fn read(&self, hash: &ObjectId, range: Option<Range<u64>>) -> Result<Option<ObjectRead>> {
+        self.0.read(hash, range).await
+    }
+
+    async fn exists(&self, hash: &ObjectId) -> Result<bool> {
+        self.0.exists(hash).await
+    }
+
+    async fn size(&self, hash: &ObjectId) -> Result<Option<u64>> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.size(hash).await
+    }
+
+    async fn delete(&self, hash: &ObjectId) -> Result<bool> {
+        self.0.delete(hash).await
+    }
+}
+
+/// The sizes a push records come from the object record, not from a lookup in the store for each file (#1960).
+pub async fn a_push_takes_sizes_from_the_record(store: Store) {
+    let objects = Arc::new(MemoryObjectStore::new());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let backend = MappedBackend::new(objects.clone(), move |inner| {
+        Arc::new(CountSizes(inner, counted.clone()))
+    });
+    let h = harness_over(
+        store,
+        objects,
+        Arc::new(backend),
+        RepoId::new("game"),
+        RULES,
+    );
+    let (one, two) = (blob(&h, "a").await, blob(&h, "three").await);
+    let unknown = ObjectId::from_hex(one.algorithm(), &"0".repeat(one.to_hex().len())).unwrap();
+    let sizes = h
+        .store
+        .recorded_sizes(h.svc.repo(), &[one, two, unknown])
+        .await
+        .unwrap();
+    assert_eq!(sizes, [(one, 1), (two, 5)].into_iter().collect());
+
+    let mut tree = Files::new();
+    set(&mut tree, "Source/one", one);
+    set(&mut tree, "Source/two", two);
+    let built = build(&tree, None, "sizes", 0);
+    let mut push = PushObjects::default();
+    push.commits.push((built.id, built.raw));
+    push.trees.extend(built.trees);
+    asked.store(0, Ordering::Relaxed);
+    let pushed = h
+        .svc
+        .push_commits_recorded(&who("alice"), "main", push)
+        .await
+        .unwrap();
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+    assert_eq!(pushed.made, 2);
 }

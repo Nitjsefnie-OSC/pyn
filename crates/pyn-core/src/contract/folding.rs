@@ -238,6 +238,22 @@ pub async fn a_push_cannot_bring_a_colliding_pair(store: Store) {
     assert_eq!(h.svc.head_of("main").await.unwrap(), None);
 }
 
+/// The stored spelling is in a file the pushed commits never touch.
+pub async fn a_push_cannot_respell_a_stored_file_it_leaves(store: Store) {
+    let h = harness(store);
+    let mut files = Files::new();
+    set(&mut files, "Art/Hero.png", blob(&h, "a").await);
+    let base = build(&files, None, "base", 1);
+    push(&h, "alice", &[&base]).await.unwrap();
+    set(&mut files, "Source/a.cpp", blob(&h, "code").await);
+    let first = build(&files, Some(base.id), "code", 2);
+    set(&mut files, "Art/Hero.PNG", blob(&h, "b").await);
+    let second = build(&files, Some(first.id), "respelled", 3);
+    let err = push(&h, "alice", &[&first, &second]).await.unwrap_err();
+    assert_eq!(err.code(), "path_collision", "{err}");
+    assert_eq!(h.svc.head_of("main").await.unwrap(), Some(base.id));
+}
+
 /// `main` and `feature` each add one spelling of Art/Hero.png.
 async fn diverged(h: &Harness) -> (Files, ObjectId, ObjectId) {
     let mut files = Files::new();

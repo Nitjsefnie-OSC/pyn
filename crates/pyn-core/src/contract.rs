@@ -4178,7 +4178,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_new_path_differing_only_in_extension_case_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_extension_case_rename_needs_the_same_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_cannot_bring_a_colliding_pair);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_cannot_respell_a_stored_file_it_leaves);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_cannot_bring_a_colliding_pair);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_takes_sizes_from_the_record);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_spellings_land_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_locks_on_two_spellings_have_one_winner);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_rule_matrix_drives_every_write_path);
@@ -6125,6 +6127,14 @@ impl MetadataStore for HookedMeta {
         repo: Option<&RepoId>,
     ) -> futures_util::stream::BoxStream<'_, crate::Result<crate::Referenced>> {
         self.inner.referenced_objects(repo)
+    }
+
+    async fn recorded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        self.inner.recorded_sizes(repo, ids).await
     }
 
     async fn unknown_objects(

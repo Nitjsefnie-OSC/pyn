@@ -109,7 +109,10 @@ fn transient(err: &anyhow::Error) -> bool {
 }
 
 /// Sends `call` up to `ATTEMPTS` times while it fails transiently.
-fn send_retrying(api: &Api, call: crate::transport::Call) -> Result<crate::transport::Reply> {
+pub(crate) fn send_retrying(
+    api: &Api,
+    call: crate::transport::Call,
+) -> Result<crate::transport::Reply> {
     let mut attempt = 1;
     loop {
         match api.send(call.clone()) {

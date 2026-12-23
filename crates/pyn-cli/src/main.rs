@@ -110,6 +110,7 @@ mod snapshot;
 mod spelling;
 mod staging;
 mod stale_edit;
+mod stall;
 mod standalone;
 mod state_repair;
 mod status_color;

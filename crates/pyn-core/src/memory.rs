@@ -3121,6 +3121,19 @@ impl MetadataStore for MemoryMetadataStore {
             .collect())
     }
 
+    async fn recorded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, u64>> {
+        let st = self.state.locked();
+        Ok(ids
+            .iter()
+            .filter_map(|id| Some((*id, st.row(repo, id)?.size)))
+            .filter(|(_, size)| *size > 0)
+            .collect())
+    }
+
     async fn unreferenced_bytes(&self, repo: &RepoId) -> Result<u64> {
         Ok(self.state.locked().unreferenced(repo))
     }

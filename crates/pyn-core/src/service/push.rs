@@ -1005,7 +1005,12 @@ impl RepoService {
             .unwrap_or(&record.message)
             .into();
         let ids: Vec<ObjectId> = changes.iter().map(|c| c.id).collect();
-        if let Some(missing) = self.meta.unknown_objects(&self.repo, &ids).await?.first() {
+        // A recorded length also proves the repository knows the object.
+        let sizes = self.meta.recorded_sizes(&self.repo, &ids).await?;
+        let rest: Vec<ObjectId> = ids.into_iter().filter(|i| !sizes.contains_key(i)).collect();
+        if !rest.is_empty()
+            && let Some(missing) = self.meta.unknown_objects(&self.repo, &rest).await?.first()
+        {
             return Err(PynError::ObjectMissing(missing.to_string()));
         }
         let mut policy = None;
@@ -1026,7 +1031,11 @@ impl RepoService {
             if !c.removed {
                 super::check_file_mode(&c.path, c.mode)?;
             }
-            let size = self.stored_size(&c.id).await?;
+            // Unrecorded or of unknown length (an older history): ask the store.
+            let size = match sizes.get(&c.id) {
+                Some(size) => *size,
+                None => self.stored_size(&c.id).await?,
+            };
             items.push(NewRevision {
                 path: c.path.clone(),
                 content: c.id,

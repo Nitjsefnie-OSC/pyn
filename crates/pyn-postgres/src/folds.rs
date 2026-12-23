@@ -1,6 +1,6 @@
 //! The derived keys of paths (decision #1827): `locks.fold_key` and `path_keys`, and the checks made on them.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use pyn_core::{ChangesetItem, Claimant, ObjectId, PynError, RepoId, RepoPath, Result, collision};
@@ -95,20 +95,38 @@ pub(crate) async fn record_path(
     Ok(())
 }
 
-/// The live content at `commit` of those of `paths` it has.
+/// Where a commit's first parent has its files: a stored commit, or revision numbers already read.
+#[derive(Clone, Copy)]
+pub(crate) enum At<'a> {
+    Commit(Option<&'a ObjectId>),
+    Pointers(&'a HashMap<String, i64>),
+}
+
+/// The live content at `at` of those of `paths` it has.
 async fn contents(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    commit: Option<&ObjectId>,
+    at: At<'_>,
     paths: &[String],
 ) -> Result<collision::Contents> {
-    let Some(commit) = commit else {
-        return Ok(collision::Contents::new());
+    let found = match at {
+        At::Commit(None) => return Ok(collision::Contents::new()),
+        At::Commit(Some(commit)) => pointers(&mut **tx, repo, commit, Some(paths)).await?,
+        At::Pointers(known) => paths
+            .iter()
+            .filter_map(|p| Some((p.clone(), *known.get(p)?)))
+            .collect(),
     };
-    let (named, ids): (Vec<String>, Vec<i64>) = pointers(&mut **tx, repo, commit, Some(paths))
-        .await?
-        .into_iter()
-        .unzip();
+    live(tx, repo, found).await
+}
+
+/// The contents of the revisions `found` names, without the deletions.
+async fn live(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    found: Vec<(String, i64)>,
+) -> Result<collision::Contents> {
+    let (named, ids): (Vec<String>, Vec<i64>) = found.into_iter().unzip();
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT r.path, r.content FROM UNNEST($2::text[], $3::bigint[]) AS t(path, id)
          JOIN revisions r ON r.repo = $1 AND r.path = t.path AND r.id = t.id
@@ -134,7 +152,7 @@ async fn contents(
 pub(crate) async fn check_spellings(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    parent: Option<&ObjectId>,
+    parent: At<'_>,
     other: Option<&ObjectId>,
     changes: BTreeMap<RepoPath, Option<ObjectId>>,
 ) -> Result<()> {
@@ -150,21 +168,28 @@ pub(crate) async fn check_spellings(
     if keys.is_empty() {
         return Ok(());
     }
-    let spellings: Vec<String> =
-        sqlx::query_scalar("SELECT path FROM path_keys WHERE repo = $1 AND key = ANY($2)")
-            .bind(repo.as_str())
-            .bind(keys)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(db)?;
-    named.extend(spellings);
+    named.extend(spellings_of(tx, repo, keys).await?);
     let listed: Vec<String> = named.into_iter().collect();
     let before = contents(tx, repo, parent, &listed).await?;
     let merged = match other {
-        Some(other) => Some(contents(tx, repo, Some(other), &listed).await?),
+        Some(other) => Some(contents(tx, repo, At::Commit(Some(other)), &listed).await?),
         None => None,
     };
     collision::check(&changes, &before, merged.as_ref())
+}
+
+/// Every path written under one of the path keys `keys`.
+pub(crate) async fn spellings_of(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    keys: Vec<String>,
+) -> Result<Vec<String>> {
+    sqlx::query_scalar("SELECT path FROM path_keys WHERE repo = $1 AND key = ANY($2)")
+        .bind(repo.as_str())
+        .bind(keys)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)
 }
 
 /// Paths whose keys are asked for by name.
@@ -301,7 +326,7 @@ pub(crate) async fn taken_keys(
             .filter(|p| keys.contains(&fold_key(p))),
     );
     let listed: Vec<String> = named.into_iter().collect();
-    Ok(contents(tx, repo, commit, &listed)
+    Ok(contents(tx, repo, At::Commit(commit), &listed)
         .await?
         .keys()
         .map(|p| fold_key(p.as_str()))

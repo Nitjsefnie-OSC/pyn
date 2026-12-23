@@ -1219,7 +1219,7 @@ case_start s_e8; run_install --dir "$c/pyn" --yes --shape full --cf-token-file "
 expect "--cf-token-file is gone" bad_rc
 
 # A busy port, a stale Compose file, and a re-run that holds the ports itself
-python3 -c 'import socket,time; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1); print(s.getsockname()[1],flush=True); time.sleep(60)' >"$work/busy-port" &
+python3 -c 'import socket,time; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(16); print(s.getsockname()[1],flush=True); time.sleep(60)' >"$work/busy-port" &
 listener=$!
 for _ in $(seq 1 100); do [ ! -s "$work/busy-port" ] || break; sleep 0.1; done
 p1=$(cat "$work/busy-port")

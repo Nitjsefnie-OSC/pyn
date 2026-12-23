@@ -3,7 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step):
-#   - lfs [test-run steps: LFS tests / cargo test --locked --no-fail-fast -p pyn-cli -p pyn-gittransport --test it lfs] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
+#   - lfs [test-run steps: LFS tests / timeout 300 cargo test --locked --no-fail-fast -p pyn-cli -p pyn-gittransport --test it lfs] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -71,8 +71,8 @@ jobs:
     - name: Build the it test targets
       run: cargo test --locked -p pyn-cli -p pyn-gittransport --test it --no-run
     - name: LFS tests
-      run: cargo test --locked --no-fail-fast -p pyn-cli -p pyn-gittransport --test
-        it lfs
+      run: timeout 300 cargo test --locked --no-fail-fast -p pyn-cli -p pyn-gittransport
+        --test it lfs
       id: osc_test_run
     - name: Mutant verdict (killed)
       if: always() && steps.osc_test_run.outcome == 'failure'

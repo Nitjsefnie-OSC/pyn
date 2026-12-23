@@ -1,15 +1,19 @@
-//! The LFS client's tus upload against the repository's own server, including a transfer that breaks off midway.
+//! The LFS client's tus upload against the repository's own server, including a transfer that breaks off midway,
+//! and `pyn push` from a git repository through a front that limits request bodies.
 
 use crate::common;
+use crate::gitsrv::{init, run};
+use crate::upload_parts::{MIB, largest, noise};
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pyn_git::Config;
 use pyn_gittransport::credential::Prompt;
 use pyn_gittransport::lfs::{Client, Object};
 use pyn_gittransport::{Env, Error};
+use pyn_testkit::front::Seen;
 use reqwest::Url;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
@@ -107,4 +111,113 @@ fn an_upload_cut_off_midway_resumes_where_the_server_stopped() {
         "the upload was attempted again"
     );
     assert_eq!(fetch(&mut c, &o, dir.path()), data);
+}
+
+/// A git repository whose LFS server is the front's and whose remote is a plain bare repository, with `data` committed
+/// as the LFS file `Source/big.bin`.
+fn git_home(env: &common::Env, data: &[u8]) -> PathBuf {
+    let dir = pyn_git::canonicalize(env.dir("git")).unwrap();
+    let bare = env.dir("served.git");
+    init(&dir, "sha1", false);
+    init(&bare, "sha1", true);
+    let lfs = format!("{}/v1/repos/alice/game/info/lfs", env.url);
+    for (key, value) in [
+        ("user.name", "t"),
+        ("user.email", "t@example.com"),
+        ("lfs.url", lfs.as_str()),
+        ("http.extraHeader", "X-Pyn-User: alice"),
+    ] {
+        run(&dir, &["config", key, value]);
+    }
+    run(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    fs::write(
+        dir.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.join("Source")).unwrap();
+    fs::write(dir.join("Source/big.bin"), data).unwrap();
+    env.ok(&dir, "alice", &["add", ".gitattributes", "Source/big.bin"]);
+    env.ok(&dir, "alice", &["commit", "-q", "-m", "one"]);
+    dir
+}
+
+/// The upload requests that carried bytes; the push must have got as far as sending some.
+fn patches<'a>(seen: &'a [Seen], stderr: &str) -> Vec<&'a Seen> {
+    assert!(
+        seen.iter()
+            .any(|s| s.path.ends_with("/objects/batch") && s.status == 200),
+        "the LFS server answered no batch: {seen:?}\n{stderr}"
+    );
+    let patches: Vec<&Seen> = seen.iter().filter(|s| s.method == "PATCH").collect();
+    assert!(
+        !patches.is_empty(),
+        "no upload was started: {seen:?}\n{stderr}"
+    );
+    patches
+}
+
+#[test]
+fn a_git_push_sends_an_object_of_many_parts_within_the_part_size() {
+    let env = common::start();
+    let data = noise(5 * 4 * MIB + 12_345, 1);
+    let dir = git_home(&env, &data);
+    env.ok(
+        &dir,
+        "alice",
+        &["config", "set", "upload_part_size", "4MiB"],
+    );
+    env.front.cap(Some(4 * MIB));
+
+    let out = env.run(&dir, "alice", &["push", "origin", "main"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let seen = env.front.take();
+    let patches = patches(&seen, &err);
+    assert!(
+        largest(&seen) <= 4 * MIB,
+        "a request was over the part size: {seen:?}"
+    );
+    assert!(patches.iter().all(|s| s.status == 204), "{patches:?}");
+    assert!(out.status.success(), "{err}");
+    assert_eq!(
+        patches.iter().map(|s| s.size).sum::<usize>(),
+        data.len(),
+        "every byte is sent once"
+    );
+    let home = env.dir("home");
+    let got = fetch(&mut client(&env, &home), &object(&data), &home);
+    assert!(got == data, "the server holds other bytes");
+}
+
+#[test]
+fn a_git_push_refused_by_a_front_names_the_file_and_the_part_size() {
+    let env = common::start();
+    let data = noise(12 * MIB, 2);
+    let dir = git_home(&env, &data);
+    env.ok(
+        &dir,
+        "alice",
+        &["config", "set", "upload_part_size", "8MiB"],
+    );
+    env.front.cap(Some(5 * MIB));
+
+    let err = env.fails(&dir, "alice", &["push", "origin", "main"]);
+    let seen = env.front.take();
+    let refused = patches(&seen, &err);
+    assert!(refused.iter().all(|s| s.status == 413), "{refused:?}");
+    assert!(err.contains("Source/big.bin (12.0 MiB)"), "{err}");
+    assert!(err.contains("in front of"), "{err}");
+    assert!(err.contains("upload_part_size"), "{err}");
+
+    env.ok(
+        &dir,
+        "alice",
+        &["config", "set", "upload_part_size", "4MiB"],
+    );
+    env.ok(&dir, "alice", &["push", "origin", "main"]);
+    let seen = env.front.take();
+    assert!(largest(&seen) <= 4 * MIB, "{seen:?}");
+    let home = env.dir("home");
+    let got = fetch(&mut client(&env, &home), &object(&data), &home);
+    assert!(got == data, "the server holds other bytes");
 }

@@ -341,8 +341,9 @@ pub struct PolicyChangedData {
     pub owner_id: String,
     pub repo: String,
     pub repo_id: String,
-    /// The policy file's revision number at the new head.
-    pub revision: u64,
+    /// The policy file's revision number at the new head; null when it has none, being a shared file.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
     /// The default branch's new head commit.
     pub commit: String,
     pub actor: String,

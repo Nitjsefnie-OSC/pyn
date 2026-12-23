@@ -442,7 +442,7 @@ impl LimitEvents for WebhookLimitEvents {
                 owner_id: owner_id.to_string(),
                 repo,
                 repo_id: repo_id.to_string(),
-                revision,
+                revision: Some(revision),
                 commit: commit.to_string(),
                 actor: name(actor),
             }),

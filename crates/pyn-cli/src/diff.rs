@@ -171,13 +171,13 @@ pub fn tree_of_snapshot(entries: &[api::SnapshotEntry]) -> Tree {
             let blob = Blob {
                 hash: e.content.clone(),
                 mode: file_mode(e.file_mode),
-                source: if e.revision == 0 {
+                source: if e.revision == Some(0) {
                     Source::Object {
                         id: e.content.clone(),
                     }
                 } else {
                     Source::Remote {
-                        revision: e.revision,
+                        revision: e.revision.unwrap_or_default(),
                     }
                 },
             };

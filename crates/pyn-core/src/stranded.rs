@@ -33,6 +33,7 @@ pub struct ConversionNote {
     pub at: DateTime<Utc>,
     /// The diverged shared version the conversion stranded.
     pub diverged: RevisionId,
+    pub diverged_commit: ObjectId,
     pub diverged_by: UserId,
     pub diverged_at: DateTime<Utc>,
 }

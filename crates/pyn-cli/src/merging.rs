@@ -978,7 +978,7 @@ fn adopt(
     let moved = |e: &api::SnapshotEntry| {
         state
             .get(&e.path)
-            .is_some_and(|k| k.revision != e.revision && k.hash == e.content)
+            .is_some_and(|k| k.revision != e.revision.unwrap_or_default() && k.hash == e.content)
     };
     let mut edited = Vec::new();
     let adopted: Vec<&api::SnapshotEntry> = snap
@@ -1003,21 +1003,28 @@ fn adopt(
         let file = api::FileEntry {
             path: entry.path.clone(),
             mode: entry.mode,
-            revision: Some(entry.revision),
+            revision: Some(entry.revision.unwrap_or_default()),
+            content: Some(entry.content.clone()),
             file_mode: entry.file_mode,
             lock: locks.iter().find(|l| l.path == entry.path).cloned(),
         };
         let known = if holds {
             set_read_only(&abs, sync::wants_read_only(ws, &file, &me))?;
             FileState {
-                revision: entry.revision,
+                revision: entry.revision.unwrap_or_default(),
                 hash: entry.content.clone(),
                 legacy: false,
                 mode: mode_name(entry.mode).to_string(),
                 file_mode: entry.file_mode,
             }
         } else {
-            sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?
+            sync::fetch(
+                backend,
+                ws,
+                &file,
+                (entry.revision.unwrap_or_default(), &seen),
+                &me,
+            )?
         };
         state.insert(entry.path.clone(), known);
     }
@@ -1214,7 +1221,7 @@ fn conversion_story(c: &api::MergeConflict) -> Option<String> {
         n.revision,
         n.by,
         time::local(n.at),
-        n.diverged_revision,
+        n.diverged_revision.unwrap_or_default(),
         n.diverged_by,
         time::local(n.diverged_at),
     ))
@@ -1301,6 +1308,7 @@ fn write_change(
             path: change.path.clone(),
             mode: change.mode,
             revision: Some(revision),
+            content: Some(change.content.clone()),
             file_mode: change.file_mode,
             lock,
         };
@@ -1428,6 +1436,7 @@ pub fn take_side(
             path: path.clone(),
             mode,
             revision: Some(side.revision),
+            content: None,
             file_mode: side.file_mode,
             lock: locks.iter().find(|l| &l.path == path).cloned(),
         };
@@ -1503,13 +1512,20 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
                 let file = api::FileEntry {
                     path: path.clone(),
                     mode: entry.mode,
-                    revision: Some(entry.revision),
+                    revision: Some(entry.revision.unwrap_or_default()),
+                    content: Some(entry.content.clone()),
                     file_mode: entry.file_mode,
                     lock: locks.iter().find(|l| &l.path == path).cloned(),
                 };
                 files.insert(
                     path.clone(),
-                    sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?,
+                    sync::fetch(
+                        backend,
+                        ws,
+                        &file,
+                        (entry.revision.unwrap_or_default(), &seen),
+                        &me,
+                    )?,
                 );
             }
             None => {

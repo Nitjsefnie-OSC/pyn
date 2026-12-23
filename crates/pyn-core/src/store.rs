@@ -361,7 +361,7 @@ pub trait MetadataStore: Send + Sync {
     ) -> Result<Revision> {
         let item = ChangesetItem {
             revision,
-            expected_head,
+            expected_head: expected_head.into(),
             lock_holder: lock_holder.map(Claimant::from),
         };
         let mut revs = self
@@ -658,6 +658,14 @@ pub trait MetadataStore: Send + Sync {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
+
+    /// `revision_at` for each of `paths` that has one, in any order, walking the history once.
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>>;
 
     /// The policy file's revision at `commit`, as `revision_at` gives it. A store may keep it per commit so the read
     /// does not walk the history.

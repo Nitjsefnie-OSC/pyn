@@ -99,7 +99,7 @@ impl<'a> Lines<'a> {
     /// Whether the server's branch has the revision while its commit `at` does not yet; not when the server does not say
     /// so.
     pub(crate) fn came_after(&mut self, path: &str, revision: u64, at: &ObjectId) -> Result<bool> {
-        let has = |all: &[api::Revision]| all.iter().any(|r| r.id == revision);
+        let has = |all: &[api::Revision]| all.iter().any(|r| r.id == Some(revision));
         let then = self.history(path, Some(&at.to_hex()))?.map(has);
         Ok(then == Some(false) && self.history(path, None)?.is_some_and(has))
     }
@@ -198,7 +198,7 @@ impl<'a> Lines<'a> {
         let Some(all) = self.history(path, at)? else {
             return Ok(None);
         };
-        let Some(own) = all.iter().find(|r| r.id == revision).cloned() else {
+        let Some(own) = all.iter().find(|r| r.id == Some(revision)).cloned() else {
             return Ok(None);
         };
         let upto = match before(all, &own).or_else(|| stored(store?, all, &own)) {
@@ -306,15 +306,15 @@ impl<'a> Lines<'a> {
             _ if line.content != taken.hash => return Ok(None),
             // Content of a commit the server lacks is an edit of the revision it is listed with.
             (Some(there), _) => (
-                there.revision != taken.revision
-                    && line.upto.get(&there.revision) == Some(&there.content),
-                there.revision,
+                there.revision != Some(taken.revision)
+                    && line.upto.get(&there.revision.unwrap_or_default()) == Some(&there.content),
+                there.revision.unwrap_or_default(),
             ),
             (None, Some(last)) => (
                 last.deleted
-                    && last.id != taken.revision
-                    && line.upto.get(&last.id) == Some(&last.content),
-                last.id,
+                    && last.id != Some(taken.revision)
+                    && line.upto.get(&last.id.unwrap_or_default()) == Some(&last.content),
+                last.id.unwrap_or_default(),
             ),
             (None, None) => (true, 0),
         };
@@ -328,7 +328,9 @@ impl<'a> Lines<'a> {
 }
 
 fn contents(all: &[api::Revision]) -> BTreeMap<u64, String> {
-    all.iter().map(|r| (r.id, r.content.clone())).collect()
+    all.iter()
+        .map(|r| (r.id.unwrap_or_default(), r.content.clone()))
+        .collect()
 }
 
 /// What `own` builds on, when each revision up to it in `all`, a history that has it, is based on the one before.
@@ -338,10 +340,10 @@ fn before(all: &[api::Revision], own: &api::Revision) -> Option<BTreeMap<u64, St
         if r.base != last {
             return None;
         }
-        last = Some(r.id);
+        last = Some(r.id.unwrap_or_default());
     }
     let mut upto = contents(all);
-    upto.retain(|id, _| *id <= own.id);
+    upto.retain(|id, _| *id <= own.id.unwrap_or_default());
     Some(upto)
 }
 
@@ -359,7 +361,7 @@ fn stored(
     let mut upto = BTreeMap::new();
     for r in all.iter().filter(|r| r.id <= own.id) {
         if below.contains(&here(r)?) {
-            upto.insert(r.id, r.content.clone());
+            upto.insert(r.id.unwrap_or_default(), r.content.clone());
         }
     }
     Some(upto)

@@ -62,7 +62,7 @@ pub(crate) fn newer(
     }
     let there: BTreeMap<&str, u64> = entries
         .iter()
-        .map(|e| (e.path.as_str(), e.revision))
+        .map(|e| (e.path.as_str(), e.revision.unwrap_or_default()))
         .collect();
     // The store knows most files that are older, which saves asking the server about each.
     let lower = out
@@ -148,7 +148,7 @@ impl Taken {
         for (target, entries) in &lists {
             let there: BTreeMap<&str, u64> = entries
                 .iter()
-                .map(|e| (e.path.as_str(), e.revision))
+                .map(|e| (e.path.as_str(), e.revision.unwrap_or_default()))
                 .collect();
             let there = |path: &str| there.get(path).copied();
             let gone = newer.keys().map(String::as_str);

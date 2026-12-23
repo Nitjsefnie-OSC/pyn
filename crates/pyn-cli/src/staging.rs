@@ -883,6 +883,7 @@ fn commit_to_server(
     for (path, staged) in &index.entries {
         if staged.deleted {
             deletions.push(api::ChangesetDeletion {
+                base_commit: None,
                 path: path.clone(),
                 base_revision: staged.base_revision,
             });
@@ -902,6 +903,7 @@ fn commit_to_server(
             );
         }
         entries.push(api::ChangesetEntry {
+            base_commit: None,
             path: path.clone(),
             content: sent,
             file_mode: Some(staged.file_mode),
@@ -924,13 +926,28 @@ fn commit_to_server(
     })?;
     let (made, gone) = response.revisions.split_at(written.len());
     for (rev, (path, staged)) in made.iter().zip(&written) {
-        sync::after_commit(backend, ws, path, rev.id, &staged.hash, staged.file_mode)?;
-        say!("{} is now at revision {}", rev.path, rev.id);
+        sync::after_commit(
+            backend,
+            ws,
+            path,
+            rev.id.unwrap_or_default(),
+            &staged.hash,
+            staged.file_mode,
+        )?;
+        say!(
+            "{} is now at revision {}",
+            rev.path,
+            rev.id.unwrap_or_default()
+        );
     }
     let mut state = ws.load_state()?;
     for (rev, path) in gone.iter().zip(&removed) {
         state.remove(path.as_str());
-        say!("{} was deleted at revision {}", rev.path, rev.id);
+        say!(
+            "{} was deleted at revision {}",
+            rev.path,
+            rev.id.unwrap_or_default()
+        );
     }
     if !removed.is_empty() {
         ws.save_state(&state)?;

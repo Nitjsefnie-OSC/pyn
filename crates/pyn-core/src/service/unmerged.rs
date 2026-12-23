@@ -1,5 +1,6 @@
 //! Changes to a path that sit on other branches, for a warning when the path is locked.
 
+use pyn_object::ObjectId;
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
@@ -13,6 +14,7 @@ use crate::types::{RepoPath, RevisionId, UserId};
 pub struct UnmergedChange {
     pub branch: String,
     pub revision: RevisionId,
+    pub commit: ObjectId,
     pub author: UserId,
     pub at: DateTime<Utc>,
 }
@@ -41,6 +43,7 @@ impl RepoService {
                 found.push(UnmergedChange {
                     branch: other.name.clone(),
                     revision: rev.id,
+                    commit: rev.commit,
                     author: rev.author,
                     at: rev.created_at,
                 });

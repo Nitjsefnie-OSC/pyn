@@ -3902,7 +3902,7 @@ fn run(cli: Cli) -> Result<()> {
                 let (taken, forwarded) = match take(base) {
                     Err(e) if (unmodified || edited) && is_stale_base(&e) => {
                         match server_head_revision(&backend, &path)?
-                            .filter(|r| !r.deleted && Some(r.id) != known)
+                            .filter(|r| !r.deleted && r.id != known)
                         {
                             Some(head) => {
                                 let base = LockBase {
@@ -3978,12 +3978,16 @@ fn run(cli: Cli) -> Result<()> {
                     let known = w.load_state()?.get(&path).map(|k| k.revision);
                     if updated {
                         if !json_out::on() {
-                            println!("updated {} to revision {}", head.path, head.id);
+                            println!(
+                                "updated {} to revision {}",
+                                head.path,
+                                head.id.unwrap_or_default()
+                            );
                         }
-                    } else if known != Some(head.id) {
+                    } else if known != Some(head.id.unwrap_or_default()) {
                         let pending = stale_edit::Pending {
                             base: known.unwrap_or_default(),
-                            head: head.id,
+                            head: head.id.unwrap_or_default(),
                         };
                         stale_edit::mark(w, &path, pending)?;
                         let side = match side {
@@ -4013,7 +4017,7 @@ fn run(cli: Cli) -> Result<()> {
                                 stale_edit::keep_mine(&backend, w, head)?;
                                 said.push(format!(
                                     "kept your changes to {path} as an edit of revision {}; commit and push them as the next revision",
-                                    head.id
+                                    head.id.unwrap_or_default()
                                 ));
                                 serde_json::json!({ "kept": "mine" })
                             }
@@ -4021,7 +4025,7 @@ fn run(cli: Cli) -> Result<()> {
                                 let aside = stale_edit::take_theirs(&backend, w, head, &l)?;
                                 said.push(format!(
                                     "updated {path} to revision {}; your changes are in {aside}",
-                                    head.id
+                                    head.id.unwrap_or_default()
                                 ));
                                 serde_json::json!({ "kept": "theirs", "set_aside": aside })
                             }
@@ -4171,6 +4175,7 @@ fn run(cli: Cli) -> Result<()> {
             for path in named {
                 let (file_mode, hash) = localfile::upload(&backend, &w.dest(&path)?)?;
                 entries.push(api::ChangesetEntry {
+                    base_commit: None,
                     path: path.clone(),
                     content: hash.clone(),
                     file_mode: Some(file_mode),
@@ -4189,8 +4194,19 @@ fn run(cli: Cli) -> Result<()> {
                 .map_err(|e| behind_hint(e, true))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
-                sync::after_commit(&backend, w, path, rev.id, hash, *file_mode)?;
-                quiet::say!("{} is now at revision {}", rev.path, rev.id);
+                sync::after_commit(
+                    &backend,
+                    w,
+                    path,
+                    rev.id.unwrap_or_default(),
+                    hash,
+                    *file_mode,
+                )?;
+                quiet::say!(
+                    "{} is now at revision {}",
+                    rev.path,
+                    rev.id.unwrap_or_default()
+                );
                 done.push(path.clone());
             }
             staging::Index::forget(w, &done)?;
@@ -4236,6 +4252,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let (file_mode, hash) = localfile::upload(&backend, &file)?;
             let body = api::CheckinRequest {
+                base_commit: None,
                 path: path.clone(),
                 content: hash.clone(),
                 file_mode: Some(file_mode),
@@ -4247,10 +4264,17 @@ fn run(cli: Cli) -> Result<()> {
                 .commit_file(&body)
                 .map_err(|e| behind_hint(e, ws.is_some()))?;
             if let Some(w) = &ws {
-                sync::after_commit(&backend, w, &path, r.id, &hash, file_mode)?;
+                sync::after_commit(
+                    &backend,
+                    w,
+                    &path,
+                    r.id.unwrap_or_default(),
+                    &hash,
+                    file_mode,
+                )?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
             }
-            quiet::say!("{} is now at revision {}", r.path, r.id);
+            quiet::say!("{} is now at revision {}", r.path, r.id.unwrap_or_default());
             stranded::print(
                 "The policy change left shared versions on other branches that can no longer merge:",
                 &r.stranded,
@@ -4870,7 +4894,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
                         "{} ({}, r{})",
                         commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
                         commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                        r.id
+                        r.id.unwrap_or_default()
                     )
                 }),
             ]
@@ -5323,7 +5347,7 @@ fn revision_row(
         log_list::Row::Server(r) => (
             &r.commit,
             match exclusive.contains(&r.path) {
-                true => format!("r{}", r.id),
+                true => format!("r{}", r.id.unwrap_or_default()),
                 false => "-".to_string(),
             },
             commit_format::shown_name(&r.author, r.author_current.as_deref()),
@@ -5406,20 +5430,20 @@ fn restore(
         .with_context(|| format!("{path} has no revisions"))?;
     let source = revs
         .iter()
-        .find(|r| r.id == revision)
+        .find(|r| r.id == Some(revision))
         .with_context(|| format!("{path} has no revision {revision}"))?;
     println!(
         "Restore {path} to r{} ({}, \"{}\").",
-        source.id,
+        source.id.unwrap_or_default(),
         commit_format::shown_name(&source.author, source.author_current.as_deref()),
         commit_format::subject_and_body(source.message.as_deref().unwrap_or_default()).0
     );
     println!(
         "The current head r{} ({}, \"{}\") stays in history; the restore becomes r{}.",
-        head.id,
+        head.id.unwrap_or_default(),
         commit_format::shown_name(&head.author, head.author_current.as_deref()),
         commit_format::subject_and_body(head.message.as_deref().unwrap_or_default()).0,
-        head.id.saturating_add(1)
+        head.id.unwrap_or_default().saturating_add(1)
     );
     if !yes {
         eprint!("Type the path to confirm: ");
@@ -5432,15 +5456,16 @@ fn restore(
     let body = api::RestoreRequest {
         path: path.clone(),
         revision,
-        base_revision: head.id,
-        confirm: format!("{path}@r{}", head.id),
+        base_revision: head.id.unwrap_or_default(),
+        confirm: format!("{path}@r{}", head.id.unwrap_or_default()),
         message,
         branch: None,
     };
     let r = backend.restore(&body)?;
     println!(
         "{} is now at revision {}, restored from r{revision}",
-        r.path, r.id
+        r.path,
+        r.id.unwrap_or_default()
     );
     Ok(())
 }
@@ -5464,6 +5489,7 @@ fn submit_file(
         .send(api.request(Method::PUT, repo.join("/objects")).body(bytes))?
         .json()?;
     let body = api::CheckinRequest {
+        base_commit: None,
         path: path.into(),
         content: put.content,
         file_mode: None,

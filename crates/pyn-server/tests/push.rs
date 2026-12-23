@@ -622,7 +622,7 @@ async fn a_push_deletes_a_shared_path() {
     assert_eq!(done.revisions.len(), 1);
     let rev = &done.revisions[0];
     assert!(rev.deleted && rev.path == "Source/dir/b.txt");
-    assert_eq!((rev.id, rev.base), (2, Some(1)));
+    assert_eq!((rev.id.unwrap(), rev.base), (2, Some(1)));
     assert!(done.stranded.is_empty());
 
     let r = send(
@@ -1011,7 +1011,7 @@ async fn a_fetch_lists_commits_with_their_pointers_and_trees_and_honours_haves()
     assert_eq!(
         pointer
             .iter()
-            .map(|r| (r.path.as_str(), r.id))
+            .map(|r| (r.path.as_str(), r.id.unwrap()))
             .collect::<Vec<_>>(),
         [("Source/a.txt", 2)]
     );
@@ -1132,7 +1132,7 @@ async fn a_fetch_carries_the_pointers_a_merge_commit_adopted() {
     assert_eq!(
         last.pointers
             .iter()
-            .map(|r| (r.path.as_str(), r.id))
+            .map(|r| (r.path.as_str(), r.id.unwrap()))
             .collect::<Vec<_>>(),
         [("Content/x.umap", 2)]
     );
@@ -1281,7 +1281,7 @@ async fn a_rejected_push_is_resolved_by_pushing_a_merge_commit() {
     assert_eq!(
         last.pointers
             .iter()
-            .map(|r| (r.path.as_str(), r.id))
+            .map(|r| (r.path.as_str(), r.id.unwrap()))
             .collect::<Vec<_>>(),
         [("Content/x.umap", 2), ("Source/b.txt", 2)]
     );
@@ -1384,7 +1384,10 @@ async fn a_pushed_merge_of_diverged_exclusive_pointers_needs_a_resolution_under_
     );
     let done: api::PushResponse = r.json();
     assert_eq!(done.revisions.len(), 1);
-    assert_eq!((done.revisions[0].id, done.revisions[0].base), (4, Some(3)));
+    assert_eq!(
+        (done.revisions[0].id.unwrap(), done.revisions[0].base),
+        (4, Some(3))
+    );
 }
 
 #[tokio::test]
@@ -2083,7 +2086,7 @@ async fn a_packed_push_asked_for_paths_answers_each_changed_path_once() {
     let paths: Vec<_> = done
         .paths
         .iter()
-        .map(|p| (p.path.as_str(), p.revision, p.deleted))
+        .map(|p| (p.path.as_str(), p.revision.unwrap(), p.deleted))
         .collect();
     assert_eq!(paths, [("Docs/b.txt", 2, true), ("Source/a.txt", 2, false)]);
     let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
@@ -2264,7 +2267,7 @@ async fn a_first_push_with_merges_and_exclusive_edits_lands_whole_without_locks(
         .json::<api::HistoryPage>()
         .revisions
         .iter()
-        .map(|r| r.id)
+        .map(|r| r.id.unwrap())
         .collect();
     assert_eq!(ids, [1, 2, 3, 4, 5], "one revision per edit, in order");
 
@@ -2618,7 +2621,10 @@ async fn the_answer_to_a_first_push_lists_no_revision_and_each_paths_newest_with
         ];
         if route.ends_with("paths") {
             assert!(done.revisions.is_empty());
-            let paths = done.paths.iter().map(|p| (p.path.as_str(), p.revision));
+            let paths = done
+                .paths
+                .iter()
+                .map(|p| (p.path.as_str(), p.revision.unwrap()));
             assert_eq!(paths.collect::<Vec<_>>(), newest);
             let counts = done.counts.unwrap();
             assert_eq!((counts.commits, counts.revisions), (5, 5), "{counts:?}");

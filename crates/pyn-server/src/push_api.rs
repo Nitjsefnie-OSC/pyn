@@ -217,7 +217,7 @@ fn last_per_path(revisions: Vec<Revision>) -> Vec<api::PushedPath> {
 fn pushed_path(rev: Revision) -> api::PushedPath {
     api::PushedPath {
         path: rev.path.to_string(),
-        revision: rev.id.0,
+        revision: Some(rev.id.0),
         mode: crate::mode_dto(rev.mode.unwrap_or(pyn_core::Mode::Exclusive)),
         deleted: rev.deleted,
     }

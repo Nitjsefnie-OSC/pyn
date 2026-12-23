@@ -514,9 +514,12 @@ pub(crate) fn entries_checked(
         let known = (server.get(&path).into_iter().flatten())
             .max_by_key(|e| (e.content == content, e.revision));
         let (revision, mode) = match (known, &policy) {
-            (Some(s), _) if s.content == content => (s.revision, s.mode),
-            (_, Some(p)) => (known.map_or(0, |s| s.revision), p.mode_for(&path)),
-            (Some(s), None) => (s.revision, s.mode),
+            (Some(s), _) if s.content == content => (s.revision.unwrap_or_default(), s.mode),
+            (_, Some(p)) => (
+                known.map_or(0, |s| s.revision.unwrap_or_default()),
+                p.mode_for(&path),
+            ),
+            (Some(s), None) => (s.revision.unwrap_or_default(), s.mode),
             (None, None) => (0, api::Mode::Shared),
         };
         let edited = mode == api::Mode::Exclusive && known.is_none_or(|s| s.content != content);
@@ -527,7 +530,7 @@ pub(crate) fn entries_checked(
         out.push(api::SnapshotEntry {
             path,
             mode,
-            revision,
+            revision: Some(revision),
             content,
             file_mode: local_sync::api_mode(entry.mode)?,
         });
@@ -831,9 +834,9 @@ pub(crate) fn bring_to(
     // Content the server has no revision of yet still builds on the revision the copy was at.
     for (path, step) in &mut steps {
         if let (Step::Adopt(w) | Step::Fetch(w, _), Some(known)) = (step, state.get(path))
-            && w.revision == 0
+            && w.revision == Some(0)
         {
-            w.revision = known.revision;
+            w.revision = Some(known.revision);
         }
     }
     let locks: Vec<api::Lock> = backend

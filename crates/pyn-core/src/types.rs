@@ -392,11 +392,45 @@ pub struct NewRevision {
     pub pieces: Vec<(ObjectId, u64)>,
 }
 
+/// What a write requires the path to hold on the branch, checked inside the write transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectedHead {
+    /// The branch's pointer for the path is this revision.
+    Revision(Option<RevisionId>),
+    /// The path holds this content and mode, or no file. `revision` only names the base in a refusal.
+    Content {
+        revision: Option<RevisionId>,
+        file: Option<(ObjectId, FileMode)>,
+    },
+}
+
+impl ExpectedHead {
+    pub fn revision(&self) -> Option<RevisionId> {
+        match self {
+            Self::Revision(revision) | Self::Content { revision, .. } => *revision,
+        }
+    }
+
+    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is only read for `Content`.
+    pub fn holds(&self, pointer: Option<RevisionId>, file: Option<(ObjectId, FileMode)>) -> bool {
+        match self {
+            Self::Revision(revision) => *revision == pointer,
+            Self::Content { file: seen, .. } => *seen == file,
+        }
+    }
+}
+
+impl From<Option<RevisionId>> for ExpectedHead {
+    fn from(revision: Option<RevisionId>) -> Self {
+        Self::Revision(revision)
+    }
+}
+
 /// One path of a changeset: its revision, the head it must be based on and, for an exclusive path, the lock holder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangesetItem {
     pub revision: NewRevision,
-    pub expected_head: Option<RevisionId>,
+    pub expected_head: ExpectedHead,
     pub lock_holder: Option<Claimant>,
 }
 

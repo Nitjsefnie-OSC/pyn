@@ -661,7 +661,7 @@ async fn a_changeset_removes_a_path_no_client_can_write() {
             from_client: false,
             pieces: Vec::new(),
         },
-        expected_head: None,
+        expected_head: None.into(),
         lock_holder: None,
     };
     meta.commit_changeset_on(&repo, "main", vec![item], now, None)

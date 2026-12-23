@@ -36,14 +36,14 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         .count();
     for e in &server {
         if let Some(known) = state.get(&e.path) {
-            behind += usize::from(known.revision != e.revision);
+            behind += usize::from(known.revision != e.revision.unwrap_or_default());
         } else if localfile::read(&ws.abs(&e.path))
             .is_ok_and(|(_, bytes)| crate::workspace::hash_of(&bytes) == e.content)
         {
             state.insert(
                 e.path.clone(),
                 FileState {
-                    revision: e.revision,
+                    revision: e.revision.unwrap_or_default(),
                     hash: e.content.clone(),
                     legacy: false,
                     mode: sync::mode_name(e.mode).to_string(),

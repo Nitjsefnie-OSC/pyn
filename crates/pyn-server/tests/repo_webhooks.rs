@@ -757,7 +757,7 @@ async fn branch_moves_policy_and_membership_carry_their_facts() {
     assert_eq!(first.head, head.to_string());
     assert_eq!(first.repo, "game");
     assert!(data.iter().any(
-        |d| matches!(d, api::EventData::PolicyChanged(p) if p.actor == "alice" && p.revision == before.0 + 1)
+        |d| matches!(d, api::EventData::PolicyChanged(p) if p.actor == "alice" && p.revision == Some(before.0 + 1))
     ));
     assert!(
         data.iter()

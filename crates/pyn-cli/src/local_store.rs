@@ -712,7 +712,7 @@ mod tests {
 
     fn revision(n: u64, path: &str, bytes: &[u8], deleted: bool, commit: &str) -> api::Revision {
         api::Revision {
-            id: n,
+            id: Some(n),
             path: path.into(),
             content: blob_id(bytes),
             legacy_content: None,

@@ -121,8 +121,9 @@ pub struct CommitDiff {
 pub struct FileLines {
     pub path: String,
     pub commit: String,
-    /// The path's revision number at that commit.
-    pub revision: u64,
+    /// The path's revision number at that commit; null for a shared path.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
     /// Lines in the whole file.
     pub total: u32,
     /// The number of the first line in `lines`, counting from 1.

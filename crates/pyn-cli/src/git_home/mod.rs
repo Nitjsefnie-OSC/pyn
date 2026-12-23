@@ -602,6 +602,7 @@ impl Backend for GitHome {
                     path: path_string(&path),
                     mode: api::Mode::Shared,
                     revision: None,
+                    content: None,
                     file_mode: file_mode(e.mode)?,
                     lock: None,
                 })
@@ -721,7 +722,7 @@ impl Backend for GitHome {
                 Some(api::SnapshotEntry {
                     path: path_string(&path),
                     mode: api::Mode::Shared,
-                    revision: 0,
+                    revision: Some(0),
                     content: e.id.to_hex(),
                     file_mode: file_mode(e.mode)?,
                 })

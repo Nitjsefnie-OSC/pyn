@@ -1278,7 +1278,7 @@ async fn commit_subjects(
 fn revision_dto(r: pyn_core::Revision) -> api::Revision {
     let created_at = r.own_time();
     api::Revision {
-        id: r.id.0,
+        id: Some(r.id.0),
         path: r.path.to_string(),
         content: r.content.to_hex(),
         legacy_content: r.legacy_content,
@@ -1309,7 +1309,7 @@ pub(crate) fn stranded_dto(v: pyn_core::StrandedVersion) -> api::StrandedVersion
         path: v.path.to_string(),
         branch: v.branch,
         branch_owner: v.branch_owner.to_string(),
-        revision: v.revision.0,
+        revision: Some(v.revision.0),
         commit: v.commit.to_hex(),
         author: v.author.to_string(),
         author_current: None,
@@ -1557,7 +1557,8 @@ async fn checkout(
         .into_iter()
         .map(|c| api::UnmergedChange {
             branch: c.branch,
-            revision: c.revision.0,
+            revision: Some(c.revision.0),
+            commit: Some(c.commit.to_hex()),
             author: c.author.to_string(),
             at: c.at,
         })
@@ -1618,9 +1619,9 @@ async fn renew(
 #[utoipa::path(post, tag = "Commits and history", summary = "Check in one file", path = "/v1/repos/{owner}/{name}/checkin", params(RepoAddress), request_body = api::CheckinRequest, responses(
     (status = 200, body = api::Revision),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
-    (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write), or invalid_rules for a malformed .pyn/pyn.toml"),
+    (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write), invalid_rules for a malformed .pyn/pyn.toml, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
     (status = 403, body = api::ErrorBody, description = "checking in .pyn/pyn.toml needs the edit_policy permission"),
-    (status = 404, body = api::ErrorBody, description = "branch_not_found"),
+    (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
 ))]
 async fn checkin(
     State(s): State<AppState>,
@@ -1631,9 +1632,13 @@ async fn checkin(
     }: RepoCaller,
     Json(req): Json<api::CheckinRequest>,
 ) -> ApiResult<Json<api::Revision>> {
+    let base = match req.base_commit {
+        Some(commit) => pyn_core::Base::Commit(commit),
+        None => pyn_core::Base::Revision(req.base_revision.map(RevisionId)),
+    };
     let recorded = repo
         .service
-        .checkin_recorded(
+        .checkin_based(
             &repo
                 .service
                 .branch_or_default(req.branch.as_deref())
@@ -1642,7 +1647,7 @@ async fn checkin(
             &RepoPath::new(req.path)?,
             parse_object_id(repo.service.algorithm(), &req.content)?,
             file_mode_from(req.file_mode),
-            req.base_revision.map(RevisionId),
+            &base,
             req.message,
         )
         .await?;
@@ -1655,8 +1660,8 @@ async fn checkin(
 #[utoipa::path(post, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/changesets", params(RepoAddress), request_body = api::ChangesetRequest, responses(
     (status = 200, body = api::ChangesetResponse),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again); nothing was checked in"),
-    (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or invalid_request for an empty changeset, a repeated path or .pyn/pyn.toml"),
-    (status = 404, body = api::ErrorBody, description = "branch_not_found, or path_not_found for a deletion of a path the branch does not have"),
+    (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or ambiguous_commit, or invalid_request for an empty changeset, a repeated path, .pyn/pyn.toml or a non-hex base_commit"),
+    (status = 404, body = api::ErrorBody, description = "branch_not_found, commit_not_found for an unknown base_commit, or path_not_found for a deletion of a path the branch does not have"),
 ))]
 /// Check several paths in and remove others atomically as one commit with one message
 async fn changeset(
@@ -1668,12 +1673,17 @@ async fn changeset(
     }: RepoCaller,
     Json(req): Json<api::ChangesetRequest>,
 ) -> ApiResult<Json<api::ChangesetResponse>> {
+    let mut commits = std::collections::BTreeMap::new();
     let entries = req
         .entries
         .into_iter()
         .map(|e| {
+            let path = RepoPath::new(e.path)?;
+            if let Some(commit) = e.base_commit {
+                commits.insert(path.clone(), commit);
+            }
             Ok(ChangeEntry {
-                path: RepoPath::new(e.path)?,
+                path,
                 content: parse_object_id(repo.service.algorithm(), &e.content)?,
                 file_mode: file_mode_from(e.file_mode),
                 base: e.base_revision.map(RevisionId),
@@ -1684,15 +1694,19 @@ async fn changeset(
         .deletions
         .into_iter()
         .map(|d| {
+            let path = RepoPath::from_stored(d.path)?;
+            if let Some(commit) = d.base_commit {
+                commits.insert(path.clone(), commit);
+            }
             Ok(Deletion {
-                path: RepoPath::from_stored(d.path)?,
+                path,
                 base: d.base_revision.map(RevisionId),
             })
         })
         .collect::<Result<Vec<_>, PynError>>()?;
     let revs = repo
         .service
-        .checkin_changes_on(
+        .checkin_changes_from(
             &repo
                 .service
                 .branch_or_default(req.branch.as_deref())
@@ -1700,6 +1714,7 @@ async fn changeset(
             &who,
             entries,
             deletions,
+            &commits,
             req.message,
         )
         .await?;
@@ -2393,7 +2408,7 @@ async fn snapshot(
         .map(|e| api::SnapshotEntry {
             path: e.path.to_string(),
             mode: mode_dto(e.mode),
-            revision: e.revision.id.0,
+            revision: Some(e.revision.id.0),
             content: e.revision.content.to_string(),
             file_mode: file_mode_dto(e.revision.file_mode),
         })
@@ -2428,6 +2443,7 @@ pub(crate) fn file_entry_dto(f: pyn_core::FileEntry, viewer: &Claimant) -> api::
         path: f.path.to_string(),
         mode: mode_dto(f.mode),
         revision: f.revision.map(|r| r.0),
+        content: f.content.map(|c| c.to_hex()),
         file_mode: file_mode_dto(f.file_mode),
         lock: f.lock.map(|l| lock_dto(l, viewer)),
     }

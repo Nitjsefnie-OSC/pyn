@@ -69,11 +69,11 @@ impl PynServer {
                 .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
                 .json()?;
             from_commits(&mut page.revisions, &page.commits);
-            let reached = page.revisions.last().is_some_and(|r| r.id >= id);
+            let reached = page.revisions.last().is_some_and(|r| r.id >= Some(id));
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             read.extend(page.revisions);
             if reached || !more {
-                let found = read.iter().find(|r| r.id == id).cloned();
+                let found = read.iter().find(|r| r.id == Some(id)).cloned();
                 return Ok((found, (!more).then_some(read)));
             }
         }
@@ -652,7 +652,10 @@ mod tests {
     fn a_paths_history_follows_the_cursor_in_pages_of_200() {
         let (api, canned) = api_with(vec![page(&[1, 2], Some("2")), page(&[3], None)]);
         let revs = PynServer::new(api).path_history("a").unwrap();
-        assert_eq!(revs.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            revs.iter().map(|r| r.id.unwrap()).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
         let seen = canned.seen.lock().unwrap();
         let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
         assert!(seen[0].contains(&pair("limit", "200")) && seen[0].contains(&pair("path", "a")));
@@ -679,7 +682,7 @@ mod tests {
     fn a_filtered_history_scan_may_page_through_empty_pages() {
         let (api, _) = api_with(vec![page(&[], Some("s1")), page(&[4], None)]);
         let revs = repo_history_at(&api, Some("*.c"), 10, None).unwrap();
-        assert_eq!(revs.iter().map(|r| r.id).collect::<Vec<_>>(), [4]);
+        assert_eq!(revs.iter().map(|r| r.id.unwrap()).collect::<Vec<_>>(), [4]);
 
         let (api, _) = api_with(vec![page(&[], Some("s1")), page(&[], Some("s1"))]);
         assert!(repo_history_at(&api, Some("*.c"), 10, None).is_err());

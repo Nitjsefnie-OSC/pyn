@@ -209,6 +209,7 @@ impl LocalStore {
                 mode: policy.mode_for(&path),
                 path,
                 revision: None,
+                content: None,
                 file_mode,
                 lock: None,
             })

@@ -48,7 +48,7 @@ impl BlameOver for Numbers<'_> {
         history
             .iter()
             .filter(|r| r.path == name && !r.deleted)
-            .filter_map(|r| Some((ObjectId::parse(&r.commit).ok()?, r.id)))
+            .filter_map(|r| Some((ObjectId::parse(&r.commit).ok()?, r.id?)))
             .collect()
     }
 

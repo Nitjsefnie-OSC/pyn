@@ -74,8 +74,13 @@ pub struct LockAgent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UnmergedChange {
     pub branch: String,
-    /// The path's revision number on that branch.
-    pub revision: u64,
+    /// The path's revision number on that branch; null for a version of a shared path, which `commit` names.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
+    /// The commit the version belongs to; absent from a server that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub commit: Option<String>,
     /// Who made the revision.
     pub author: String,
     pub at: DateTime<Utc>,
@@ -194,7 +199,9 @@ pub struct CommitMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Revision {
-    pub id: u64,
+    /// The revision number; null for a version of a shared path, which `commit` names.
+    #[schema(required = true)]
+    pub id: Option<u64>,
     pub path: String,
     /// The content's git blob id (SHA-256 hex of `blob <len>\0` followed by the content).
     pub content: String,
@@ -304,8 +311,9 @@ pub struct StrandedVersion {
     pub branch: String,
     /// Who created the branch; the audit log tells them (`version_stranded`).
     pub branch_owner: String,
-    /// The stranded revision of the path.
-    pub revision: u64,
+    /// The stranded revision of the path; null for a version of a shared path, which `commit` names.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
     /// The commit the revision belongs to.
     pub commit: String,
     /// Who made the stranded revision.
@@ -371,8 +379,10 @@ pub struct CommitPage {
 pub struct SnapshotEntry {
     pub path: String,
     pub mode: Mode,
-    pub revision: u64,
-    /// The content's git blob id at that revision.
+    /// Null for a shared path.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
+    /// The content's git blob id as of the commit.
     pub content: String,
     pub file_mode: FileMode,
 }
@@ -661,8 +671,14 @@ pub struct MergeConversion {
     /// Who made the policy change.
     pub by: String,
     pub at: DateTime<Utc>,
-    /// The diverged shared revision the conversion stranded, with its author and time.
-    pub diverged_revision: u64,
+    /// The diverged shared revision the conversion stranded, with its author and time; null once shared versions
+    /// have no number, when `diverged_commit` names it.
+    #[schema(required = true)]
+    pub diverged_revision: Option<u64>,
+    /// The commit of that version; absent from a server that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub diverged_commit: Option<String>,
     pub diverged_by: String,
     pub diverged_at: DateTime<Utc>,
 }
@@ -762,8 +778,13 @@ pub struct CheckinRequest {
     /// Defaults to `100644`.
     #[serde(default)]
     pub file_mode: Option<FileMode>,
-    /// The path's revision on the branch the commit is made on, for a shared or an exclusive path.
+    /// The path's revision on the branch the commit is made on; omit for a new file. Ignored when `base_commit` is set.
     pub base_revision: Option<u64>,
+    /// The commit the caller's copy is based on (full id or a unique prefix), on any branch. A shared path is
+    /// `stale_base` when its content, file mode or presence there differs from the branch's; an exclusive one when
+    /// its revision there is not the branch's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
     pub message: String,
     /// The branch the commit is made on; the default branch if omitted.
     pub branch: Option<String>,
@@ -779,14 +800,20 @@ pub struct ChangesetEntry {
     #[serde(default)]
     pub file_mode: Option<FileMode>,
     pub base_revision: Option<u64>,
+    /// As `CheckinRequest.base_commit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
 }
 
 /// One path a changeset removes. The path stays in history as a deletion revision (`Revision.deleted`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ChangesetDeletion {
     pub path: String,
-    /// The path's revision on the branch: the one being removed.
+    /// The path's revision on the branch: the one being removed. Ignored when `base_commit` is set.
     pub base_revision: Option<u64>,
+    /// As `CheckinRequest.base_commit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
 }
 
 /// Paths checked in and removed together: every base and lock check passes or nothing is written. An exclusive path,
@@ -858,7 +885,9 @@ pub struct PushResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PushedPath {
     pub path: String,
-    pub revision: u64,
+    /// Null for a shared path.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
     /// The mode the path's last revision was made under.
     pub mode: Mode,
     /// The revision removes the path from the branch.
@@ -1001,8 +1030,13 @@ pub enum Mode {
 pub struct FileEntry {
     pub path: String,
     pub mode: Mode,
-    /// Head revision; absent if the path is locked but has no revision yet.
+    /// Head revision; null if the path is locked but has no file yet, and for a shared path.
     pub revision: Option<u64>,
+    /// The file's git blob id at the commit read; absent for a path that is only locked, and from a server that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub content: Option<String>,
     /// The head revision's git file mode; `100644` when there is no revision.
     pub file_mode: FileMode,
     pub lock: Option<Lock>,

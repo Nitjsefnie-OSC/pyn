@@ -336,8 +336,8 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     let me = backend.whoami()?;
     let served: BTreeMap<String, u64> = crate::local_switch::entries_at(backend, &store, &target)?
         .into_iter()
-        .filter(|e| e.revision > 0)
-        .map(|e| (e.path, e.revision))
+        .filter(|e| e.revision > Some(0))
+        .map(|e| (e.path, e.revision.unwrap_or_default()))
         .collect();
     for path in &in_the_way {
         let file = ws.dest(path)?;

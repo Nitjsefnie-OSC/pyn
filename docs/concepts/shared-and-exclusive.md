@@ -88,6 +88,15 @@ default branch's file a version not edited from it needs your own lock ([new fil
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the
 lock, it only means the rejection comes at commit time instead of save time. A rejected change leaves nothing behind.
 
+A check-in, and each entry and deletion of a changeset, may name its base the same way, with `base_commit` (it wins over
+`base_revision`). What counts as stale depends on the path's mode:
+
+- A shared path is `stale_base` when its content, file mode or presence at that commit differs from the branch's. A change
+  that was made and then undone does not count, as in git's three-way merge.
+- An exclusive path is `stale_base` unless its revision at that commit is the branch's current one.
+
+The comparison is made in the step that writes, so of two writes from the same base only one is taken.
+
 A lock does not wait for a change on another branch. Publishing releases the lock, so a change to the path can sit on
 a branch no one has merged while the path is free to lock again. The grant then carries a warning, `unmerged_changes`: each
 other branch whose current revision of the path is not in the locking branch's history of it, with its revision number, who made

@@ -1176,7 +1176,7 @@ impl<'a> Judge<'a> {
             let mut modes = HashMap::new();
             for e in listed {
                 self.revisions
-                    .insert(e.path.clone(), (e.revision, e.content));
+                    .insert(e.path.clone(), (e.revision.unwrap_or_default(), e.content));
                 modes.insert(e.path, e.mode == api::Mode::Shared);
             }
             self.modes = Some(modes);
@@ -2157,7 +2157,7 @@ fn fast_forward_remote(
         .filter_map(|c| {
             Some(api::PushedPath {
                 path: c.path.clone(),
-                revision: c.revision?,
+                revision: Some(c.revision?),
                 mode: c.mode,
                 deleted: false,
             })
@@ -2170,7 +2170,7 @@ fn fast_forward_remote(
             .flatten()
             .map(|path| api::PushedPath {
                 path,
-                revision: 0,
+                revision: Some(0),
                 mode: api::Mode::Shared,
                 deleted: true,
             }),
@@ -2225,7 +2225,10 @@ fn adopt_pushed(
         .collect::<Result<Vec<_>>>()?;
     let made: Vec<_> = contents
         .iter()
-        .map(|(p, hash, file_mode)| (p.path.as_str(), p.revision, hash.as_str(), *file_mode))
+        .map(|(p, hash, file_mode)| {
+            let revision = p.revision.unwrap_or_default();
+            (p.path.as_str(), revision, hash.as_str(), *file_mode)
+        })
         .collect();
     if store.tip(local)?.as_ref() == Some(tip) && !merging::in_progress(ws) {
         sync::after_commits(backend, ws, &made)?;

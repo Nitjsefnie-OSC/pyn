@@ -113,7 +113,7 @@ async fn a_capped_commit_during_an_import_does_not_deadlock_with_it() {
                     from_client: false,
                     pieces: Vec::new(),
                 },
-                expected_head: None,
+                expected_head: None.into(),
                 lock_holder: None,
             };
             let cap = StorageCap {

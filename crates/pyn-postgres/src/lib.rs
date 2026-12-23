@@ -18,15 +18,16 @@ use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, CommitSubject, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits,
-    HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock,
-    LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant, MetadataStore,
-    Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp,
-    PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies,
-    RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
-    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FolderUsage, ForkCopy,
+    ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject,
+    Lock, LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant,
+    MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person,
+    PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM,
+    RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
+    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
+    ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId,
+    TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard,
+    subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -581,6 +582,26 @@ async fn release_spellings(
     rows.iter().map(lock_from).collect()
 }
 
+/// The content and mode of the path's revision `id`; `None` for no revision or a deletion.
+async fn live_file(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    path: &RepoPath,
+    id: i64,
+) -> Result<Option<(ObjectId, FileMode)>> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT content, file_mode FROM revisions WHERE repo = $1 AND path = $2 AND id = $3 AND NOT deleted",
+    )
+    .bind(repo.as_str())
+    .bind(path.as_str())
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    row.map(|(content, mode)| Ok((object_id(&content, "content")?, file_mode_from(&mode)?)))
+        .transpose()
+}
+
 /// Appends the revision inside `tx` if its head and lock checks pass; the caller commits.
 #[allow(clippy::too_many_arguments)]
 async fn append_revision(
@@ -626,7 +647,6 @@ async fn append_revision(
         }
     }
 
-    let expected = expected_head.map_or(0, |r| key(r.0));
     let line: i64 = sqlx::query_scalar(
         "SELECT COALESCE(max(id), 0) FROM revisions WHERE repo = $1 AND path = $2",
     )
@@ -636,11 +656,16 @@ async fn append_revision(
     .await
     .map_err(db)?;
     let base = at_branch.get(revision.path.as_str()).copied().unwrap_or(0);
-    if base != expected {
+    let pointer = u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId);
+    let file = match &expected_head {
+        ExpectedHead::Content { .. } => live_file(tx, repo, &revision.path, base).await?,
+        ExpectedHead::Revision(_) => None,
+    };
+    if !expected_head.holds(pointer, file) {
         return Err(PynError::StaleBase {
             path: revision.path,
-            expected: expected_head,
-            actual: u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId),
+            expected: expected_head.revision(),
+            actual: pointer,
         });
     }
     let previous: Option<RevisionHash> = sqlx::query_scalar::<_, Option<String>>(
@@ -667,7 +692,7 @@ async fn append_revision(
     let created = revision.create(
         RevisionId(stored(next, "revision id")?),
         previous,
-        expected_head,
+        pointer,
         commit.1,
     );
     // A new revision keeps no copy of its commit's author and time: they are read from the commit.
@@ -712,7 +737,7 @@ async fn append_revision(
 
     let stale = |actual| PynError::StaleBase {
         path: path.clone(),
-        expected: expected_head,
+        expected: expected_head.revision(),
         actual,
     };
     match inserted {
@@ -4233,6 +4258,30 @@ impl MetadataStore for PgMetadataStore {
         };
         self.get_revision(repo, path, RevisionId(stored(id, "revision id")?))
             .await
+    }
+
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>> {
+        let only: Vec<String> = paths.iter().map(|p| p.as_str().to_string()).collect();
+        let (paths, ids): (Vec<String>, Vec<i64>) = pointers(&self.pool, repo, commit, Some(&only))
+            .await?
+            .into_iter()
+            .unzip();
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+             WHERE repo = $1 AND (path, id) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))"
+        )))
+        .bind(repo.as_str())
+        .bind(paths)
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(revision_from).collect()
     }
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {

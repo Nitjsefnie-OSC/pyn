@@ -161,7 +161,7 @@ fn overlay(
     for entry in &mut entries {
         match snap.get(entry.path.as_str()) {
             Some(s) => {
-                entry.revision = Some(s.revision);
+                entry.revision = Some(s.revision.unwrap_or_default());
                 entry.mode = s.mode;
                 entry.file_mode = s.file_mode;
             }
@@ -175,7 +175,8 @@ fn overlay(
             .map(|s| api::FileEntry {
                 path: s.path.clone(),
                 mode: s.mode,
-                revision: Some(s.revision),
+                revision: Some(s.revision.unwrap_or_default()),
+                content: Some(s.content.clone()),
                 file_mode: s.file_mode,
                 lock: None,
             }),
@@ -1099,7 +1100,8 @@ impl Apart<'_> {
         let contents = self.contents.get_or_insert_with(|| {
             let listed = backend.snapshot(commit).map(|(_, all)| all);
             let all = listed.unwrap_or_default().into_iter();
-            all.map(|e| (e.path, (e.revision, e.content))).collect()
+            all.map(|e| (e.path, (e.revision.unwrap_or_default(), e.content)))
+                .collect()
         });
         let content = contents.get(path).filter(|(r, _)| *r == revision);
         let there = (revision, content.map(|(_, c)| c.as_str()));
@@ -1156,7 +1158,7 @@ fn find_revisions(
             && known.revision == 0
             && known.hash == entry.content
         {
-            known.revision = entry.revision;
+            known.revision = entry.revision.unwrap_or_default();
         }
     }
     Ok(())
@@ -1244,7 +1246,10 @@ pub(crate) fn merged_revisions(
         return Ok(BTreeMap::new());
     }
     let (_, snap) = backend.snapshot(Some(&published.to_hex()))?;
-    Ok(snap.into_iter().map(|e| (e.path, e.revision)).collect())
+    Ok(snap
+        .into_iter()
+        .map(|e| (e.path, e.revision.unwrap_or_default()))
+        .collect())
 }
 
 fn local_changes(known: &FileState, path: &Path) -> Result<bool> {
@@ -1274,7 +1279,8 @@ pub fn fast_forward(
     let entry = api::FileEntry {
         path: head.path.clone(),
         mode: api::Mode::Exclusive,
-        revision: Some(head.id),
+        revision: Some(head.id.unwrap_or_default()),
+        content: Some(head.content.clone()),
         file_mode: head.file_mode,
         lock: Some(lock.clone()),
     };
@@ -1286,7 +1292,7 @@ pub fn fast_forward(
             backend,
             ws,
             &entry,
-            (head.id, &Seen::at(ws, &head.path)?),
+            (head.id.unwrap_or_default(), &Seen::at(ws, &head.path)?),
             lock.holder(),
         )?,
     );
@@ -1310,14 +1316,16 @@ pub fn fast_forward_unmodified(
     std::fs::create_dir_all(&cache)?;
     let incoming = cache.join(format!("locked-{}", std::process::id()));
     let placed = (|| {
-        let (_, hash) = backend.download(&head.path, Some(head.id), &incoming)?;
+        let (_, hash) =
+            backend.download(&head.path, Some(head.id.unwrap_or_default()), &incoming)?;
         if !unmodified(ws, &head.path)? {
             return Ok(false);
         }
         let entry = api::FileEntry {
             path: head.path.clone(),
             mode: api::Mode::Exclusive,
-            revision: Some(head.id),
+            revision: Some(head.id.unwrap_or_default()),
+            content: Some(head.content.clone()),
             file_mode: head.file_mode,
             lock: Some(lock.clone()),
         };
@@ -1325,7 +1333,13 @@ pub fn fast_forward_unmodified(
         set_read_only(&target, false)?;
         crate::platform::replace_file(&incoming, &target)
             .with_context(|| format!("writing {}", target.display()))?;
-        let file = self::placed(ws, &entry, &target, (head.id, hash), lock.holder())?;
+        let file = self::placed(
+            ws,
+            &entry,
+            &target,
+            (head.id.unwrap_or_default(), hash),
+            lock.holder(),
+        )?;
         let mut state = ws.load_state()?;
         state.insert(head.path.clone(), file);
         ws.save_state(&state)?;

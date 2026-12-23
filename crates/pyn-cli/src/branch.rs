@@ -994,7 +994,7 @@ pub(crate) enum Step {
 
 pub(crate) fn state_of(entry: &api::SnapshotEntry) -> FileState {
     FileState {
-        revision: entry.revision,
+        revision: entry.revision.unwrap_or_default(),
         hash: entry.content.clone(),
         legacy: false,
         mode: mode_name(entry.mode).to_string(),
@@ -1200,7 +1200,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
 pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
     index.entries.retain(|path, entry| match steps.get(path) {
         Some(Step::Adopt(w)) => {
-            entry.base_revision = Some(w.revision);
+            entry.base_revision = Some(w.revision.unwrap_or_default());
             true
         }
         Some(Step::Fetch(..) | Step::Remove(_)) => false,
@@ -1296,7 +1296,7 @@ pub(crate) fn stage(
             std::fs::create_dir_all(&staged.dir)
                 .with_context(|| format!("creating {}", staged.dir.display()))?;
             let file = staged.dir.join(n.to_string());
-            let found = download(path, w.revision, &file)
+            let found = download(path, w.revision.unwrap_or_default(), &file)
                 .with_context(|| format!("reading the content of {path}; no file was changed"))?;
             staged.files.insert(path.clone(), (file, found));
         }
@@ -1308,7 +1308,8 @@ pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::Fi
     api::FileEntry {
         path: w.path.clone(),
         mode: w.mode,
-        revision: Some(w.revision),
+        revision: Some(w.revision.unwrap_or_default()),
+        content: Some(w.content.clone()),
         file_mode: w.file_mode,
         lock: locks.iter().find(|l| l.path == w.path).cloned(),
     }
@@ -1405,7 +1406,7 @@ pub(crate) fn restore_paths(
                     .with_context(|| format!("{path} is not in the snapshot"))?;
                 (
                     file_entry(w, &locks),
-                    w.revision,
+                    w.revision.unwrap_or_default(),
                     Some((w.content.as_str(), w.file_mode)),
                 )
             }
@@ -1422,6 +1423,7 @@ pub(crate) fn restore_paths(
                     path: path.clone(),
                     mode,
                     revision: Some(k.revision),
+                    content: None,
                     file_mode: k.file_mode,
                     lock: locks.iter().find(|l| &l.path == path).cloned(),
                 };
@@ -1491,7 +1493,7 @@ pub fn restore_revision(
     }
     let source = revs
         .iter()
-        .find(|r| r.id == revision)
+        .find(|r| r.id == Some(revision))
         .with_context(|| format!("{path} has no revision {revision}"))?;
     if source.deleted {
         bail!("r{revision} of {path} is its deletion, which has no content to restore");
@@ -1506,6 +1508,7 @@ pub fn restore_revision(
         path: path.to_string(),
         mode,
         revision: Some(revision),
+        content: Some(source.content.clone()),
         file_mode: source.file_mode,
         lock: api.list_locks()?.into_iter().find(|l| l.path == path),
     };
@@ -1617,7 +1620,7 @@ mod tests {
             path: path.into(),
             content: "c".into(),
             mode: api::Mode::Shared,
-            revision: 1,
+            revision: Some(1),
             file_mode: api::FileMode::Regular,
         };
         (path.into(), Step::Fetch(entry, Seen::NOTHING))

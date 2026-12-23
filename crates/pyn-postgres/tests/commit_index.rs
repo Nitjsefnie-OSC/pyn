@@ -42,7 +42,7 @@ fn item(path: &str, content: u64, base: Option<u64>) -> ChangesetItem {
             from_client: false,
             pieces: Vec::new(),
         },
-        expected_head: base.map(pyn_core::RevisionId),
+        expected_head: base.map(pyn_core::RevisionId).into(),
         lock_holder: None,
     }
 }

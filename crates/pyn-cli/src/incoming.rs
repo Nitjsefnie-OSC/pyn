@@ -148,7 +148,7 @@ impl Contents<'_> {
             self.snapshot = Some(
                 entries
                     .into_iter()
-                    .map(|e| (e.path, (e.revision, e.content)))
+                    .map(|e| (e.path, (e.revision.unwrap_or_default(), e.content)))
                     .collect(),
             );
         }

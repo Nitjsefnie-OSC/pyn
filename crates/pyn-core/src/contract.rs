@@ -153,6 +153,8 @@ pub use batch::*;
 pub use folding::*;
 pub use new_files::*;
 pub use readded::*;
+mod base_commit;
+pub use base_commit::*;
 mod agents;
 pub use agents::*;
 
@@ -4165,6 +4167,13 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_unchanged_or_off_the_default_branch_needs_no_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_may_replace_another_branches_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_in_another_spelling_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_change_made_and_undone_is_not_stale);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_path_is_stale_when_its_mode_or_presence_differs);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deletion_names_its_base_commit);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_writes_from_one_commit_on_a_shared_path_take_one);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_path_is_stale_even_after_a_change_is_undone);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_commit_must_name_a_commit);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_reads_each_base_commit_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_where_the_deletion_left_no_pointer_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_before_a_locked_edit_needs_the_lock_to_replace_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edited_file_merges_into_the_default_branch_without_a_lock);
@@ -5874,6 +5883,15 @@ impl MetadataStore for HookedMeta {
         descendant: &ObjectId,
     ) -> crate::Result<std::collections::HashSet<ObjectId>> {
         self.inner.ancestors_among(repo, commits, descendant).await
+    }
+
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.revisions_at(repo, commit, paths).await
     }
 
     async fn revision_at(

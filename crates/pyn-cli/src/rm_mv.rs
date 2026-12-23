@@ -93,7 +93,7 @@ fn held_in_history(
                 _ => pyn_object::FileMode::Regular,
             };
             if pyn_gitwork::is_held(e.path.as_bytes(), mode) {
-                out.insert(e.path, (e.revision, e.file_mode));
+                out.insert(e.path, (e.revision.unwrap_or_default(), e.file_mode));
             }
         }
     }

@@ -11495,7 +11495,7 @@
             }
           },
           "400": {
-            "description": "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or invalid_request for an empty changeset, a repeated path or .pyn/pyn.toml",
+            "description": "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or ambiguous_commit, or invalid_request for an empty changeset, a repeated path, .pyn/pyn.toml or a non-hex base_commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -11505,7 +11505,7 @@
             }
           },
           "404": {
-            "description": "branch_not_found, or path_not_found for a deletion of a path the branch does not have",
+            "description": "branch_not_found, commit_not_found for an unknown base_commit, or path_not_found for a deletion of a path the branch does not have",
             "content": {
               "application/json": {
                 "schema": {
@@ -11576,7 +11576,7 @@
             }
           },
           "400": {
-            "description": "object_missing, invalid_path (also for a path no client can write), or invalid_rules for a malformed .pyn/pyn.toml",
+            "description": "object_missing, invalid_path (also for a path no client can write), invalid_rules for a malformed .pyn/pyn.toml, ambiguous_commit, or invalid_request for an empty or non-hex base_commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -11596,7 +11596,7 @@
             }
           },
           "404": {
-            "description": "branch_not_found",
+            "description": "branch_not_found, or commit_not_found for an unknown base_commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -22861,13 +22861,20 @@
           "path"
         ],
         "properties": {
+          "base_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `CheckinRequest.base_commit`."
+          },
           "base_revision": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "The path's revision on the branch: the one being removed.",
+            "description": "The path's revision on the branch: the one being removed. Ignored when `base_commit` is set.",
             "minimum": 0
           },
           "path": {
@@ -22883,6 +22890,13 @@
           "content"
         ],
         "properties": {
+          "base_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `CheckinRequest.base_commit`."
+          },
           "base_revision": {
             "type": [
               "integer",
@@ -22971,13 +22985,20 @@
           "message"
         ],
         "properties": {
+          "base_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the caller's copy is based on (full id or a unique prefix), on any branch. A shared path is\n`stale_base` when its content, file mode or presence there differs from the branch's; an exclusive one when\nits revision there is not the branch's."
+          },
           "base_revision": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "The path's revision on the branch the commit is made on, for a shared or an exclusive path.",
+            "description": "The path's revision on the branch the commit is made on; omit for a new file. Ignored when `base_commit` is set.",
             "minimum": 0
           },
           "branch": {
@@ -24677,6 +24698,10 @@
           "file_mode"
         ],
         "properties": {
+          "content": {
+            "type": "string",
+            "description": "The file's git blob id at the commit read; absent for a path that is only locked, and from a server that\npredates it."
+          },
           "file_mode": {
             "$ref": "#/components/schemas/FileMode",
             "description": "The head revision's git file mode; `100644` when there is no revision."
@@ -24703,7 +24728,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Head revision; absent if the path is locked but has no revision yet.",
+            "description": "Head revision; null if the path is locked but has no file yet, and for a shared path.",
             "minimum": 0
           }
         }
@@ -24734,9 +24759,12 @@
             "type": "string"
           },
           "revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "The path's revision number at that commit.",
+            "description": "The path's revision number at that commit; null for a shared path.",
             "minimum": 0
           },
           "start": {
@@ -25766,10 +25794,17 @@
           "diverged_by": {
             "type": "string"
           },
+          "diverged_commit": {
+            "type": "string",
+            "description": "The commit of that version; absent from a server that predates it."
+          },
           "diverged_revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "The diverged shared revision the conversion stranded, with its author and time.",
+            "description": "The diverged shared revision the conversion stranded, with its author and time; null once shared versions\nhave no number, when `diverged_commit` names it.",
             "minimum": 0
           },
           "policy_revision": {
@@ -28807,8 +28842,12 @@
             "type": "string"
           },
           "revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
+            "description": "Null for a shared path.",
             "minimum": 0
           }
         }
@@ -30450,8 +30489,12 @@
             "minimum": 0
           },
           "id": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
+            "description": "The revision number; null for a version of a shared path, which `commit` names.",
             "minimum": 0
           },
           "legacy_content": {
@@ -31333,7 +31376,7 @@
         "properties": {
           "content": {
             "type": "string",
-            "description": "The content's git blob id at that revision."
+            "description": "The content's git blob id as of the commit."
           },
           "file_mode": {
             "$ref": "#/components/schemas/FileMode"
@@ -31345,8 +31388,12 @@
             "type": "string"
           },
           "revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
+            "description": "Null for a shared path.",
             "minimum": 0
           }
         }
@@ -31621,9 +31668,12 @@
             "type": "string"
           },
           "revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "The stranded revision of the path.",
+            "description": "The stranded revision of the path; null for a version of a shared path, which `commit` names.",
             "minimum": 0
           }
         }
@@ -32193,10 +32243,17 @@
           "branch": {
             "type": "string"
           },
+          "commit": {
+            "type": "string",
+            "description": "The commit the version belongs to; absent from a server that predates it."
+          },
           "revision": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "The path's revision number on that branch.",
+            "description": "The path's revision number on that branch; null for a version of a shared path, which `commit` names.",
             "minimum": 0
           }
         }

@@ -174,6 +174,7 @@ mod tests {
             path: path.into(),
             mode,
             revision: Some(1),
+            content: None,
             file_mode: api::FileMode::Regular,
             lock: owner.map(|o| api::Lock {
                 yours: None,

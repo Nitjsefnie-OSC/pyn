@@ -1268,6 +1268,15 @@ impl MetadataStore for BudgetGateStore {
         self.inner.ancestors_among(repo, commits, descendant).await
     }
 
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.revisions_at(repo, commit, paths).await
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,

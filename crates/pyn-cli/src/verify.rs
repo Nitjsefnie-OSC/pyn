@@ -291,19 +291,26 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for (path, mut chain) in by_path {
+        chain.retain(|r| r.id.is_some());
         chain.sort_by_key(|r| r.id);
-        let ids: std::collections::HashSet<u64> = chain.iter().map(|r| r.id).collect();
+        let ids: std::collections::HashSet<u64> = chain.iter().filter_map(|r| r.id).collect();
         let mut prior: Option<&api::Revision> = None;
         for r in chain {
-            let at = |kind: &str| (kind.to_string(), format!("r{}", r.id), path.to_string());
+            let at = |kind: &str| {
+                (
+                    kind.to_string(),
+                    format!("r{}", r.id.unwrap_or_default()),
+                    path.to_string(),
+                )
+            };
             if version_problem(r) {
                 out.push(at("version_mismatch"));
             } else if expected(r) != r.hash {
                 out.push(at("hash_mismatch"));
             }
             let linked = match prior {
-                None => r.previous.is_none() == (r.id == 1),
-                Some(p) if p.id.checked_add(1) == Some(r.id) => {
+                None => r.previous.is_none() == (r.id == Some(1)),
+                Some(p) if p.id.and_then(|i| i.checked_add(1)) == r.id => {
                     r.previous.as_deref() == Some(p.hash.as_str())
                 }
                 Some(p) => {
@@ -313,7 +320,9 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
             if !linked {
                 out.push(at("broken_link"));
             }
-            if r.base.is_some_and(|b| b >= r.id || !ids.contains(&b)) {
+            if r.base
+                .is_some_and(|b| b >= r.id.unwrap_or_default() || !ids.contains(&b))
+            {
                 out.push(at("base_mismatch"));
             }
             prior = Some(r);

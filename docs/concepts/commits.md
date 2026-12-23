@@ -170,7 +170,12 @@ version 2 or 3 hash also carries the structured `author_identity` the hash cover
 the commit. A checkin or changeset entry takes an
 optional `file_mode` (`100644` by default, `100755` or `120000`; a symbolic link's content is its target path). Reading is allowed to whoever may read the repository.
 
-A changeset can also carry `deletions` (`path` and `base_revision`, the revision being removed; see [deleting a path](README.md#deleting-a-path)). A deletion is a revision with `deleted: true`
+A checkin, a changeset entry and a deletion say what they were made from with `base_commit` (any commit id or unique
+prefix) or `base_revision`; `base_commit` wins ([when a base is stale](shared-and-exclusive.md#what-the-server-enforces)).
+`GET .../files` lists each file's `content`, the blob id at the commit it names in `ref`. A field that carries a revision
+number may be null: a version of a shared path is named by its commit.
+
+A changeset can also carry `deletions` (`path` and `base_revision` or `base_commit`, what is being removed; see [deleting a path](README.md#deleting-a-path)). A deletion is a revision with `deleted: true`
 and `hash_version` 5 (3 before decision #2413) in the commit that removes the path from the commit's tree (a folder left empty goes with it, git having no empty folders), and its `content` and `file_mode` are those of the version removed. Snapshots,
 files and trees leave deleted paths out; history and the commit's `revisions` list them. The response lists the entries' revisions in request order, then the deletions'.
 

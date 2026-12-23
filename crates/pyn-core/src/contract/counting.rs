@@ -13,6 +13,7 @@ pub struct CountingStore {
     inner: Store,
     calls: AtomicUsize,
     scans: AtomicUsize,
+    reads: AtomicUsize,
 }
 
 impl CountingStore {
@@ -21,6 +22,7 @@ impl CountingStore {
             inner,
             calls: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
         })
     }
 
@@ -31,6 +33,11 @@ impl CountingStore {
     /// The unfiltered `list_repos` calls since the last reading.
     pub fn take_full_scans(&self) -> usize {
         self.scans.swap(0, Ordering::Relaxed)
+    }
+
+    /// The commit prefix lookups and `revisions_at` calls since the last reading.
+    pub fn take_base_reads(&self) -> usize {
+        self.reads.swap(0, Ordering::Relaxed)
     }
 
     /// The calls since the last reading.
@@ -441,6 +448,7 @@ impl MetadataStore for CountingStore {
         prefix: &str,
         limit: usize,
     ) -> crate::Result<Vec<ObjectId>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         self.count();
         self.inner.commits_by_prefix(repo, prefix, limit).await
     }
@@ -503,6 +511,17 @@ impl MetadataStore for CountingStore {
     ) -> crate::Result<std::collections::HashSet<ObjectId>> {
         self.count();
         self.inner.ancestors_among(repo, commits, descendant).await
+    }
+
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.count();
+        self.inner.revisions_at(repo, commit, paths).await
     }
 
     async fn revision_at(

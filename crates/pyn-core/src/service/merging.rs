@@ -827,6 +827,7 @@ impl RepoService {
             by: conv.author,
             at: conv.created_at,
             diverged: diverged.id,
+            diverged_commit: diverged.commit,
             diverged_by: diverged.author.clone(),
             diverged_at: diverged.created_at,
         }))
@@ -1258,7 +1259,7 @@ impl RepoService {
                             from_client: false,
                             pieces: self.objects.pieces_of(&blob).await?,
                         },
-                        expected_head,
+                        expected_head: expected_head.into(),
                         lock_holder,
                     });
                 }

@@ -90,8 +90,8 @@ use crate::tree::{
     ACTIVITY_ACTIONS, EntryKind, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
 };
 use crate::types::{
-    AccountId, ChangesetItem, Commit, CommitFilter, Lock, MAX_CHANGESET_ITEMS, NewRevision, RepoId,
-    RepoPath, Revision, RevisionId, UserId, validate_message,
+    AccountId, ChangesetItem, Commit, CommitFilter, ExpectedHead, Lock, MAX_CHANGESET_ITEMS,
+    NewRevision, RepoId, RepoPath, Revision, RevisionId, UserId, validate_message,
 };
 use pyn_gitattr::attributes::Attributes;
 use pyn_gitattr::lockable::{self, Disagreement};
@@ -121,6 +121,11 @@ fn check_file_mode(path: &RepoPath, mode: FileMode) -> Result<()> {
             other.as_str()
         ))),
     }
+}
+
+/// A base commit as it is looked up.
+fn base_spec(spec: &str) -> String {
+    spec.trim().to_ascii_lowercase()
 }
 
 /// The exclusive paths among `paths`, which the lock rule checks.
@@ -242,6 +247,8 @@ pub struct FileEntry {
     pub path: RepoPath,
     pub mode: Mode,
     pub revision: Option<RevisionId>,
+    /// The blob id of the file; `None` for a path that is only locked.
+    pub content: Option<ObjectId>,
     /// The head revision's file mode; regular when the path has no revision yet.
     pub file_mode: FileMode,
     pub lock: Option<Lock>,
@@ -315,6 +322,27 @@ pub struct RepoServiceContext {
 
 type LockEvents = Box<dyn Fn(LockChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
 type PullEvents = Box<dyn Fn(PullChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
+
+/// What a write says the caller's copy of a path is based on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Base {
+    /// The path's revision; `None` for no file.
+    Revision(Option<RevisionId>),
+    /// A commit of any branch, by id or unique hex prefix.
+    Commit(String),
+}
+
+/// `Base` with the commit read.
+enum Seen {
+    Revision(Option<RevisionId>),
+    At(Option<Box<Revision>>),
+}
+
+impl Seen {
+    fn is_none(&self) -> bool {
+        matches!(self, Self::Revision(None) | Self::At(None))
+    }
+}
 
 /// Which locks a checkout may replace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1664,7 +1692,7 @@ impl RepoService {
                     None => self.stored_size(&rev.content).await?,
                 };
                 items.push(ChangesetItem {
-                    expected_head: Some(rev.id),
+                    expected_head: Some(rev.id).into(),
                     lock_holder: None,
                     revision: NewRevision {
                         mode: new.mode_for(&rev.path),
@@ -2016,15 +2044,7 @@ impl RepoService {
         self.ensure_lockable(branch, path, user, Folders::Refuse)
             .await?;
         self.branch(branch).await?;
-        let spec = spec.trim().to_ascii_lowercase();
-        if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(PynError::InvalidRequest(format!(
-                "base_commit {spec:?} is not a commit id"
-            )));
-        }
-        let commit = self.resolve_commit(&spec).await?;
-        let base = self.meta.revision_at(&self.repo, &commit, path).await?;
-        base.iter().try_for_each(Revision::verify)?;
+        let base = self.revision_at_base(path, spec).await?;
         let head = self.pointer_on(branch, path).await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
         let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
@@ -2399,7 +2419,7 @@ impl RepoService {
         who: &Principal,
         path: &RepoPath,
         write: Write,
-        base: Option<RevisionId>,
+        base: &Base,
         message: String,
     ) -> Result<Recorded> {
         validate_message(&message)?;
@@ -2417,12 +2437,13 @@ impl RepoService {
         self.head(path).await?;
         let (rules, stamp) = self.judge(branch).await?;
         let on_default = stamp.on_default;
-        let bootstrap = policy && on_default && base.is_none();
-        let base = self.effective_base(branch, path, base).await?;
+        let seen = self.seen(path, base).await?;
+        let bootstrap = policy && on_default && seen.is_none();
         let mode = match &parsed {
             Some(new) if bootstrap => new.mode_for(path),
             _ => rules.mode_for(path),
         };
+        let expected_head = self.expected_head(branch, path, mode, seen).await?;
         let lock_holder = (mode == Mode::Exclusive && !bootstrap).then(|| who.claimant());
         let now = self.clock.now();
         let size = self
@@ -2449,7 +2470,7 @@ impl RepoService {
         };
         let item = ChangesetItem {
             revision,
-            expected_head: base,
+            expected_head,
             lock_holder,
         };
         let guard = self
@@ -2554,6 +2575,23 @@ impl RepoService {
         base: Option<RevisionId>,
         message: String,
     ) -> Result<Recorded> {
+        let base = Base::Revision(base);
+        self.checkin_based(branch, who, path, content, file_mode, &base, message)
+            .await
+    }
+
+    /// Like `checkin_recorded`, with the base as a revision or a commit.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn checkin_based(
+        &self,
+        branch: &str,
+        who: &Principal,
+        path: &RepoPath,
+        content: ObjectId,
+        file_mode: FileMode,
+        base: &Base,
+        message: String,
+    ) -> Result<Recorded> {
         self.ensure_writable().await?;
         check_file_mode(path, file_mode)?;
         self.referenced_size(&content).await?;
@@ -2619,6 +2657,21 @@ impl RepoService {
         deletions: Vec<Deletion>,
         message: String,
     ) -> Result<Vec<Revision>> {
+        let commits = BTreeMap::new();
+        self.checkin_changes_from(branch, who, entries, deletions, &commits, message)
+            .await
+    }
+
+    /// Like `checkin_changes_on`; a path named in `commits` is based on that commit instead of its `base` revision.
+    pub async fn checkin_changes_from(
+        &self,
+        branch: &str,
+        who: &Principal,
+        entries: Vec<ChangeEntry>,
+        deletions: Vec<Deletion>,
+        commits: &BTreeMap<RepoPath, String>,
+        message: String,
+    ) -> Result<Vec<Revision>> {
         self.ensure_writable().await?;
         if entries.is_empty() && deletions.is_empty() {
             return Err(PynError::InvalidRequest(
@@ -2658,11 +2711,21 @@ impl RepoService {
         let (rules, stamp) = self.judge(branch).await?;
         let detail = brief(&message);
         let message: Arc<str> = message.into();
+        // Paths by the commit they name, so each commit is resolved and read once.
+        let mut bases: BTreeMap<String, Vec<RepoPath>> = BTreeMap::new();
+        for (p, spec) in commits.iter().filter(|(p, _)| seen.contains(p)) {
+            bases.entry(base_spec(spec)).or_default().push(p.clone());
+        }
+        let mut read = HashMap::new();
         let mut items = Vec::with_capacity(entries.len() + deletions.len());
         for e in entries {
             let size = self.referenced_size(&e.content).await?;
             let mode = rules.mode_for(&e.path);
-            let base = self.effective_base(branch, &e.path, e.base).await?;
+            let seen = match commits.get(&e.path) {
+                Some(commit) => self.seen_among(&e.path, commit, &bases, &mut read).await?,
+                None => Seen::Revision(e.base),
+            };
+            let expected_head = self.expected_head(branch, &e.path, mode, seen).await?;
             items.push(ChangesetItem {
                 revision: NewRevision {
                     path: e.path,
@@ -2680,7 +2743,7 @@ impl RepoService {
                     from_client: true,
                     pieces: Vec::new(),
                 },
-                expected_head: base,
+                expected_head,
                 lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),
             });
         }
@@ -2690,10 +2753,18 @@ impl RepoService {
                 .await?
                 .filter(|r| !r.deleted)
                 .ok_or_else(|| PynError::PathNotFound(d.path.to_string()))?;
-            if d.base != Some(current.id) {
+            let mode = rules.mode_for(&d.path);
+            let expected_head = match commits.get(&d.path) {
+                Some(commit) => {
+                    let seen = self.seen_among(&d.path, commit, &bases, &mut read).await?;
+                    self.expected_head(branch, &d.path, mode, seen).await?
+                }
+                None => ExpectedHead::Revision(d.base),
+            };
+            if !expected_head.holds(Some(current.id), Some((current.content, current.file_mode))) {
                 return Err(PynError::StaleBase {
                     path: d.path,
-                    expected: d.base,
+                    expected: expected_head.revision(),
                     actual: Some(current.id),
                 });
             }
@@ -2702,7 +2773,6 @@ impl RepoService {
                 .size(&current.content)
                 .await?
                 .ok_or_else(|| PynError::ObjectMissing(current.content.to_string()))?;
-            let mode = rules.mode_for(&d.path);
             items.push(ChangesetItem {
                 revision: NewRevision {
                     path: d.path,
@@ -2720,7 +2790,7 @@ impl RepoService {
                     from_client: false,
                     pieces: Vec::new(),
                 },
-                expected_head: Some(current.id),
+                expected_head,
                 lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),
             });
         }
@@ -2892,7 +2962,7 @@ impl RepoService {
                     file_mode: old.file_mode,
                     restored_from: Some(source),
                 },
-                Some(base),
+                &Base::Revision(Some(base)),
                 message,
             )
             .await?;
@@ -2948,6 +3018,7 @@ impl RepoService {
                     path: rev.path,
                     mode,
                     revision: Some(rev.id),
+                    content: Some(rev.content),
                     file_mode: rev.file_mode,
                     lock: None,
                 },
@@ -2962,6 +3033,7 @@ impl RepoService {
                     path,
                     mode,
                     revision: None,
+                    content: None,
                     file_mode: FileMode::Regular,
                     lock: None,
                 })
@@ -3369,6 +3441,79 @@ impl RepoService {
             .await?
             .filter(|r| r.deleted)
             .map(|r| r.id))
+    }
+
+    /// The path's revision at commit `spec`, a deletion included.
+    async fn revision_at_base(&self, path: &RepoPath, spec: &str) -> Result<Option<Revision>> {
+        let commit = self.base_commit(&base_spec(spec)).await?;
+        self.pointer_at(Some(&commit), path).await
+    }
+
+    async fn base_commit(&self, spec: &str) -> Result<ObjectId> {
+        if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PynError::InvalidRequest(format!(
+                "base_commit {spec:?} is not a commit id"
+            )));
+        }
+        self.resolve_commit(spec).await
+    }
+
+    /// `seen` for a commit base of a changeset: the first path naming a commit reads it for all of them into `read`.
+    async fn seen_among(
+        &self,
+        path: &RepoPath,
+        spec: &str,
+        bases: &BTreeMap<String, Vec<RepoPath>>,
+        read: &mut HashMap<String, HashMap<RepoPath, Revision>>,
+    ) -> Result<Seen> {
+        let spec = base_spec(spec);
+        if !read.contains_key(&spec) {
+            let commit = self.base_commit(&spec).await?;
+            let paths = bases.get(&spec).map_or(&[][..], Vec::as_slice);
+            let found = self.meta.revisions_at(&self.repo, &commit, paths).await?;
+            found.iter().try_for_each(Revision::verify)?;
+            let found = found.into_iter().map(|r| (r.path.clone(), r)).collect();
+            read.insert(spec.clone(), found);
+        }
+        let at = read.get_mut(&spec).and_then(|found| found.remove(path));
+        Ok(Seen::At(at.filter(|r| !r.deleted).map(Box::new)))
+    }
+
+    async fn seen(&self, path: &RepoPath, base: &Base) -> Result<Seen> {
+        Ok(match base {
+            Base::Revision(revision) => Seen::Revision(*revision),
+            Base::Commit(spec) => Seen::At(
+                self.revision_at_base(path, spec)
+                    .await?
+                    .filter(|r| !r.deleted)
+                    .map(Box::new),
+            ),
+        })
+    }
+
+    /// A shared path is compared by content, an exclusive one strictly by revision.
+    async fn expected_head(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        mode: Mode,
+        seen: Seen,
+    ) -> Result<ExpectedHead> {
+        let at = match seen {
+            Seen::Revision(revision) => {
+                let base = self.effective_base(branch, path, revision).await?;
+                return Ok(ExpectedHead::Revision(base));
+            }
+            Seen::At(at) => at,
+        };
+        if mode == Mode::Shared {
+            return Ok(ExpectedHead::Content {
+                revision: at.as_ref().map(|r| r.id),
+                file: at.map(|r| (r.content, r.file_mode)),
+            });
+        }
+        let base = self.effective_base(branch, path, at.map(|r| r.id)).await?;
+        Ok(ExpectedHead::Revision(base))
     }
 
     /// Every path's revision at `tip`, ordered by path.

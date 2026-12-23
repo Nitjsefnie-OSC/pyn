@@ -429,7 +429,7 @@ pub fn adopt_replayed(
     Bases::edit(ws, |bases| {
         for (path, blob) in &missing {
             if let Some(entry) = there.get(path.as_str()).filter(|e| e.content != *blob) {
-                bases.put(path, blob, entry.revision);
+                bases.put(path, blob, entry.revision.unwrap_or_default());
             }
         }
         Ok(())
@@ -470,7 +470,10 @@ pub fn record_choices(
             let (base, listed) = match origins.get(path) {
                 Some(Origin::Server(id)) => {
                     let entry = snaps.get(id, path);
-                    (entry.map(|e| e.revision), entry.map(|e| e.content.clone()))
+                    (
+                        entry.map(|e| e.revision.unwrap_or_default()),
+                        entry.map(|e| e.content.clone()),
+                    )
                 }
                 Some(Origin::Local(under)) => (bases.get(path, under), None),
                 None => (None, None),
@@ -512,7 +515,7 @@ pub fn record_kept(
                 bases.put(
                     &entry.path,
                     blob.as_deref().unwrap_or(DELETED),
-                    entry.revision,
+                    entry.revision.unwrap_or_default(),
                 );
             }
         }
@@ -626,7 +629,15 @@ pub fn stale_in_commits(
             let base = bases.get(&path, blob);
             let head = under.revision;
             let content = under.content.clone();
-            made.push((Behind { path, base, head }, content, now.revision));
+            made.push((
+                Behind {
+                    path,
+                    base,
+                    head: head.unwrap_or_default(),
+                },
+                content,
+                now.revision,
+            ));
         }
     }
     let bases: Vec<_> = made
@@ -640,7 +651,10 @@ pub fn stale_in_commits(
             None => false,
         };
         if !has_it {
-            stale.entry(b.path.clone()).or_insert(Behind { head, ..b });
+            stale.entry(b.path.clone()).or_insert(Behind {
+                head: head.unwrap_or_default(),
+                ..b
+            });
         }
     }
     Ok(stale.into_values().collect())
@@ -677,7 +691,7 @@ pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) ->
         .map(|e| Behind {
             path: e.path,
             base: None,
-            head: e.revision,
+            head: e.revision.unwrap_or_default(),
         })
         .collect();
     refuse(&behind, "the server")
@@ -737,15 +751,22 @@ fn behind_in(
         let Some(base) = bases.get(&e.path) else {
             continue;
         };
-        let there = (e.revision, Some(e.content.as_str()));
-        let known = *base <= e.revision || lines.knows(&e.path, *base);
+        let there = (e.revision.unwrap_or_default(), Some(e.content.as_str()));
+        let known = *base <= e.revision.unwrap_or_default() || lines.knows(&e.path, *base);
         if known && lines.includes(&e.path, *base, there)? {
             continue;
         }
         if edited(&e.path)? {
             let (base, head) = (Some(*base), e.revision);
             let path = e.path.clone();
-            left.push((Behind { path, base, head }, e.content.as_str()));
+            left.push((
+                Behind {
+                    path,
+                    base,
+                    head: head.unwrap_or_default(),
+                },
+                e.content.as_str(),
+            ));
         }
     }
     let unsure: Vec<_> = (left.iter())

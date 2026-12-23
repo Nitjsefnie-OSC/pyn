@@ -583,9 +583,9 @@ fn record_revisions(
     for entry in crate::local_switch::entries_at(backend, store, &tip)? {
         if let Some(known) = state.get_mut(&entry.path)
             && brought.contains(&entry.path)
-            && entry.revision > 0
+            && entry.revision > Some(0)
         {
-            known.revision = entry.revision;
+            known.revision = entry.revision.unwrap_or_default();
         }
     }
     ws.save_state(&state)

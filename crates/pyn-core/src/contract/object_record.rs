@@ -48,7 +48,7 @@ fn item(
             from_client,
             pieces: Vec::new(),
         },
-        expected_head: base.map(RevisionId),
+        expected_head: base.map(RevisionId).into(),
         lock_holder: None,
     }
 }

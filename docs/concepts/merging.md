@@ -195,6 +195,8 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
   from a local commit; push then asks for the lock, because that commit and the merge each make a revision, and names
   [the way to leave the change out](workspace.md#local-commits). When both versions are the server's, as in a merge of
   another server branch, either choice needs the lock to conclude.
+- A file the server does not have yet takes its mode from the local branch's policy file; when neither side has a policy
+  file, it is shared.
 - Uncommitted changes to files the merge leaves alone are kept; a merge that would overwrite others is refused.
 
 The server judges the merge when it is pushed, with the rules above:

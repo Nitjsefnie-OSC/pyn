@@ -16,6 +16,7 @@ use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
 use crate::local_sync::{Joined, Judge, Rejected};
 use crate::merging::MergeArgs;
+use crate::policy::{POLICY_PATH, Policy};
 use crate::snapshot::{self, short};
 use crate::workspace::Workspace;
 use crate::{autostash, branch, forwarded, local_merge, local_switch, local_tags};
@@ -112,7 +113,7 @@ fn files_of(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
 }
 
 /// Per path whether it is shared, under the later policy of the two sides' newest server commits; a path neither has
-/// takes the mode the local branch's policy file gives it.
+/// takes the mode the local branch's policy file gives it, and is shared when neither side has a policy file.
 fn modes(
     backend: &dyn Backend,
     store: &LocalStore,
@@ -130,7 +131,7 @@ fn modes(
         let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
         let policy = snap
             .iter()
-            .find(|e| e.path == crate::policy::POLICY_PATH)
+            .find(|e| e.path == POLICY_PATH)
             .map_or(0, |e| e.revision.unwrap_or_default());
         sides.push((policy, snap));
     }
@@ -140,11 +141,16 @@ fn modes(
         .flat_map(|(_, snap)| snap)
         .map(|e| (e.path, e.mode == pyn_proto::Mode::Shared))
         .collect();
-    if let Some(policy) = store.policy_at_tip(here)? {
-        for path in files_of(store, Some(ours))?
-            .keys()
-            .chain(files_of(store, Some(theirs))?.keys())
-        {
+    let (mine, other) = (files_of(store, Some(ours))?, files_of(store, Some(theirs))?);
+    let filed = [&mine, &other]
+        .iter()
+        .any(|files| files.contains_key(POLICY_PATH.as_bytes()));
+    let policy = match filed {
+        true => store.policy_at_tip(here)?,
+        false => Some(Policy::shared()),
+    };
+    if let Some(policy) = policy {
+        for path in mine.keys().chain(other.keys()) {
             let path = String::from_utf8_lossy(path).into_owned();
             let shared = policy.mode_for(&path) == pyn_proto::Mode::Shared;
             modes.entry(path).or_insert(shared);

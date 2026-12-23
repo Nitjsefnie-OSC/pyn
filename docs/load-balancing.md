@@ -141,10 +141,10 @@ Size it as the largest single request divided by the slowest upload speed you ex
 
 | Client | Largest single request |
 | --- | --- |
-| The `pyn` command | 32 MiB by default: a packed push is split by `upload_part_size`, and large files go up in chunks of at most 4 MiB ([request body limits](deployment/operations.md#request-body-limits)) |
-| Git LFS | The whole of the largest LFS object |
+| The `pyn` command | 32 MiB by default: a packed push and Git LFS objects sent over tus are split by `upload_part_size`, and large files go up in chunks of at most 4 MiB ([request body limits](deployment/operations.md#request-body-limits)) |
+| Stock git-lfs, and `pyn` to an LFS server without tus | The whole of the largest LFS object |
 
-For example, a 2 GiB LFS object at 10 Mbit/s takes about 29 minutes, so allow `3600s`. A 32 MiB request at 1 Mbit/s takes about 4.5 minutes.
+For example, a 2 GiB LFS object sent whole at 10 Mbit/s takes about 29 minutes, so allow `3600s`. A 32 MiB request at 1 Mbit/s takes about 4.5 minutes.
 
 The timeout is part of Traefik's static configuration, set per entry point; ingress annotations, routers and middlewares cannot change it. Set it on every entry point that receives uploads, usually both `web` and `websecure`. Use your own entry point names and addresses:
 

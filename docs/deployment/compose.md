@@ -266,6 +266,8 @@ released files under `deploy/`), their tags need not match, and either can be up
 The server and the web app are released independently, and no release requires a specific version of the other.
 
 - The HTTP API is additive within `/v1`: fields and routes are added, never removed or changed. A newer server never breaks an older web app.
+  The one exception is v0.4.8, which leaves a revision's `message` and `created_at` out where the commit holds them
+  ([upgrading to v0.4.8](operations.md#upgrading-to-v048)).
 - A web app that is newer than its server may use endpoints the server lacks. Each web release states the oldest server it needs
   (`min_server`) in its release notes, and the app shows a notice when the server it talks to is older than that.
 - `GET /v1/capabilities` reports the server's release in `version` (readable signed out, in both access modes), which is what the

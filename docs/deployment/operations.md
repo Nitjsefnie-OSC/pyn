@@ -195,6 +195,23 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 
 A resumable upload that is open during the upgrade may have to start again.
 
+### Upgrading to v0.4.8
+
+v0.4.8 has no way back: a v0.4.7 server cannot run on the upgraded database. From v0.4.8 a new revision takes its
+message and time from its commit and stores neither itself, and v0.4.7 cannot read such a row. Before upgrading:
+
+- [Back up](backups.md#backups). Going back means [restoring](backups.md#restore) that backup onto v0.4.7, which loses
+  everything written since it was taken.
+- Upgrade every `pyn` with the server. The server leaves `message` and `created_at` out of these revisions, and the
+  v0.4.7 command requires both: `pyn checkin` commits and then reports an error, and `pyn log` and history fail.
+  Scripts and integrations that read either field from the API must take it from the commit.
+- Upgrade the web app to a release newer than v0.4.10: that one and earlier ones do not read a revision's message and
+  time from its commit.
+- Stop every v0.4.7 server before v0.4.8 starts, with no rolling update or slot swap ([object record](#object-record)).
+- A database on another machine needs a verified certificate, or v0.4.8 refuses to start
+  ([upgrading to a verified database certificate](#upgrading-to-a-verified-database-certificate)).
+- A resumable upload that is open during the upgrade may start again from the beginning. Finished files are not affected.
+
 ### Forwarded addresses
 
 From v0.4.0 the server believes `X-Forwarded-For` only from the addresses in `PYN_TRUSTED_PROXY_ADDRESSES`, and the
@@ -327,7 +344,7 @@ A server started with `PYN_SECRET_KEY` set encrypts any webhook signing secret o
 stored unencrypted, and logs how many. An earlier release can still read them as long as the same key stays set. Without
 the key they are left as they are, and each start warns how many remain.
 
-Migrations only move forward. A release after v0.3.3 starts on a database a newer release has migrated, so going back to
+Migrations only move forward. Except from [v0.4.8](#upgrading-to-v048), a release after v0.3.3 starts on a database a newer release has migrated, so going back to
 one is a change of the image tag, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or
 earlier, or past such a change, restore the backup taken in step 1 onto the older image.

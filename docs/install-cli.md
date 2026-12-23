@@ -124,7 +124,8 @@ invitation ([joining a server](concepts/access/joining.md#joining-a-server)).
 Run the installer again (it replaces the binary in place), or repeat the steps by hand with the newer archive. Your
 settings and sign-ins are kept. The `pyn` command and the server are released together, and the server's API only grows,
 so a `pyn` from an older release keeps working against a newer server; a `pyn` newer than the server may ask for something
-that server does not have yet. Matching your server's release is the safe choice.
+that server does not have yet. Matching your server's release is the safe choice. The one exception is a v0.4.8 server,
+which needs `pyn` v0.4.8 ([upgrading to v0.4.8](deployment/operations.md#upgrading-to-v048)).
 
 ## Remove it
 

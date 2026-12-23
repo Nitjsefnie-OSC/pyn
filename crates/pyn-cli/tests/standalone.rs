@@ -421,6 +421,27 @@ fn a_file_both_sides_added_without_a_policy_file_conflicts_by_content() {
 }
 
 #[test]
+fn a_merge_without_a_policy_file_changes_nothing_when_the_server_cannot_give_its_policy() {
+    let env = common::start_empty();
+    let s = Solo::new();
+    fs::remove_file(s.w.join(".pyn/pyn.toml")).unwrap();
+    s.commit("a.txt", "one\ntwo\nthree\n", "first");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("a.txt", "ONE\ntwo\nthree\n", "side");
+    s.ok(&["switch", "main"]);
+    let main = s.commit("a.txt", "one\ntwo\nTHREE\n", "main");
+    s.ok(&["config", "set", "server", &env.url]);
+    s.ok(&["config", "set", "repo", "alice/missing"]);
+
+    let err = env.fails(&s.w, "alice", &["merge", "side"]);
+    assert!(err.contains("repo_not_found"), "{err}");
+    assert_eq!(s.read("a.txt"), "one\ntwo\nTHREE\n");
+    // Without the setting `status` asks no server.
+    s.ok(&["config", "unset", "repo"]);
+    assert_eq!(s.head(), main);
+}
+
+#[test]
 fn a_commit_needs_an_identity_and_never_makes_one_up() {
     let s = Solo::empty();
     s.ok(&["init"]);

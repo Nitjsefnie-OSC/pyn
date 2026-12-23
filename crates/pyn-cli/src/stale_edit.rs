@@ -139,6 +139,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
         legacy: false,
         mode: "exclusive".into(),
         file_mode: head.file_mode,
+        base: None,
     });
     known.revision = head.id.unwrap_or_default();
     known.hash = head.content.clone();
@@ -165,6 +166,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
     }
     if let Some(staged) = index.entries.get_mut(&head.path) {
         staged.base_revision = Some(head.id.unwrap_or_default());
+        staged.base_commit = None;
     }
     index.save(ws)?;
     clear(ws, &head.path)?;
@@ -266,6 +268,7 @@ mod tests {
             legacy: false,
             mode: "exclusive".into(),
             file_mode: api::FileMode::Regular,
+            base: None,
         };
         ws.save_state(&BTreeMap::from([("a.umap".to_string(), state(1))]))
             .unwrap();

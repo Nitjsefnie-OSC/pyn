@@ -1016,6 +1016,7 @@ fn adopt(
                 legacy: false,
                 mode: mode_name(entry.mode).to_string(),
                 file_mode: entry.file_mode,
+                base: None,
             }
         } else {
             sync::fetch(
@@ -1393,6 +1394,7 @@ fn write_conflict(
                 legacy: false,
                 mode: mode_name(conflict.mode).to_string(),
                 file_mode: ours.file_mode,
+                base: None,
             },
         );
     }

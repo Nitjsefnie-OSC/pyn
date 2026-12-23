@@ -203,9 +203,11 @@ impl Backend for PynServer {
         let api = &self.api;
         let mut all = Vec::new();
         let mut pager = Pager::new("snapshot");
+        // The first page's commit: later pages are read at it, as the branch may move meanwhile.
+        let mut first: Option<String> = None;
         loop {
             let mut req = api.get(&api.repo_route("/snapshot")?);
-            req = match commit {
+            req = match first.as_deref().or(commit) {
                 Some(c) => req.query(&[("commit", c)]),
                 None => api.on_branch(req),
             };
@@ -225,8 +227,9 @@ impl Backend for PynServer {
             let page: api::SnapshotPage = reply.json()?;
             let more = pager.advance(page.entries.len(), page.next_after)?;
             all.extend(page.entries);
+            first = first.or(page.commit);
             if !more {
-                return Ok((page.commit, all));
+                return Ok((first, all));
             }
         }
     }
@@ -661,6 +664,25 @@ mod tests {
         assert!(seen[0].contains(&pair("limit", "200")) && seen[0].contains(&pair("path", "a")));
         assert!(!seen[0].iter().any(|(k, _)| k == "before"));
         assert!(seen[1].contains(&pair("before", "2")));
+    }
+
+    #[test]
+    fn a_snapshot_is_read_at_its_first_pages_commit_when_the_head_moves() {
+        let page = |commit: &str, path: &str, next: Option<&str>| {
+            serde_json::json!({
+                "commit": commit, "next_after": next,
+                "entries": [{
+                    "path": path, "mode": "shared", "revision": null, "content": "h",
+                    "file_mode": "100644",
+                }],
+            })
+            .to_string()
+        };
+        let (api, canned) = api_with(vec![page("c1", "a", Some("a")), page("c2", "b", None)]);
+        let (commit, entries) = PynServer::new(api).snapshot(None).unwrap();
+        assert_eq!((commit.as_deref(), entries.len()), (Some("c1"), 2));
+        let seen = canned.seen.lock().unwrap();
+        assert!(seen[1].contains(&("commit".to_string(), "c1".to_string())));
     }
 
     #[test]

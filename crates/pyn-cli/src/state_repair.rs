@@ -120,6 +120,7 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
                 legacy: false,
                 mode: "shared".into(),
                 file_mode,
+                base: None,
             });
             if known.hash != hash || known.file_mode != file_mode {
                 settled.insert(path);

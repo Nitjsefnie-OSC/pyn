@@ -33,6 +33,9 @@ pub struct Entry {
     pub file_mode: api::FileMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_revision: Option<u64>,
+    /// The commit of `base_revision`'s content, for a shared path whose state recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
 }
@@ -190,6 +193,7 @@ impl Index {
                         hash: String::new(),
                         file_mode: known.file_mode,
                         base_revision: Some(known.revision),
+                        base_commit: known.shared_base(),
                         deleted: true,
                     },
                 ),
@@ -555,6 +559,7 @@ fn apply(
                         hash,
                         file_mode,
                         base_revision: state.get(&path).map(|k| k.revision),
+                        base_commit: state.get(&path).and_then(FileState::shared_base),
                         deleted: false,
                     },
                 );
@@ -572,6 +577,7 @@ fn apply(
                         hash: String::new(),
                         file_mode,
                         base_revision: state.get(&path).map(|k| k.revision),
+                        base_commit: state.get(&path).and_then(FileState::shared_base),
                         deleted: true,
                     },
                 );
@@ -664,7 +670,8 @@ pub fn stage_content(
             Entry {
                 hash,
                 file_mode,
-                base_revision: known.map(|k| k.revision),
+                base_revision: known.as_ref().map(|k| k.revision),
+                base_commit: known.as_ref().and_then(FileState::shared_base),
                 deleted: false,
             },
         );
@@ -855,6 +862,42 @@ fn stage_for_commit(
     Ok(())
 }
 
+/// The base commits a write of shared paths names (decision #2646). A path whose state recorded none, such as one
+/// written by an older pyn, takes the head while that still holds what the copy was built on.
+pub struct Bases<'a> {
+    backend: &'a dyn Backend,
+    head: Option<(Option<String>, Vec<api::SnapshotEntry>)>,
+}
+
+impl<'a> Bases<'a> {
+    pub fn new(backend: &'a dyn Backend) -> Self {
+        Self {
+            backend,
+            head: None,
+        }
+    }
+
+    pub fn of(&mut self, path: &str, known: Option<&FileState>) -> Result<Option<String>> {
+        let Some(known) = known.filter(|k| k.mode == "shared" && !k.legacy) else {
+            return Ok(None);
+        };
+        if let Some(commit) = known.shared_base() {
+            return Ok(Some(commit));
+        }
+        let (commit, entries) = match &mut self.head {
+            Some(head) => head,
+            head => head.insert(self.backend.snapshot(None)?),
+        };
+        let holds = entries.iter().any(|e| {
+            e.path == path
+                && e.mode == api::Mode::Shared
+                && e.content == known.hash
+                && e.file_mode == known.file_mode
+        });
+        Ok(commit.clone().filter(|_| holds))
+    }
+}
+
 /// A commit of the staged changes straight to the server, for a workspace without the local store.
 fn commit_to_server(
     backend: &dyn Backend,
@@ -880,10 +923,20 @@ fn commit_to_server(
     let mut deletions = Vec::new();
     let mut written = Vec::new();
     let mut removed = Vec::new();
+    let state = ws.load_state()?;
+    let mut bases = Bases::new(backend);
     for (path, staged) in &index.entries {
+        let base_commit = match &staged.base_commit {
+            Some(commit) => Some(commit.clone()),
+            None => {
+                // The state speaks for the staged change only while it is at the revision staged from.
+                let same = |k: &&FileState| Some(k.revision) == staged.base_revision;
+                bases.of(path, state.get(path).filter(same))?
+            }
+        };
         if staged.deleted {
             deletions.push(api::ChangesetDeletion {
-                base_commit: None,
+                base_commit,
                 path: path.clone(),
                 base_revision: staged.base_revision,
             });
@@ -903,7 +956,7 @@ fn commit_to_server(
             );
         }
         entries.push(api::ChangesetEntry {
-            base_commit: None,
+            base_commit,
             path: path.clone(),
             content: sent,
             file_mode: Some(staged.file_mode),
@@ -933,6 +986,7 @@ fn commit_to_server(
             rev.id.unwrap_or_default(),
             &staged.hash,
             staged.file_mode,
+            &rev.commit,
         )?;
         say!(
             "{} is now at revision {}",
@@ -1213,6 +1267,7 @@ mod tests {
             hash: hash_of(b"one"),
             file_mode: api::FileMode::Regular,
             base_revision: Some(1),
+            base_commit: None,
             deleted: false,
         };
         assert!(!entry.differs(api::FileMode::Regular, b"one"));

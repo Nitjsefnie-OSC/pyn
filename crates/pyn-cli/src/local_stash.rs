@@ -802,9 +802,15 @@ impl Stashes<'_> {
         let mut index = Index::default();
         for path in self.differing(&local.committed, &[wanted]) {
             let key = name(&path);
-            let base = match local.index.entries.get(&key) {
-                Some(staged) => staged.base_revision,
-                None => local.state.get(&key).map(|k| k.revision),
+            let (base, base_commit) = match local.index.entries.get(&key) {
+                Some(staged) => (staged.base_revision, staged.base_commit.clone()),
+                None => {
+                    let known = local.state.get(&key);
+                    (
+                        known.map(|k| k.revision),
+                        known.and_then(FileState::shared_base),
+                    )
+                }
             };
             let entry = match (wanted.get(&path), local.committed.get(&path)) {
                 (Some(e), _) => {
@@ -815,6 +821,7 @@ impl Stashes<'_> {
                         hash,
                         file_mode: api_mode(e.mode)?,
                         base_revision: base,
+                        base_commit: base_commit.clone(),
                         deleted: false,
                     }
                 }
@@ -822,6 +829,7 @@ impl Stashes<'_> {
                     hash: String::new(),
                     file_mode: api_mode(old.mode)?,
                     base_revision: base,
+                    base_commit: base_commit.clone(),
                     deleted: true,
                 },
                 (None, None) => continue,

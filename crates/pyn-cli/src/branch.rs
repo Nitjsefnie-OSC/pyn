@@ -999,6 +999,7 @@ pub(crate) fn state_of(entry: &api::SnapshotEntry) -> FileState {
         legacy: false,
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
+        base: None,
     }
 }
 
@@ -1181,6 +1182,9 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
         sync::place_file(ws, &file_entry(w, &locks), &file, found, &me)
     });
     drop(staged);
+    if let Some(head) = &found.commit {
+        sync::name_bases(&mut state, head, &snap);
+    }
     ws.save_state(&state)?;
     index.save(ws)?;
     set_current(ws, target)?;
@@ -1201,6 +1205,7 @@ pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
     index.entries.retain(|path, entry| match steps.get(path) {
         Some(Step::Adopt(w)) => {
             entry.base_revision = Some(w.revision.unwrap_or_default());
+            entry.base_commit = None;
             true
         }
         Some(Step::Fetch(..) | Step::Remove(_)) => false,
@@ -1343,6 +1348,7 @@ pub(crate) fn restore_paths(
             legacy: false,
             mode: mode_name(api::Mode::Shared).to_string(),
             file_mode: entry.file_mode,
+            base: None,
         });
         known.hash = entry.hash.clone();
         known.legacy = false;

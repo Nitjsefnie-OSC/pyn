@@ -109,6 +109,7 @@ fn stage_removal(index: &mut Index, state: &State, path: &str) {
                     hash: String::new(),
                     file_mode: k.file_mode,
                     base_revision: Some(k.revision),
+                    base_commit: k.shared_base(),
                     deleted: true,
                 },
             );
@@ -292,6 +293,7 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
                 hash: String::new(),
                 file_mode,
                 base_revision: Some(revision),
+                base_commit: None,
                 deleted: true,
             },
         );
@@ -329,6 +331,7 @@ fn stage_move(
                     hash,
                     file_mode: mode,
                     base_revision: known.map(|k| k.revision),
+                    base_commit: known.and_then(FileState::shared_base),
                     deleted: false,
                 },
             );

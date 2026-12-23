@@ -383,3 +383,22 @@ fn audit_shows_only_the_subject_of_a_pushed_message() {
     let row = audit.lines().find(|l| l.contains("Subject line")).unwrap();
     assert!(row.contains("checkin"), "{row}");
 }
+
+#[test]
+fn a_clone_and_update_without_the_store_record_base_commits() {
+    let (env, ws) = seeded(&["--no-local-store"]);
+    let listed = |env: &Env| env.take_requests().iter().any(|r| r.contains("/snapshot"));
+    let commit = |env: &Env, text: &str| {
+        std::fs::write(ws.join("Source/a.cpp"), text).unwrap();
+        env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+        env.take_requests();
+        env.ok(&ws, "alice", &["commit", "-m", text]);
+    };
+    commit(&env, "two");
+    assert!(!listed(&env), "the clone named the base");
+
+    env.seed("alice", "Source/a.cpp", "theirs", Some(2));
+    env.ok(&ws, "alice", &["update"]);
+    commit(&env, "three");
+    assert!(!listed(&env), "the update named the base");
+}

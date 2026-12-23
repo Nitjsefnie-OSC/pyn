@@ -4172,10 +4172,11 @@ fn run(cli: Cli) -> Result<()> {
             stale_edit::refuse_commit(w, named.iter().map(String::as_str))?;
             let mut entries = Vec::new();
             let mut hashes = Vec::new();
+            let mut bases = staging::Bases::new(&backend);
             for path in named {
                 let (file_mode, hash) = localfile::upload(&backend, &w.dest(&path)?)?;
                 entries.push(api::ChangesetEntry {
-                    base_commit: None,
+                    base_commit: bases.of(&path, known.get(&path))?,
                     path: path.clone(),
                     content: hash.clone(),
                     file_mode: Some(file_mode),
@@ -4201,6 +4202,7 @@ fn run(cli: Cli) -> Result<()> {
                     rev.id.unwrap_or_default(),
                     hash,
                     *file_mode,
+                    &rev.commit,
                 )?;
                 quiet::say!(
                     "{} is now at revision {}",
@@ -4252,7 +4254,12 @@ fn run(cli: Cli) -> Result<()> {
             }
             let (file_mode, hash) = localfile::upload(&backend, &file)?;
             let body = api::CheckinRequest {
-                base_commit: None,
+                // `--base` names a revision itself.
+                base_commit: match base {
+                    Some(_) => None,
+                    None => staging::Bases::new(&backend)
+                        .of(&path, state.as_ref().and_then(|s| s.get(&path)))?,
+                },
                 path: path.clone(),
                 content: hash.clone(),
                 file_mode: Some(file_mode),
@@ -4271,6 +4278,7 @@ fn run(cli: Cli) -> Result<()> {
                     r.id.unwrap_or_default(),
                     &hash,
                     file_mode,
+                    &r.commit,
                 )?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
             }

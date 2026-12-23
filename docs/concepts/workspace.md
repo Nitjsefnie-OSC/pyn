@@ -515,7 +515,13 @@ version = 1
 hash = "<blob id of the staged content>"
 file_mode = "regular"          # regular, executable or symlink
 base_revision = 3              # the revision the workspace was at; the commit is rejected if the server moved on
+base_commit = "<commit id>"    # shared files: a commit holding that revision's content, when known
 ```
+
+A commit straight to the server names that commit for a shared file, so the file is stale only if its content or mode
+differs on the branch: a change made and then undone is not. The workspace state records the commit after a commit of its
+own; for a file without one (also in a workspace from an older pyn) the head of the branch is named while it still holds
+what the copy was built on.
 
 and the staged content is `.pyn/local_only/staged/<blob id>` (a symbolic link's target for a link). Both live in
 `local_only/`, so they are never shared; an empty index has no file, and committing or unstaging removes content nothing

@@ -381,6 +381,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                         hash,
                         file_mode: api_mode(n.mode)?,
                         base_revision: previous.as_ref().map(|k| k.revision),
+                        base_commit: previous.as_ref().and_then(FileState::shared_base),
                         deleted: false,
                     }
                 }
@@ -388,6 +389,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                     hash: String::new(),
                     file_mode: api_mode(old.map_or(pyn_object::FileMode::Regular, |o| o.mode))?,
                     base_revision: previous.as_ref().map(|k| k.revision),
+                    base_commit: previous.as_ref().and_then(FileState::shared_base),
                     deleted: true,
                 },
             };
@@ -426,6 +428,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                 legacy: false,
                 mode,
                 file_mode,
+                base: None,
             },
         );
     }

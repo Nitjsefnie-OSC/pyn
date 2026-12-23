@@ -280,3 +280,31 @@ fn a_commit_after_a_server_merge_can_be_pushed() {
     );
     env.ok(&ws, "alice", &["push"]);
 }
+
+/// Decision #2646: a shared file that was changed and changed back since the copy was taken is not stale.
+#[test]
+fn a_direct_commit_of_a_shared_file_is_judged_by_content() {
+    let (env, _ws) = seeded();
+    let plain = clone_with(&env, "plain", &["--no-local-store"]);
+    env.seed("bob", "Source/a.cpp", "theirs", Some(1));
+    env.seed("bob", "Source/a.cpp", "one", Some(2));
+
+    // The clone recorded no base commit, as a workspace from an older pyn has none.
+    std::fs::write(plain.join("Source/a.cpp"), "two").unwrap();
+    env.ok(&plain, "alice", &["commit", "Source/a.cpp", "-m", "x"]);
+    assert_eq!(published(&env, &plain, "Source/a.cpp"), "two");
+
+    // This one names the commit just recorded, through the staged form.
+    env.seed("bob", "Source/a.cpp", "theirs", Some(4));
+    env.seed("bob", "Source/a.cpp", "two", Some(5));
+    std::fs::write(plain.join("Source/a.cpp"), "three").unwrap();
+    env.ok(&plain, "alice", &["add", "Source/a.cpp"]);
+    env.ok(&plain, "alice", &["commit", "-m", "y"]);
+    assert_eq!(published(&env, &plain, "Source/a.cpp"), "three");
+
+    env.seed("bob", "Source/a.cpp", "theirs", Some(7));
+    std::fs::write(plain.join("Source/a.cpp"), "mine").unwrap();
+    let err = env.fails(&plain, "alice", &["commit", "Source/a.cpp", "-m", "z"]);
+    assert!(err.contains("pyn update"), "{err}");
+    assert_eq!(published(&env, &plain, "Source/a.cpp"), "theirs");
+}

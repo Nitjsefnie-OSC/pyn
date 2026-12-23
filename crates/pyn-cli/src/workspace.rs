@@ -281,6 +281,16 @@ pub struct FileState {
     /// Git's file mode of the content at that revision.
     #[serde(default)]
     pub file_mode: api::FileMode,
+    /// Absent until a commit records it, and in state files written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<BaseCommit>,
+}
+
+/// A commit that holds the content `hash` at this path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseCommit {
+    pub commit: String,
+    pub hash: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -337,6 +347,12 @@ impl FileState {
     /// Whether the file on disk, with this mode and content, differs from what this state recorded.
     pub fn changed(&self, file_mode: api::FileMode, bytes: &[u8]) -> bool {
         !self.matches(bytes) || crate::localfile::mode_differs(self.file_mode, file_mode)
+    }
+
+    /// The commit a write of this shared path can name as its base (decision #2646), while it matches the content.
+    pub fn shared_base(&self) -> Option<String> {
+        let base = self.base.as_ref().filter(|b| b.hash == self.hash)?;
+        (self.mode == "shared").then(|| base.commit.clone())
     }
 
     /// Whether `bytes` are the content this state recorded.
@@ -1606,6 +1622,7 @@ mod tests {
             legacy: false,
             mode: "shared".into(),
             file_mode: api::FileMode::Regular,
+            base: None,
         };
         let text = format!(
             "[files.\"same.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n\n[files.\"edited.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n",

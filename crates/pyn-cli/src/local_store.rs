@@ -1003,6 +1003,7 @@ mod tests {
                 legacy: false,
                 mode: "shared".into(),
                 file_mode: api::FileMode::Regular,
+                base: None,
             };
             (path.to_string(), known)
         });
@@ -1036,6 +1037,7 @@ mod tests {
             legacy: false,
             mode: "shared".into(),
             file_mode: api::FileMode::Regular,
+            base: None,
         };
         ws.save_state(&BTreeMap::from([
             ("a.txt".to_string(), known("one")),

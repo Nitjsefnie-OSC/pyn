@@ -20,7 +20,7 @@ use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
 use crate::taken;
-use crate::workspace::{FileState, Settings, Workspace, set_read_only};
+use crate::workspace::{BaseCommit, FileState, Settings, Workspace, set_read_only};
 use crate::{diff, packed, rename, transfer, workspace};
 use pyn_gitwork::Pathspec;
 use pyn_object::{Kind, ObjectId, fold_key};
@@ -137,7 +137,43 @@ fn placed(
         legacy: false,
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
+        base: None,
     })
+}
+
+/// Names `commit`, which has `entries`, as the base of each file whose recorded content it holds (decision #2646).
+pub(crate) fn name_bases(
+    state: &mut BTreeMap<String, FileState>,
+    commit: &str,
+    entries: &[api::SnapshotEntry],
+) {
+    for entry in entries {
+        let holds = |k: &&mut FileState| {
+            !k.legacy && k.hash == entry.content && k.file_mode == entry.file_mode
+        };
+        if let Some(known) = state.get_mut(&entry.path).filter(holds) {
+            known.base = Some(BaseCommit {
+                commit: commit.to_string(),
+                hash: entry.content.clone(),
+            });
+        }
+    }
+}
+
+/// [`name_bases`] from a listing of `commit` (the head if `None`), asked for only when a shared file lacks a base. A
+/// failure leaves it to the write to find one.
+pub(crate) fn learn_bases(
+    backend: &dyn Backend,
+    state: &mut BTreeMap<String, FileState>,
+    commit: Option<&str>,
+) {
+    let lacks = |k: &FileState| k.mode == "shared" && !k.legacy && k.shared_base().is_none();
+    if !state.values().any(lacks) {
+        return;
+    }
+    if let Ok((Some(commit), entries)) = backend.snapshot(commit) {
+        name_bases(state, &commit, &entries);
+    }
 }
 
 /// The server's files with the revision each had as of `commit` (the head if `None`); a path the commit does not
@@ -279,7 +315,7 @@ fn fill_clone(
     if let Some(entries) = &entries {
         ws.check_collisions(live_paths(entries))?;
     }
-    let state = match packed {
+    let mut state = match packed {
         Some(api) => {
             let at = commit.map_or_else(|| crate::branch::name(Some(&ws)), str::to_string);
             clone_packed(backend, api, &ws, (at, commit), &me)?
@@ -298,6 +334,9 @@ fn fill_clone(
             state
         }
     };
+    if !local_store {
+        learn_bases(backend, &mut state, commit);
+    }
     ws.save_state(&state)?;
     match packed {
         Some(_) => crate::local_store::refresh_fetched(&ws)?,
@@ -1415,8 +1454,17 @@ pub fn after_commit(
     revision: u64,
     hash: &str,
     file_mode: api::FileMode,
+    commit: &str,
 ) -> Result<()> {
-    after_commits(backend, ws, &[(path, revision, hash, file_mode)])
+    after_commits(backend, ws, &[(path, revision, hash, file_mode)])?;
+    let mut state = ws.load_state()?;
+    if let Some(known) = state.get_mut(path) {
+        known.base = Some(BaseCommit {
+            commit: commit.to_string(),
+            hash: hash.to_string(),
+        });
+    }
+    ws.save_state(&state)
 }
 
 /// After a push: the pushed paths, and those whose mode the server now reports differently (a pushed policy change),
@@ -1501,6 +1549,7 @@ pub fn after_commits_listed(
                 legacy: false,
                 mode,
                 file_mode,
+                base: None,
             },
         );
     }

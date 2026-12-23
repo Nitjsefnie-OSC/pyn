@@ -545,6 +545,7 @@ pub(crate) fn materialize(
                                 legacy: false,
                                 mode: "shared".into(),
                                 file_mode: mode,
+                                base: None,
                             },
                         );
                     }

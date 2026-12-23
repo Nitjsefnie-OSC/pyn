@@ -399,6 +399,28 @@ fn exclusive_rules_are_kept_and_block_nothing() {
 }
 
 #[test]
+fn a_file_both_sides_added_without_a_policy_file_conflicts_by_content() {
+    let s = Solo::new();
+    fs::remove_file(s.w.join(".pyn/pyn.toml")).unwrap();
+    s.commit("a.txt", "a\n", "first");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("new.txt", "theirs\n", "side");
+    s.ok(&["switch", "main"]);
+    s.commit("new.txt", "ours\n", "main");
+
+    let out = s.run(&["merge", "side"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert!(!said.contains("exclusive"), "{said}");
+    let marked = s.read("new.txt");
+    assert!(marked.contains("<<<<<<< HEAD\nours\n"), "{marked}");
+    assert!(
+        marked.contains("=======\ntheirs\n>>>>>>> side\n"),
+        "{marked}"
+    );
+}
+
+#[test]
 fn a_commit_needs_an_identity_and_never_makes_one_up() {
     let s = Solo::empty();
     s.ok(&["init"]);

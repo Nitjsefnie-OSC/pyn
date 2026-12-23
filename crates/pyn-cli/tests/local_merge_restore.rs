@@ -350,6 +350,55 @@ fn a_policy_file_on_either_side_decides_for_a_file_both_sides_added() {
     }
 }
 
+/// Commits a file the server does not have, then edits its first line on `topic` and its last on `main`.
+fn new_file_edited_on_two_branches(env: &Env, ws: &Path, path: &str) {
+    commit(env, ws, path, "one\ntwo\nthree\n");
+    env.ok(ws, "alice", &["switch", "-c", "topic"]);
+    commit(env, ws, path, "ONE\ntwo\nthree\n");
+    env.ok(ws, "alice", &["switch", "main"]);
+    commit(env, ws, path, "one\ntwo\nTHREE\n");
+}
+
+#[test]
+fn a_new_file_the_initial_policy_makes_exclusive_is_not_merged_by_content() {
+    let (env, ws, direct) = seeded();
+    let path = "Content/new.obj";
+    new_file_edited_on_two_branches(&env, &ws, path);
+
+    let out = env.run(&ws, "alice", &["merge", "topic"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    for line in [
+        format!("CONFLICT (exclusive): {path} is exclusive"),
+        "choose a side, then `pyn lock <path>`".to_string(),
+    ] {
+        assert!(said.contains(&line), "{said}");
+    }
+    assert_eq!(read(&ws, path), "one\ntwo\nTHREE\n");
+
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", path]);
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["lock", path]);
+    env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, path), "ONE\ntwo\nthree\n");
+}
+
+#[test]
+fn a_new_file_is_exclusive_when_only_the_server_has_a_policy_file() {
+    let (env, ws, _direct) = seeded();
+    let path = "Source/new.cpp";
+    new_file_edited_on_two_branches(&env, &ws, path);
+    let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+    env.seed("alice", ".pyn/pyn.toml", rules, None);
+
+    let out = env.run(&ws, "alice", &["merge", "topic"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let line = format!("CONFLICT (exclusive): {path} is exclusive");
+    assert!(said.contains(&line), "{said}");
+}
+
 #[test]
 fn no_commit_stops_before_the_merge_commit() {
     let (env, ws, direct) = seeded();

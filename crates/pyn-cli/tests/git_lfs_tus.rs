@@ -214,6 +214,16 @@ fn a_git_push_refused_by_a_front_names_the_file_and_the_part_size() {
         "alice",
         &["config", "set", "upload_part_size", "4MiB"],
     );
+    env.front.cap(Some(3 * MIB));
+    let err = env.fails(&dir, "alice", &["push", "origin", "main"]);
+    assert!(
+        err.contains("must allow at least 4.0 MiB per request"),
+        "{err}"
+    );
+    assert!(!err.contains("upload_part_size"), "no lower value: {err}");
+
+    env.front.cap(Some(5 * MIB));
+    env.front.take();
     env.ok(&dir, "alice", &["push", "origin", "main"]);
     let seen = env.front.take();
     assert!(largest(&seen) <= 4 * MIB, "{seen:?}");

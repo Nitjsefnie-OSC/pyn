@@ -205,7 +205,7 @@ fn explain_too_large(refused: &TooLarge, path: &[u8], size: u64) -> anyhow::Erro
         None => {
             let advice = if refused.whole {
                 format!(
-                    "the server takes each object in one request (the `basic` transfer), so the front's request body \
+                    "this upload sends each object in one request (the `basic` transfer), so the front's request body \
                      limit must allow the whole file: see {}",
                     transfer::LIMITS_DOC
                 )

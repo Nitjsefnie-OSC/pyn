@@ -600,6 +600,19 @@ fn an_object_over_the_part_size_goes_up_in_parts_without_asking_between_them() {
 }
 
 #[test]
+fn an_empty_object_is_completed_by_one_empty_patch() {
+    let srv = LfsServer::start();
+    srv.state.lock().unwrap().tus = true;
+    let dir = tempdir().unwrap();
+    let (data, o) = tus_upload_fixture(dir.path(), 0);
+    let mut c = client(&srv.url("/lfs"), "", &[], dir.path());
+    c.limit_part_size(10_000);
+    assert_eq!(upload_one(&mut c, dir.path(), &o).unwrap(), 1);
+    assert_eq!(srv.has(&o.oid).unwrap(), data);
+    assert_eq!(srv.state.lock().unwrap().patched, [0]);
+}
+
+#[test]
 fn parts_that_arrive_renew_the_attempts() {
     let srv = LfsServer::start();
     srv.state.lock().unwrap().tus = true;
@@ -642,6 +655,12 @@ fn a_server_that_never_gets_further_ends_the_upload() {
     assert_eq!(run(|st| st.tus_accept_limit = Some(0)), 4);
     // Each part it confirms is gone when the next one comes.
     assert_eq!(run(|st| st.tus_forgets = true), 8);
+    // The first short acceptance looks like progress; the same one again does not.
+    let short = run(|st| {
+        st.tus_forgets = true;
+        st.tus_accept_limit = Some(5_000);
+    });
+    assert_eq!(short, 5);
 }
 
 #[test]

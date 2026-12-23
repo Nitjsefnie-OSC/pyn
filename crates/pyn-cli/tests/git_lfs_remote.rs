@@ -175,11 +175,12 @@ fn an_object_too_large_for_the_server_is_named_with_the_servers_reason() {
     r.add_remote();
     r.srv.state.lock().unwrap().too_large = Some((false, r#"{"message":"over the limit"}"#));
     r.write("art/big.bin", b"payload");
+    // Its id sorts after the other's, so it is the one counted.
+    r.write("art/more.bin", b"another");
     r.commit_all("one");
     let (code, err) = r.pyn(&["push", "origin", "main"]);
     assert_ne!(code, 0, "{err}");
-    let want =
-        "uploading art/big.bin (7 bytes): the LFS server refused a 7 bytes request: over the limit";
+    let want = "uploading art/big.bin (7 bytes): the LFS server refused a 7 bytes request: over the limit (and 1 more failed)";
     assert!(err.contains(want), "{err}");
     assert!(!err.contains("in front of"), "{err}");
 }

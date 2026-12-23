@@ -91,11 +91,11 @@ pub struct Referenced {
     pub id: ObjectId,
 }
 
-/// A repository owed the change of policy, and the revision that removed its policy file.
+/// A repository owed the change of policy, and the commit that removed its policy file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemovedPolicy {
     pub repo: RepoId,
-    pub revision: RevisionId,
+    pub commit: ObjectId,
 }
 
 /// The repositories an upgrade still owes a change of policy, held against other copies of the server while this lives.
@@ -667,12 +667,16 @@ pub trait MetadataStore: Send + Sync {
         paths: &[RepoPath],
     ) -> Result<Vec<Revision>>;
 
-    /// The policy file's revision at `commit`, as `revision_at` gives it. A store may keep it per commit so the read
-    /// does not walk the history.
-    async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
+    /// The commit that made the policy file `commit` holds, a deletion included. A store may keep it per commit so the
+    /// read does not walk the history.
+    async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<ObjectId>> {
         let policy = RepoPath::from_stored(crate::rules::POLICY_PATH)?;
-        Ok(self.revision_at(repo, commit, &policy).await?.map(|r| r.id))
+        let found = self.revision_at(repo, commit, &policy).await?;
+        Ok(found.map(|r| r.commit))
     }
+
+    /// Where `commit` comes in the order the repository's commits were stored; `None` if it has none such.
+    async fn commit_seq(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<u64>>;
 
     /// The repositories whose default branch had removed the policy file when the store was upgraded to a server that no
     /// longer enforces the removed file. Waits for another copy of the server that holds them.
@@ -684,11 +688,11 @@ pub trait MetadataStore: Send + Sync {
     /// Holds the claim to apply `repo`'s change of policy against every other copy of the server until dropped.
     async fn policy_claim(&self, repo: &RepoId) -> Result<Box<dyn std::any::Any + Send>>;
 
-    /// The policy file revision whose change of policy was last applied to `repo`.
-    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>>;
+    /// The commit of the policy file whose change of policy was last applied to `repo`.
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<ObjectId>>;
 
-    /// Records `revision` as applied; an older one never replaces a newer.
-    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()>;
+    /// Records the policy made by `commit` as applied; one stored earlier never replaces it.
+    async fn set_applied_policy(&self, repo: &RepoId, commit: &ObjectId) -> Result<()>;
 
     /// Up to `limit` repositories whose default branch holds a policy file newer than the applied one.
     async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>>;

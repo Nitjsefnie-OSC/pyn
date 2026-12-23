@@ -56,6 +56,19 @@ async fn a_push_audits_in_its_own_transaction() {
     pyn_core::contract::a_push_audits_in_its_own_transaction(store.clone(), store).await;
 }
 
+/// Puts the policy state back as v0.4.7 keeps it and runs the migrations of an upgrade over it.
+async fn upgrade_policy_state(pool: &sqlx::PgPool) {
+    let migration = concat!(
+        "DROP TABLE applied_policies; DROP TABLE removed_policies; ALTER TABLE commits DROP COLUMN policy_commit;",
+        include_str!("../migrations/0086_commit_policy.sql"),
+        include_str!("../migrations/0110_removed_policies.sql"),
+        include_str!("../migrations/0111_removed_policy_revision.sql"),
+        include_str!("../migrations/0115_applied_policies.sql"),
+        include_str!("../migrations/0132_policy_commits.sql")
+    );
+    sqlx::raw_sql(migration).execute(pool).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
 async fn a_removed_policy_is_settled_once_at_upgrade() {
@@ -66,15 +79,7 @@ async fn a_removed_policy_is_settled_once_at_upgrade() {
             .unwrap(),
     );
     let note = async || {
-        let migration = concat!(
-            "DROP TABLE removed_policies;",
-            include_str!("../migrations/0110_removed_policies.sql"),
-            include_str!("../migrations/0111_removed_policy_revision.sql")
-        );
-        sqlx::raw_sql(migration)
-            .execute(store.pool())
-            .await
-            .unwrap();
+        upgrade_policy_state(store.pool()).await;
     };
     pyn_core::contract::a_removed_policy_is_settled_once_at_upgrade(
         store.clone(),
@@ -95,16 +100,7 @@ async fn the_sweep_applies_a_pending_policy_change_once() {
             .unwrap(),
     );
     let note = async || {
-        let migration = concat!(
-            "DROP TABLE applied_policies; DROP TABLE removed_policies;",
-            include_str!("../migrations/0110_removed_policies.sql"),
-            include_str!("../migrations/0111_removed_policy_revision.sql"),
-            include_str!("../migrations/0115_applied_policies.sql")
-        );
-        sqlx::raw_sql(migration)
-            .execute(store.pool())
-            .await
-            .unwrap();
+        upgrade_policy_state(store.pool()).await;
     };
     let unmark = async |repo: &pyn_core::RepoId| {
         sqlx::query("DELETE FROM applied_policies WHERE repo = $1")

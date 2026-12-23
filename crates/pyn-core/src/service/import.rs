@@ -42,6 +42,8 @@ pub(super) struct Judged {
     pub taken: HashSet<(ObjectId, RepoPath)>,
     /// The revision of each path at the last commit, a deletion included.
     pub newest: HashMap<RepoPath, RevisionId>,
+    /// The commit that made the policy file the last commit holds.
+    pub policy: Option<ObjectId>,
 }
 
 struct Change {
@@ -552,6 +554,15 @@ impl Judge<'_> {
                 newest.insert(path.clone(), RevisionId(self.made(r)?.number));
             }
         }
+        let mut policy = None;
+        for (path, n) in &self.numbers {
+            if path.as_str() == crate::rules::POLICY_PATH
+                && let Some(r) = tip.get(*n)
+            {
+                let made = self.made(r)?.commit as usize;
+                policy = commits.get(made).map(|c| c.record.id);
+            }
+        }
         let pick = |wanted: fn(&(bool, bool), Mode) -> bool| -> Vec<RepoPath> {
             let all = self.paths.iter().zip(&touched);
             all.filter(|((_, mode), t)| wanted(t, *mode))
@@ -565,6 +576,7 @@ impl Judge<'_> {
             exclusive: pick(|t, mode| (t.0 || t.1) && mode == Mode::Exclusive),
             taken,
             newest,
+            policy,
             commits,
         })
     }
@@ -636,9 +648,7 @@ impl RepoService {
             exclusive: judged.exclusive,
             pull: None,
         };
-        let applied = policy
-            .clone()
-            .zip(judged.newest.get(crate::rules::POLICY_PATH).copied());
+        let applied = policy.clone().zip(judged.policy);
         let audit = self.push_audit(
             who,
             (branch, None),
@@ -656,7 +666,7 @@ impl RepoService {
             .write_push(who, branch, judged.commits, now, cap, events, guard, audit)
             .await?;
         if let Some((rules, id)) = applied {
-            self.apply(id, rules);
+            self.apply(self.policy_commit(id).await?, rules);
         }
         let mut revisions = written.revisions;
         // A side revision the branch does not point at is no part of what the push did to it.

@@ -15,7 +15,7 @@ use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{POLICY_PATH, Rules};
-use crate::types::{RepoPath, Revision, RevisionId};
+use crate::types::{RepoPath, Revision};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
 #[derive(Clone, Copy)]
@@ -220,8 +220,8 @@ impl RepoService {
         Ok(Some(ReviewStamp { rule, pull: None }))
     }
 
-    /// The policy file's pointer at `commit`; `None` without a commit or the file.
-    async fn policy_pointer_at(&self, commit: Option<&ObjectId>) -> Result<Option<RevisionId>> {
+    /// The commit that made the policy file at `commit`; `None` without a commit or the file.
+    async fn policy_pointer_at(&self, commit: Option<&ObjectId>) -> Result<Option<ObjectId>> {
         match commit {
             Some(commit) => self.meta.policy_pointer(&self.repo, commit).await,
             None => Ok(None),
@@ -229,7 +229,7 @@ impl RepoService {
     }
 
     /// The default branch's policy as stored now, whatever this process has applied, with the pointer it came from.
-    pub(super) async fn current_policy(&self) -> Result<(Arc<Rules>, Option<RevisionId>)> {
+    pub(super) async fn current_policy(&self) -> Result<(Arc<Rules>, Option<ObjectId>)> {
         let tip = self.default_head().await?;
         self.policy_of_default(tip.as_ref()).await
     }
@@ -237,19 +237,19 @@ impl RepoService {
     async fn policy_of_default(
         &self,
         tip: Option<&ObjectId>,
-    ) -> Result<(Arc<Rules>, Option<RevisionId>)> {
+    ) -> Result<(Arc<Rules>, Option<ObjectId>)> {
         let Some(at) = self.policy_pointer_at(tip).await? else {
             return Ok((self.rules(), None));
         };
-        if self.applied_revision() == Some(at) {
+        if self.applied_commit() == Some(at) {
             return Ok((self.rules(), Some(at)));
         }
         let policy = RepoPath::new(POLICY_PATH)?;
         let rev = self
             .meta
-            .get_revision(&self.repo, &policy, at)
+            .revision_at(&self.repo, &at, &policy)
             .await?
-            .ok_or_else(|| PynError::Storage(format!("policy revision r{at} is missing")))?;
+            .ok_or_else(|| PynError::Storage(format!("the policy file at {at} is missing")))?;
         Ok((self.rules_of(&rev).await?, Some(at)))
     }
 

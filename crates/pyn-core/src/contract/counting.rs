@@ -563,7 +563,16 @@ impl MetadataStore for CountingStore {
         self.inner.policy_claim(repo).await
     }
 
-    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {
+    async fn commit_seq(
+        &self,
+        repo: &RepoId,
+        commit: &crate::ObjectId,
+    ) -> crate::Result<Option<u64>> {
+        self.count();
+        self.inner.commit_seq(repo, commit).await
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::ObjectId>> {
         self.count();
         self.inner.applied_policy(repo).await
     }
@@ -571,10 +580,10 @@ impl MetadataStore for CountingStore {
     async fn set_applied_policy(
         &self,
         repo: &RepoId,
-        revision: crate::RevisionId,
+        commit: &crate::ObjectId,
     ) -> crate::Result<()> {
         self.count();
-        self.inner.set_applied_policy(repo, revision).await
+        self.inner.set_applied_policy(repo, commit).await
     }
 
     async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {

@@ -3364,6 +3364,17 @@ fn restricted(name: &str, permissions: &[Permission]) -> Principal {
     }
 }
 
+/// How messages and the audit log name revision `n` of the policy file: by its commit.
+async fn policy_named(svc: &crate::RepoService, n: u64) -> String {
+    let file = crate::RepoPath::new(crate::rules::POLICY_PATH).unwrap();
+    let all = svc.history(&file).await.unwrap();
+    let made = all.iter().find(|r| r.id.0 == n);
+    made.map_or_else(
+        || "not recorded".to_string(),
+        |r| r.commit.to_hex()[..12].to_string(),
+    )
+}
+
 /// The message of `r`'s commit, as the revision was recorded.
 async fn said(svc: &crate::RepoService, r: &crate::Revision) -> String {
     svc.commit_messages([r.commit]).await.unwrap().remove(0).1
@@ -4318,6 +4329,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_icon_is_stored_kept_by_other_edits_and_cleared);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_copies_history_but_not_locks_and_checks_its_limits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_starts_with_its_sources_policy_applied);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_of_an_earlier_head_marks_the_policy_it_copied);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_fork_copies_only_what_the_default_branch_reaches);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_do_not_share_locks_or_revisions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_users_live_locks_are_listed_across_repositories);
@@ -5930,16 +5942,24 @@ impl MetadataStore for HookedMeta {
         self.inner.policy_claim(repo).await
     }
 
-    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {
+    async fn commit_seq(
+        &self,
+        repo: &RepoId,
+        commit: &crate::ObjectId,
+    ) -> crate::Result<Option<u64>> {
+        self.inner.commit_seq(repo, commit).await
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::ObjectId>> {
         self.inner.applied_policy(repo).await
     }
 
     async fn set_applied_policy(
         &self,
         repo: &RepoId,
-        revision: crate::RevisionId,
+        commit: &crate::ObjectId,
     ) -> crate::Result<()> {
-        self.inner.set_applied_policy(repo, revision).await
+        self.inner.set_applied_policy(repo, commit).await
     }
 
     async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {

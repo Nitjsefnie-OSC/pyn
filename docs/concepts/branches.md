@@ -131,7 +131,7 @@ The effective policy is what the branch's own operations use, each by the branch
 - a snapshot, a folder listing and the file list of a branch or of any commit show the modes of that commit's effective
   policy;
 - a [merge](merging.md) is decided under the policy the result has: the later of the two sides' effective policies (the
-  higher-numbered policy revision), so merging the default branch into a branch brings the policy commit and its
+  one whose policy commit the server stored later), so merging the default branch into a branch brings the policy commit and its
   conversions to that branch, and a merge into the default branch uses the policy in force there.
 
 The per-commit tree records no mode (trees are plain git trees, decision #245 item 9), so a conversion landing on the

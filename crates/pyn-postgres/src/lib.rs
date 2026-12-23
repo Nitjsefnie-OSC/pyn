@@ -890,7 +890,7 @@ async fn insert_commit(
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
                               committer_name, committer_email, committer_offset, created_at, message, signature, changeset, parents, raw, authored_at,
-                              file_count, exclusive_count, newest_at, policy_revision)
+                              file_count, exclusive_count, newest_at, policy_commit)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
     )
     .bind(repo.as_str())
@@ -914,7 +914,10 @@ async fn insert_commit(
     .bind(kept.and_then(|k| k.counts).map(|c| c.0))
     .bind(kept.and_then(|k| k.counts).map(|c| c.1))
     .bind(kept.and_then(|k| k.newest))
-    .bind(kept.and_then(|k| k.policy))
+    .bind(
+        kept.and_then(|k| k.policy)
+            .map(|p| p.map(|c| c.to_hex()).unwrap_or_default()),
+    )
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -1424,12 +1427,12 @@ async fn pointers<'e, E: sqlx::Executor<'e, Database = Postgres>>(
     .map_err(db)
 }
 
-/// The policy file's pointer at the head of `branch`; `None` without a branch, a head or the file.
+/// The commit that made the policy file at the head of `branch`; `None` without a branch, a head or the file.
 async fn policy_pointer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
     branch: &str,
-) -> Result<Option<RevisionId>> {
+) -> Result<Option<ObjectId>> {
     let head: Option<Option<String>> =
         sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND name = $2")
             .bind(repo.as_str())
@@ -1443,47 +1446,59 @@ async fn policy_pointer(
     }
 }
 
-/// The policy file's pointer at `commit`: the one the commit's row keeps (migration 0086), or a walk of its
-/// first-parent chain for a row not filled in yet.
+/// The commit that made the policy file at `commit`: the one the commit's row keeps (migration 0132), or a walk of
+/// its first-parent chain for a row not filled in yet.
 async fn policy_at(
     conn: &mut sqlx::PgConnection,
     repo: &RepoId,
     commit: &ObjectId,
-) -> Result<Option<RevisionId>> {
-    let kept: Option<Option<i64>> =
-        sqlx::query_scalar("SELECT policy_revision FROM commits WHERE repo = $1 AND id = $2")
+) -> Result<Option<ObjectId>> {
+    let kept: Option<Option<String>> =
+        sqlx::query_scalar("SELECT policy_commit FROM commits WHERE repo = $1 AND id = $2")
             .bind(repo.as_str())
             .bind(commit.to_hex())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db)?;
-    match kept.flatten() {
-        Some(0) => Ok(None),
-        Some(id) => Ok(Some(RevisionId(stored(id, "revision id")?))),
+    let made = match kept.flatten() {
+        Some(made) => Some(made),
         None => {
             let only = [POLICY_PATH.to_string()];
-            pointers(&mut *conn, repo, commit, Some(&only))
-                .await?
-                .into_iter()
-                .next()
-                .map(|(_, id)| stored(id, "revision id").map(RevisionId))
-                .transpose()
+            let found = pointers(&mut *conn, repo, commit, Some(&only)).await?;
+            match found.into_iter().next() {
+                Some((_, id)) => sqlx::query_scalar(
+                    "SELECT commit_id FROM revisions WHERE repo = $1 AND path = $2 AND id = $3",
+                )
+                .bind(repo.as_str())
+                .bind(POLICY_PATH)
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(db)?,
+                None => None,
+            }
         }
-    }
+    };
+    made.filter(|m| !m.is_empty())
+        .map(|m| object_id(&m, "policy commit"))
+        .transpose()
 }
 
-/// Records policy `revision` as applied; an older one never replaces a newer.
+/// Records the policy made by `commit` as applied; one stored earlier never replaces it.
 async fn mark_applied(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
-    revision: RevisionId,
+    commit: &ObjectId,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO applied_policies (repo, revision) VALUES ($1, $2)
-         ON CONFLICT (repo) DO UPDATE SET revision = GREATEST(applied_policies.revision, EXCLUDED.revision)",
+        "INSERT INTO applied_policies (repo, commit_id) VALUES ($1, $2)
+         ON CONFLICT (repo) DO UPDATE SET commit_id = EXCLUDED.commit_id
+         WHERE COALESCE(
+             (SELECT seq FROM commits WHERE repo = $1 AND id = applied_policies.commit_id)
+             < (SELECT seq FROM commits WHERE repo = $1 AND id = $2), true)",
     )
     .bind(repo.as_str())
-    .bind(i64::try_from(revision.0).map_err(|_| PynError::Storage("revision too large".into()))?)
+    .bind(commit.to_hex())
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -1537,13 +1552,15 @@ async fn review_stamp(
     Ok(ReviewStamp { rule, pull })
 }
 
-/// Keeps the policy file's pointer on a commit's row: the commit's own pointer, else its first parent's (0 for a root,
-/// for no file); NULL while the parent's is unknown. Keep identical to the backfill in migrations/0086_commit_policy.sql.
+/// Keeps the commit that made the policy file on a commit's row: from the commit's own pointer, else its first parent's
+/// ('' for a root, for no file); NULL while the parent's is unknown.
 const KEEP_POLICY: &str = "
-    UPDATE commits c SET policy_revision = COALESCE(
-        (SELECT p.revision FROM commit_pointers p WHERE p.repo = $1 AND p.commit_id = $2 AND p.path = $3),
-        CASE WHEN c.parent IS NULL THEN 0
-             ELSE (SELECT f.policy_revision FROM commits f WHERE f.repo = $1 AND f.id = c.parent) END)
+    UPDATE commits c SET policy_commit = COALESCE(
+        (SELECT r.commit_id FROM commit_pointers p
+         JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+         WHERE p.repo = $1 AND p.commit_id = $2 AND p.path = $3),
+        CASE WHEN c.parent IS NULL THEN ''
+             ELSE (SELECT f.policy_commit FROM commits f WHERE f.repo = $1 AND f.id = c.parent) END)
     WHERE c.repo = $1 AND c.id = $2";
 
 async fn keep_policy(
@@ -1564,12 +1581,11 @@ async fn keep_policy(
 /// Fills in the kept policy pointer of every commit still without one, oldest first.
 pub(crate) async fn backfill_policy(pool: &PgPool) -> Result<u64> {
     let mut tx = pool.begin().await.map_err(db)?;
-    let rows = sqlx::query(
-        "SELECT repo, id FROM commits WHERE policy_revision IS NULL ORDER BY repo, seq",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db)?;
+    let rows =
+        sqlx::query("SELECT repo, id FROM commits WHERE policy_commit IS NULL ORDER BY repo, seq")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
     for row in &rows {
         sqlx::query(KEEP_POLICY)
             .bind(row.get::<String, _>("repo"))
@@ -3114,9 +3130,6 @@ impl MetadataStore for PgMetadataStore {
         };
         let named =
             object_record::Named::of(commits.iter().filter(|c| !c.known).flat_map(|c| &c.items));
-        if let Some(applied) = guard.applies() {
-            mark_applied(&mut tx, repo, applied).await?;
-        }
         let mut last_use = BTreeMap::new();
         for (i, c) in commits.iter().enumerate() {
             for item in c
@@ -3318,6 +3331,10 @@ impl MetadataStore for PgMetadataStore {
             }
         }
         progress.finish(&mut tx, repo).await?;
+        // After the commits, whose order the mark compares.
+        if let Some(applied) = guard.applies() {
+            mark_applied(&mut tx, repo, &applied).await?;
+        }
         if let Some(id) = moved_to {
             sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
                 .bind(repo.as_str())
@@ -4241,7 +4258,18 @@ impl MetadataStore for PgMetadataStore {
             .collect())
     }
 
-    async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
+    async fn commit_seq(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<u64>> {
+        let seq: Option<i64> =
+            sqlx::query_scalar("SELECT seq FROM commits WHERE repo = $1 AND id = $2")
+                .bind(repo.as_str())
+                .bind(commit.to_hex())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        seq.map(|s| stored(s, "sequence")).transpose()
+    }
+
+    async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<ObjectId>> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         policy_at(&mut conn, repo, commit).await
     }
@@ -4301,16 +4329,16 @@ impl MetadataStore for PgMetadataStore {
 
     async fn removed_policies(&self) -> Result<RemovedPolicies> {
         let listed = async || -> Result<Vec<RemovedPolicy>> {
-            let rows: Vec<(String, i64)> =
-                sqlx::query_as("SELECT repo, revision FROM removed_policies ORDER BY repo")
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT repo, commit_id FROM removed_policies ORDER BY repo")
                     .fetch_all(&self.pool)
                     .await
                     .map_err(db)?;
             rows.into_iter()
-                .map(|(repo, revision)| {
+                .map(|(repo, commit)| {
                     Ok(RemovedPolicy {
                         repo: RepoId::new(repo),
-                        revision: RevisionId(stored(revision, "revision")?),
+                        commit: object_id(&commit, "policy commit")?,
                     })
                 })
                 .collect()
@@ -4363,21 +4391,20 @@ impl MetadataStore for PgMetadataStore {
         Ok(Box::new(held))
     }
 
-    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>> {
-        let row: Option<i64> =
-            sqlx::query_scalar("SELECT revision FROM applied_policies WHERE repo = $1")
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<ObjectId>> {
+        let row: Option<String> =
+            sqlx::query_scalar("SELECT commit_id FROM applied_policies WHERE repo = $1")
                 .bind(repo.as_str())
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(db)?;
-        row.map(|r| Ok(RevisionId(stored(r, "revision")?)))
-            .transpose()
+        row.map(|c| object_id(&c, "policy commit")).transpose()
     }
 
-    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
+    async fn set_applied_policy(&self, repo: &RepoId, commit: &ObjectId) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        mark_applied(&mut tx, repo, revision).await?;
+        mark_applied(&mut tx, repo, commit).await?;
         tx.commit().await.map_err(db)
     }
 
@@ -4385,9 +4412,11 @@ impl MetadataStore for PgMetadataStore {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT b.repo FROM branches b
              JOIN commits c ON c.repo = b.repo AND c.id = b.head
-             JOIN revisions r ON r.repo = b.repo AND r.path = '.pyn/pyn.toml' AND r.id = c.policy_revision
+             JOIN commits p ON p.repo = b.repo AND p.id = c.policy_commit
+             JOIN revisions r ON r.repo = p.repo AND r.commit_id = p.id AND r.path = '.pyn/pyn.toml'
              LEFT JOIN applied_policies a ON a.repo = b.repo
-             WHERE b.is_default AND NOT r.deleted AND (a.revision IS NULL OR a.revision < r.id)
+             LEFT JOIN commits q ON q.repo = a.repo AND q.id = a.commit_id
+             WHERE b.is_default AND NOT r.deleted AND (q.seq IS NULL OR q.seq < p.seq)
              ORDER BY b.repo LIMIT $1",
         )
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
@@ -5394,16 +5423,6 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        // The fork starts with the source's policy applied, so it is never pending.
-        sqlx::query(
-            "INSERT INTO applied_policies (repo, revision)
-             SELECT $2, revision FROM applied_policies WHERE repo = $1",
-        )
-        .bind(source.as_str())
-        .bind(fork.id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
         if let Some((_, _, _, (_, head), _, _)) = &picked {
             let kept =
                 sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
@@ -5416,6 +5435,29 @@ impl MetadataStore for PgMetadataStore {
             if kept.rows_affected() != 1 {
                 return Err(PynError::PolicyChanged);
             }
+        }
+        // The policy at the head copied is applied; the source's mark may name a commit the fork lacks.
+        let head: Option<Option<String>> =
+            sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND is_default")
+                .bind(fork.id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if let Some(head) = head.flatten()
+            && let Some(made) =
+                policy_at(&mut tx, &fork.id, &object_id(&head, "branch head")?).await?
+        {
+            sqlx::query(
+                "INSERT INTO applied_policies (repo, commit_id)
+                 SELECT repo, commit_id FROM revisions
+                 WHERE repo = $1 AND commit_id = $2 AND path = $3 AND NOT deleted",
+            )
+            .bind(fork.id.as_str())
+            .bind(made.to_hex())
+            .bind(POLICY_PATH)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         }
         // A fork counts as its source did, and says whether its lists are still to be read.
         if let Some(read_at) = source_read {

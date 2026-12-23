@@ -21,7 +21,8 @@ const CHUNK: usize = 2_000;
 pub(crate) struct Kept {
     pub counts: Option<(i64, i64)>,
     pub newest: Option<DateTime<Utc>>,
-    pub policy: Option<i64>,
+    /// `None` while unknown; `Some(None)` for no policy file.
+    pub policy: Option<Option<ObjectId>>,
 }
 
 /// The state of a push in progress, for the commits that follow.
@@ -209,7 +210,7 @@ impl Pushed {
             None => Kept {
                 counts: Some((0, 0)),
                 newest: None,
-                policy: Some(0),
+                policy: Some(None),
             },
             Some(p) => self.parent(tx, repo, p).await?,
         };
@@ -226,7 +227,7 @@ impl Pushed {
                 - before.map_or(0, |(d, x)| i64::from(!d && x));
             newest = newest.max(Some(r.created_at));
             if r.path.as_str() == POLICY_PATH {
-                policy = Some(column(r.id.0, "revision id")?);
+                policy = Some(Some(r.commit));
             }
         }
         Ok(Kept {
@@ -246,7 +247,7 @@ impl Pushed {
             return Ok(*kept);
         }
         let row = sqlx::query(
-            "SELECT file_count, exclusive_count, newest_at, policy_revision FROM commits
+            "SELECT file_count, exclusive_count, newest_at, policy_commit FROM commits
              WHERE repo = $1 AND id = $2",
         )
         .bind(repo.as_str())
@@ -259,7 +260,14 @@ impl Pushed {
         let kept = Kept {
             counts: files.zip(exclusive),
             newest: row.get("newest_at"),
-            policy: row.get("policy_revision"),
+            policy: row
+                .get::<Option<String>, _>("policy_commit")
+                .map(|c| {
+                    (!c.is_empty())
+                        .then(|| crate::object_id(&c, "policy commit"))
+                        .transpose()
+                })
+                .transpose()?,
         };
         self.kept.insert(*id, kept);
         Ok(kept)

@@ -726,3 +726,59 @@ pub async fn a_fork_starts_with_its_sources_policy_applied(store: Store) {
         assert!(!pending.contains(&fork.id), "{id}");
     }
 }
+
+/// pyn#2657: a fork of a head read before a later policy commit is marked at the policy it copied.
+pub async fn a_fork_of_an_earlier_head_marks_the_policy_it_copied(store: Store) {
+    store
+        .create_repo(repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let h = harness(store.clone());
+    let source = RepoId::new("game");
+    let policy = path(crate::rules::POLICY_PATH);
+    let first = blob(&h, "[meta]\ndefault = \"shared\"\n").await;
+    let revision = h
+        .svc
+        .checkin(&who("alice"), &policy, first, None, "policy".into())
+        .await
+        .unwrap();
+    let mark = store.applied_policy(&source).await.unwrap();
+    let head = store
+        .list_branches(&source)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|b| b.default)
+        .and_then(|b| b.head);
+    let second = blob(&h, "[meta]\ndefault = \"exclusive\"\n").await;
+    h.svc
+        .checkout_on("main", &policy, &UserId::new("alice"), Some(revision.id))
+        .await
+        .unwrap();
+    h.svc
+        .checkin(
+            &who("alice"),
+            &policy,
+            second,
+            Some(revision.id),
+            "later".into(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(store.applied_policy(&source).await.unwrap(), mark);
+    let copy = ForkCopy::DefaultBranch {
+        name: "main".to_string(),
+        head,
+        lfs: Vec::new(),
+    };
+    let fork = store
+        .fork_repo_with_events(
+            fork_record("fork1", "bob", "game"),
+            &copy,
+            Default::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.applied_policy(&fork.id).await.unwrap(), mark);
+}

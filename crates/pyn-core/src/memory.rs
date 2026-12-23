@@ -115,9 +115,9 @@ struct State {
     revisions: HashMap<Key, Vec<Revision>>,
     repos: HashMap<RepoId, RepoRecord>,
     /// What `removed_policies` lists.
-    removed_policies: BTreeMap<RepoId, RevisionId>,
-    /// The policy revision each repository has had applied.
-    applied_policies: BTreeMap<RepoId, RevisionId>,
+    removed_policies: BTreeMap<RepoId, ObjectId>,
+    /// The commit of the policy each repository has had applied.
+    applied_policies: BTreeMap<RepoId, ObjectId>,
     /// Every commit of each repository in the order written; the records carry no revisions.
     commits: HashMap<RepoId, Vec<Commit>>,
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
@@ -324,6 +324,17 @@ impl State {
             });
         }
         Ok(())
+    }
+
+    /// The commit that made the policy file at `head`.
+    fn policy_at(&self, repo: &RepoId, head: &ObjectId, policy: &RepoPath) -> Option<ObjectId> {
+        let id = *self.pointers_at(repo, head).get(policy)?;
+        Some(self.revision(repo, policy, id)?.commit)
+    }
+
+    fn commit_seq(&self, repo: &RepoId, id: &ObjectId) -> Option<u64> {
+        let found = self.commits.get(repo)?.iter().position(|c| &c.id == id)?;
+        u64::try_from(found).ok()
     }
 
     fn commit_record(&self, repo: &RepoId, id: &ObjectId) -> Option<&Commit> {
@@ -598,9 +609,7 @@ impl State {
             };
         };
         let policy = RepoPath::from_stored(POLICY_PATH)?;
-        let at = |head: Option<ObjectId>| {
-            head.and_then(|h| self.pointers_at(repo, &h).get(&policy).copied())
-        };
+        let at = |head: Option<ObjectId>| head.and_then(|h| self.policy_at(repo, &h, &policy));
         if at(head) != at(target.head) {
             return Err(PynError::DefaultBranchPolicy {
                 target: to.to_string(),
@@ -754,7 +763,7 @@ impl State {
                     .get(repo)
                     .and_then(|v| v.iter().find(|b| b.name == name))
                     .and_then(|b| b.head)?;
-                self.pointers_at(repo, &head).get(&policy).copied()
+                self.policy_at(repo, &head, &policy)
             };
             let name = self.default_name(repo);
             let on_default = name == branch;
@@ -1509,7 +1518,7 @@ impl MemoryMetadataStore {
             let head = all.iter().find(|b| b.default)?.head?;
             let at = *st.pointers_at(repo, &head).get(&policy)?;
             let rev = st.revision(repo, &policy, at)?;
-            rev.deleted.then(|| (repo.clone(), rev.id))
+            rev.deleted.then(|| (repo.clone(), rev.commit))
         };
         st.removed_policies = st.branches.iter().filter_map(removed).collect();
     }
@@ -1522,7 +1531,7 @@ impl MemoryMetadataStore {
             let head = all.iter().find(|b| b.default)?.head?;
             let at = *st.pointers_at(repo, &head).get(&policy)?;
             let rev = st.revision(repo, &policy, at)?;
-            (!rev.deleted).then(|| (repo.clone(), rev.id))
+            (!rev.deleted).then(|| (repo.clone(), rev.commit))
         };
         st.applied_policies = st.branches.iter().filter_map(marked).collect();
     }
@@ -2640,9 +2649,9 @@ impl MetadataStore for MemoryMetadataStore {
                 .locked()
                 .removed_policies
                 .iter()
-                .map(|(repo, revision)| RemovedPolicy {
+                .map(|(repo, commit)| RemovedPolicy {
                     repo: repo.clone(),
-                    revision: *revision,
+                    commit: *commit,
                 })
                 .collect(),
             held: Box::new(()),
@@ -2662,15 +2671,21 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(Box::new(claim.lock_owned().await))
     }
 
-    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>> {
+    async fn commit_seq(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<u64>> {
+        Ok(self.state.locked().commit_seq(repo, commit))
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<ObjectId>> {
         Ok(self.state.locked().applied_policies.get(repo).copied())
     }
 
-    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
+    async fn set_applied_policy(&self, repo: &RepoId, commit: &ObjectId) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        let slot = st.applied_policies.entry(repo.clone()).or_insert(revision);
-        *slot = (*slot).max(revision);
+        let kept = st.applied_policies.get(repo);
+        if kept.is_none_or(|k| st.commit_seq(repo, k) < st.commit_seq(repo, commit)) {
+            st.applied_policies.insert(repo.clone(), *commit);
+        }
         Ok(())
     }
 
@@ -2681,8 +2696,10 @@ impl MetadataStore for MemoryMetadataStore {
             let head = all.iter().find(|b| b.default)?.head?;
             let at = *st.pointers_at(repo, &head).get(&policy)?;
             let rev = st.revision(repo, &policy, at)?;
-            let applied = st.applied_policies.get(repo).copied();
-            (!rev.deleted && applied.is_none_or(|a| a < rev.id)).then(|| repo.clone())
+            let applied = st.applied_policies.get(repo);
+            let owed =
+                applied.is_none_or(|a| st.commit_seq(repo, a) < st.commit_seq(repo, &rev.commit));
+            (!rev.deleted && owed).then(|| repo.clone())
         };
         Ok(st.branches.iter().filter_map(pending).take(limit).collect())
     }
@@ -3599,8 +3616,19 @@ impl MetadataStore for MemoryMetadataStore {
             let kept = v.iter().filter(|t| commit(&t.commit)).cloned().collect();
             swap(r).map(|r| (r, kept))
         });
-        if let Some(mark) = work.applied_policies.get(from).copied() {
-            work.applied_policies.insert(to.clone(), mark);
+        // The policy at the head copied, not the source's mark, which may name a commit the fork lacks.
+        let policy = RepoPath::from_stored(POLICY_PATH)?;
+        let applied = work
+            .branches
+            .get(to)
+            .and_then(|all| all.iter().find(|b| b.default)?.head)
+            .and_then(|head| {
+                let at = *work.pointers_at(to, &head).get(&policy)?;
+                let rev = work.revision(to, &policy, at)?;
+                (!rev.deleted).then_some(rev.commit)
+            });
+        if let Some(applied) = applied {
+            work.applied_policies.insert(to.clone(), applied);
         }
         let needed = work.counted(to);
         if let Some(limit) = limits.storage_bytes {

@@ -675,7 +675,7 @@ pub async fn a_deleted_repository_takes_no_lock_or_policy_record(store: Store) {
         .await
         .unwrap_err();
     let policy = store
-        .set_applied_policy(&RepoId::new("game"), crate::RevisionId(1))
+        .set_applied_policy(&RepoId::new("game"), &crate::ObjectId::sha256([1; 32]))
         .await
         .unwrap_err();
     for err in [lock, policy] {
@@ -1310,16 +1310,24 @@ impl MetadataStore for BudgetGateStore {
         self.inner.policy_claim(repo).await
     }
 
-    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {
+    async fn commit_seq(
+        &self,
+        repo: &RepoId,
+        commit: &crate::ObjectId,
+    ) -> crate::Result<Option<u64>> {
+        self.inner.commit_seq(repo, commit).await
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::ObjectId>> {
         self.inner.applied_policy(repo).await
     }
 
     async fn set_applied_policy(
         &self,
         repo: &RepoId,
-        revision: crate::RevisionId,
+        commit: &crate::ObjectId,
     ) -> crate::Result<()> {
-        self.inner.set_applied_policy(repo, revision).await
+        self.inner.set_applied_policy(repo, commit).await
     }
 
     async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {

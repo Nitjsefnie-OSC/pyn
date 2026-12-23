@@ -897,9 +897,10 @@ pub async fn an_import_lands_with_its_audit_entries_or_not_at_all(
         .iter()
         .map(|e| e.2.as_str())
         .collect();
+    let r1 = super::policy_named(&h.svc, 1).await;
     let wanted = [
         "released bob's lock: now shared by policy",
-        "r1 applied by the first push; 1 lock(s) released",
+        &format!("{r1} applied by the first push; 1 lock(s) released"),
     ];
     assert_eq!(last, wanted);
 }
@@ -1156,7 +1157,10 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     let converted = svc.head(&map).await.unwrap().unwrap();
     assert_eq!(
         super::said(&svc, &converted).await,
-        "Convert to exclusive: policy r2"
+        format!(
+            "Convert to exclusive: policy {}",
+            super::policy_named(&svc, 2).await
+        )
     );
     let after = trail(&svc).await;
     let made: Vec<_> = after[before.len()..]
@@ -1302,16 +1306,18 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         limit: 100,
         ..Default::default()
     };
+    let cut = repos.open("alice", "cut").await.unwrap().service;
+    let cut_r2 = super::policy_named(&cut, 2).await;
     // The entries of a step cut short after its first two, before it released bob's lock.
     let scope = crate::AuditScope::Repo(cut_id.clone());
     for (action, detail) in [
         (
             crate::AuditAction::ForceUnlock,
-            "released bob's lock: now shared by policy r2".to_string(),
+            format!("released bob's lock: now shared by policy {cut_r2}"),
         ),
         (
             crate::AuditAction::ModeConverted,
-            "exclusive -> shared by policy r2".to_string(),
+            format!("exclusive -> shared by policy {cut_r2}"),
         ),
     ] {
         let event = crate::NewAuditEvent {
@@ -1338,15 +1344,17 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
             .await
             .unwrap();
         assert_eq!(changed.len(), 1, "{name}");
-        assert!(changed[0].detail.starts_with("r2 applied"), "{name}");
+        let r2 = super::policy_named(&svc, 2).await;
+        let applied = format!("{r2} applied");
+        assert!(changed[0].detail.starts_with(&applied), "{name}");
         let all = svc
             .audit(&any(crate::AuditAction::ModeConverted))
             .await
             .unwrap();
         let mut each = HashSet::new();
         for e in &all {
-            let (_, rest) = e.detail.split_once(" by policy r").unwrap();
-            let policy = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            let (_, rest) = e.detail.split_once(" by policy ").unwrap();
+            let policy = rest.split(|c: char| !c.is_ascii_hexdigit()).next().unwrap();
             assert!(each.insert((&e.path, policy)), "{name}: {all:?}");
         }
         let released = svc
@@ -1360,7 +1368,7 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         let held = locks.iter().any(|l| l.path == art);
         assert_eq!(held, name == "late", "{name}: {locks:?}");
         assert_eq!(released.len(), usize::from(!held), "{name}: {released:?}");
-        let count = format!("r2 applied; {} lock(s) released", released.len());
+        let count = format!("{r2} applied; {} lock(s) released", released.len());
         assert!(changed[0].detail.starts_with(&count), "{name}: {changed:?}");
         let converted = svc
             .audit(&upgrade(crate::AuditAction::ModeConverted))
@@ -1373,12 +1381,17 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         if name == "late" {
             let ended = converted
                 .iter()
-                .filter(|e| e.detail.starts_with("exclusive -> shared by policy r2"))
+                .filter(|e| {
+                    let ended = format!("exclusive -> shared by policy {r2}");
+                    e.detail.starts_with(&ended)
+                })
                 .count();
             assert_eq!(ended, 1, "{name}: {converted:?}");
             assert_eq!(
                 changed[0].detail,
-                "r2 applied; 0 lock(s) released, 1 path(s) to shared, 0 to exclusive, 0 stranded version(s)"
+                format!(
+                    "{r2} applied; 0 lock(s) released, 1 path(s) to shared, 0 to exclusive, 0 stranded version(s)"
+                )
             );
             assert_eq!(svc.head(&map).await.unwrap().unwrap().id, edited.id);
             let stranded = svc
@@ -1400,7 +1413,9 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
                 };
                 assert!(detail.contains(to), "{path}: {all:?}");
             }
-            assert_eq!(last[&art], "shared -> exclusive by policy r3", "{all:?}");
+            let r3 = super::policy_named(&svc, 3).await;
+            let back = format!("shared -> exclusive by policy {r3}");
+            assert_eq!(last[&art], back, "{all:?}");
         }
     }
     assert_eq!(copy().settle_removed_policies().await.unwrap(), 0);
@@ -1472,17 +1487,18 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
             .map(|e| e.detail)
             .collect::<Vec<_>>()
     };
+    let r2 = super::policy_named(svc, 2).await;
     assert_eq!(
         entries(crate::AuditAction::ForceUnlock).await,
-        ["released bob's lock: now shared by policy r2"]
+        [format!("released bob's lock: now shared by policy {r2}")]
     );
     assert_eq!(entries(crate::AuditAction::ModeConverted).await.len(), 2);
     let changed = entries(crate::AuditAction::PolicyChanged).await;
     assert_eq!(
         changed,
-        [
-            "r2 applied; 1 lock(s) released, 1 path(s) to shared, 1 to exclusive, 0 stranded version(s)"
-        ]
+        [format!(
+            "{r2} applied; 1 lock(s) released, 1 path(s) to shared, 1 to exclusive, 0 stranded version(s)"
+        )]
     );
 }
 
@@ -1613,7 +1629,8 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     let (owed, gone) = (ids[0].clone(), ids[1].clone());
     let head = path(POLICY);
     let owed_svc = repos.open("alice", "owed").await.unwrap().service;
-    let policy_rev = owed_svc.head(&head).await.unwrap().unwrap().id;
+    let policy_rev = owed_svc.head(&head).await.unwrap().unwrap().commit;
+    let r1 = super::policy_named(&owed_svc, 1).await;
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
 
     // Upgraded from a store without marks: a repository holding a policy file has it applied, a removed one owes the
@@ -1640,8 +1657,9 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     assert!(meta.pending_policies(10).await.unwrap().is_empty());
     let after = trail(&owed_svc).await;
     let count = |what: &str| after.iter().filter(|(_, _, d)| d.contains(what)).count();
-    assert_eq!(count("r1 applied;"), 1, "{after:?}");
-    assert_eq!(count("shared -> exclusive by policy r1"), 1, "{after:?}");
+    assert_eq!(count(&format!("{r1} applied;")), 1, "{after:?}");
+    let became = format!("shared -> exclusive by policy {r1}");
+    assert_eq!(count(&became), 1, "{after:?}");
     assert_eq!(history().await, first + 1, "one conversion revision");
     let query = crate::AuditQuery {
         action: Some(crate::AuditAction::PolicyChanged),

@@ -242,6 +242,10 @@ be sent again ([write rules](enforcement.md#the-rules)). Restoring an older revi
 If the head of the file cannot be parsed when the repository is opened, the server refuses to open the repository rather
 than guess at a policy.
 
+These entries, and the message of the commit that converts paths (`Convert to exclusive: policy <commit>`), name the
+policy by the first 12 characters of the commit that made it. Entries written before v0.4.8 name it by its revision
+number (`r3`).
+
 Conversions are computed per path, so a folder rule converts path by path. Each converted path is recorded in the audit
 log as `mode_converted`, and the change itself as `policy_changed`. Storage is unaffected: nothing is copied or moved.
 
@@ -279,7 +283,7 @@ the conversion is diverged too.
   `pyn merge` print it as a table. The preview lists the versions the change would strand.
 - **To the branch owners.** Notifications do not exist yet, so each stranded version is written to the
   repository's [audit log](access.md) as one `version_stranded` event for the path, by whoever made the change, naming the
-  branch, the person who created it, the revision with its author and time, the policy revision and the conversion
+  branch, the person who created it, the revision with its author and time, the policy's commit and the conversion
   revision. `pyn audit --action version_stranded` lists them.
 - **At a later merge.** Merging the branch into the default branch, or the default branch into the branch, reports the path
   as an `exclusive_conversion` conflict that carries what happened and when: the conversion revision, the policy revision,

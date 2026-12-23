@@ -1686,7 +1686,8 @@ pub async fn a_policy_change_cut_short_repeats_cleanly(store: Store) {
         let mut unique = once.clone();
         unique.dedup();
         assert_eq!(once, unique, "skip {skip}: an entry twice");
-        let applied = once.iter().filter(|l| l.contains("r2 applied")).count();
+        let entry = format!("{} applied", super::policy_named(&h.svc, 2).await);
+        let applied = once.iter().filter(|l| l.contains(&entry)).count();
         assert!(applied <= 1, "skip {skip}: {once:?}");
         // Another copy that lost the mark finds it all done.
         let again = history(&h).await;
@@ -1777,7 +1778,8 @@ pub async fn two_copies_applying_a_policy_change_at_once_apply_it_once(store: St
         assert_eq!(ours, 2, "skip {skip}: converted twice");
         let mut trail = policy_trail(&h).await;
         trail.extend(policy_trail(&copy).await);
-        let applied = trail.iter().filter(|l| l.contains("r2 applied")).count();
+        let entry = format!("{} applied", super::policy_named(&h.svc, 2).await);
+        let applied = trail.iter().filter(|l| l.contains(&entry)).count();
         assert_eq!(applied, 1, "skip {skip}: applied twice: {trail:?}");
         assert!(
             store.pending_policies(100).await.unwrap().is_empty(),

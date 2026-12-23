@@ -13,7 +13,7 @@ use super::enforce::Admission;
 use super::pending::Pending;
 use super::push_merge::Chain;
 use super::tree_walk::{Found, Parsed, TreeWalk};
-use super::{RepoService, changeset_id};
+use super::{PolicyCommit, RepoService, changeset_id};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, AuditScope, NewAuditEvent, PushAudit, brief};
 use crate::branch::{conflicts, validate_branch_name};
@@ -249,7 +249,7 @@ impl RepoService {
         let mut pending = Pending::default();
         let mut walk = TreeWalk::new(false);
         // The rules and policy of each side commit's own branch.
-        let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<RevisionId>)> = HashMap::new();
+        let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<PolicyCommit>)> = HashMap::new();
         // The side revisions the branch ends up pointing at.
         let mut taken: HashSet<(ObjectId, RepoPath)> = HashSet::new();
         let created = self.meta.get_branch(&self.repo, branch).await?.is_none() && !on_default;
@@ -283,7 +283,7 @@ impl RepoService {
             _ => false,
         };
         let mut rules_id = match (on_default, tip) {
-            (false, Some(head)) => self.policy_revision_at(&head).await?.map(|r| r.id),
+            (false, Some(head)) => self.policy_made_at(&head).await?,
             _ => None,
         };
         let mut chain = records
@@ -307,7 +307,7 @@ impl RepoService {
                         None if pending.contains(parent) => (rules.clone(), rules_id),
                         None => (
                             self.rules_at(Some(parent)).await?,
-                            self.policy_revision_at(parent).await?.map(|r| r.id),
+                            self.policy_made_at(parent).await?,
                         ),
                     },
                     None => {
@@ -383,10 +383,11 @@ impl RepoService {
             }
             if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
-                    && let Some(theirs) = self.policy_revision_beside(&pending, &second).await?
-                    && Some(theirs.id) > rules_id
+                    && let Some((made, theirs)) =
+                        self.policy_revision_beside(&pending, &second).await?
+                    && Some(made) > rules_id
                 {
-                    rules_id = Some(theirs.id);
+                    rules_id = Some(made);
                     rules = self.rules_of(&theirs).await?;
                 }
                 let out = self
@@ -614,7 +615,7 @@ impl RepoService {
         who: &Principal,
         (branch, created): (&str, Option<ObjectId>),
         merges: Vec<(ObjectId, ObjectId)>,
-        policy: Option<RevisionId>,
+        policy: Option<ObjectId>,
         briefs: HashMap<ObjectId, String>,
     ) -> PushAudit {
         let (actor, acting_admin, at) =
@@ -664,11 +665,12 @@ impl RepoService {
                 let detail = super::released_by_policy(lock);
                 events.push(event(AuditAction::ForceUnlock, Some(&lock.path), detail));
             }
-            if let Some(id) = policy
+            if let Some(id) = &policy
                 && let Ok(path) = RepoPath::new(POLICY_PATH)
             {
                 let detail = format!(
-                    "r{id} applied by the first push; {} lock(s) released",
+                    "{} applied by the first push; {} lock(s) released",
+                    super::policy_name(id),
                     written.released.len()
                 );
                 events.push(event(AuditAction::PolicyChanged, Some(&path), detail));
@@ -707,7 +709,7 @@ impl RepoService {
         who: &Principal,
         pending: &mut Pending,
         record: Commit,
-        (mut rules, mut rules_id): (Arc<Rules>, Option<RevisionId>),
+        (mut rules, mut rules_id): (Arc<Rules>, Option<PolicyCommit>),
         pushed_trees: &HashMap<ObjectId, Vec<u8>>,
         (bounds, total, walk): (Bounds, usize, &mut TreeWalk),
     ) -> Result<Side> {
@@ -733,10 +735,10 @@ impl RepoService {
         let mut changes = diff.changes;
         let mut adopted = Vec::new();
         if let (Some(&first), Some(&second)) = (record.parents.first(), record.parents.get(1)) {
-            if let Some(theirs) = self.policy_revision_beside(pending, &second).await?
-                && Some(theirs.id) > rules_id
+            if let Some((made, theirs)) = self.policy_revision_beside(pending, &second).await?
+                && Some(made) > rules_id
             {
-                rules_id = Some(theirs.id);
+                rules_id = Some(made);
                 rules = self.rules_of(&theirs).await?;
             }
             let mut chain = Chain::new(Some(first), Some(first), false);
@@ -785,18 +787,27 @@ impl RepoService {
         })
     }
 
+    /// The commit that made `commit`'s effective policy.
+    async fn policy_made_at(&self, commit: &ObjectId) -> Result<Option<PolicyCommit>> {
+        match self.policy_revision_at(commit).await? {
+            Some(rev) => Ok(Some(self.policy_commit(rev.commit).await?)),
+            None => Ok(None),
+        }
+    }
+
     /// The newest policy of the stored history a side commit builds on; side commits change none.
     async fn policy_revision_beside(
         &self,
         pending: &Pending,
         commit: &ObjectId,
-    ) -> Result<Option<Revision>> {
-        let mut newest: Option<Revision> = None;
+    ) -> Result<Option<(PolicyCommit, Revision)>> {
+        let mut newest: Option<(PolicyCommit, Revision)> = None;
         for stored in pending.stored_roots(commit) {
-            if let Some(rev) = self.policy_revision_at(&stored).await?
-                && newest.as_ref().is_none_or(|n| rev.id > n.id)
-            {
-                newest = Some(rev);
+            if let Some(rev) = self.policy_revision_at(&stored).await? {
+                let made = self.policy_commit(rev.commit).await?;
+                if newest.as_ref().is_none_or(|(n, _)| made > *n) {
+                    newest = Some((made, rev));
+                }
             }
         }
         Ok(newest)
@@ -1182,7 +1193,7 @@ fn side_policy(commit: ObjectId) -> PynError {
 /// A judged side commit: the rules of its branch and the modes of the paths it adopts.
 struct Side {
     commit: PushedCommit,
-    rules: (Arc<Rules>, Option<RevisionId>),
+    rules: (Arc<Rules>, Option<PolicyCommit>),
     mode_of: HashMap<RepoPath, Mode>,
 }
 

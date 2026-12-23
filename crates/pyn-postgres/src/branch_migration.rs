@@ -54,7 +54,7 @@ impl PgMetadataStore {
         if pointers > 0 {
             // Counts made before the pointers existed describe empty snapshots.
             sqlx::query(
-                "UPDATE commits SET file_count = NULL, exclusive_count = NULL, newest_at = NULL, policy_revision = NULL",
+                "UPDATE commits SET file_count = NULL, exclusive_count = NULL, newest_at = NULL, policy_commit = NULL",
             )
             .execute(&mut *tx)
             .await

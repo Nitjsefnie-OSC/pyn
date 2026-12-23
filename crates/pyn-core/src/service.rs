@@ -143,8 +143,8 @@ pub const POLICY_UPGRADE_ACTOR: &str = "@policy-upgrade";
 /// Why a policy releases a lock.
 const SHARED_BY_POLICY: &str = "now shared by policy";
 
-/// Ends a late removal's released lock entry, before the policy revision.
-const BY_POLICY: &str = " by policy r";
+/// Ends a late removal's released lock entry, before the policy's name.
+const BY_POLICY: &str = " by policy ";
 
 /// The audit detail of a lock a policy released.
 fn released_by_policy(lock: &Lock) -> String {
@@ -155,12 +155,17 @@ fn released_by_policy(lock: &Lock) -> String {
 /// Bounds the walk over the commits made since a policy commit; more than any repository has.
 const SINCE_POLICY_MAX: usize = u32::MAX as usize;
 
-fn conversion_message(policy: RevisionId) -> String {
-    format!("Convert to exclusive: policy r{policy}")
+/// How messages and audit entries name a version of the policy file: by the commit that made it.
+fn policy_name(commit: &ObjectId) -> String {
+    commit.to_hex()[..12].to_string()
 }
 
-/// Joins a stranded version's description to the policy revision that stranded it.
-const STRANDED: &str = " is stranded by policy r";
+fn conversion_message(policy: &ObjectId) -> String {
+    format!("Convert to exclusive: policy {}", policy_name(policy))
+}
+
+/// Joins a stranded version's description to the policy that stranded it.
+const STRANDED: &str = " is stranded by policy ";
 
 fn stranded_version(v: &StrandedVersion) -> String {
     format!(
@@ -174,13 +179,13 @@ fn stranded_version(v: &StrandedVersion) -> String {
 /// recorded again.
 struct Settle<'a> {
     current: Option<&'a Rules>,
-    /// The oldest policy revision the change starts from: an exclusive version made after it needs no conversion.
+    /// The oldest policy the change starts from: an exclusive version made after it needs no conversion.
     start: &'a Revision,
     reshared: Reshared,
     /// A removal applied late rather than a policy applied again.
     late: bool,
-    /// The policy revision of `current`, if a policy file was committed since the removal.
-    filed: Option<RevisionId>,
+    /// The commit that made `current`, if a policy file was committed since the removal.
+    filed: Option<ObjectId>,
     /// Upgrade entries a cut-short run wrote.
     written: &'a HashSet<(AuditAction, RepoPath, String)>,
     stranded: HashSet<(RepoPath, String)>,
@@ -215,11 +220,11 @@ fn first_parents(commits: &[Commit], tip: ObjectId) -> Vec<&Commit> {
     std::iter::successors(by_id.get(&tip).copied(), next).collect()
 }
 
-/// Whether `detail` names policy `revision` right after `marker`.
-fn names_policy(detail: &str, marker: &str, revision: RevisionId) -> bool {
+/// Whether `detail` names the policy made by `commit` right after `marker`.
+fn names_policy(detail: &str, marker: &str, commit: &ObjectId) -> bool {
     detail.rsplit_once(marker).is_some_and(|(_, rest)| {
-        let id = rest.split(|c: char| !c.is_ascii_digit()).next();
-        id == Some(revision.to_string().as_str())
+        let id = rest.split(|c: char| !c.is_ascii_alphanumeric()).next();
+        id == Some(policy_name(commit).as_str())
     })
 }
 
@@ -387,10 +392,23 @@ pub struct LockLimit {
     pub max_lease_hours: Option<u32>,
 }
 
-/// The exclusive count of a head under the rules of one policy revision.
+/// The commit that made a version of the policy file; ordered by when the store wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PolicyCommit {
+    seq: u64,
+    id: ObjectId,
+}
+
+impl PartialOrd for PolicyCommit {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.seq.partial_cmp(&other.seq)
+    }
+}
+
+/// The exclusive count of a head under the rules of one policy.
 #[derive(Clone, Copy)]
 struct LiveCount {
-    policy: Option<RevisionId>,
+    policy: Option<ObjectId>,
     exclusive: u64,
 }
 
@@ -405,9 +423,9 @@ const MAX_SPELLINGS: usize = 100;
 /// The language breakdown reads at most this many paths of the default branch, in path order.
 pub const LANGUAGE_MAX_PATHS: usize = 50_000;
 
-/// The rules in force and the policy revision they came from (`None` for the initial rules).
+/// The rules in force and the policy they came from (`None` for the initial rules).
 struct Applied {
-    revision: Option<RevisionId>,
+    policy: Option<PolicyCommit>,
     rules: Arc<Rules>,
 }
 
@@ -443,8 +461,8 @@ pub struct RepoService {
     applied: RwLock<Applied>,
     /// One pending change of policy applies at a time in this process.
     policy_gate: tokio::sync::Mutex<()>,
-    /// Parsed policy files by revision, which never change.
-    parsed: Mutex<HashMap<RevisionId, Arc<Rules>>>,
+    /// Parsed policy files by content.
+    parsed: Mutex<HashMap<ObjectId, Arc<Rules>>>,
     live_exclusive: Mutex<HashMap<ObjectId, LiveCount>>,
     languages: Mutex<Option<(ObjectId, Arc<Vec<LanguageShare>>)>>,
     meta: Arc<dyn MetadataStore>,
@@ -492,7 +510,7 @@ impl RepoService {
             initial: rules.clone(),
             import: None,
             applied: RwLock::new(Applied {
-                revision: None,
+                policy: None,
                 rules,
             }),
             policy_gate: tokio::sync::Mutex::new(()),
@@ -733,8 +751,14 @@ impl RepoService {
         self.applied.read_locked().rules.clone()
     }
 
-    fn applied_revision(&self) -> Option<RevisionId> {
-        self.applied.read_locked().revision
+    fn applied_commit(&self) -> Option<ObjectId> {
+        self.applied.read_locked().policy.map(|p| p.id)
+    }
+
+    async fn policy_commit(&self, id: ObjectId) -> Result<PolicyCommit> {
+        let seq = self.meta.commit_seq(&self.repo, &id).await?;
+        let seq = seq.ok_or_else(|| PynError::Storage(format!("policy commit {id} is missing")))?;
+        Ok(PolicyCommit { seq, id })
     }
 
     pub fn mode_for(&self, path: &RepoPath) -> Mode {
@@ -820,19 +844,18 @@ impl RepoService {
         if rev.deleted {
             return self.unfiled_rules().await;
         }
-        if let Some(rules) = self.parsed.locked().get(&rev.id) {
+        if let Some(rules) = self.parsed.locked().get(&rev.content) {
             return Ok(rules.clone());
         }
         let rules = match self.parse_policy(&rev.content).await {
             Ok(rules) => Arc::new(rules),
             Err(_) => self.fallback.clone(),
         };
-        self.parsed.locked().insert(rev.id, rules.clone());
+        self.parsed.locked().insert(rev.content, rules.clone());
         Ok(rules)
     }
 
-    /// The highest-numbered revision of the policy file in `commit`'s ancestry that is a policy commit, that is, on the
-    /// default branch's history.
+    /// The latest version of the policy file in `commit`'s ancestry whose commit is on the default branch's history.
     async fn policy_revision_at(&self, commit: &ObjectId) -> Result<Option<Revision>> {
         match self.default_head().await? {
             Some(tip) => self.policy_revision_under(commit, &tip).await,
@@ -888,16 +911,12 @@ impl RepoService {
             return Ok(());
         };
         if let Some(head) = self.policy_file_at(&tip).await? {
-            if self
-                .applied
-                .read_locked()
-                .revision
-                .is_some_and(|r| r >= head.id)
-            {
+            let made = self.policy_commit(head.commit).await?;
+            if self.applied.read_locked().policy.is_some_and(|p| p >= made) {
                 return Ok(());
             }
             let rules = self.parse_policy(&head.content).await?;
-            self.apply(head.id, rules);
+            self.apply(made, rules);
         }
         Ok(())
     }
@@ -917,28 +936,27 @@ impl RepoService {
             });
         };
         let rules = self.parse_policy(&rev.content).await?;
-        self.apply(revision, rules);
-        self.meta.set_applied_policy(&self.repo, revision).await?;
+        self.apply(self.policy_commit(rev.commit).await?, rules);
+        self.meta
+            .set_applied_policy(&self.repo, &rev.commit)
+            .await?;
         Ok(())
     }
 
-    /// Applies the removal `revision` of the policy file, which the last server went on enforcing, as a policy commit's
+    /// Applies the removal of the policy file made by `commit`, which the last server went on enforcing, as a policy commit's
     /// change; a policy file committed since does not matter. Entries a cut-short run wrote are not written again.
     /// Returns whether it applied anything.
-    pub(crate) async fn settle_removed_policy(&self, revision: RevisionId) -> Result<bool> {
+    pub(crate) async fn settle_removed_policy(&self, commit: ObjectId) -> Result<bool> {
         if self.default_head().await?.is_none() {
             return Ok(false);
         }
         let policy = RepoPath::new(POLICY_PATH)?;
-        let removal = self
-            .meta
-            .get_revision(&self.repo, &policy, revision)
-            .await?;
+        let removal = self.meta.revision_at(&self.repo, &commit, &policy).await?;
         let Some(removal) = removal.filter(|r| r.deleted) else {
             return Ok(false);
         };
         let who = Principal::unrestricted(UserId::new(POLICY_UPGRADE_ACTOR));
-        let applied = format!("r{revision} applied");
+        let applied = format!("{} applied", policy_name(&commit));
         let done = self
             .upgrade_entries(&[AuditAction::PolicyChanged], Some(POLICY_UPGRADE_ACTOR))
             .await?;
@@ -956,7 +974,7 @@ impl RepoService {
         let new = self.import.as_ref().unwrap_or(&self.initial).clone();
         let (current, filed) = {
             let applied = self.applied.read_locked();
-            (applied.rules.clone(), applied.revision)
+            (applied.rules.clone(), applied.policy.map(|p| p.id))
         };
         let entries = self
             .upgrade_entries(
@@ -971,7 +989,7 @@ impl RepoService {
         let count = |action, marker| {
             entries
                 .iter()
-                .filter(|(a, _, d)| *a == action && names_policy(d, marker, revision))
+                .filter(|(a, _, d)| *a == action && names_policy(d, marker, &commit))
                 .count()
         };
         let earlier = (
@@ -1069,24 +1087,24 @@ impl RepoService {
         Rules::from_toml(text)
     }
 
-    /// Swaps in `rules` unless a newer policy revision is already applied; returns the rules replaced.
-    fn apply(&self, revision: RevisionId, rules: impl Into<Arc<Rules>>) -> Option<Arc<Rules>> {
+    /// Swaps in `rules` unless a newer policy is already applied; returns the rules replaced.
+    fn apply(&self, policy: PolicyCommit, rules: impl Into<Arc<Rules>>) -> Option<Arc<Rules>> {
         let mut applied = self.applied.write_locked();
-        if applied.revision.is_some_and(|current| current >= revision) {
+        if applied.policy.is_some_and(|current| current >= policy) {
             return None;
         }
-        applied.revision = Some(revision);
+        applied.policy = Some(policy);
         Some(std::mem::replace(&mut applied.rules, rules.into()))
     }
 
     /// The policies the default branch's line had in force since the one last applied, `stored`, up to its present one
-    /// `head`, or since the last removal of the policy file. `applied`: whether the log has a policy revision as applied.
+    /// `head`, or since the last removal of the policy file. `applied`: whether the log has a policy as applied.
     async fn owed_policies(
         &self,
         tip: ObjectId,
         head: Revision,
         stored: Option<Revision>,
-        applied: impl Fn(RevisionId) -> bool + Send,
+        applied: impl Fn(&ObjectId) -> bool + Send,
     ) -> Result<Owed> {
         if head.base == stored.as_ref().map(|s| s.id) {
             return Ok(Owed {
@@ -1097,15 +1115,18 @@ impl RepoService {
         }
         let commits = self.commits_after(stored.as_ref(), &tip).await?;
         let policy = RepoPath::new(POLICY_PATH)?;
-        let last = stored.as_ref().map(|s| s.id);
+        // With a stored policy, `commits` are those stored after it.
+        let since: HashSet<ObjectId> = commits.iter().map(|c| c.id).collect();
+        let replaced = stored.is_some();
         let made: BTreeMap<RevisionId, Revision> = self
             .meta
             .history(&self.repo, &policy, Some(&tip))
             .await?
             .into_iter()
-            .filter(|r| Some(r.id) > last)
             .map(|r| (r.id, r))
             .collect();
+        let by_commit: HashMap<ObjectId, RevisionId> =
+            made.values().map(|r| (r.commit, r.id)).collect();
         let on_line = first_parents(&commits, tip);
         let on_line: HashMap<ObjectId, &Commit> = on_line.into_iter().map(|c| (c.id, c)).collect();
         let (mut before, mut line) = (stored.filter(|s| !s.deleted), Vec::new());
@@ -1122,16 +1143,17 @@ impl RepoService {
             let Some(came) = came else { break };
             line.push((came.id, rev.clone()));
             let previous = match (rev.base, came.parents.first()) {
-                (Some(base), _) if came.id == rev.commit => Some(base),
+                (Some(base), _) if came.id == rev.commit => made.get(&base).map(|r| r.commit),
                 (_, Some(parent)) => self.meta.policy_pointer(&self.repo, parent).await?,
                 (_, None) => None,
             };
-            if previous <= last && last.is_some() {
+            if replaced && previous.is_none_or(|p| !since.contains(&p)) {
                 break;
             }
-            at = previous.and_then(|id| made.get(&id)).filter(|r| !r.deleted);
+            let id = previous.and_then(|p| by_commit.get(&p));
+            at = id.and_then(|id| made.get(id)).filter(|r| !r.deleted);
             // Until the upgrade applied a removal, the policy before it was still enforced.
-            if at.is_none() && previous.is_none_or(&applied) {
+            if at.is_none() && previous.as_ref().is_none_or(&applied) {
                 before = None;
             }
         }
@@ -1279,20 +1301,23 @@ impl RepoService {
         Ok(())
     }
 
-    /// Applies a change of policy a stopped server left owed up to policy revision `at`, as the author of that policy, so
+    /// Applies a change of policy a stopped server left owed up to the policy made by `at`, as that policy's author, so
     /// that what is owed after a write is the write's own. The write goes on if it cannot be applied.
-    pub(super) async fn settle_owed_policy(&self, at: Option<RevisionId>) -> Result<()> {
+    pub(super) async fn settle_owed_policy(&self, at: Option<ObjectId>) -> Result<()> {
         let Some(at) = at else { return Ok(()) };
-        if self.meta.applied_policy(&self.repo).await? >= Some(at) {
+        if let Some(applied) = self.meta.applied_policy(&self.repo).await?
+            && self.policy_commit(applied).await? >= self.policy_commit(at).await?
+        {
             return Ok(());
         }
         let policy = RepoPath::new(POLICY_PATH)?;
-        let Some(rev) = self.meta.get_revision(&self.repo, &policy, at).await? else {
+        let Some(rev) = self.meta.revision_at(&self.repo, &at, &policy).await? else {
             return Ok(());
         };
         let author = Principal::unrestricted(rev.author);
         if let Err(e) = Box::pin(self.apply_pending_policy(&author)).await {
-            tracing::warn!(repository = %self.repo, error = %e, "the change of policy r{at} is still owed");
+            let policy = policy_name(&at);
+            tracing::warn!(repository = %self.repo, error = %e, "the change of policy {policy} is still owed");
         }
         Ok(())
     }
@@ -1312,9 +1337,12 @@ impl RepoService {
             return Ok((Vec::new(), Vec::new()));
         };
         let new = Arc::new(self.parse_policy(&head.content).await?);
-        self.apply(head.id, new.clone());
+        let made = self.policy_commit(head.commit).await?;
+        self.apply(made, new.clone());
         let stored = self.meta.applied_policy(&self.repo).await?;
-        if stored.is_some_and(|s| s >= head.id) {
+        if let Some(applied) = stored
+            && self.policy_commit(applied).await? >= made
+        {
             return Ok((Vec::new(), Vec::new()));
         }
         let policy = RepoPath::new(POLICY_PATH)?;
@@ -1329,16 +1357,18 @@ impl RepoService {
             .into_iter()
             .map(|(a, p, d)| (a, p, d.split(';').next().unwrap_or_default().to_string()))
             .collect();
-        let applied = |id: RevisionId| {
-            let entry = format!("r{id} applied");
+        let applied = |id: &ObjectId| {
+            let entry = format!("{} applied", policy_name(id));
             written.contains(&(AuditAction::PolicyChanged, policy.clone(), entry))
         };
-        if applied(head.id) {
-            self.meta.set_applied_policy(&self.repo, head.id).await?;
+        if applied(&head.commit) {
+            self.meta
+                .set_applied_policy(&self.repo, &head.commit)
+                .await?;
             return Ok((Vec::new(), Vec::new()));
         }
         let stored = match stored {
-            Some(id) => self.meta.get_revision(&self.repo, &policy, id).await?,
+            Some(id) => self.meta.revision_at(&self.repo, &id, &policy).await?,
             None => None,
         };
         let owed = self
@@ -1361,11 +1391,13 @@ impl RepoService {
         let done = self
             .policy_applied_but(who, &head, &old, &new, rerun)
             .await?;
-        self.meta.set_applied_policy(&self.repo, head.id).await?;
+        self.meta
+            .set_applied_policy(&self.repo, &head.commit)
+            .await?;
         Ok(done)
     }
 
-    /// Applies a recorded policy revision's conversions: releases locks on paths that became shared, gives paths that
+    /// Applies a recorded policy's conversions: releases locks on paths that became shared, gives paths that
     /// became exclusive a conversion revision of their current content, and audits each step. `settle`: see `Settle`.
     /// Returns the versions it stranded and the locks it released.
     async fn policy_applied_but(
@@ -1389,6 +1421,7 @@ impl RepoService {
         let events = self
             .lock_events(Some(who.into()), Some(SHARED_BY_POLICY.to_string()))
             .await;
+        let name = policy_name(&rev.commit);
         let mut released = 0;
         found
             .released_locks
@@ -1399,17 +1432,17 @@ impl RepoService {
         let releasing = found.released_locks;
         for lock in &releasing {
             let late = settle.late;
-            let id = rev.id;
+            let id = name.clone();
             let audit = self.lock_audit(who.into(), move |l| {
                 let text = released_by_policy(l);
-                if late { format!("{text} r{id}") } else { text }
+                if late { format!("{text} {id}") } else { text }
             });
             let in_store = self.log_in_store();
             let skip = late
                 && wrote(
                     AuditAction::ForceUnlock,
                     &lock.path,
-                    &format!("{} r{}", released_by_policy(lock), rev.id),
+                    &format!("{} {name}", released_by_policy(lock)),
                 );
             // Where the log is apart, a late removal records first, so a run cut short in between still leaves the entry.
             let first = late && !skip && !in_store;
@@ -1436,7 +1469,7 @@ impl RepoService {
             }
         }
         for path in &found.to_shared {
-            let detail = format!("exclusive -> shared by policy r{}", rev.id);
+            let detail = format!("exclusive -> shared by policy {name}");
             if wrote(AuditAction::ModeConverted, path, &detail) {
                 continue;
             }
@@ -1474,7 +1507,7 @@ impl RepoService {
             .convert_to_exclusive(
                 who,
                 &converting,
-                (settle.start, rev.id),
+                (settle.start, &rev.commit),
                 &reshared,
                 current.unwrap_or(new),
             )
@@ -1482,11 +1515,10 @@ impl RepoService {
         let mut audited = Vec::with_capacity(found.to_exclusive.len());
         for path in &found.to_exclusive {
             let detail = match conversions.get(path) {
-                Some(conv) => format!(
-                    "shared -> exclusive by policy r{}; conversion revision r{conv}",
-                    rev.id
-                ),
-                None => format!("shared -> exclusive by policy r{}", rev.id),
+                Some(conv) => {
+                    format!("shared -> exclusive by policy {name}; conversion revision r{conv}")
+                }
+                None => format!("shared -> exclusive by policy {name}"),
             };
             if !wrote(AuditAction::ModeConverted, path, &detail) {
                 audited.push(self.audit_event(
@@ -1515,7 +1547,7 @@ impl RepoService {
                         .map(|p| (p, "exclusive -> shared")),
                 );
             for (path, change) in back {
-                let detail = format!("{change} by policy r{filed}");
+                let detail = format!("{change} by policy {}", policy_name(&filed));
                 if !wrote(AuditAction::ModeConverted, path, &detail) {
                     self.record(who.into(), AuditAction::ModeConverted, path, detail)
                         .await?;
@@ -1530,9 +1562,8 @@ impl RepoService {
         });
         for v in &stranded {
             let detail = format!(
-                "{}{STRANDED}{}{}",
+                "{}{STRANDED}{name}{}",
                 stranded_version(v),
-                rev.id,
                 v.conversion
                     .map(|c| format!("; the path converted to exclusive at r{c}"))
                     .unwrap_or_default()
@@ -1543,8 +1574,7 @@ impl RepoService {
         }
         let (before, stranded_before) = settle.earlier;
         let detail = format!(
-            "r{} applied; {} lock(s) released, {} path(s) to shared, {} to exclusive, {} stranded version(s)",
-            rev.id,
+            "{name} applied; {} lock(s) released, {} path(s) to shared, {} to exclusive, {} stranded version(s)",
             released + before,
             found.to_shared.len(),
             conversions.len(),
@@ -1654,7 +1684,7 @@ impl RepoService {
         &self,
         who: &Principal,
         paths: &[RepoPath],
-        (start, policy): (&Revision, RevisionId),
+        (start, policy): (&Revision, &ObjectId),
         reshared: &BTreeMap<RepoPath, Option<RevisionId>>,
         new: &Rules,
     ) -> Result<BTreeMap<RepoPath, RevisionId>> {
@@ -1671,7 +1701,7 @@ impl RepoService {
         &self,
         who: &Principal,
         paths: &[RepoPath],
-        (start, policy): (&Revision, RevisionId),
+        (start, policy): (&Revision, &ObjectId),
         reshared: &BTreeMap<RepoPath, Option<RevisionId>>,
         new: &Rules,
     ) -> Result<Vec<(RepoPath, RevisionId)>> {
@@ -3358,7 +3388,7 @@ impl RepoService {
         if counts.exclusive_files == 0 || counts.files > SUMMARY_LIVE_MAX_FILES {
             return Ok(counts.exclusive_files);
         }
-        let policy = self.applied.read_locked().revision;
+        let policy = self.applied_commit();
         if let Some(c) = self.live_exclusive.locked().get(head)
             && c.policy == policy
         {

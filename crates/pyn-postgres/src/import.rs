@@ -107,7 +107,7 @@ struct Counts {
     files: i64,
     exclusive: i64,
     newest: Option<DateTime<Utc>>,
-    policy: i64,
+    policy: Option<ObjectId>,
 }
 
 /// Rows waiting to be written, in the order their foreign keys need.
@@ -313,14 +313,14 @@ async fn insert_commits(
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset, committer_name,
                               committer_email, committer_offset, created_at, message, signature, changeset, parents, raw,
-                              authored_at, file_count, exclusive_count, newest_at, policy_revision)
+                              authored_at, file_count, exclusive_count, newest_at, policy_commit)
          SELECT $1, t.seq, t.id, NULLIF(split_part(t.parents, ',', 1), ''), t.tree, t.an, t.ae, t.ao, t.cn, t.ce, t.co,
                 t.created_at, t.message, t.signature, t.changeset,
                 CASE WHEN t.parents = '' THEN ARRAY[]::text[] ELSE string_to_array(t.parents, ',') END,
                 t.raw, t.authored_at, t.files, t.exclusive, t.newest, t.policy
          FROM UNNEST($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[], $8::text[], $9::text[],
                      $10::int[], $11::timestamptz[], $12::text[], $13::text[], $14::text[], $15::text[], $16::bytea[],
-                     $17::timestamptz[], $18::bigint[], $19::bigint[], $20::timestamptz[], $21::bigint[])
+                     $17::timestamptz[], $18::bigint[], $19::bigint[], $20::timestamptz[], $21::text[])
               AS t(seq, id, tree, an, ae, ao, cn, ce, co, created_at, message, signature, changeset, parents, raw,
                    authored_at, files, exclusive, newest, policy)",
     )
@@ -344,7 +344,11 @@ async fn insert_commits(
     .bind(rows.iter().map(|(_, _, s)| s.files).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, _, s)| s.exclusive).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, _, s)| s.newest).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(_, _, s)| s.policy).collect::<Vec<_>>())
+    .bind(
+        rows.iter()
+            .map(|(_, _, s)| s.policy.map(|p| p.to_hex()).unwrap_or_default())
+            .collect::<Vec<_>>(),
+    )
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -518,7 +522,7 @@ pub(crate) async fn write(
             at.counts.exclusive += exclusive(new) - prior.map_or(0, exclusive);
             at.counts.newest = at.counts.newest.max(Some(new.created_at));
             if new.path.as_str() == POLICY_PATH {
-                at.counts.policy = id;
+                at.counts.policy = Some(new.commit);
             }
             rows.pointers.push((commit_id, new.path.clone(), id));
             at.pointers.set(n, index).ok_or_else(overflow)?;

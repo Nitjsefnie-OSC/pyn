@@ -2228,7 +2228,10 @@ fn log_with_an_upstream_lists_all_of_head_and_the_servers_newer_commits() {
         let out = env.ok(ws, "alice", &[&["log"], args].concat());
         out.lines().map(str::to_string).collect()
     };
-    let newer = ["Convert to exclusive: policy r1", "lock a"];
+    let made = rows(&bob, &["--format=%H %s"]);
+    let made = made.iter().find_map(|r| r.strip_suffix(" lock a")).unwrap();
+    let converted = format!("Convert to exclusive: policy {}", &made[..12]);
+    let newer = [converted.as_str(), "lock a"];
     let seeds = ["seed"; 3];
     let head = [&["joined"], &newer[..], &["theirs", "mine"], &seeds].concat();
     assert_eq!(rows(&ws, &["--format=%s"]), head);

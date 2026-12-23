@@ -409,7 +409,6 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
         "add the map",
         "add the library",
         "Initial policy",
-        "Convert to exclusive: policy r1",
         "second map",
         "Art is shared",
         "no lock needed",
@@ -419,6 +418,11 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
             "'{want}' is missing from the git history: {back:?}"
         );
     }
+    assert!(
+        back.iter()
+            .any(|s| s.starts_with("Convert to exclusive: policy ")),
+        "the conversion commit is missing from the git history: {back:?}"
+    );
     assert_eq!(
         gitsrv::run(&ws, &["show", &format!("main:{MAP}")]),
         "edited without a lock\n"

@@ -564,14 +564,14 @@ impl Repositories {
     pub async fn settle_removed_policies(&self) -> Result<usize> {
         let removed = self.meta.removed_policies().await?;
         let mut settled = 0;
-        for crate::RemovedPolicy { repo, revision } in &removed.repos {
+        for crate::RemovedPolicy { repo, commit } in &removed.repos {
             let Some(record) = self.meta.get_repo(repo).await? else {
                 self.meta.removed_policy_settled(repo).await?;
                 continue;
             };
             let address = record.address();
             let changed = match self.service_for(&record).await {
-                Ok(svc) => svc.settle_removed_policy(*revision).await,
+                Ok(svc) => svc.settle_removed_policy(*commit).await,
                 Err(e) => Err(e),
             };
             match changed {

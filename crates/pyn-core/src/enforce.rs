@@ -10,7 +10,7 @@ use crate::error::{PynError, Result};
 use crate::holder::Claimant;
 use crate::review::{Review, ReviewRule};
 use crate::rules::{Mode, Rules};
-use crate::types::{PushedCommit, RepoPath, RevisionId};
+use crate::types::{PushedCommit, RepoPath};
 
 /// Every way a branch moves. `ALL` lists each; the rule matrix (`contract::enforcement`) drives every one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,11 +55,11 @@ impl WritePath {
     }
 }
 
-/// The policy file's pointers a write was judged under: at the default branch head and at the target branch head.
+/// The commits that made the policy files a write was judged under: at the default branch head and the target's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyStamp {
-    pub default: Option<RevisionId>,
-    pub branch: Option<RevisionId>,
+    pub default: Option<ObjectId>,
+    pub branch: Option<ObjectId>,
     /// Whether the written branch is the default one, which decides the policy and review rules it was held to.
     pub on_default: bool,
 }
@@ -113,7 +113,7 @@ pub struct WriteGuard {
 #[derive(Debug, Clone)]
 struct Import {
     policy: Option<Arc<Rules>>,
-    applied: Option<RevisionId>,
+    applied: Option<ObjectId>,
 }
 
 impl WriteGuard {
@@ -157,11 +157,11 @@ impl WriteGuard {
     }
 
     /// Marks a push judged as the import into a repository with no commits, which applies `policy`, the policy file's
-    /// revision `applied`; the store checks that there still are none.
+    /// file made by commit `applied`; the store checks that there still are none.
     pub(crate) fn importing(
         mut self,
         policy: Option<Arc<Rules>>,
-        applied: Option<RevisionId>,
+        applied: Option<ObjectId>,
     ) -> Self {
         self.import = Some(Import { policy, applied });
         self
@@ -182,8 +182,8 @@ impl WriteGuard {
         self.import.is_some()
     }
 
-    /// The policy revision an import applies, which the store marks as applied with the push.
-    pub fn applies(&self) -> Option<RevisionId> {
+    /// The commit of the policy an import applies, which the store marks as applied with the push.
+    pub fn applies(&self) -> Option<ObjectId> {
         self.import.as_ref().and_then(|i| i.applied)
     }
 
@@ -425,14 +425,14 @@ mod tests {
     #[test]
     fn a_stamp_only_refuses_a_different_policy() {
         let at = PolicyStamp {
-            default: Some(RevisionId(3)),
+            default: Some(ObjectId::sha256([3; 32])),
             branch: None,
             on_default: true,
         };
         let g = WriteGuard::new((&UserId::new("a")).into(), Some(at), None, Vec::new());
         g.check_stamp(at).unwrap();
         let moved = PolicyStamp {
-            default: Some(RevisionId(4)),
+            default: Some(ObjectId::sha256([4; 32])),
             ..at
         };
         assert!(matches!(g.check_stamp(moved), Err(PynError::PolicyChanged)));

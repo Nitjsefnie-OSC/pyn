@@ -505,7 +505,14 @@ impl RepoService {
             None => None,
         };
         let theirs = self.policy_revision_at(source).await?;
-        match ours.into_iter().chain(theirs).max_by_key(|r| r.id) {
+        let mut newest: Option<(super::PolicyCommit, Revision)> = None;
+        for rev in ours.into_iter().chain(theirs) {
+            let made = self.policy_commit(rev.commit).await?;
+            if newest.as_ref().is_none_or(|(n, _)| made > *n) {
+                newest = Some((made, rev));
+            }
+        }
+        match newest.map(|(_, rev)| rev) {
             Some(rev) => self.rules_of(&rev).await,
             None => self.unfiled_rules().await,
         }

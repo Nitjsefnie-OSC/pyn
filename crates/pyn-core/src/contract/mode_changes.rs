@@ -2593,8 +2593,8 @@ pub async fn a_policy_after_a_removed_one_starts_from_the_rules_without_a_file(s
         if upgraded {
             // As the server that still enforced the removed file left it.
             let repo = h.svc.repo();
-            store.set_applied_policy(repo, RevisionId(1)).await.unwrap();
-            assert!(h.svc.settle_removed_policy(RevisionId(2)).await.unwrap());
+            store.set_applied_policy(repo, &first.id).await.unwrap();
+            assert!(h.svc.settle_removed_policy(second.id).await.unwrap());
             put(&h, &f, "edited while shared").await;
         } else {
             let base = h.svc.head(&f).await.unwrap().map(|r| r.id);
@@ -2697,8 +2697,12 @@ pub async fn a_change_left_by_a_stopped_server_is_logged_under_its_author(store:
                 e.actor.to_string()
             }
         };
-        assert_eq!(by(1, "shared -> exclusive by policy r2").await, "alice");
-        assert_eq!(by(0, "exclusive -> shared by policy r3").await, "carol");
+        let r2 = super::policy_named(&h.svc, 2).await;
+        let r3 = super::policy_named(&h.svc, 3).await;
+        let became = format!("shared -> exclusive by policy {r2}");
+        assert_eq!(by(1, &became).await, "alice");
+        let ended = format!("exclusive -> shared by policy {r3}");
+        assert_eq!(by(0, &ended).await, "carol");
         return;
     }
 }

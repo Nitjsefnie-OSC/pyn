@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
+use pyn_gitattr::wildmatch::matches as wildmatch;
 use pyn_object::Kind;
 
 use crate::error::{Result, io_at};
@@ -63,10 +64,10 @@ impl RefStore {
                 || self.dir_for(&name) != self.common_dir
                 || !include
                     .iter()
-                    .any(|p| wildmatch(p.as_bytes(), name.as_bytes()))
+                    .any(|p| wildmatch(p.as_bytes(), name.as_bytes(), false))
                 || exclude
                     .iter()
-                    .any(|p| wildmatch(p.as_bytes(), name.as_bytes()))
+                    .any(|p| wildmatch(p.as_bytes(), name.as_bytes(), false))
             {
                 continue;
             }
@@ -137,54 +138,5 @@ impl RefStore {
             self.prune_empty_dirs(&self.common_dir.join("refs"), parent);
         }
         let _ = fs::remove_file(&lock);
-    }
-}
-
-/// git's `wildmatch` without `WM_PATHNAME`: `*` and `?` match any character, `[...]` a class.
-fn wildmatch(pat: &[u8], text: &[u8]) -> bool {
-    let Some((&p, rest)) = pat.split_first() else {
-        return text.is_empty();
-    };
-    let first = text.split_first();
-    match p {
-        b'*' => (0..=text.len()).any(|i| text.get(i..).is_some_and(|t| wildmatch(rest, t))),
-        b'?' => first.is_some_and(|(_, t)| wildmatch(rest, t)),
-        b'[' => {
-            let class = rest
-                .iter()
-                .skip(1)
-                .position(|b| *b == b']')
-                .and_then(|e| rest.split_at_checked(e + 1));
-            let Some((set, after)) = class else {
-                return first.is_some_and(|(c, t)| *c == b'[' && wildmatch(rest, t));
-            };
-            let Some((c, t)) = first else {
-                return false;
-            };
-            let (negate, mut set) = match set.split_first() {
-                Some((b'!' | b'^', s)) => (true, s),
-                _ => (false, set),
-            };
-            let mut hit = false;
-            loop {
-                match set {
-                    [lo, b'-', hi, tail @ ..] => {
-                        hit |= (*lo..=*hi).contains(c);
-                        set = tail;
-                    }
-                    [x, tail @ ..] => {
-                        hit |= x == c;
-                        set = tail;
-                    }
-                    [] => break,
-                }
-            }
-            hit != negate && wildmatch(after.get(1..).unwrap_or_default(), t)
-        }
-        b'\\' if !rest.is_empty() => match (rest.split_first(), first) {
-            (Some((e, after)), Some((c, t))) => e == c && wildmatch(after, t),
-            _ => false,
-        },
-        c => first.is_some_and(|(x, t)| *x == c && wildmatch(rest, t)),
     }
 }

@@ -9,6 +9,7 @@ autotests = false
 [dependencies]
 crc32fast = "1.5.2"
 flate2 = "1.1.10"
+pyn-gitattr = { path = "../pyn-gitattr" }
 pyn-object = { path = "../pyn-object" }
 sha1-checked = { version = "0.10.0", default-features = false, features = ["std"] }
 sha2 = "0.11.0"

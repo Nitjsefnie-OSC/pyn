@@ -2481,6 +2481,7 @@ version = "0.4.7"
 dependencies = [
  "crc32fast",
  "flate2",
+ "pyn-gitattr",
  "pyn-object",
  "pyn-testkit",
  "sha1-checked",

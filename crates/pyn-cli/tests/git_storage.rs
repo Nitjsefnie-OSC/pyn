@@ -1599,6 +1599,9 @@ fn pack_refs_include_and_exclude_match_git() {
             "--include",
             "refs/tags/u*",
         ],
+        &["pack-refs", "--include", "refs/tags/t[[:digit:]]"],
+        &["pack-refs", "--include", "refs/tags/[!]t]*"],
+        &["pack-refs", "--all", "--exclude", "refs/*/deep"],
     ] {
         let g = base.twin("git-side");
         let p = base.twin("pyn-side");

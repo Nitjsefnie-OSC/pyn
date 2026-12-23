@@ -1,8 +1,9 @@
 //! Deleting refs, checked updates and reflogs, on a scratch repository.
 
 use std::fs;
+use std::time::Duration;
 
-use pyn_git::{Error, Expect, RefStore, ReflogEntry};
+use pyn_git::{Error, Expect, ObjectDb, RefStore, ReflogEntry};
 use pyn_object::{Algorithm, ObjectId, Signature};
 
 fn id(n: u8) -> ObjectId {
@@ -118,4 +119,20 @@ fn reflogs_round_trip_and_are_only_created_on_request() {
     assert!(refs.has_reflog("refs/heads/b") && !refs.has_reflog("refs/heads/a"));
     refs.write_reflog("refs/heads/b", &[]).unwrap();
     assert!(!refs.has_reflog("refs/heads/b"));
+}
+
+#[test]
+fn packing_with_a_many_star_pattern_against_a_long_ref_name_finishes() {
+    let (tmp, refs) = store();
+    refs.update(&format!("refs/heads/{}", "a".repeat(200)), &id(1))
+        .unwrap();
+    let db = ObjectDb::open(&tmp.path().join(".git/objects"), Algorithm::Sha1).unwrap();
+    let pattern = "*a".repeat(40) + "*b";
+    let (sent, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let packed = refs.pack_refs_matching(&db, &[pattern.as_str()], &[], true);
+        drop(tmp);
+        let _ = sent.send(packed.ok());
+    });
+    assert_eq!(done.recv_timeout(Duration::from_secs(60)), Ok(Some(0)));
 }

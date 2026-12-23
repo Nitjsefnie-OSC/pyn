@@ -938,7 +938,8 @@ async fn meta() -> pyn_core::contract::Store {
     store().await
 }
 
-/// Counts the statements sqlx logs on this thread.
+/// Counts the statements sqlx logs on this thread, but not the `SET search_path` of the scratch schema's pool: it runs
+/// once for each connection the pool opens, and how many it opens depends on timing.
 struct Statements(Arc<std::sync::atomic::AtomicUsize>);
 
 impl tracing::Subscriber for Statements {
@@ -951,7 +952,17 @@ impl tracing::Subscriber for Statements {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        if event.metadata().target() == "sqlx::query" {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        let mut opened = false;
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                opened |= field.name() == "summary"
+                    && format!("{value:?}").starts_with("\"SET search_path TO ");
+            },
+        );
+        if !opened {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }

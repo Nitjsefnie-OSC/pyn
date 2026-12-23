@@ -1238,6 +1238,7 @@ expect "prompted: declining at a busy port asks first" has "$c/out" "Continue an
 case_start s_busy4; extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); tty_file="$c/answers"; printf 'docker\n\ny\ny\n' >"$tty_file"
 run_install --dir "$c/pyn" --shape full --site pyn.example.com --version v0.1.2-alpha --web-version 0.2.0
 expect "prompted: continuing anyway is possible" ok_rc
+expect "prompted: continuing at a busy port asks first" has "$c/out" "Continue anyway"
 case_start s_busy5; extra_env=("${probe[@]}"); run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
 extra_env=(PYN_INSTALL_PROBE_PORTS="$p1 1"); run_install --dir "$c/pyn" --yes --shape full
 expect "a re-run does not trip over the ports its own install holds" ok_rc

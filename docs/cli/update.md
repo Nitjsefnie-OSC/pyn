@@ -8,7 +8,7 @@ audience: user
 
 Fetch new and newer files; files with local changes are left alone.
 
-For a pyn server workspace; in a git repository use `pyn pull`.
+For a pyn server workspace; in a git repository use `pyn pull`. With local history, shared files are not brought from a commit older than `HEAD`: use `pyn checkout <commit> -- <path>` for that.
 
 See also: [Working in a workspace](../concepts/workspace.md#working-in-a-workspace).
 

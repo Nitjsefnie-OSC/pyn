@@ -1,6 +1,6 @@
 //! Keeping a workspace and the server in step: cloning, reporting differences and fetching newer revisions.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -8,11 +8,13 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::client::Api;
+use crate::git_home::Exits;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
+use crate::local_switch;
 use crate::local_sync::{Pinned, is_code};
 use crate::localfile;
 use crate::lock_view::LockView;
@@ -1238,15 +1240,23 @@ pub fn update(
         commit,
         ..Default::default()
     };
-    update_to(backend, ws, want)?;
+    update_to(backend, ws, want, |plan| {
+        refuse_older(backend, ws, plan, commit)
+    })?;
     // What it cannot find out now is asked for when it is needed.
     let _ = crate::lines::learn(backend, ws, None, commit);
     Ok(())
 }
 
-fn update_to(backend: &dyn Backend, ws: &Workspace, want: Request<'_>) -> Result<()> {
+fn update_to(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    want: Request<'_>,
+    check: impl FnOnce(&Plan) -> Result<()>,
+) -> Result<()> {
     refresh_read_only(backend, ws)?;
     let plan = Plan::make(backend, ws, want)?;
+    check(&plan)?;
     plan.refuse("the update", false)?;
     let done = plan.apply(backend, ws, None)?;
     crate::local_store::refresh(backend, ws)?;
@@ -1263,7 +1273,170 @@ pub fn update_pulled(backend: &dyn Backend, ws: &Workspace, commit: &str) -> Res
         keep_newer: true,
         ..Default::default()
     };
-    update_to(backend, ws, want)
+    update_to(backend, ws, want, |_| Ok(()))
+}
+
+/// How many of the commits a refused update leaves out are named.
+const NAMED: usize = 10;
+
+/// The newest commits of `from`'s history that the store has: `from` itself, unless no branch reaches it, as after
+/// its branch was deleted; then the server is asked for each commit's parents.
+fn stored_ancestors(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    from: ObjectId,
+) -> Result<Vec<ObjectId>> {
+    let (mut at, mut seen, mut held) = (vec![from], HashSet::new(), Vec::new());
+    while let Some(id) = at.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if store.has(&id)? {
+            held.push(id);
+            continue;
+        }
+        for parent in backend.commit(&id.to_hex())?.parents {
+            at.push(parse_id(&parent)?);
+        }
+    }
+    Ok(held)
+}
+
+/// Refuses to bring shared files from a commit that lacks a server commit `HEAD` builds on: that would undo its changes.
+fn refuse_older(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    plan: &Plan,
+    commit: Option<&str>,
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws).filter(|s| !s.standalone()) else {
+        return Ok(());
+    };
+    let brings = plan.brings();
+    let branch = crate::branch::name(Some(ws));
+    let Some(head) = store.tip(&branch)?.filter(|_| !brings.is_empty()) else {
+        return Ok(());
+    };
+    let (source, server) = match commit {
+        Some(commit) => (parse_id(commit)?, Vec::new()),
+        None => {
+            let api = backend.pyn_server("update")?;
+            let name = match crate::branch::server_branch(Some(ws)) {
+                Some(name) => name,
+                None => crate::branch::server_default(api)?,
+            };
+            let listed = api.list_branches()?.into_iter().find(|b| b.name == name);
+            let Some(tip) = listed.and_then(|b| b.commit) else {
+                return Ok(());
+            };
+            (parse_id(&tip)?, vec![name])
+        }
+    };
+    // Only the objects: the refs and the files stay as they are.
+    if !store.has(&source)? {
+        store.read_history(backend, &server)?;
+    }
+    let held = stored_ancestors(backend, &store, source)?;
+    let contains = |id: &ObjectId| -> Result<bool> {
+        for from in &held {
+            if store.reaches(*from, id)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if contains(&head)? {
+        return Ok(());
+    }
+    let mut lacking = Vec::new();
+    for base in local_switch::newest_known(&store, &head, &store.on_server()?)? {
+        if !contains(&base)? {
+            lacking.push(base);
+        }
+    }
+    if lacking.is_empty() {
+        return Ok(());
+    }
+    let modes: BTreeMap<String, api::Mode> = backend
+        .list_files()?
+        .into_iter()
+        .map(|e| (e.path, e.mode))
+        .collect();
+    let policy = store.declared_policy_at_tip(&branch)?;
+    let (state, at_source) = (
+        ws.load_state()?,
+        backend.snapshot(Some(&source.to_hex()))?.1,
+    );
+    // The mode now, not the one at the source commit, which only speaks for a path nothing else knows.
+    let shared = |path: &&str| {
+        let now = modes.get(*path).copied();
+        let now = now.or_else(|| policy.as_ref().map(|p| p.mode_for(path)));
+        match now.or_else(|| at_source.iter().find(|e| e.path == *path).map(|e| e.mode)) {
+            Some(mode) => mode == api::Mode::Shared,
+            None => state.get(*path).is_none_or(|k| k.mode != "exclusive"),
+        }
+    };
+    let paths: Vec<&str> = brings.into_iter().filter(shared).collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let had = store.reach(held.clone())?;
+    let (mut at, mut seen, mut left_out) = (lacking, HashSet::new(), Vec::new());
+    let mut next = 0;
+    while let Some(id) = at.get(next).copied() {
+        next += 1;
+        if had.contains(&id) || !seen.insert(id) {
+            continue;
+        }
+        let commit = store.repo().commit(&id)?;
+        let message = String::from_utf8_lossy(&commit.message);
+        let subject = crate::commit_format::subject_and_body(&message).0;
+        left_out.push(format!(
+            "\t{} {}",
+            short(&id.to_hex()),
+            crate::sanitize::text(&subject)
+        ));
+        at.extend(commit.parents);
+    }
+    let more = left_out.len().saturating_sub(NAMED);
+    left_out.truncate(NAMED);
+    if more > 0 {
+        left_out.push(format!("\tand {more} more"));
+    }
+    let (kept, gone): (Vec<&str>, Vec<&str>) = paths
+        .iter()
+        .partition(|p| at_source.iter().any(|e| e.path == **p));
+    let source = source.to_hex();
+    let source = short(&source);
+    let typed = |paths: &[&str]| -> Result<String> {
+        let typed: Result<Vec<String>> = paths.iter().map(|p| taken::typed(ws, p)).collect();
+        Ok(typed?.join(" "))
+    };
+    let mut ways = Vec::new();
+    if !kept.is_empty() {
+        ways.push(format!("\n\tpyn checkout {source} -- {}", typed(&kept)?));
+    }
+    if !gone.is_empty() {
+        ways.push(format!("\n\tpyn rm -- {}", typed(&gone)?));
+    }
+    let merge = match commit {
+        None => "\nhint: to merge what that branch has instead, run `pyn pull`",
+        Some(_) => "",
+    };
+    Err(Exits(
+        1,
+        format!(
+            "{source} lacks commits that HEAD builds on, so these shared files were not brought from it and \
+             nothing was changed:\n\t{}\n\
+             the commits it lacks:\n{}\n\
+             hint: to take its copy on purpose, copy local changes aside, run the following and commit; that undoes \
+             those commits' changes:{}{merge}",
+            paths.join("\n\t"),
+            left_out.join("\n"),
+            ways.concat()
+        ),
+    )
+    .into())
 }
 
 /// Each path's server revision as of the published commit, when the local branch has merged that commit in: a path

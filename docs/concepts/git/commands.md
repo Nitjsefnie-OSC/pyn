@@ -103,7 +103,8 @@ The commands named in decision #218.
 
 `pyn update [<path>...]` is the pre-branch stand-in for `fetch` plus `pull`: it fast-forwards files without local
 changes and never overwrites an edit, reporting skipped files. `--revision <commit>` moves the workspace to an older or
-newer commit. It is pyn only; in a workspace cloned with `--no-local-store`, `pyn fetch` and `pyn pull` run it. A git home has `pyn pull` instead, and `pyn update` is refused there.
+newer commit; with a local store, shared files only move to one that
+[contains what `HEAD` builds on](../workspace.md#working-in-a-workspace). It is pyn only; in a workspace cloned with `--no-local-store`, `pyn fetch` and `pyn pull` run it. A git home has `pyn pull` instead, and `pyn update` is refused there.
 
 ## History and inspection
 

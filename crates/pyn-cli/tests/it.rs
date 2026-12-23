@@ -328,6 +328,7 @@ mod two_factor;
 mod unreachable_server;
 mod unsafe_paths;
 mod update_check;
+mod update_older;
 mod upload_parts;
 mod userconfig;
 mod verify;

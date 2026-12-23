@@ -406,16 +406,12 @@ fn updating_one_file_does_not_hide_that_another_one_is_behind() {
 }
 
 #[test]
-fn an_edit_of_an_older_revision_than_the_branch_has_is_not_committed_over_it() {
+fn an_older_revision_than_the_branch_has_is_not_brought_to_a_shared_file() {
     let (env, ws) = seeded(&[]);
     env.seed("bob", "Source/a.cpp", "one\nbob\n", Some(1));
     env.ok(&ws, "alice", &["pull"]);
-    env.ok(&ws, "alice", &["update", "--revision", "HEAD~1"]);
-    write(&ws, "Source/a.cpp", "alice\none\n");
-    let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "alice"]);
+    let err = env.fails(&ws, "alice", &["update", "--revision", "HEAD~1"]);
     assert!(err.contains("Source/a.cpp"), "{err}");
-    env.ok(&ws, "alice", &["checkout", "--", "Source/a.cpp"]);
-    env.ok(&ws, "alice", &["update"]);
     assert_eq!(read(&ws, "Source/a.cpp"), "one\nbob\n");
 }
 

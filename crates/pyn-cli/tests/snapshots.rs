@@ -112,10 +112,12 @@ fn status_and_update_at_a_commit_move_the_workspace_both_ways() {
     let env = start();
     history(&env);
     let ws = env.dir("ws");
+    let (source, target) = (env.source(REPO), ws.to_str().unwrap());
+    // Going back with shared files is a workspace without local history (decision #2667).
     env.ok(
         &env.dir("home"),
         "alice",
-        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+        &["clone", "--no-local-store", &source, target],
     );
     let ws = pyn_git::canonicalize(&ws).unwrap();
 

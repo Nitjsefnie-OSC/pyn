@@ -318,7 +318,8 @@ you are inside the workspace and take paths relative to your current directory.
 - **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
   local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
   `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit
-  on top of it too, as git carries a local change. A later version in the target, one that builds on the file taken, replaces
+  on top of it too, as git carries a local change. A shared file that differs from `HEAD` this way is always a newer one
+  (see [`pyn update`](#working-in-a-workspace) below), and `pyn stash` keeps it as it is. A later version in the target, one that builds on the file taken, replaces
   it as an update does; with an edit on top the command is refused, as in git. Revision numbers are given across all
   branches, so a higher one is not always the later version: where the target's version was made apart from the one taken, as on
   two branches, the command is refused, changes nothing and names the `pyn update --revision <commit> <path>` that puts the
@@ -372,6 +373,14 @@ you are inside the workspace and take paths relative to your current directory.
   shared file is behind it, so a push of commits made before that asks for a `pyn pull` first.
   `--revision <commit>` brings the workspace to a past (or newer) commit instead, and `pyn status --revision <commit>` compares
   with it; `pyn diff` shows the changes themselves. See [commits](commits.md).
+  - With the [local store](#the-local-store), shared files come only from a commit that contains every server commit
+    `HEAD` builds on. This goes for `--revision` and for a plain `pyn update`, whose commit is the head of the branch
+    followed: after `pyn merge origin/main` on another branch, say, that branch's own head is older until the merge is
+    pushed. Otherwise the command changes no file, exits `1` and names the files, the commits that would be left out and
+    the commands that take the older copy on purpose, `pyn checkout <commit> -- <path>` (`pyn rm -- <path>` for a file that
+    commit does not have). Committing that undoes the newer changes, as in git. A file is shared or exclusive as it is
+    now, not as it was at the older commit; exclusive files can still be brought to any commit. Without the local store
+    there is no such check.
 - **File modes and symbolic links.** The executable bit (`100755`) and symbolic links (`120000`) are tracked as in git (see
   [Symbolic links](#symbolic-links)).
   `pyn commit` records a file's mode with its content; a symbolic link is committed as its target path and is never
@@ -774,7 +783,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   [a copy edited on an older revision](#working-in-a-workspace)). A deletion staged on an older revision counts the same.
   Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
   are the person's resolution. Without local commits `pyn commit <path>` sends the revision to the server, which refuses a stale one.
-- A shared file that was brought to an older revision than the branch has (`pyn update --revision`) and changed there is
+- A shared file that is at an older revision than the branch has and was changed there, such as one that was brought to
+  it with `pyn update --revision` while it was still exclusive, is
   refused by `pyn commit` in the same way, with no side to keep: copy it aside, put it back with `pyn checkout -- <path>` (after `pyn restore --staged <path>` if
   it is staged), run `pyn update <path>` and make the changes again.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited

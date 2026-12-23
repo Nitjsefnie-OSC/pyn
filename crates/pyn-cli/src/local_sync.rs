@@ -413,6 +413,13 @@ impl LocalStore {
         Ok((self.move_fetched(heads, current)?, pinned))
     }
 
+    /// Stores the commits and trees of `branches` (every branch if empty) that are missing; no ref moves.
+    pub(crate) fn read_history(&self, remote: &dyn Backend, branches: &[String]) -> Result<()> {
+        let refs = self.repo().refs().list("refs/remotes/origin/")?;
+        let haves = refs.iter().map(|(_, id)| id.to_hex()).collect();
+        self.fetch_pages(remote, branches, haves).map(|_| ())
+    }
+
     fn fetch_pages(
         &self,
         remote: &dyn Backend,

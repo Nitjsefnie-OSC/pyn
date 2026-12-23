@@ -39,7 +39,7 @@ pub(crate) fn is_at(known: &FileState, entry: Option<&Entry>) -> bool {
 }
 
 /// The records `wanted` picks that the commit `at`, whose files are `files`, does not build on. With no answer from the
-/// server a record that differs counts as newer, so nothing is put back on a guess.
+/// server an exclusive record that differs counts as newer, so nothing is put back on a guess.
 pub(crate) fn newer(
     (backend, lines): (&dyn Backend, &mut Lines<'_>),
     store: &LocalStore,
@@ -47,17 +47,22 @@ pub(crate) fn newer(
     (at, files): (ObjectId, &Files),
     wanted: impl Fn(&str, &FileState) -> bool,
 ) -> Result<State> {
-    let mut out: State = state
-        .iter()
-        .filter(|(path, k)| !k.legacy && k.revision > 0 && !is_at(k, files.get(path.as_bytes())))
-        .filter(|(path, k)| wanted(path, k))
-        .map(|(path, k)| (path.clone(), k.clone()))
-        .collect();
-    if out.is_empty() || store.standalone() {
+    if store.standalone() {
         return Ok(State::new());
+    }
+    // `pyn update` brings no older shared file, so a shared record that differs is kept without a question.
+    let (mut out, shared): (State, State) = state
+        .iter()
+        .filter(|(path, k)| !k.legacy && !is_at(k, files.get(path.as_bytes())))
+        .filter(|(path, k)| (k.revision > 0 || !is_exclusive(k)) && wanted(path, k))
+        .map(|(path, k)| (path.clone(), k.clone()))
+        .partition(|(_, k)| is_exclusive(k));
+    if out.is_empty() {
+        return Ok(shared);
     }
     let (entries, failed) = local_switch::entries_checked(backend, store, &at)?;
     if failed {
+        out.extend(shared);
         return Ok(out);
     }
     let there: BTreeMap<&str, u64> = entries
@@ -96,6 +101,7 @@ pub(crate) fn newer(
         }
     }
     out.retain(|path, _| !older.contains(path));
+    out.extend(shared);
     Ok(out)
 }
 
@@ -230,7 +236,7 @@ pub(crate) fn put_back(
 }
 
 /// `path` as it is typed in a shell in the current folder.
-fn typed(ws: &Workspace, path: &str) -> Result<String> {
+pub(crate) fn typed(ws: &Workspace, path: &str) -> Result<String> {
     let here = ws.repo_prefix(&std::env::current_dir()?, ".")?;
     let path = crate::short_status::relative(here.as_bytes(), path.as_bytes());
     let mut path = String::from_utf8_lossy(&path).into_owned();

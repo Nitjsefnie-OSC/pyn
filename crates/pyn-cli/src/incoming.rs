@@ -501,6 +501,21 @@ impl Plan {
         )
     }
 
+    /// The paths whose file or record would be taken from the listing, those that local work is in the way of included.
+    pub(crate) fn brings(&self) -> BTreeSet<&str> {
+        let acts = self.acts.iter().filter(|(_, act)| {
+            matches!(
+                act,
+                Act::Write(..) | Act::Remove(_) | Act::Adopt { .. } | Act::Forget
+            )
+        });
+        acts.map(|(path, _)| path)
+            .chain(self.blocked.shared.keys())
+            .chain(self.blocked.exclusive.keys())
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Refuses, before anything changes, a plan that would overwrite local work; with `exclusive` also one that would
     /// leave a changed exclusive file behind.
     pub(crate) fn refuse(&self, what: &str, exclusive: bool) -> Result<()> {

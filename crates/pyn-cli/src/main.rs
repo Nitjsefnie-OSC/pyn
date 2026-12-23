@@ -384,7 +384,8 @@ enum Workspaces {
     Convert(git_home::ConvertArgs),
     /// Fetch new and newer files; files with local changes are left alone.
     ///
-    /// For a pyn server workspace; in a git repository use `pyn pull`.
+    /// For a pyn server workspace; in a git repository use `pyn pull`. With local history, shared files are not
+    /// brought from a commit older than `HEAD`: use `pyn checkout <commit> -- <path>` for that.
     Update {
         /// Only these paths; everything if omitted.
         paths: Vec<String>,
@@ -4580,6 +4581,9 @@ fn run(cli: Cli) -> Result<()> {
                                 .way_out()
                                 .replace("<path>", &path)
                         );
+                    }
+                    Err(e) if e.is::<git_home::Exits>() => {
+                        eprintln!("warning: the revision was restored on the server, but {e}")
                     }
                     other => other?,
                 }

@@ -42,7 +42,8 @@ each object the server lacks it sends the stored file (in parallel, see Settings
 adapter and else in one `PUT` with its `Content-Length`, then calls the `verify` action when
 the server names one. Objects the server already has are not sent. A repository with no local LFS store skips this step. A
 failed upload fails the push before any ref is updated; an object that the server wants but the local store lacks is an error
-that names it. A `413` names the file, its size and whether the server or a proxy in front of it refused the request.
+that names it. A `413` to a request that carries the file's bytes names the file, its size and whether the server or a proxy in
+front of it refused the request.
 
 **The endpoint.** For a download, the remote is `origin`, else the only remote; for a push, the remote being pushed to. The URL is
 the first of these that is set:

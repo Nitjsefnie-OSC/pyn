@@ -27,7 +27,8 @@ the same size. So a front
 must allow at least 4 MiB per request, and with a limit under 32 MiB set the CLI's `upload_part_size` below it, for example
 `pyn config set --global upload_part_size 16MiB`. `pyn` sends Git LFS objects in parts of at most `upload_part_size` when the
 server offers the [tus transfer](../concepts/lfs.md#the-tus-transfer-adapter), as a pyn server does. Stock git-lfs sends each
-object in one request, and so does `pyn` to a server without tus: there a front needs a limit above the largest LFS file.
+object in one request, and so does `pyn` over the `basic` transfer (a server without tus, or `lfs.tustransfers = false`):
+there a front needs a limit above the largest LFS file.
 
 When a front refuses an upload, the CLI names the file and its size and says that the refusal came from in front of the
 server (a `413` without the server's error body). A refusal by the server itself carries its `object_too_large` code, or for an LFS

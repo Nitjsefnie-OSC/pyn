@@ -323,21 +323,29 @@ fn new_files_both_sides_added_are_shared_without_a_policy_file() {
 #[test]
 fn a_policy_file_on_either_side_decides_for_a_file_both_sides_added() {
     let (env, ws, _direct) = seeded();
-    let path = "Source/new.cpp";
+    let (listed, unlisted) = ("Source/listed.cpp", "Source/unlisted.cpp");
     env.ok(&ws, "alice", &["switch", "-c", "topic"]);
-    let policy = format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"{path}\"]\n");
+    let policy = format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"{listed}\"]\n");
     commit(&env, &ws, ".pyn/pyn.toml", &policy);
-    commit(&env, &ws, path, "topic\n");
+    commit(&env, &ws, listed, "topic\n");
+    commit(&env, &ws, unlisted, "topic\n");
     env.ok(&ws, "alice", &["switch", "main"]);
-    commit(&env, &ws, path, "main\n");
+    commit(&env, &ws, listed, "main\n");
+    commit(&env, &ws, unlisted, "main\n");
 
-    for (here, other) in [("topic", "main"), ("main", "topic")] {
+    let exclusive = |path: &str| format!("CONFLICT (exclusive): {path} is exclusive");
+    let content = format!("CONFLICT (content): Merge conflict in {unlisted}\n");
+    // Only `topic` has a policy file, so on `main` every unpublished file is exclusive.
+    for (here, other, second) in [
+        ("topic", "main", content),
+        ("main", "topic", exclusive(unlisted)),
+    ] {
         env.ok(&ws, "alice", &["switch", here]);
         let out = env.run(&ws, "alice", &["merge", other]);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let said = String::from_utf8_lossy(&out.stdout);
-        let line = format!("CONFLICT (exclusive): {path} is exclusive");
-        assert!(said.contains(&line), "{said}");
+        assert!(said.contains(&exclusive(listed)), "{said}");
+        assert!(said.contains(&second), "{said}");
         env.ok(&ws, "alice", &["merge", "--abort"]);
     }
 }

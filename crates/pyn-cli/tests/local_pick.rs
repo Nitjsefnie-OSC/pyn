@@ -8,7 +8,7 @@ use std::process::Command;
 
 use common::{Env, REPO, start};
 
-fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
+pub fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
     let ws = env.dir(name);
     let source = env.source(REPO);
     let mut args = vec!["clone"];
@@ -35,7 +35,7 @@ fn git(ws: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn read(ws: &Path, path: &str) -> String {
+pub fn read(ws: &Path, path: &str) -> String {
     std::fs::read_to_string(ws.join(path)).unwrap()
 }
 
@@ -53,13 +53,13 @@ fn write(ws: &Path, path: &str, text: &str) {
     std::fs::write(target, text).unwrap();
 }
 
-fn commit_local(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {
+pub fn commit_local(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {
     write(ws, path, text);
     env.ok(ws, "alice", &["add", path]);
     env.ok(ws, "alice", &["commit", "-m", message]);
 }
 
-fn seeded() -> (Env, PathBuf) {
+pub fn seeded() -> (Env, PathBuf) {
     let env = start();
     env.seed("alice", "Source/a.cpp", "one\ntwo\nthree\n", None);
     env.seed("alice", "Source/b.cpp", "bee", None);
@@ -296,9 +296,10 @@ fn an_exclusive_path_only_the_picked_commit_changed_is_taken() {
 
 const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
 
-fn policy_requests(env: &Env) -> usize {
+/// How many requests since the last look were for `route`.
+fn requests(env: &Env, route: &str) -> usize {
     let asked = env.take_requests();
-    asked.iter().filter(|r| r.ends_with("/policy")).count()
+    asked.iter().filter(|r| r.ends_with(route)).count()
 }
 
 #[test]
@@ -322,7 +323,7 @@ fn a_new_file_the_published_policy_shares_conflicts_by_content() {
         !err.contains("exclusive") && !err.contains("pyn lock"),
         "{err}"
     );
-    assert_eq!(policy_requests(&env), 0, "the policy file decides");
+    assert_eq!(requests(&env, "/policy"), 0, "the policy file decides");
     let marked = read(&ws, path);
     assert!(marked.contains("<<<<<<< HEAD\nours\n"), "{marked}");
     assert!(marked.contains("=======\ntheirs\n>>>>>>> "), "{marked}");
@@ -361,7 +362,7 @@ fn with_no_policy_file_the_initial_policy_gives_new_files_their_mode() {
         "{err}"
     );
     assert!(!err.contains(shared), "{err}");
-    assert_eq!(policy_requests(&env), 1, "asked once for both files");
+    assert_eq!(requests(&env, "/policy"), 1, "asked once for both files");
     assert_eq!(read(&ws, shared), "ONE\ntwo\nTHREE\n");
     assert_eq!(read(&ws, exclusive), "one\ntwo\nTHREE\n");
 
@@ -393,6 +394,141 @@ fn a_new_file_is_exclusive_when_only_the_picked_commit_has_a_policy_file() {
         "{err}"
     );
     assert_eq!(read(&ws, path), "one\ntwo\nTHREE\n");
+}
+
+pub const NEW: &str = "Content/new.obj";
+pub const SHARE_ALL: &str = "[meta]\ndefault = \"shared\"\n";
+
+/// A server whose first policy file shares everything, and a workspace cloned from it.
+fn sharing_all() -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+    let ws = clone_with(&env, "ws", &["--local-store"]);
+    (env, ws)
+}
+
+/// Gives the server of [`sharing_all`] a second policy, under which `Content/` is exclusive.
+fn make_content_exclusive(env: &Env) {
+    env.ok(&env.dir("seed"), "alice", &["lock", ".pyn/pyn.toml"]);
+    env.seed("alice", ".pyn/pyn.toml", POLICY, Some(1));
+}
+
+/// `topic` adds `NEW` under a policy that shares it; the server's `main` has since made it exclusive and added its own.
+pub fn exclusive_on_the_servers_main() -> (Env, PathBuf) {
+    let (env, ws) = sharing_all();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, NEW, "topic\n", "topic adds it");
+    make_content_exclusive(&env);
+    env.seed("alice", NEW, "main\n", None);
+    env.ok(&ws, "alice", &["fetch"]);
+    (env, ws)
+}
+
+/// Publishes `NEW`, exclusive by the initial policy, on the server branch `feature` and goes back to `main`.
+fn publish_on_feature(env: &Env, ws: &Path) {
+    env.server_branch(ws, "alice", "feature");
+    commit_local(env, ws, NEW, "feature\n", "feature adds it");
+    env.ok(ws, "alice", &["push"]);
+    env.ok(ws, "alice", &["switch", "main"]);
+}
+
+/// Commits a policy file that shares everything, then a version of `path` that only this branch has.
+pub fn add_under_a_sharing_policy(env: &Env, ws: &Path, path: &str) {
+    commit_local(env, ws, ".pyn/pyn.toml", SHARE_ALL, "share all");
+    commit_local(env, ws, path, "main\n", "main adds it");
+}
+
+/// `main` adds `NEW` under an unpublished policy that shares it; it is exclusive on the server's `feature`.
+pub fn exclusive_on_the_servers_feature() -> (Env, PathBuf) {
+    let (env, ws) = seeded();
+    publish_on_feature(&env, &ws);
+    add_under_a_sharing_policy(&env, &ws, NEW);
+    (env, ws)
+}
+
+/// Runs a replay that must stop on `path` as an exclusive file, with `ours` left in the working tree.
+pub fn stops_on_exclusive(env: &Env, ws: &Path, args: &[&str], (path, ours): (&str, &str)) {
+    let err = env.fails(ws, "alice", args);
+    assert!(
+        err.contains(&format!("CONFLICT (exclusive): {path}")) && err.contains("pyn lock"),
+        "{err}"
+    );
+    assert!(!err.contains("CONFLICT (content)"), "{err}");
+    assert_eq!(read(ws, path), ours, "no markers");
+}
+
+#[test]
+fn a_new_file_the_picked_server_commit_lists_as_exclusive_needs_the_lock() {
+    let (env, ws) = exclusive_on_the_servers_main();
+    let pick = ["cherry-pick", "origin/main"];
+    stops_on_exclusive(&env, &ws, &pick, (NEW, "topic\n"));
+    write(&ws, NEW, "both\n");
+    env.ok(&ws, "alice", &["add", NEW]);
+    let err = env.fails(&ws, "alice", &["cherry-pick", "--continue"]);
+    assert!(err.contains(&format!("pyn lock {NEW}")), "{err}");
+}
+
+#[test]
+fn an_unpublished_policy_does_not_share_a_file_the_picked_server_commit_lists() {
+    let (env, ws) = exclusive_on_the_servers_feature();
+    let pick = ["cherry-pick", "origin/feature"];
+    stops_on_exclusive(&env, &ws, &pick, (NEW, "main\n"));
+}
+
+#[test]
+fn a_file_only_a_merged_server_branch_lists_is_exclusive() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, NEW, "topic\n", "topic adds it");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    publish_on_feature(&env, &ws);
+    env.ok(&ws, "alice", &["merge", "origin/feature"]);
+    commit_local(&env, &ws, ".pyn/pyn.toml", SHARE_ALL, "share all");
+    stops_on_exclusive(&env, &ws, &["cherry-pick", "topic"], (NEW, "feature\n"));
+}
+
+#[test]
+fn where_the_listings_of_the_two_sides_disagree_the_later_policy_decides() {
+    let (env, ws) = sharing_all();
+    env.server_branch(&ws, "alice", "feature");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, NEW, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["push"]);
+    // `feature` builds on the commit that lists the file as shared, which its own server branch does not have.
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    let ours = "ONE\ntwo\nthree\n";
+    commit_local(&env, &ws, NEW, ours, "first line");
+    make_content_exclusive(&env);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["pull"]);
+    commit_local(&env, &ws, NEW, "one\ntwo\nTHREE\n", "last line");
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    stops_on_exclusive(&env, &ws, &["cherry-pick", "main"], (NEW, ours));
+}
+
+#[test]
+fn each_listing_is_requested_once_for_all_picked_commits() {
+    let (env, ws) = seeded();
+    let path = "Source/new.cpp";
+    let edit = |text: &str| commit_local(&env, &ws, path, text, "edit");
+    env.server_branch(&ws, "alice", "feature");
+    edit("1\n2\n3\n4\n5\n");
+    env.ok(&ws, "alice", &["push"]);
+    edit("ONE\n2\n3\n4\n5\n");
+    edit("ONE\n2\nTHREE\n4\n5\n");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    edit("1\n2\n3\n4\nFIVE\n");
+
+    env.take_requests();
+    let pick = ["cherry-pick", "origin/feature..feature"];
+    env.ok(&ws, "alice", &pick);
+    assert_eq!(
+        requests(&env, "/snapshot"),
+        2,
+        "one of the published tip, one of origin/feature"
+    );
+    assert_eq!(read(&ws, path), "ONE\n2\nTHREE\n4\nFIVE\n");
 }
 
 #[test]

@@ -2,6 +2,10 @@
 //! reads the store as an oracle for semantics only.
 
 use crate::common;
+use crate::local_pick::{
+    NEW, SHARE_ALL, add_under_a_sharing_policy, clone_with, exclusive_on_the_servers_feature,
+    exclusive_on_the_servers_main, seeded, stops_on_exclusive,
+};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -451,44 +455,33 @@ fn a_new_file_the_published_policy_shares_conflicts_by_content() {
     env.ok(&ws, "alice", &["add", path]);
     env.ok(&ws, "alice", &["rebase", "--continue"]);
     env.ok(&ws, "alice", &["push"]);
-    assert_eq!(git(&ws, &["show", "origin/main:Source/new.cpp"]), "both\n");
-}
-
-const LISTED: &str = "Source/listed.cpp";
-const UNLISTED: &str = "Source/unlisted.cpp";
-
-fn add_new_files(env: &Env, ws: &Path, text: &str) {
-    write(ws, LISTED, text);
-    write(ws, UNLISTED, text);
-    env.ok(ws, "alice", &["add", LISTED, UNLISTED]);
-    env.ok(ws, "alice", &["commit", "-m", "new files"]);
-}
-
-/// Commits a policy file that makes `LISTED` exclusive and shares the rest, then both files.
-fn add_policy_and_new_files(env: &Env, ws: &Path) {
-    let policy = format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"{LISTED}\"]\n");
-    commit_local(env, ws, ".pyn/pyn.toml", &policy, "policy");
-    add_new_files(env, ws, "base\n");
-}
-
-fn assert_conflicts_by_the_policy_of(env: &Env, ws: &Path, base: &str) {
-    let err = env.fails(ws, "alice", &["rebase", base]);
-    for line in [
-        format!("CONFLICT (exclusive): {LISTED} is exclusive"),
-        format!("CONFLICT (content): Merge conflict in {UNLISTED}\n"),
-    ] {
-        assert!(err.contains(&line), "{err}");
-    }
+    assert_eq!(read(&clone_with(&env, "third", &[]), path), "both\n");
 }
 
 #[test]
 fn the_policy_file_of_the_new_base_gives_new_files_their_mode() {
     let (env, ws) = with_local();
+    let (listed, unlisted) = ("Source/listed.cpp", "Source/unlisted.cpp");
+    let add_both = |text: &str| {
+        write(&ws, listed, text);
+        write(&ws, unlisted, text);
+        env.ok(&ws, "alice", &["add", listed, unlisted]);
+        env.ok(&ws, "alice", &["commit", "-m", "new files"]);
+    };
+    let policy = format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"{listed}\"]\n");
     env.ok(&ws, "alice", &["switch", "-c", "topic"]);
-    add_policy_and_new_files(&env, &ws);
+    commit_local(&env, &ws, ".pyn/pyn.toml", &policy, "policy");
+    add_both("base\n");
     env.ok(&ws, "alice", &["switch", "main"]);
-    add_new_files(&env, &ws, "main\n");
-    assert_conflicts_by_the_policy_of(&env, &ws, "topic");
+    add_both("main\n");
+
+    let err = env.fails(&ws, "alice", &["rebase", "topic"]);
+    for line in [
+        format!("CONFLICT (exclusive): {listed} is exclusive"),
+        format!("CONFLICT (content): Merge conflict in {unlisted}\n"),
+    ] {
+        assert!(err.contains(&line), "{err}");
+    }
 }
 
 #[test]
@@ -524,24 +517,54 @@ fn each_replayed_commit_takes_the_mode_of_a_new_file_from_the_policy_before_it()
 
 #[test]
 fn a_policy_file_only_the_server_holds_the_content_of_is_read_from_it() {
-    let (env, ws) = with_local();
-    let other = env.dir("other");
-    let source = env.source(REPO);
-    let clone = [
-        "clone",
-        "--local-store",
-        source.as_str(),
-        other.to_str().unwrap(),
-    ];
-    env.ok(&env.dir("home"), "alice", &clone);
-    let other = pyn_git::canonicalize(&other).unwrap();
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
     env.server_branch(&other, "alice", "feature");
-    add_policy_and_new_files(&env, &other);
+    commit_local(&env, &other, ".pyn/pyn.toml", SHARE_ALL, "share all");
     env.ok(&other, "alice", &["push"]);
 
     env.ok(&ws, "alice", &["fetch"]);
-    add_new_files(&env, &ws, "main\n");
-    assert_conflicts_by_the_policy_of(&env, &ws, "origin/feature");
+    commit_local(&env, &ws, NEW, "one\ntwo\nthree\n", "new file");
+    commit_local(&env, &ws, NEW, "ONE\ntwo\nthree\n", "first line");
+    commit_local(&env, &ws, NEW, "ONE\ntwo\nTHREE\n", "last line");
+    // With the edits swapped, both sides have changed the file; no server commit lists it, and the initial policy would
+    // make it exclusive.
+    let swap = "sed -e '2{h;d;}' -e 3G \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"";
+    let swap = script(&env.dir("tools"), "swap.sh", swap);
+    let vars = [("GIT_SEQUENCE_EDITOR", swap.as_str())];
+    let out = editor(&env, &ws, &vars, &["rebase", "-i", "origin/feature"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let under = env.ok(&ws, "alice", &["get", "--commit", "HEAD~1", NEW]);
+    assert_eq!(under, "one\ntwo\nTHREE\n", "the edits were swapped");
+    assert_eq!(read(&ws, NEW), "ONE\ntwo\nTHREE\n");
+}
+
+#[test]
+fn an_unpublished_policy_does_not_share_a_file_the_new_base_has_as_exclusive() {
+    let (env, ws) = exclusive_on_the_servers_feature();
+    let rebase = ["rebase", "origin/feature"];
+    stops_on_exclusive(&env, &ws, &rebase, (NEW, "feature\n"));
+}
+
+#[test]
+fn a_new_file_the_servers_main_made_exclusive_needs_the_lock() {
+    let (env, ws) = exclusive_on_the_servers_main();
+    stops_on_exclusive(&env, &ws, &["rebase", "origin/main"], (NEW, "main\n"));
+}
+
+#[test]
+fn a_file_only_the_server_commit_under_the_replayed_one_lists_is_exclusive() {
+    let (env, ws) = seeded();
+    env.server_branch(&ws, "alice", "feature");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    add_under_a_sharing_policy(&env, &ws, NEW);
+    env.seed("alice", NEW, "one\ntwo\n", None);
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    commit_local(&env, &ws, NEW, "one\nTWO\n", "feature edits it");
+    let rebase = ["rebase", "--onto", "main", "origin/main"];
+    stops_on_exclusive(&env, &ws, &rebase, (NEW, "main\n"));
 }
 
 #[test]

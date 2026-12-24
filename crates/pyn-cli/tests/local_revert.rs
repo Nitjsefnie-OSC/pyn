@@ -2,6 +2,7 @@
 //! oracle for semantics only.
 
 use crate::common;
+use crate::local_pick::{add_under_a_sharing_policy, stops_on_exclusive};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -312,6 +313,18 @@ fn an_unpublished_file_the_policy_shares_conflicts_by_content() {
     env.ok(&ws, "alice", &["add", path]);
     env.ok(&ws, "alice", &["revert", "--continue"]);
     assert_eq!(read(&ws, path), "four\n");
+}
+
+#[test]
+fn a_deleted_file_the_reverted_commits_parent_lists_as_exclusive_needs_the_lock() {
+    let (env, ws) = seeded();
+    let path = "Content/m.umap";
+    env.ok(&ws, "alice", &["lock", path]);
+    env.ok(&ws, "alice", &["rm", path]);
+    env.ok(&ws, "alice", &["commit", "-m", "drop the map"]);
+    env.ok(&ws, "alice", &["push"]);
+    add_under_a_sharing_policy(&env, &ws, path);
+    stops_on_exclusive(&env, &ws, &["revert", "origin/main"], (path, "main\n"));
 }
 
 #[test]

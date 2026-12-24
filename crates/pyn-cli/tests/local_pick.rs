@@ -35,7 +35,7 @@ fn git(ws: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-pub fn read(ws: &Path, path: &str) -> String {
+fn read(ws: &Path, path: &str) -> String {
     std::fs::read_to_string(ws.join(path)).unwrap()
 }
 
@@ -53,7 +53,7 @@ fn write(ws: &Path, path: &str, text: &str) {
     std::fs::write(target, text).unwrap();
 }
 
-pub fn commit_local(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {
+fn commit_local(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {
     write(ws, path, text);
     env.ok(ws, "alice", &["add", path]);
     env.ok(ws, "alice", &["commit", "-m", message]);
@@ -505,6 +505,37 @@ fn where_the_listings_of_the_two_sides_disagree_the_later_policy_decides() {
     commit_local(&env, &ws, NEW, "one\ntwo\nTHREE\n", "last line");
     env.ok(&ws, "alice", &["switch", "feature"]);
     stops_on_exclusive(&env, &ws, &["cherry-pick", "main"], (NEW, ours));
+}
+
+#[test]
+fn each_picked_commit_is_judged_by_its_own_server_commit() {
+    let (env, ws) = exclusive_on_the_servers_feature();
+    // No listing has this file, so the policy file shares it; only `origin/feature` lists the next commit's.
+    let path = "Source/new.cpp";
+    commit_local(&env, &ws, path, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, path, "ONE\ntwo\nthree\n", "first line");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, path, "one\ntwo\nTHREE\n", "last line");
+    let pick = ["cherry-pick", "topic", "origin/feature"];
+    stops_on_exclusive(&env, &ws, &pick, (NEW, "main\n"));
+    assert_eq!(read(&ws, path), "ONE\ntwo\nTHREE\n");
+}
+
+#[test]
+fn a_file_the_picked_commit_renames_in_case_has_the_mode_of_its_old_name() {
+    let (env, ws) = exclusive_on_the_servers_feature();
+    let renamed = "Content/New.obj";
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    env.ok(&ws, "alice", &["lock", NEW]);
+    env.ok(&ws, "alice", &["mv", NEW, renamed]);
+    commit_local(&env, &ws, renamed, "renamed\n", "rename and edit");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    // Stands in for a disk that ignores case, where the two names are one file.
+    let probed = ws.join(".pyn/local_only/state/case_insensitive");
+    std::fs::write(probed, "true").unwrap();
+    let pick = ["cherry-pick", "feature"];
+    stops_on_exclusive(&env, &ws, &pick, (renamed, "main\n"));
 }
 
 #[test]

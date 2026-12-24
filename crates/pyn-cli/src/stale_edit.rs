@@ -140,6 +140,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
         mode: "exclusive".into(),
         file_mode: head.file_mode,
         base: None,
+        exclusive_hash: None,
     });
     known.revision = head.id;
     known.hash = head.content.clone();
@@ -269,6 +270,7 @@ mod tests {
             mode: "exclusive".into(),
             file_mode: api::FileMode::Regular,
             base: None,
+            exclusive_hash: None,
         };
         ws.save_state(&BTreeMap::from([("a.umap".to_string(), state(1))]))
             .unwrap();

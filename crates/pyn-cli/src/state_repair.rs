@@ -121,6 +121,7 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
                 mode: "shared".into(),
                 file_mode,
                 base: None,
+                exclusive_hash: None,
             });
             if known.hash != hash || known.file_mode != file_mode {
                 settled.insert(path);
@@ -229,10 +230,9 @@ fn find_older(
             continue;
         }
         let pending = numbers.map(|(base, head)| Pending { base, head });
-        *now = FileState {
-            mode: now.mode.clone(),
-            ..then.clone()
-        };
+        let mut next = then.clone();
+        next.set_mode(&now.mode);
+        *now = next;
         match same {
             true => drop(older.insert(*n)),
             false => out.unsure.extend(pending.map(|p| (path.clone(), p))),

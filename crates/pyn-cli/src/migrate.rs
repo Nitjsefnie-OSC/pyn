@@ -36,7 +36,7 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         .count();
     for e in &server {
         if let Some(known) = state.get(&e.path) {
-            let same = sync::holds(known, e.revision, Some(&e.content), e.file_mode);
+            let same = sync::holds(known, e.mode, e.revision, Some(&e.content), e.file_mode);
             behind += usize::from(!same);
         } else if localfile::read(&ws.abs(&e.path))
             .is_ok_and(|(_, bytes)| crate::workspace::hash_of(&bytes) == e.content)
@@ -50,6 +50,7 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
                     mode: sync::mode_name(e.mode).to_string(),
                     file_mode: e.file_mode,
                     base: None,
+                    exclusive_hash: None,
                 },
             );
         } else {
@@ -119,9 +120,9 @@ fn blockers(backend: &dyn Backend, ws: &Workspace) -> Result<Vec<String>> {
     let behind = server
         .iter()
         .filter(|(p, e)| {
-            state
-                .get(*p)
-                .is_none_or(|k| !sync::holds(k, e.revision, e.content.as_deref(), e.file_mode))
+            state.get(*p).is_none_or(|k| {
+                !sync::holds(k, e.mode, e.revision, e.content.as_deref(), e.file_mode)
+            })
         })
         .count()
         + state.keys().filter(|p| !server.contains_key(*p)).count();

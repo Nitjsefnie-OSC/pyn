@@ -1004,6 +1004,7 @@ mod tests {
                 mode: "shared".into(),
                 file_mode: api::FileMode::Regular,
                 base: None,
+                exclusive_hash: None,
             };
             (path.to_string(), known)
         });
@@ -1038,6 +1039,7 @@ mod tests {
             mode: "shared".into(),
             file_mode: api::FileMode::Regular,
             base: None,
+            exclusive_hash: None,
         };
         ws.save_state(&BTreeMap::from([
             ("a.txt".to_string(), known("one")),

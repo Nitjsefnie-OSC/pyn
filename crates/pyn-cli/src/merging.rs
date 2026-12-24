@@ -1019,6 +1019,7 @@ fn adopt(
                 mode: mode_name(entry.mode).to_string(),
                 file_mode: entry.file_mode,
                 base: None,
+                exclusive_hash: None,
             }
         } else {
             sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?
@@ -1399,6 +1400,7 @@ fn write_conflict(
             mode: mode_name(conflict.mode).to_string(),
             file_mode: ours.file_mode,
             base: None,
+            exclusive_hash: None,
         },
     );
     Ok(())

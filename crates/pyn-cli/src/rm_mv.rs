@@ -43,7 +43,7 @@ pub struct RmArgs {
 type State = BTreeMap<String, FileState>;
 
 /// The files a commit would keep: those the workspace knows without a staged deletion, and those staged as new.
-fn tracked(state: &State, index: &Index) -> BTreeSet<String> {
+pub(crate) fn tracked(state: &State, index: &Index) -> BTreeSet<String> {
     let kept = state
         .keys()
         .filter(|p| !index.entries.get(*p).is_some_and(|e| e.deleted));
@@ -100,7 +100,7 @@ fn held_in_history(
     out
 }
 
-fn stage_removal(index: &mut Index, state: &State, path: &str) {
+pub(crate) fn stage_removal(index: &mut Index, state: &State, path: &str) {
     match state.get(path) {
         Some(k) => {
             index.entries.insert(
@@ -200,7 +200,7 @@ fn check_removable(
     Err(Refused(notes.join("\nerror: ")).into())
 }
 
-fn remove_file(ws: &Workspace, path: &str) -> Result<()> {
+pub(crate) fn remove_file(ws: &Workspace, path: &str) -> Result<()> {
     if ws.beyond_link(path) {
         return Ok(());
     }

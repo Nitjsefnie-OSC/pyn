@@ -277,6 +277,53 @@ fn a_file_deleted_in_head_is_not_brought_back() {
     assert_eq!(read(&ws, A), "old\n");
 }
 
+/// An old copy of `MAP`, edited, taken while the path was exclusive.
+fn old_map_edited() -> (Env, PathBuf) {
+    let (env, ws, _) = seeded();
+    let first = head(&env, &ws);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "map two");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["update", "--revision", &first, MAP]);
+    write(&ws, MAP, "mine");
+    (env, ws)
+}
+
+/// Commits everything, which must be refused for `MAP`, and leaves the server's copy alone.
+fn old_map_stays_out(env: &Env, ws: &Path) {
+    let err = env.fails(ws, "alice", &["commit", "-a", "-m", "mine"]);
+    assert!(err.contains(MAP), "{err}");
+    env.ok(ws, "alice", &["push"]);
+    assert_eq!(read(&clone(env, "check", &[]), MAP), "map two");
+}
+
+#[test]
+fn an_old_exclusive_copy_is_still_refused_after_pushing_the_policy_that_shares_it() {
+    let (env, ws) = old_map_edited();
+    commit(&env, &ws, ".pyn/pyn.toml", "[meta]\ndefault = \"shared\"\n");
+    env.ok(&ws, "alice", &["push"]);
+    old_map_stays_out(&env, &ws);
+}
+
+#[test]
+fn an_old_exclusive_copy_is_still_refused_after_a_push_following_anothers_policy_change() {
+    let (env, ws) = old_map_edited();
+    let other = clone(&env, "other", &[]);
+    let shared = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+    commit(&env, &other, ".pyn/pyn.toml", shared);
+    env.ok(&other, "alice", &["push"]);
+    // Pushing an exclusive file anywhere takes every record's mode from the server.
+    env.server_branch(&ws, "alice", "side");
+    std::fs::create_dir(ws.join("Art")).unwrap();
+    env.ok(&ws, "alice", &["lock", "Art/x.png"]);
+    commit(&env, &ws, "Art/x.png", "art\n");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["reset", "--soft", "origin/main"]);
+    old_map_stays_out(&env, &ws);
+}
+
 /// A copy taken at an older revision while the path was exclusive does not replace the newer one once it is shared.
 #[test]
 fn an_old_copy_taken_while_exclusive_is_not_committed_over_the_newer_one() {
@@ -300,4 +347,255 @@ fn an_old_copy_taken_while_exclusive_is_not_committed_over_the_newer_one() {
     assert!(err.contains(MAP), "{err}");
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(read(&clone(&env, "check", &[]), MAP), "map two");
+}
+
+/// Once `HEAD` has the change that made the path shared, the copy is brought up to date with `checkout`.
+#[test]
+fn an_old_exclusive_record_of_a_shared_file_is_refused_until_checked_out() {
+    let (env, ws, _) = seeded();
+    let first = head(&env, &ws);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "map two");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["update", "--revision", &first, MAP]);
+    write(&ws, MAP, "mine");
+    let other = clone(&env, "other", &[]);
+    commit(
+        &env,
+        &other,
+        ".pyn/pyn.toml",
+        "[meta]\ndefault = \"shared\"\n",
+    );
+    env.ok(&other, "alice", &["push"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["reset", "--soft", "origin/main"]);
+
+    let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+    let way = format!("pyn checkout HEAD -- {MAP}");
+    assert!(err.contains(&way), "{err}");
+    env.ok(&ws, "alice", &["checkout", "--yes", "HEAD", "--", MAP]);
+    assert_eq!(read(&ws, MAP), "map two");
+    write(&ws, MAP, "mine again");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+}
+
+/// Rewrites the record of files as v0.4.7 wrote it: version 2, a number on every file, no `exclusive_hash`.
+fn as_v047(ws: &Path) {
+    let path = ws.join(".pyn/local_only/state/files.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let old: String = text
+        .lines()
+        .filter(|l| !l.starts_with("exclusive_hash"))
+        .map(|l| match l {
+            "version = 3" => "version = 2\n".to_string(),
+            l => format!("{l}\n"),
+        })
+        .collect();
+    assert!(old.contains("version = 2"), "{text}");
+    std::fs::write(path, old).unwrap();
+}
+
+#[test]
+fn an_old_exclusive_copy_recorded_as_shared_by_an_older_release_is_still_refused() {
+    let (env, ws) = old_map_edited();
+    commit(&env, &ws, ".pyn/pyn.toml", "[meta]\ndefault = \"shared\"\n");
+    env.ok(&ws, "alice", &["push"]);
+    as_v047(&ws);
+    old_map_stays_out(&env, &ws);
+}
+
+#[test]
+fn an_upgraded_record_of_a_shared_file_commits_as_before() {
+    let (env, ws, _) = seeded();
+    env.seed("alice", A, "newer\n", Some(2));
+    // A record ahead of `HEAD`, as an older release's `update` could leave one.
+    let newer = clone(&env, "newer", &[]);
+    for file in [A, ".pyn/local_only/state/files.toml"] {
+        std::fs::copy(newer.join(file), ws.join(file)).unwrap();
+    }
+    as_v047(&ws);
+    write(&ws, A, "mine\n");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+    as_v047(&ws);
+    write(&ws, A, "on the tip\n");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "on the tip"]);
+}
+
+#[test]
+fn a_number_that_names_no_commit_is_a_revision_of_an_exclusive_file() {
+    let (env, _, _) = seeded();
+    env.seed("alice", "Content/new.umap", "one", None);
+    let ws = clone(&env, "bare", &["--no-local-store"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "map two");
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--yes", "--source", "0000001", MAP],
+    );
+    assert_eq!(read(&ws, MAP), "map");
+    let stored = clone(&env, "stored", &[]);
+    env.ok(&stored, "alice", &["lock", MAP]);
+    env.ok(
+        &stored,
+        "alice",
+        &["restore", "--yes", "--source", "0000002", MAP],
+    );
+    assert_eq!(read(&stored, MAP), "map two");
+}
+
+/// The server's newer revisions of a shared file that hold the same content again are nothing to bring.
+#[test]
+fn a_shared_file_changed_and_changed_back_is_not_behind() {
+    let (env, ws, _) = seeded();
+    env.seed("alice", A, "other\n", Some(2));
+    env.seed("alice", A, "new\n", Some(3));
+    let out = env.ok(&ws, "alice", &["status"]);
+    assert!(!out.contains("behind"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_change_under_a_local_commit_is_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let (env, ws, _) = seeded();
+    let other = clone(&env, "other", &[]);
+    commit(&env, &ws, A, "mine\n");
+    std::fs::set_permissions(other.join(A), std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.ok(&other, "alice", &["add", A]);
+    env.ok(&other, "alice", &["commit", "-m", "executable"]);
+    env.ok(&other, "alice", &["push"]);
+    let out = env.ok(&ws, "alice", &["status"]);
+    assert!(out.contains("behind"), "{out}");
+}
+
+#[test]
+fn restore_takes_a_commit_for_a_shared_file() {
+    let (env, ws, first) = seeded();
+    env.ok(&ws, "alice", &["restore", "--source", &first, A]);
+    assert_eq!(read(&ws, A), "old\n");
+    let out = env.ok(&ws, "alice", &["status", "--short"]);
+    assert_eq!(out.lines().collect::<Vec<_>>(), [format!(" M {A}")]);
+
+    env.ok(&ws, "alice", &["restore", "--yes", "--source", "HEAD", A]);
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", &first, "--staged", A],
+    );
+    assert_eq!(read(&ws, A), "new\n");
+    env.ok(&ws, "alice", &["commit", "-m", "back"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone(&env, "check", &[]), A), "old\n");
+
+    let bare = clone(&env, "bare", &["--no-local-store"]);
+    env.ok(&bare, "alice", &["restore", "--source", "HEAD~1", A]);
+    assert_eq!(read(&bare, A), "new\n");
+    let err = env.fails(&ws, "alice", &["restore", "--source", "r1", A]);
+    assert!(err.contains("not_exclusive"), "{err}");
+}
+
+const LATER: &str = "Source/sub/later.cpp";
+
+/// As [`seeded`], with a file the first commit lacks.
+fn with_later() -> (Env, PathBuf, String) {
+    let (env, ws, first) = seeded();
+    env.seed("alice", LATER, "later\n", None);
+    env.ok(&ws, "alice", &["pull"]);
+    (env, ws, first)
+}
+
+fn short_status(env: &Env, ws: &Path) -> Vec<String> {
+    let out = env.ok(ws, "alice", &["status", "--short"]);
+    out.lines().map(str::to_string).collect()
+}
+
+/// Recorded from git 2.43: `restore --source` of a tracked path the source lacks removes it from what it restores,
+/// leaving `" D"`, with `--staged` `"D "` and the file untracked, with both `"D "`; other paths are unmatched.
+#[test]
+fn restore_from_a_commit_without_the_file_removes_it() {
+    let (env, ws, first) = with_later();
+    let restore = |extra: &[&str]| {
+        let mut args = vec!["restore", "--source", &first];
+        args.extend(extra);
+        env.ok(&ws, "alice", &args);
+    };
+    let back = || {
+        env.ok(&ws, "alice", &["restore", "--staged", LATER]);
+        env.ok(
+            &ws,
+            "alice",
+            &["restore", "--yes", "--source", "HEAD", LATER],
+        );
+    };
+    restore(&[LATER]);
+    assert!(!ws.join("Source/sub").exists());
+    assert_eq!(short_status(&env, &ws), [format!(" D {LATER}")]);
+    back();
+    restore(&["--staged", LATER]);
+    assert_eq!(read(&ws, LATER), "later\n");
+    let status = short_status(&env, &ws);
+    assert_eq!(status[0], format!("D  {LATER}"), "{status:?}");
+    back();
+    restore(&["--staged", "--worktree", LATER]);
+    assert!(!ws.join(LATER).exists());
+    assert_eq!(short_status(&env, &ws), [format!("D  {LATER}")]);
+    // Staged for deletion, it is no longer a tracked path.
+    env.fails(&ws, "alice", &["restore", "--source", &first, LATER]);
+    back();
+
+    write(&ws, LATER, "mine\n");
+    env.fails(&ws, "alice", &["restore", "--source", &first, LATER]);
+    assert_eq!(read(&ws, LATER), "mine\n");
+    restore(&["--yes", LATER]);
+    assert!(!ws.join(LATER).exists());
+
+    write(&ws, "Source/untracked.cpp", "u\n");
+    for path in ["Source/untracked.cpp", "Source/nosuch.cpp"] {
+        env.fails(&ws, "alice", &["restore", "--source", &first, path]);
+    }
+    assert_eq!(read(&ws, "Source/untracked.cpp"), "u\n");
+
+    write(&ws, "Source/new.cpp", "n\n");
+    env.ok(&ws, "alice", &["add", "Source/new.cpp"]);
+    restore(&["--yes", "Source/new.cpp"]);
+    assert!(!ws.join("Source/new.cpp").exists());
+    let status = short_status(&env, &ws);
+    assert!(
+        status.contains(&"AD Source/new.cpp".to_string()),
+        "{status:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_removes_nothing_through_a_link() {
+    let (env, ws, first) = with_later();
+    let outside = env.dir("outside");
+    std::fs::write(outside.join("later.cpp"), "later\n").unwrap();
+    std::fs::remove_dir_all(ws.join("Source/sub")).unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join("Source/sub")).unwrap();
+    env.run(
+        &ws,
+        "alice",
+        &["restore", "--yes", "--source", &first, LATER],
+    );
+    assert_eq!(read(&outside, "later.cpp"), "later\n");
+}
+
+#[test]
+fn restoring_an_exclusive_file_from_before_it_existed_takes_the_lock_to_delete_it() {
+    let (env, _, first) = seeded();
+    const NEW: &str = "Content/new.umap";
+    env.seed("alice", NEW, "new map", None);
+    let ws = clone(&env, "bare", &["--no-local-store"]);
+    let args = ["restore", "--yes", "--source", &first, NEW];
+    let err = env.fails(&ws, "alice", &args);
+    assert!(err.contains("lock"), "{err}");
+    env.ok(&ws, "alice", &["lock", NEW]);
+    env.fails(&ws, "alice", &["restore", "--source", &first, NEW]);
+    env.ok(&ws, "alice", &args);
+    assert!(!ws.join(NEW).exists());
+    assert!(!clone(&env, "check", &[]).join(NEW).exists());
 }

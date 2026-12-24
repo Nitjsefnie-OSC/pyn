@@ -97,7 +97,7 @@ and `lock` null when unlocked. With no server, `files` lists the last commit's f
 without a [local store](concepts/workspace.md#the-local-store) or before the first commit) and `detached` is true when HEAD is on a commit rather than a branch. `exclusive_read_only` says whether exclusive files are kept
 read-only until locked ([read-only default](concepts/pyn-toml.md#read-only-default)). Like the table, `files` lists only paths that differ, are staged or are locked. `mode` is `-` for an untracked file, and `revision` is null for a shared file the server gives no number, and for a file the workspace has not synced.
 `base_commit` is the full id of a commit holding the version the copy builds on, null when none is known.
-A shared file the server gives no number is compared by content: other content is `behind`, never `ahead`. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
+A shared file is compared by content and file mode: other content or mode is `behind` (with `--revision`, `ahead` where both versions have numbers and the copy's is higher). `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
 `behind`, `ahead`, `deleted_locally`, `untracked`, `new`, `locked_unpublished`, `local_commit`, `unmerged`, `merged`,
 `needs_lock`, `blocked_by_lock` and `needs_resolve`. `needs_lock` and `blocked_by_lock` are for an exclusive file that is modified, deleted, staged or in a local
 commit while the signed-in user holds no lock on it: `needs_lock` when nobody holds it, `blocked_by_lock` when someone else

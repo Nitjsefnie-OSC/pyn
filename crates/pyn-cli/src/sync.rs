@@ -10,7 +10,7 @@ use crate::backend::Backend;
 use crate::client::Api;
 use crate::git_home::Exits;
 use crate::incoming::{Plan, Request, Seen};
-use crate::lines::{Lines, content_at};
+use crate::lines::{Lines, version_at};
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
@@ -62,19 +62,27 @@ pub(crate) fn refresh_read_only(backend: &dyn Backend, ws: &Workspace) -> Result
     Ok(())
 }
 
-/// Whether `known` records the listed version: by revision, or by content and file mode when either has no number.
+/// The recorded and listed revision numbers, when they decide: for an exclusive file, and where content cannot be
+/// compared.
+fn numbers(
+    known: &FileState,
+    (mode, revision, content): (api::Mode, Option<u64>, Option<&str>),
+) -> Option<(u64, u64)> {
+    let by_number = mode == api::Mode::Exclusive || known.legacy || content.is_none();
+    known.revision.zip(revision).filter(|_| by_number)
+}
+
+/// Whether `known` records the listed version: an exclusive file by revision, any other by content and file mode.
 pub(crate) fn holds(
     known: &FileState,
+    mode: api::Mode,
     revision: Option<u64>,
     content: Option<&str>,
     file_mode: api::FileMode,
 ) -> bool {
-    match (known.revision, revision) {
-        (Some(mine), Some(there)) => mine == there,
-        _ => {
-            content == Some(known.hash.as_str())
-                && !localfile::mode_differs(file_mode, known.file_mode)
-        }
+    match numbers(known, (mode, revision, content)) {
+        Some((mine, there)) => mine == there,
+        None => content == Some(known.hash.as_str()) && file_mode == known.file_mode,
     }
 }
 
@@ -165,6 +173,7 @@ fn placed(
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
         base: None,
+        exclusive_hash: None,
     })
 }
 
@@ -756,6 +765,8 @@ pub fn status(
         .filter(|p| view.only.matches(p.as_bytes()))
         .collect();
     let status_store = LocalStore::open(ws);
+    // No update reaches a branch that follows none, and the listing is another branch's.
+    let follows_none = commit.is_none() && crate::branch::require_published(ws, "status").is_err();
     let mut apart = Apart {
         ws,
         store: status_store.as_ref(),
@@ -812,18 +823,23 @@ pub fn status(
                     work = 'M';
                     modified += 1;
                 }
-                let theirs = entry.filter(|e| live(e)).map(|e| e.revision);
-                let lacks = match (theirs, entry) {
-                    (Some(Some(rev)), _) if k.revision.is_some_and(|mine| rev < mine) => {
-                        apart.lacks(path, k, rev)?
-                    }
-                    (Some(Some(rev)), _) if k.revision.is_some() => Some(rev) > k.revision,
-                    (Some(_), Some(e)) => {
-                        apart.differs(path, k, e, unpublished.paths.contains_key(path))?
-                    }
-                    _ => false,
+                let listed = entry.filter(|e| live(e));
+                let theirs = listed.and_then(|e| e.revision);
+                let lacks = match listed {
+                    Some(e) if follows_none && e.mode == api::Mode::Shared => false,
+                    Some(e) => match numbers(k, (e.mode, e.revision, e.content.as_deref())) {
+                        Some((mine, rev)) if rev < mine => apart.lacks(path, k, rev)?,
+                        Some((mine, rev)) => rev > mine,
+                        // A newer version than the named commit's is `ahead`.
+                        None if commit.is_some()
+                            && theirs.is_some_and(|r| k.revision > Some(r)) =>
+                        {
+                            false
+                        }
+                        None => apart.differs(path, k, e, unpublished.paths.contains_key(path))?,
+                    },
+                    None => false,
                 };
-                let theirs = theirs.flatten();
                 let has = theirs.map_or_else(String::new, |r| format!(" has r{r}"));
                 match (commit, theirs) {
                     (None, head) if lacks => {
@@ -1178,15 +1194,36 @@ pub(crate) fn under_head(
     tip: Option<ObjectId>,
     path: &str,
 ) -> Result<Option<String>> {
+    let versions = versions_under_head(store, branch, tip, path)?;
+    Ok(versions.into_iter().next().map(|(content, _)| content))
+}
+
+/// The content and file mode `path` has in each newest server commit that `tip` builds on; more than one after a merge.
+pub(crate) fn versions_under_head(
+    store: &LocalStore,
+    branch: &str,
+    tip: Option<ObjectId>,
+    path: &str,
+) -> Result<Vec<(String, api::FileMode)>> {
     let tip = match tip {
         Some(tip) => Some(tip),
         None => store.tip(branch)?,
     };
     let Some(tip) = tip else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let bases = crate::local_switch::newest_known(store, &tip, &store.on_server()?)?;
-    Ok(bases.iter().find_map(|base| content_at(store, base, path)))
+    Ok(bases
+        .iter()
+        .filter_map(|base| version_at(store, base, path))
+        .collect())
+}
+
+/// Whether one of `under` is the listed version.
+pub(crate) fn is_under(under: &[(String, api::FileMode)], theirs: &api::FileEntry) -> bool {
+    under
+        .iter()
+        .any(|(c, m)| theirs.content.as_deref() == Some(c) && *m == theirs.file_mode)
 }
 
 /// Tells an exclusive file that is at a revision of another line than the server's branch from one that is ahead of it.
@@ -1203,7 +1240,7 @@ struct Apart<'a> {
 }
 
 impl Apart<'_> {
-    /// Whether a listed version without a number is other content, and not only under a local commit of it.
+    /// Whether a listed version is other content or mode, and not only under a local commit of it.
     fn differs(
         &self,
         path: &str,
@@ -1211,13 +1248,14 @@ impl Apart<'_> {
         theirs: &api::FileEntry,
         committed_here: bool,
     ) -> Result<bool> {
-        if holds(known, None, theirs.content.as_deref(), theirs.file_mode) {
+        let listed = theirs.content.as_deref();
+        if holds(known, theirs.mode, None, listed, theirs.file_mode) {
             return Ok(false);
         }
         if committed_here && let Some(store) = self.store {
             let branch = crate::branch::name(Some(self.ws));
-            let under = under_head(store, &branch, None, path)?;
-            return Ok(under != theirs.content);
+            let under = versions_under_head(store, &branch, None, path)?;
+            return Ok(!is_under(&under, theirs));
         }
         Ok(true)
     }
@@ -1559,6 +1597,9 @@ fn refuse_older(
     .into())
 }
 
+/// Revision, content and file mode of a path in a server commit.
+pub(crate) type Published = (Option<u64>, String, api::FileMode);
+
 /// Each path's server revision as of the published commit, when the local branch has merged that commit in: a path
 /// local commits changed builds on that revision, so it is not behind it.
 pub(crate) fn merged_revisions(
@@ -1566,7 +1607,7 @@ pub(crate) fn merged_revisions(
     store: &LocalStore,
     branch: &str,
     tip: Option<ObjectId>,
-) -> Result<BTreeMap<String, (Option<u64>, String)>> {
+) -> Result<BTreeMap<String, Published>> {
     let tip = match tip {
         Some(tip) => Some(tip),
         None => store.tip(branch)?,
@@ -1580,7 +1621,7 @@ pub(crate) fn merged_revisions(
     let (_, snap) = backend.snapshot(Some(&published.to_hex()))?;
     Ok(snap
         .into_iter()
-        .map(|e| (e.path, (e.revision, e.content)))
+        .map(|e| (e.path, (e.revision, e.content, e.file_mode)))
         .collect())
 }
 
@@ -1766,7 +1807,7 @@ pub fn after_push(backend: &dyn Backend, ws: &Workspace, pushed: &BTreeSet<&str>
         if known.mode == mode && !pushed.contains(entry.path.as_str()) {
             continue;
         }
-        known.mode = mode.to_string();
+        known.set_mode(mode);
         let target = ws.dest(&entry.path)?;
         if localfile::exists(&target) {
             set_read_only(&target, wants_read_only(ws, &entry, &me))?;
@@ -1782,7 +1823,7 @@ pub fn after_shared_push<'a>(ws: &Workspace, pushed: impl Iterator<Item = &'a st
         let Some(known) = state.get_mut(path) else {
             continue;
         };
-        known.mode = mode_name(api::Mode::Shared).to_string();
+        known.set_mode(mode_name(api::Mode::Shared));
         set_read_only(&ws.dest(path)?, false)?;
     }
     ws.save_state(&state)
@@ -1836,6 +1877,7 @@ pub fn after_commits_listed(
                 mode,
                 file_mode,
                 base: None,
+                exclusive_hash: None,
             },
         );
     }

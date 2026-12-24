@@ -430,6 +430,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                 mode,
                 file_mode,
                 base: None,
+                exclusive_hash: None,
             },
         );
     }

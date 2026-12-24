@@ -1532,3 +1532,21 @@ fn get_commit_to_a_file_replaces_a_link_there() {
     assert!(!fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
     assert_eq!(fs::read_to_string(&out).unwrap(), "one\n");
 }
+
+#[test]
+fn restore_without_a_server_removes_what_the_source_lacks() {
+    let s = Solo::new();
+    s.write("a.txt", "a\n");
+    s.ok(&["add", "a.txt"]);
+    s.ok(&["commit", "-m", "one"]);
+    s.ok(&["tag", "one"]);
+    s.write("b.txt", "b\n");
+    s.ok(&["add", "b.txt"]);
+    s.ok(&["commit", "-m", "two"]);
+    s.write("untracked.txt", "u\n");
+    s.ok(&["restore", "--source", "one", "."]);
+    assert!(!s.w.join("b.txt").exists());
+    assert!(s.w.join("untracked.txt").exists());
+    // `checkout <commit> -- <path>` still adds and changes only.
+    s.fails(&["checkout", "one", "--", "b.txt"]);
+}

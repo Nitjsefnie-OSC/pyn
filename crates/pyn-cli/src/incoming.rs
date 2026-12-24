@@ -234,27 +234,31 @@ impl Plan {
                     };
                     lines.includes(path, revision, (head, content.as_deref()))
                 };
+                let exclusive = entry.mode == api::Mode::Exclusive;
                 let kept = match (entry.revision, known) {
-                    // With no number the local commit builds on it when a merged or a server
-                    // commit under it has the same content.
-                    (Some(head), Some(k)) if k.revision.is_some() => match k.revision {
-                        Some(mine) if has(mine, head)? => Some(Some(mine)),
-                        _ => match merged.and_then(|(r, _)| *r).filter(|r| *r > 0) {
-                            Some(merged) if has(merged, head)? => Some(Some(head)),
-                            _ => None,
-                        },
-                    },
+                    // A local commit of a shared file, or one with no number, builds on the listed version when a
+                    // merged or a server commit under it has the same content and mode.
+                    (Some(head), Some(k)) if exclusive && k.revision.is_some() => {
+                        match k.revision {
+                            Some(mine) if has(mine, head)? => Some(Some(mine)),
+                            _ => match merged.and_then(|(r, ..)| *r).filter(|r| *r > 0) {
+                                Some(merged) if has(merged, head)? => Some(Some(head)),
+                                _ => None,
+                            },
+                        }
+                    }
                     (_, Some(_)) if sync::live(entry) => {
-                        let theirs = entry.content.as_deref();
-                        let built = merged.map(|(_, c)| c.as_str()) == theirs
-                            || match &store {
-                                Some(store) => {
-                                    sync::under_head(store, &branch, want.tip, path)?.as_deref()
-                                        == theirs
-                                }
-                                None => false,
-                            };
-                        built.then_some(None)
+                        let built = merged.is_some_and(|(_, c, m)| {
+                            entry.content.as_ref() == Some(c) && *m == entry.file_mode
+                        }) || match &store {
+                            Some(store) => {
+                                let under =
+                                    sync::versions_under_head(store, &branch, want.tip, path)?;
+                                sync::is_under(&under, entry)
+                            }
+                            None => false,
+                        };
+                        built.then_some(entry.revision)
                     }
                     _ => None,
                 };
@@ -319,7 +323,7 @@ impl Plan {
         // With the store at hand, a record that claims the revision but holds other content is behind it.
         let current = |k: &FileState, content: Option<&str>| {
             let listed = entry.content.as_deref();
-            sync::holds(k, head, listed, entry.file_mode)
+            sync::holds(k, entry.mode, head, listed, entry.file_mode)
                 && (k.legacy || content.is_none_or(|c| c == k.hash))
         };
         let at_hand = contents.stored.and_then(|s| s.content(path));
@@ -587,7 +591,7 @@ impl Plan {
                             set_read_only(&ws.dest(&path)?, wants_read_only(ws, &entry, &me))?;
                         }
                         if let Some(k) = state.get_mut(&path) {
-                            k.mode = mode_name(entry.mode).to_string();
+                            k.set_mode(mode_name(entry.mode));
                             if (entry.mode == api::Mode::Shared || k.revision.is_none())
                                 && entry.content.as_deref() == Some(&k.hash)
                             {
@@ -620,6 +624,7 @@ impl Plan {
                                 mode: mode_name(entry.mode).to_string(),
                                 file_mode: entry.file_mode,
                                 base: None,
+                                exclusive_hash: None,
                             },
                         );
                     }
@@ -653,7 +658,7 @@ impl Plan {
                     }
                     Act::Skip { why, exclusive } => {
                         if let Some(k) = state.get_mut(&path).filter(|_| exclusive) {
-                            k.mode = mode_name(api::Mode::Exclusive).to_string();
+                            k.set_mode(mode_name(api::Mode::Exclusive));
                         }
                         done.skipped.push(format!("{path}: {why}"));
                     }

@@ -733,3 +733,36 @@ fn a_push_drops_its_records_only_once_it_has_the_workspace_to_itself() {
     assert!(out.status.success(), "{out:?}");
     assert!(!records(&ws).exists());
 }
+
+/// The newer version is in a server commit that `HEAD` reaches only through a merge's second parent.
+#[test]
+fn a_newer_version_merged_in_refuses_an_older_copy() {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    env.seed("alice", NOTES, "notes one", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", "--local-store", &source, ws.to_str().unwrap()],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    env.server_branch(&ws, "alice", "feature");
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::write(ws.join(MAP), "map two").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "map two"]);
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.seed("alice", NOTES, "notes two", Some(1));
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["switch", "-c", "side"]);
+    env.ok(&ws, "alice", &["merge", "origin/feature", "-m", "join"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["edit", MAP]);
+    std::fs::write(ws.join(MAP), "map mine").unwrap();
+    env.ok(&ws, "alice", &["reset", "--soft", "side"]);
+
+    let err = refused(&env, &ws, &["commit", "-a", "-m", "mine"]);
+    assert!(err.contains(MAP), "{err}");
+}

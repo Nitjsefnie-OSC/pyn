@@ -146,8 +146,9 @@ pyn commit -m "First version"
   [ignore file](#the-ignore-file), each with the options it has in a server workspace. Nothing is published, so nothing is
   off limits to a rewrite: `rebase`, `reset` and `commit --amend` take any commit, and `rebase` names what to rebase onto.
   `log`, `diff`, `show` and `checkout <branch> -- <path>` also take branch names.
-- `pyn restore <path>...` puts files back to the last commit, `--source <commit>` to another one, and `--staged` unstages
-  them. Revision numbers (`rN`) are a server's, so there are none here.
+- `pyn restore <path>...` puts files back to the last commit, `--source <commit>` to another one (removing tracked files it
+  lacks, as git does), and `--staged` unstages paths. Revision
+  numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
   `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify`, `tag --server` and the like. With
   `--json` the error has the code `no_server` ([errors](../cli-json.md#errors)). `pyn files` lists the last commit's files
@@ -329,6 +330,9 @@ you are inside the workspace and take paths relative to your current directory.
   `.pyn/local_only/state/lines.json`, which can be deleted. An answer counts only while the
   server still has the same content under that number: one restored from a backup gives numbers out again. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
   branch that follows none and on a detached HEAD.
+- **A file that was exclusive and is now shared.** A copy taken at an older revision while the path was exclusive, and
+  changed, is not committed over the newer version under `HEAD`. Copy the changes aside, run `pyn checkout HEAD -- <path>`
+  and make them to that one.
 - **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
   `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.
@@ -339,7 +343,7 @@ you are inside the workspace and take paths relative to your current directory.
   `untracked`, `needs resolve` (see above), or `clean` for a file that is only listed because it is locked. `LOCK` shows the holder (`you` for your
   own locks) and the time left, for example `alice · 7h 59m`. A path that is locked but has no revision yet shows
   `locked, not checked in yet`; `pyn update` has nothing to fetch for it. `REV` is the server's revision the copy builds on,
-  also for a file that a local commit changed, and a file is `behind` only when the server has a newer one than that. Clean, unlocked files are left out, and a
+  also for a file that a local commit changed. An exclusive file is `behind` when the server has a newer revision than that; a shared one when the server's content or file mode differs from the copy's, or, for a path committed locally, from what the server commits under `HEAD` hold. On a branch that follows none, no shared file is `behind`. Clean, unlocked files are left out, and a
   workspace with no differences and no locks prints `everything is up to date`.
   A staged rename is one row, as in git: `STAGED` says `renamed`, `PATH` `old -> new`, and `MODE`, `REV`, `STATE` and
   `LOCK` keep what applies to either name ([short format](git/log-and-status.md#the-short-status-format)).

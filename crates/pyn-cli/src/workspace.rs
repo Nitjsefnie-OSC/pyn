@@ -17,7 +17,9 @@ pub const DIR: &str = ".pyn";
 pub const LOCAL_ONLY: &str = "local_only";
 /// The file in a linked work tree's `local_only` that names its folder in the registry, as git's `.git` file does.
 pub const LINK: &str = "worktree";
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
+/// The first version whose hashes are blob ids.
+const BLOB_ID_VERSION: u32 = 2;
 const STATE_END: &str = "# end\n";
 
 /// The server and repository a first push to a pending remote goes to, for that run only: nothing is written (#2275).
@@ -286,6 +288,9 @@ pub struct FileState {
     /// Absent until a commit records it, and in state files written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<BaseCommit>,
+    /// The `hash` of a copy taken while the path was exclusive, kept when the path turns shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_hash: Option<String>,
 }
 
 /// A commit that holds the content `hash` at this path.
@@ -297,7 +302,7 @@ pub struct BaseCommit {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StateFile {
-    /// 2 once hashes are blob ids; absent in older files.
+    /// 2 once hashes are blob ids, 3 once `exclusive_hash` is kept; absent in older files.
     #[serde(default)]
     version: u32,
     #[serde(default)]
@@ -346,6 +351,19 @@ pub fn hash_of(bytes: &[u8]) -> String {
 }
 
 impl FileState {
+    /// Records the server's mode without re-taking the content.
+    pub fn set_mode(&mut self, mode: &str) {
+        if self.mode == "exclusive" && mode != "exclusive" {
+            self.exclusive_hash = Some(self.hash.clone());
+        }
+        self.mode = mode.to_string();
+    }
+
+    /// Whether the recorded content was taken while the path was exclusive.
+    pub fn taken_exclusive(&self) -> bool {
+        self.mode == "exclusive" || self.exclusive_hash.as_ref() == Some(&self.hash)
+    }
+
     /// Whether the file on disk, with this mode and content, differs from what this state recorded.
     pub fn changed(&self, file_mode: api::FileMode, bytes: &[u8]) -> bool {
         !self.matches(bytes) || crate::localfile::mode_differs(self.file_mode, file_mode)
@@ -597,8 +615,14 @@ impl Workspace {
                     }
                 };
                 let mut files = state.files;
-                if state.version < STATE_VERSION {
+                if state.version < BLOB_ID_VERSION {
                     self.rekey_state(&mut files);
+                }
+                if state.version < STATE_VERSION {
+                    // It may have turned shared unrecorded, so any copy may be one taken while exclusive.
+                    for known in files.values_mut().filter(|k| k.mode != "exclusive") {
+                        known.exclusive_hash = Some(known.hash.clone());
+                    }
                 }
                 self.drop_revisions(&mut files);
                 Ok(files)
@@ -1631,6 +1655,7 @@ mod tests {
             mode: "shared".into(),
             file_mode: api::FileMode::Regular,
             base: None,
+            exclusive_hash: None,
         };
         let text = format!(
             "[files.\"same.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n\n[files.\"edited.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n",

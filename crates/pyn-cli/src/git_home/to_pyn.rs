@@ -1809,6 +1809,7 @@ fn finish(
                     mode: sync::mode_name(entry.mode).to_string(),
                     file_mode: entry.file_mode,
                     base: None,
+                    exclusive_hash: None,
                 },
             );
         }

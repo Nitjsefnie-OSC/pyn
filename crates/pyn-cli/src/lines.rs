@@ -371,12 +371,23 @@ fn stored(
 
 /// The content id of the file at `path` in a commit of the store.
 pub(crate) fn content_at(store: &LocalStore, commit: &ObjectId, path: &str) -> Option<String> {
+    version_at(store, commit, path).map(|(content, _)| content)
+}
+
+/// The content id and file mode `path` has in `commit`.
+pub(crate) fn version_at(
+    store: &LocalStore,
+    commit: &ObjectId,
+    path: &str,
+) -> Option<(String, api::FileMode)> {
     let mut id = store.tree_of(Some(*commit)).ok()??;
+    let mut mode = None;
     for name in path.split('/') {
         let entries = store.repo().tree(&id).ok()?;
-        id = entries.iter().find(|e| e.name == name.as_bytes())?.id;
+        let found = entries.iter().find(|e| e.name == name.as_bytes())?;
+        (id, mode) = (found.id, Some(found.mode));
     }
-    Some(id.to_hex())
+    Some((id.to_hex(), crate::local_sync::api_mode(mode?).ok()?))
 }
 
 fn cache_path(ws: &Workspace) -> PathBuf {

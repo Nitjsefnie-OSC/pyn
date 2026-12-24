@@ -183,8 +183,17 @@ Any revision of a file can be fetched read-only, without a lock: `pyn get <path>
 
 Making an older revision the working version again is a **restore**: `pyn restore <path> <revision>` (or
 `pyn restore --source <revision> <path>`). The revision is written as listings print it (`r2`) or as the bare number (`2`), as
-for `pyn get --rev` and `--base`. Only an exclusive file can be restored; for a shared one, `pyn checkout <commit> -- <path>`
-brings the old content back.
+for `pyn get --rev` and `--base`. Only an exclusive file has revisions to restore. For a shared one in a workspace,
+`pyn restore --source <commit> <path>` puts that commit's version in the working copy (with `--staged` in the index, with
+`--staged --worktree` in both) to be committed like any edit, as `git restore --source` does. It takes one file.
+
+A tracked file the commit does not have is removed, as git removes it: from the working copy, with `--staged` from the
+index (the file stays, untracked), with both from both. A path that neither the commit nor the workspace has is an error,
+an untracked file included, and nothing is removed through a symbolic link. Unlike git, edits that would be lost need a
+confirmation (or `--yes`). This applies to exclusive files too: in a workspace with local commits the deletion is yours to
+commit, and pushing it needs the lock. Elsewhere it is committed on the server at once, after you type the path, with the
+lock; because it is an ordinary deletion, as `pyn rm` makes, the server does not ask for the `restore` permission and
+records no restore.
 
 Over the API, `POST .../restore` names the version with `revision` or with `commit` (any commit id or unique prefix, which
 wins): the file that commit holds becomes the new head, whether or not it has a revision number. `base_revision` and

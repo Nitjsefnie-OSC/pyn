@@ -546,6 +546,7 @@ pub(crate) fn materialize(
                                 mode: "shared".into(),
                                 file_mode: mode,
                                 base: None,
+                                exclusive_hash: None,
                             },
                         );
                     }
@@ -1699,11 +1700,10 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
         }
     }
     let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
-    if let Some(at) = at {
-        crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
-            state.paths.get(p).is_some_and(|t| t.conflict.is_some())
-        })?;
-    }
+    let landing = (state.branch.as_str(), &[orig, theirs][..]);
+    crate::edit_base::refuse_local_merge(backend, ws, landing, |p| {
+        state.paths.get(p).is_some_and(|t| t.conflict.is_some())
+    })?;
     let mut files = flat_tree(&store, &id_of(&op.result_tree)?)?;
     let mut resolved = BTreeMap::new();
     for (path, staged) in &index.entries {

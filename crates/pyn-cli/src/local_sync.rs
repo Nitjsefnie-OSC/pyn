@@ -1,6 +1,8 @@
 //! `fetch`, `pull` and `push` of a workspace with `local_store` on (docs/concepts/commits.md): commits and trees travel
 //! git-encoded, every id is verified by hashing, and a push is accepted or refused as a whole.
 
+use std::cmp::Reverse;
+use std::collections::hash_map::Entry as HashEntry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
@@ -22,13 +24,16 @@ use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
+use crate::local_branch_merge::unfiled_policy;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
+use crate::local_switch::newest_known;
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
+use crate::policy::{POLICY_PATH, Policy};
 use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -909,7 +914,7 @@ impl LocalStore {
             ));
         };
         let name = String::from_utf8_lossy(path).into_owned();
-        if !self.standalone() && !judge.shared(&name)? {
+        if !self.standalone() && !judge.shared(self, &name)? {
             let mine = if mine_is_theirs { their } else { our };
             return Ok(if judge.kept(&name, &mine.id)? {
                 Step::Kept(Some(mine))
@@ -1141,6 +1146,20 @@ pub(crate) struct Judge<'a> {
     folds: bool,
     /// The old name of each file renamed in case, which the server may not know by the new one.
     old_names: HashMap<String, String>,
+    /// See [`Judge::set_sides`].
+    sides: Vec<ObjectId>,
+    /// The server's newest commits under `sides` but `at`, once a path needed them, in the order they decide.
+    newest: Option<Vec<ObjectId>>,
+    /// What the server lists at each of those commits, kept for the sides that come next.
+    listings: HashMap<ObjectId, Listing>,
+    /// The commits the server has, once a path needed them.
+    on_server: Option<HashSet<ObjectId>>,
+    /// See [`Judge::set_policy_files`]; when not set, a path the server does not list is exclusive.
+    policy_files: Option<(Option<ObjectId>, Option<ObjectId>)>,
+    /// The policy that follows from `policy_files`, once a path needed it.
+    unlisted: Option<Option<Policy>>,
+    /// The server's policy for commits with no policy file, once asked for.
+    unfiled: Option<Option<Policy>>,
 }
 
 impl<'a> Judge<'a> {
@@ -1154,6 +1173,13 @@ impl<'a> Judge<'a> {
             records: None,
             folds: false,
             old_names: HashMap::new(),
+            sides: Vec::new(),
+            newest: None,
+            listings: HashMap::new(),
+            on_server: None,
+            policy_files: None,
+            unlisted: None,
+            unfiled: None,
         }
     }
 
@@ -1177,7 +1203,21 @@ impl<'a> Judge<'a> {
         self.old_names.insert(text(&m.new), text(&m.old));
     }
 
-    fn shared(&mut self, name: &str) -> Result<bool> {
+    /// Names the commits of both sides joined next, ours first. A path the server does not list at `at` has the mode it
+    /// lists at its newest commit under one of these: that of the later policy, and ours when both have the same.
+    pub(crate) fn set_sides(&mut self, sides: Vec<ObjectId>) {
+        self.sides = sides;
+        self.newest = None;
+    }
+
+    /// Decides a path that no listing has by [`LocalStore::unlisted_policy`], from the policy files our side and the
+    /// other have in what is joined next.
+    pub(crate) fn set_policy_files(&mut self, files: (Option<ObjectId>, Option<ObjectId>)) {
+        self.policy_files = Some(files);
+        self.unlisted = None;
+    }
+
+    fn shared(&mut self, store: &LocalStore, name: &str) -> Result<bool> {
         if self.modes.is_none() {
             let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
             let mut modes = HashMap::new();
@@ -1191,7 +1231,56 @@ impl<'a> Judge<'a> {
         let modes = self.modes.as_ref();
         let old = self.old_names.get(name);
         let mode = modes.and_then(|m| m.get(name).or_else(|| m.get(old?)));
-        Ok(mode == Some(&true))
+        if let Some(shared) = mode {
+            return Ok(*shared);
+        }
+        let Some(files) = self.policy_files else {
+            return Ok(false);
+        };
+        if let Some(shared) = self.shared_at_sides(store, name)? {
+            return Ok(shared);
+        }
+        if self.unlisted.is_none() {
+            let (remote, unfiled) = (self.remote, &mut self.unfiled);
+            let policy = store.unlisted_policy(remote, files, || {
+                if unfiled.is_none() {
+                    *unfiled = Some(unfiled_policy(remote.pyn_server("policy")?)?);
+                }
+                Ok(unfiled.clone().flatten())
+            })?;
+            self.unlisted = Some(policy);
+        }
+        let policy = self.unlisted.as_ref().and_then(Option::as_ref);
+        Ok(policy.is_some_and(|p| p.mode_for(name) == api::Mode::Shared))
+    }
+
+    /// Whether `name` is shared where the server lists it on either side, see [`Judge::set_sides`].
+    fn shared_at_sides(&mut self, store: &LocalStore, name: &str) -> Result<Option<bool>> {
+        if self.newest.is_none() {
+            let on_server = match &mut self.on_server {
+                Some(known) => known,
+                unread => unread.insert(store.on_server()?),
+            };
+            let mut newest = Vec::new();
+            for side in &self.sides {
+                newest.extend(newest_known(store, side, on_server)?);
+            }
+            newest.retain(|id| *id != self.at);
+            for id in &newest {
+                if let HashEntry::Vacant(unread) = self.listings.entry(*id) {
+                    unread.insert(listing(self.remote, id)?);
+                }
+            }
+            // The sort is stable, so ours stays first among equals.
+            newest.sort_by_key(|id| Reverse(self.listings.get(id).map(|(policy, _)| *policy)));
+            self.newest = Some(newest);
+        }
+        let newest = self.newest.as_deref().unwrap_or_default();
+        let listed = |path: &str| {
+            let mut modes = newest.iter().filter_map(|id| self.listings.get(id));
+            modes.find_map(|(_, modes)| modes.get(path).copied())
+        };
+        Ok(listed(name).or_else(|| listed(self.old_names.get(name)?)))
     }
 
     /// Whether the person's version `mine` of the exclusive path `name` wins.
@@ -1226,13 +1315,18 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// Per path of the server's commit, whether it is shared.
-fn shared_paths(remote: &dyn Backend, commit: &ObjectId) -> Result<HashMap<String, bool>> {
+/// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.
+pub(crate) type Listing = (Option<u64>, HashMap<String, bool>);
+
+pub(crate) fn listing(remote: &dyn Backend, commit: &ObjectId) -> Result<Listing> {
     let (_, listed) = remote.snapshot(Some(&commit.to_hex()))?;
+    let policy = listed
+        .iter()
+        .find(|e| e.path == POLICY_PATH)
+        .and_then(|e| e.revision);
     let modes = listed.into_iter();
-    Ok(modes
-        .map(|e| (e.path, e.mode == api::Mode::Shared))
-        .collect())
+    let modes = modes.map(|e| (e.path, e.mode == api::Mode::Shared));
+    Ok((policy, modes.collect()))
 }
 
 fn arrow(previous: Option<ObjectId>, head: ObjectId, branch: &str) -> String {
@@ -2477,7 +2571,7 @@ fn check_locks(
     // A file the server deleted is not listed; without a policy file its mode is the one it had before.
     let deleted = changed.iter().any(|p| !locks.files.contains_key(p));
     let before = match outgoing.base {
-        Some(base) if declared.is_none() && deleted => shared_paths(backend, &base)?,
+        Some(base) if declared.is_none() && deleted => listing(backend, &base)?.1,
         _ => HashMap::new(),
     };
     let known_mode = |p: &str| match &declared {

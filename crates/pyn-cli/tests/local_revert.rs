@@ -2,6 +2,7 @@
 //! oracle for semantics only.
 
 use crate::common;
+use crate::local_pick::{add_under_a_sharing_policy, stops_on_exclusive};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -284,6 +285,46 @@ fn an_exclusive_path_both_sides_changed_is_a_conflict_that_takes_the_servers_sid
         subjects(&ws, "origin/main..main").lines().next(),
         Some("Revert \"map one\"")
     );
+}
+
+#[test]
+fn an_unpublished_file_the_policy_shares_conflicts_by_content() {
+    let (env, ws) = seeded();
+    let (path, policy) = ("Source/new.cpp", "[meta]\ndefault = \"shared\"\n");
+    commit_local(&env, &ws, ".pyn/pyn.toml", policy, "policy");
+    commit_local(&env, &ws, path, "one\n", "new one");
+    commit_local(&env, &ws, path, "two\n", "new two");
+    commit_local(&env, &ws, path, "three\n", "new three");
+
+    let err = env.fails(&ws, "alice", &["revert", "main~1"]);
+    assert!(
+        err.contains(&format!("CONFLICT (content): Merge conflict in {path}\n")),
+        "{err}"
+    );
+    assert!(
+        !err.contains("exclusive") && !err.contains("pyn lock"),
+        "{err}"
+    );
+    let marked = read(&ws, path);
+    assert!(marked.contains("<<<<<<< HEAD\nthree\n"), "{marked}");
+    assert!(marked.contains("=======\none\n>>>>>>> "), "{marked}");
+
+    write(&ws, path, "four\n");
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["revert", "--continue"]);
+    assert_eq!(read(&ws, path), "four\n");
+}
+
+#[test]
+fn a_deleted_file_the_reverted_commits_parent_lists_as_exclusive_needs_the_lock() {
+    let (env, ws) = seeded();
+    let path = "Content/m.umap";
+    env.ok(&ws, "alice", &["lock", path]);
+    env.ok(&ws, "alice", &["rm", path]);
+    env.ok(&ws, "alice", &["commit", "-m", "drop the map"]);
+    env.ok(&ws, "alice", &["push"]);
+    add_under_a_sharing_policy(&env, &ws, path);
+    stops_on_exclusive(&env, &ws, &["revert", "origin/main"], (path, "main\n"));
 }
 
 #[test]

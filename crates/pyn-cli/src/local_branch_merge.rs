@@ -15,7 +15,7 @@ use crate::git_home::clean_message;
 use crate::local_commit::{author, require_identity, signature};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
-use crate::local_sync::{Joined, Judge, Rejected};
+use crate::local_sync::{Joined, Judge, Rejected, listing};
 use crate::merging::MergeArgs;
 use crate::policy::{POLICY_PATH, Policy};
 use crate::snapshot::{self, short};
@@ -115,7 +115,7 @@ fn files_of(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
 
 /// The policy the server applies to commits that have no policy file; `None` once its default branch has a valid file,
 /// as it then names only that one, and when a rule does not compile.
-fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
+pub(crate) fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
     let active: ActivePolicy = api.send(api.get(&api.repo_route("/policy")?))?.json()?;
     Ok(match active.source {
         PolicySource::Initial => Policy::of_active(&active),
@@ -124,14 +124,12 @@ fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
 }
 
 /// Per path whether it is shared, under the later policy of the two sides' newest server commits; a path neither has
-/// takes the mode the local branch's policy file gives it. When neither side has a policy file, the server's policy for
-/// such commits decides, and with no server the path is shared. A path left out is exclusive, or has its old name's mode
+/// takes the mode [`LocalStore::unlisted_policy`] gives it. A path left out is exclusive, or has its old name's mode
 /// when only its case changed.
 fn modes(
     backend: &dyn Backend,
     api: &Api,
     store: &LocalStore,
-    here: &str,
     (ours, theirs): (ObjectId, ObjectId),
 ) -> Result<HashMap<String, bool>> {
     let stored = store.on_server()?;
@@ -142,19 +140,10 @@ fn modes(
             at = store.repo().commit(&id)?.parents.first().copied();
         }
         let Some(at) = at else { continue };
-        let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
-        let policy = snap
-            .iter()
-            .find(|e| e.path == POLICY_PATH)
-            .and_then(|e| e.revision);
-        sides.push((policy, snap));
+        sides.push(listing(backend, &at)?);
     }
     sides.sort_by_key(|(policy, _)| *policy);
-    let mut modes: HashMap<String, bool> = sides
-        .into_iter()
-        .flat_map(|(_, snap)| snap)
-        .map(|e| (e.path, e.mode == pyn_proto::Mode::Shared))
-        .collect();
+    let mut modes: HashMap<String, bool> = sides.into_iter().flat_map(|(_, modes)| modes).collect();
     let (mine, other) = (files_of(store, Some(ours))?, files_of(store, Some(theirs))?);
     let unlisted: Vec<String> = mine
         .keys()
@@ -165,16 +154,9 @@ fn modes(
     if unlisted.is_empty() {
         return Ok(modes);
     }
-    let filed = [&mine, &other]
-        .iter()
-        .any(|files| files.contains_key(POLICY_PATH.as_bytes()));
-    let policy = if filed {
-        store.policy_at_tip(here)?
-    } else if store.standalone() {
-        Some(Policy::shared())
-    } else {
-        unfiled_policy(api)?
-    };
+    let file = |files: &Files| files.get(POLICY_PATH.as_bytes()).map(|e| e.id);
+    let sides = (file(&mine), file(&other));
+    let policy = store.unlisted_policy(backend, sides, || unfiled_policy(api))?;
     if let Some(policy) = policy {
         for path in unlisted {
             let shared = policy.mode_for(&path) == pyn_proto::Mode::Shared;
@@ -422,7 +404,7 @@ pub fn run(
     let first = bases.first().copied();
     let needed = bases.len() > 1 || both_changed(&store, first, ours, theirs)?;
     let modes = match needed {
-        true => modes(backend, api, &store, &here, (ours, theirs))?,
+        true => modes(backend, api, &store, (ours, theirs))?,
         false => HashMap::new(),
     };
     let how = (&modes, ws.case_insensitive()?);

@@ -568,8 +568,9 @@ already published. Nothing is sent: the result is an unpublished commit like any
   parent as the base, the branch as `HEAD` and the picked commit as the other side: a side that alone changed a path
   wins, a shared file both changed is merged line by line, and a binary file, a mode change on both sides or a deletion
   against an edit is a conflict. A file that the server's tip of the branch does not have takes the mode the server lists
-  for it at the newest server commit of either side, by the later policy where the two differ. Only a file in none of
-  them takes its mode from a policy file, [as in a merge](merging.md#merges-in-a-workspace-with-local-commits); the
+  for it at the newest server commit of either side, by the later policy where the two differ. One that the tip lists as
+  shared is exclusive if a later policy at either side made it so; one that the tip lists as exclusive stays so. Only a
+  file in none of them takes its mode from a policy file, [as in a merge](merging.md#merges-in-a-workspace-with-local-commits); the
   policy file that decides is that of the branch with the commits applied so far. An exclusive path only the picked commit
   changed is taken (the server asks for the lock at push, as for any local commit). An exclusive path both sides changed
   is always a conflict, even when the person holds its lock: they choose a side with `pyn checkout --ours|--theirs`, stage

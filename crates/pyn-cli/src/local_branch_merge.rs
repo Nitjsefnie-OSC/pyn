@@ -15,6 +15,7 @@ use crate::git_home::clean_message;
 use crate::local_commit::{author, require_identity, signature};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
+use crate::local_switch::newest_known;
 use crate::local_sync::{Joined, Judge, Rejected, listing};
 use crate::merging::MergeArgs;
 use crate::policy::{POLICY_PATH, Policy};
@@ -135,12 +136,9 @@ fn modes(
     let stored = store.on_server()?;
     let mut sides = Vec::new();
     for tip in [theirs, ours] {
-        let mut at = Some(tip);
-        while let Some(id) = at.filter(|id| !stored.contains(id)) {
-            at = store.repo().commit(&id)?.parents.first().copied();
+        for at in newest_known(store, &tip, &stored)? {
+            sides.push(listing(backend, &at)?);
         }
-        let Some(at) = at else { continue };
-        sides.push(listing(backend, &at)?);
     }
     sides.sort_by_key(|(policy, _)| *policy);
     let mut modes: HashMap<String, bool> = sides.into_iter().flat_map(|(_, modes)| modes).collect();

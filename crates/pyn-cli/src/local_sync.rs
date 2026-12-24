@@ -806,6 +806,7 @@ impl LocalStore {
         let mut judge = Judge::new(remote, theirs);
         judge.keep_locked(ws);
         judge.fold_names(ws.case_insensitive()?);
+        judge.set_sides(vec![local, theirs]);
         self.join_judged(remote, &mut judge, (base, local, theirs), labels)
     }
 
@@ -1137,6 +1138,8 @@ pub(crate) struct Judge<'a> {
     remote: &'a dyn Backend,
     at: ObjectId,
     modes: Option<HashMap<String, bool>>,
+    /// The policy file's revision at `at`.
+    policy_at: Option<u64>,
     locks: Option<HashSet<String>>,
     /// The revision each path has at the commit, with its content id, as far as it was listed.
     revisions: HashMap<String, (u64, String)>,
@@ -1168,6 +1171,7 @@ impl<'a> Judge<'a> {
             remote,
             at,
             modes: None,
+            policy_at: None,
             locks: None,
             revisions: HashMap::new(),
             records: None,
@@ -1203,8 +1207,8 @@ impl<'a> Judge<'a> {
         self.old_names.insert(text(&m.new), text(&m.old));
     }
 
-    /// Names the commits of both sides joined next, ours first. A path the server does not list at `at` has the mode it
-    /// lists at its newest commit under one of these: that of the later policy, and ours when both have the same.
+    /// Names the commits of both sides joined next, ours first. A path takes the mode the server lists at its newest
+    /// commit under one of these when `at` does not list it, or lists it as shared under an earlier policy.
     pub(crate) fn set_sides(&mut self, sides: Vec<ObjectId>) {
         self.sides = sides;
         self.newest = None;
@@ -1220,6 +1224,7 @@ impl<'a> Judge<'a> {
     fn shared(&mut self, store: &LocalStore, name: &str) -> Result<bool> {
         if self.modes.is_none() {
             let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
+            self.policy_at = policy_revision(&listed);
             let mut modes = HashMap::new();
             for e in listed {
                 self.revisions
@@ -1231,13 +1236,18 @@ impl<'a> Judge<'a> {
         let modes = self.modes.as_ref();
         let old = self.old_names.get(name);
         let mode = modes.and_then(|m| m.get(name).or_else(|| m.get(old?)));
-        if let Some(shared) = mode {
-            return Ok(*shared);
+        match mode.copied() {
+            Some(false) => return Ok(false),
+            Some(true) => {
+                let side = self.listed_at_sides(store, name)?;
+                return Ok(side.is_none_or(|(policy, shared)| shared || policy <= self.policy_at));
+            }
+            None => {}
         }
         let Some(files) = self.policy_files else {
             return Ok(false);
         };
-        if let Some(shared) = self.shared_at_sides(store, name)? {
+        if let Some((_, shared)) = self.listed_at_sides(store, name)? {
             return Ok(shared);
         }
         if self.unlisted.is_none() {
@@ -1254,8 +1264,15 @@ impl<'a> Judge<'a> {
         Ok(policy.is_some_and(|p| p.mode_for(name) == api::Mode::Shared))
     }
 
-    /// Whether `name` is shared where the server lists it on either side, see [`Judge::set_sides`].
-    fn shared_at_sides(&mut self, store: &LocalStore, name: &str) -> Result<Option<bool>> {
+    /// The policy revision and whether `name` is shared, from the latest listing on either side that has it.
+    fn listed_at_sides(
+        &mut self,
+        store: &LocalStore,
+        name: &str,
+    ) -> Result<Option<(Option<u64>, bool)>> {
+        if self.sides.is_empty() {
+            return Ok(None);
+        }
         if self.newest.is_none() {
             let on_server = match &mut self.on_server {
                 Some(known) => known,
@@ -1277,8 +1294,8 @@ impl<'a> Judge<'a> {
         }
         let newest = self.newest.as_deref().unwrap_or_default();
         let listed = |path: &str| {
-            let mut modes = newest.iter().filter_map(|id| self.listings.get(id));
-            modes.find_map(|(_, modes)| modes.get(path).copied())
+            let mut sides = newest.iter().filter_map(|id| self.listings.get(id));
+            sides.find_map(|(policy, modes)| Some((*policy, *modes.get(path)?)))
         };
         Ok(listed(name).or_else(|| listed(self.old_names.get(name)?)))
     }
@@ -1320,13 +1337,15 @@ pub(crate) type Listing = (Option<u64>, HashMap<String, bool>);
 
 pub(crate) fn listing(remote: &dyn Backend, commit: &ObjectId) -> Result<Listing> {
     let (_, listed) = remote.snapshot(Some(&commit.to_hex()))?;
-    let policy = listed
-        .iter()
-        .find(|e| e.path == POLICY_PATH)
-        .and_then(|e| e.revision);
+    let policy = policy_revision(&listed);
     let modes = listed.into_iter();
     let modes = modes.map(|e| (e.path, e.mode == api::Mode::Shared));
     Ok((policy, modes.collect()))
+}
+
+fn policy_revision(listed: &[api::SnapshotEntry]) -> Option<u64> {
+    let file = listed.iter().find(|e| e.path == POLICY_PATH);
+    file.and_then(|e| e.revision)
 }
 
 fn arrow(previous: Option<ObjectId>, head: ObjectId, branch: &str) -> String {

@@ -507,6 +507,78 @@ fn where_the_listings_of_the_two_sides_disagree_the_later_policy_decides() {
     stops_on_exclusive(&env, &ws, &["cherry-pick", "main"], (NEW, ours));
 }
 
+/// `NEW` is shared at the published tip of `topic`; local `main` builds on the later policy that makes it exclusive.
+/// Each branch changes another line of it, and the workspace ends on `topic`.
+fn shared_here_exclusive_later(topic: &str, main: &str) -> (Env, PathBuf) {
+    let (env, ws) = sharing_all();
+    commit_local(&env, &ws, NEW, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["push"]);
+    env.server_branch(&ws, "alice", "topic");
+    commit_local(&env, &ws, NEW, topic, "topic edit");
+    make_content_exclusive(&env);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["pull"]);
+    commit_local(&env, &ws, NEW, main, "main edit");
+    env.ok(&ws, "alice", &["switch", "topic"]);
+    (env, ws)
+}
+
+#[test]
+fn a_later_policy_on_the_picked_side_takes_a_file_out_of_sharing() {
+    let ours = "ONE\ntwo\nthree\n";
+    let (env, ws) = shared_here_exclusive_later(ours, "one\ntwo\nTHREE\n");
+    stops_on_exclusive(&env, &ws, &["cherry-pick", "main"], (NEW, ours));
+}
+
+#[test]
+fn a_later_policy_on_the_new_base_takes_a_file_out_of_sharing_in_a_rebase() {
+    let main = "one\ntwo\nTHREE\n";
+    let (env, ws) = shared_here_exclusive_later("ONE\ntwo\nthree\n", main);
+    stops_on_exclusive(&env, &ws, &["rebase", "main"], (NEW, main));
+}
+
+#[test]
+fn a_later_policy_on_the_reverted_side_takes_a_file_out_of_sharing() {
+    let ours = "ONE\ntwo\nTHREE\n";
+    let (env, ws) = shared_here_exclusive_later(ours, "one\ntwo\nTHREE\n");
+    stops_on_exclusive(&env, &ws, &["revert", "main"], (NEW, ours));
+}
+
+#[test]
+fn a_later_policy_merged_into_the_branch_counts_for_the_next_merge() {
+    let ours = "ONE\ntwo\nthree\n";
+    let (env, ws) = shared_here_exclusive_later(ours, "one\ntwo\nTHREE\n");
+    env.ok(&ws, "alice", &["switch", "-c", "other", "topic~1"]);
+    commit_local(&env, &ws, NEW, "one\ntwo\nTHREE\n", "other edit");
+    env.ok(&ws, "alice", &["switch", "topic"]);
+    // The policy arrives through the second parent of the merge commit.
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    let out = env.run(&ws, "alice", &["merge", "other"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    let line = format!("CONFLICT (exclusive): {NEW}");
+    assert!(!out.status.success() && said.contains(&line), "{out:?}");
+    assert_eq!(read(&ws, NEW), ours, "no markers");
+}
+
+#[test]
+fn a_later_policy_merged_into_the_branch_counts_for_the_next_pull() {
+    let (env, ws) = sharing_all();
+    commit_local(&env, &ws, NEW, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["push"]);
+    env.server_branch(&ws, "alice", "topic");
+    // Published to `topic` by another workspace while the file is still shared.
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&other, "alice", &["switch", "topic"]);
+    commit_local(&env, &other, NEW, "one\ntwo\nTHREE\n", "other edit");
+    env.ok(&other, "alice", &["push"]);
+    make_content_exclusive(&env);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    let ours = "ONE\ntwo\nthree\n";
+    commit_local(&env, &ws, NEW, ours, "topic edit");
+    stops_on_exclusive(&env, &ws, &["pull"], (NEW, ours));
+}
+
 #[test]
 fn each_picked_commit_is_judged_by_its_own_server_commit() {
     let (env, ws) = exclusive_on_the_servers_feature();

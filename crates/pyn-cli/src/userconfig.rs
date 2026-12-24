@@ -59,6 +59,19 @@ fn ask(
     })
 }
 
+/// Sets the server and the identity of `answers` in what the file holds by now, and returns what it saved. For after the
+/// prompt: the lock is held only here, never while a person is asked.
+pub fn save_answers(file: &Path, answers: Settings) -> Result<Settings> {
+    let _lock = credentials::lock_beside(file)?;
+    let settings = Settings {
+        server: answers.server,
+        user: answers.user,
+        ..Settings::load(file)?
+    };
+    settings.save(file)?;
+    Ok(settings)
+}
+
 /// Creates the file through the prompt on first run, or explains how to set the missing server.
 pub fn first_run(
     file: &Path,
@@ -82,9 +95,8 @@ pub fn first_run(
         "No pyn configuration found; creating {}.",
         file.display()
     )?;
-    let settings = prompt(&Settings::default(), input, out)?;
-    settings.save(file).context("saving the configuration")?;
-    Ok(settings)
+    let answers = prompt(&Settings::default(), input, out)?;
+    save_answers(file, answers).context("saving the configuration")
 }
 
 #[cfg(test)]

@@ -492,6 +492,23 @@ fn the_policy_file_of_the_new_base_gives_new_files_their_mode() {
 }
 
 #[test]
+fn a_policy_file_replayed_before_an_edit_gives_a_new_file_its_mode() {
+    let (env, ws) = with_local();
+    // Exclusive under the initial policy, so only the replayed policy file shares it.
+    let path = "Content/new.obj";
+    commit_local(&env, &ws, path, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, path, "ONE\ntwo\nthree\n", "first line");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    let policy = "[meta]\ndefault = \"shared\"\n";
+    commit_local(&env, &ws, ".pyn/pyn.toml", policy, "policy");
+    commit_local(&env, &ws, path, "one\ntwo\nTHREE\n", "last line");
+
+    env.ok(&ws, "alice", &["rebase", "topic"]);
+    assert_eq!(read(&ws, path), "ONE\ntwo\nTHREE\n");
+}
+
+#[test]
 fn a_policy_file_only_the_server_holds_the_content_of_is_read_from_it() {
     let (env, ws) = with_local();
     let other = env.dir("other");

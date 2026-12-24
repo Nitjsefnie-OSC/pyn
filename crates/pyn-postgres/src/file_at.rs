@@ -1,5 +1,7 @@
 //! A file as one commit holds it, read from trees and the commit index.
 
+use std::collections::HashMap;
+
 use pyn_core::{
     FileVersion, ObjectId, PynError, RepoId, RepoPath, Result, RevisionId, UserId, tree_index,
 };
@@ -132,6 +134,70 @@ async fn last_change(
             None => return Ok(at.id),
         }
     }
+}
+
+/// The index's last change of each entry of `dir` at `id`: a few reads per level, empty while `id` is unindexed.
+pub(crate) async fn last_changes(
+    pool: &PgPool,
+    repo: &RepoId,
+    id: &ObjectId,
+    dir: Option<&RepoPath>,
+) -> Result<HashMap<(String, bool), ObjectId>> {
+    let none = HashMap::new();
+    let Some(at) = commit(pool, repo, id).await? else {
+        return Ok(none);
+    };
+    if at.root == 0 {
+        return Ok(none);
+    }
+    let mut node = (at.tree.to_hex(), at.root);
+    if let Some(dir) = dir {
+        let found = crate::tree_index::read_down(pool, repo, vec![node.clone()], dir.as_str())
+            .await?
+            .and_then(|mut found| found.remove(&node).flatten());
+        let Some((slot, (tree, mode))) = found else {
+            return Ok(none);
+        };
+        if !mode.is_tree() {
+            return Ok(none);
+        }
+        node = (tree, i64::try_from(slot.child).unwrap_or_default());
+    }
+    let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT t.body, i.body FROM trees t, tree_index i
+         WHERE t.repo = $1 AND t.id = $2 AND i.repo = $1 AND i.id = $3",
+    )
+    .bind(repo.as_str())
+    .bind(&node.0)
+    .bind(node.1)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let Some((tree, record)) = row else {
+        return Ok(none);
+    };
+    let tree = parse_tree(at.tree.algorithm(), &tree)
+        .map_err(|e| PynError::Storage(format!("tree {}: {e}", node.0)))?;
+    let slots = tree_index::decode(&record, tree.len())?;
+    let seqs: Vec<i64> = slots
+        .iter()
+        .map(|s| i64::try_from(s.last).unwrap_or_default())
+        .collect();
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT seq, id FROM commits WHERE repo = $1 AND seq = ANY($2)")
+            .bind(repo.as_str())
+            .bind(&seqs)
+            .fetch_all(pool)
+            .await
+            .map_err(db)?;
+    let ids: HashMap<i64, String> = rows.into_iter().collect();
+    let mut found = HashMap::new();
+    for (entry, seq) in tree.into_iter().zip(seqs) {
+        if let (Ok(name), Some(id)) = (String::from_utf8(entry.name), ids.get(&seq)) {
+            found.insert((name, entry.mode.is_tree()), object_id(id, "commit id")?);
+        }
+    }
+    Ok(found)
 }
 
 struct Removal {

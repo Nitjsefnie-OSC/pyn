@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::ObjectId;
 use crate::audit::{AuditAction, AuditEvent};
 use crate::rules::Mode;
 use crate::types::{Lock, RepoPath, Revision};
@@ -61,6 +62,8 @@ pub struct TreeEntry {
     pub kind: EntryKind,
     pub mode: EntryMode,
     pub last_change: Option<Revision>,
+    /// The commit that last changed the entry in the tree read, as git says.
+    pub last_commit: Option<ObjectId>,
     /// Live lock on the file; always `None` for folders.
     pub lock: Option<Lock>,
     /// Live locks at any depth under a folder (0 when read at a tag or commit); `None` for files.

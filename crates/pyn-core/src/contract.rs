@@ -674,6 +674,42 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     let mixed = svc.tree(Some(&path("Mixed"))).await.unwrap();
     let modes: Vec<_> = mixed.iter().map(|e| (e.name.as_str(), e.mode)).collect();
     assert_eq!(modes, [("free.bin", Shared), ("lock.bin", Exclusive)]);
+
+    // The last commit of an entry is git's: a locked file the tree does not hold has none.
+    let none = [None];
+    assert_eq!(committed(&svc, &content).await[1..], none);
+    let added = committed(&svc, &root).await;
+    assert_eq!(added[0], None);
+    let messages: Vec<_> = added[1..].iter().map(Option::as_deref).collect();
+    assert_eq!(messages, [Some("add f"), Some("add b"), Some("add r")]);
+    assert_eq!(
+        committed(&svc, &source).await,
+        [Some("add b".to_string()), Some("add a".to_string())]
+    );
+
+    // A removal changes the folder, though no file under it holds the removing commit.
+    let base = svc.head(&path("Source/deep/b.cpp")).await.unwrap();
+    let gone = crate::Deletion {
+        path: path("Source/deep/b.cpp"),
+        base: base.map(|r| r.id),
+    };
+    svc.checkin_changes_on("main", &who("bob"), vec![], vec![gone], "drop b".into())
+        .await
+        .unwrap();
+    let root = svc.tree(None).await.unwrap();
+    assert_eq!(committed(&svc, &root).await[2].as_deref(), Some("drop b"));
+}
+
+/// The message of each entry's `last_commit`.
+async fn committed(svc: &crate::RepoService, entries: &[crate::TreeEntry]) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    for e in entries {
+        out.push(match e.last_commit {
+            Some(c) => Some(svc.commit_messages([c]).await.unwrap().remove(0).1),
+            None => None,
+        });
+    }
+    out
 }
 
 pub async fn tree_rejects_missing_directories_and_files(store: Store) {
@@ -5920,6 +5956,15 @@ impl MetadataStore for HookedMeta {
         path: &RepoPath,
     ) -> crate::Result<Option<crate::FileVersion>> {
         self.inner.file_at(repo, commit, path).await
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> crate::Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        self.inner.last_changes(repo, commit, dir).await
     }
 
     async fn removal_at(

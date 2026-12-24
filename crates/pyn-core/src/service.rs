@@ -3260,6 +3260,7 @@ impl RepoService {
                         kind,
                         mode: mode.into(),
                         last_change: rev,
+                        last_commit: None,
                         locked_count: folder.then(|| u64::from(lock.is_some())),
                         lock: if folder { None } else { lock },
                     });
@@ -3320,6 +3321,13 @@ impl RepoService {
             } else {
                 PynError::PathNotFound(dir.to_string())
             });
+        }
+        if let Some(tip) = tip {
+            let changed = self.meta.last_changes(&self.repo, tip, dir).await?;
+            for ((kind, name), entry) in &mut children {
+                let key = (name.clone(), *kind == EntryKind::Folder);
+                entry.last_commit = changed.get(&key).copied();
+            }
         }
         Ok(children.into_values().collect())
     }

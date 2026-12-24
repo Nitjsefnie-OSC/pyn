@@ -1277,6 +1277,15 @@ impl MetadataStore for BudgetGateStore {
         self.inner.file_at(repo, commit, path).await
     }
 
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> crate::Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        self.inner.last_changes(repo, commit, dir).await
+    }
+
     async fn removal_at(
         &self,
         repo: &RepoId,

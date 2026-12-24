@@ -4343,6 +4343,15 @@ impl MetadataStore for PgMetadataStore {
         file_at::read(&self.pool, repo, commit, path).await
     }
 
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        file_at::last_changes(&self.pool, repo, commit, dir).await
+    }
+
     async fn removal_at(
         &self,
         repo: &RepoId,

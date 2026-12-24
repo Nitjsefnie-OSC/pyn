@@ -413,6 +413,45 @@ impl State {
         Some(self.version(repo, maker, path, held))
     }
 
+    fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> HashMap<(String, bool), ObjectId> {
+        let held = |at: &Commit, path: &str| self.held(repo, &at.tree, path);
+        let Some(tip) = self.commit_record(repo, commit) else {
+            return HashMap::new();
+        };
+        let tree = match dir {
+            Some(dir) => held(tip, dir.as_str()).filter(|(mode, _)| mode.is_tree()),
+            None => Some((pyn_object::FileMode::Tree, tip.tree)),
+        };
+        let entries = tree.and_then(|(_, id)| {
+            let body = self.trees.get(&(repo.clone(), id))?;
+            pyn_object::parse_tree(id.algorithm(), body).ok()
+        });
+        let mut found = HashMap::new();
+        for entry in entries.into_iter().flatten() {
+            let Ok(name) = String::from_utf8(entry.name) else {
+                continue;
+            };
+            let path = dir.map_or_else(|| name.clone(), |d| format!("{d}/{name}"));
+            let mine = Some((entry.mode, entry.id));
+            let mut at = tip;
+            while let Some(same) = at
+                .parents
+                .iter()
+                .filter_map(|p| self.commit_record(repo, p))
+                .find(|p| held(p, &path) == mine)
+            {
+                at = same;
+            }
+            found.insert((name, entry.mode.is_tree()), at.id);
+        }
+        found
+    }
+
     /// The commit that made the exclusive revision of `path` that `commit` points at anew.
     fn restamped(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<ObjectId> {
         let pointers = self.pointers.get(&(repo.clone(), *commit))?;
@@ -2862,6 +2901,15 @@ impl MetadataStore for MemoryMetadataStore {
         path: &RepoPath,
     ) -> Result<Option<FileVersion>> {
         Ok(self.state.locked().file_at(repo, commit, path))
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<HashMap<(String, bool), ObjectId>> {
+        Ok(self.state.locked().last_changes(repo, commit, dir))
     }
 
     async fn removal_at(

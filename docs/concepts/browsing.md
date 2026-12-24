@@ -47,8 +47,12 @@ is `400 invalid_request` (list a folder below it, or page through the file list 
 | `kind` | `file` or `folder` |
 | `mode` | `shared` or `exclusive` from the [rules](pyn-toml.md); a folder is `mixed` unless every file under it has the same mode |
 | `last_change` | the newest revision at or under the entry (its `path` names the file); absent for a file that is locked but has no revision yet |
+| `last_commit` | the id of the commit that last changed the entry, as `git log -1 -- <path>` names it (a folder's is the last one that changed anything under it, a removal included); its subject, author and time are in `commits`. Null for a locked file the commit does not hold, and on an upgraded server until the commit is indexed |
 | `lock` | the live lock and its holder, on files only |
 | `locked_count` | on folders only: how many live locks are held at any depth under the folder, so a client can badge it without reading the lock list; `0` when read at a tag or commit, where no locks are shown. Absent (null) on files, which carry `lock` |
+
+`last_commit` answers for every file, shared ones included, and is what a client shows as an entry's last change. It is read
+from the commit index, so a listing costs the same however long the history is.
 
 "Last change" is a revision: numbered per path, with the account that wrote it and the id of its [commit](commits.md),
 whose subject, author and time the listing's `commits` gives once per commit ([commits](commits.md#commit-messages)). A folder's mode is computed from the files that exist, not from the rules alone, so an exclusive glob that matches

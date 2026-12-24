@@ -2590,9 +2590,10 @@ async fn tree(
     let viewer = principal.claimant();
     let commits = commit_subjects(
         &repo.service,
-        entries
-            .iter()
-            .filter_map(|e| e.last_change.as_ref().map(|r| r.commit)),
+        entries.iter().flat_map(|e| {
+            let revision = e.last_change.as_ref().map(|r| r.commit);
+            revision.into_iter().chain(e.last_commit)
+        }),
     )
     .await?;
     let mut entries: Vec<_> = entries
@@ -2628,6 +2629,7 @@ fn tree_entry_dto(e: pyn_core::TreeEntry, viewer: &Claimant) -> api::TreeEntry {
             pyn_core::EntryMode::Mixed => api::TreeMode::Mixed,
         },
         last_change: e.last_change.map(revision_dto),
+        last_commit: e.last_commit.map(|c| c.to_hex()),
         lock: e.lock.map(|l| lock_dto(l, viewer)),
         locked_count: e.locked_count,
     }

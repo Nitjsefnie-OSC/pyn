@@ -677,6 +677,15 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<FileVersion>>;
 
+    /// The commit that last changed each entry of the folder `dir` (the root when `None`) in `commit`'s tree, keyed by
+    /// name and whether it is a folder. Never walks history in a store that keeps an index: empty while unindexed.
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<HashMap<(String, bool), ObjectId>>;
+
     /// The newest removal of a `path` absent from `commit`: the removing commit and the file it removed. Walks history,
     /// at a cost that grows with the commits since the removal, so no read may use it.
     async fn removal_at(

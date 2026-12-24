@@ -32018,6 +32018,13 @@
               }
             ]
           },
+          "last_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit that last changed the entry, as `git log -1 -- path` names it, revision or not. Absent for a locked\nfile the commit does not hold, and until the server has indexed the commit."
+          },
           "lock": {
             "oneOf": [
               {
@@ -32071,7 +32078,7 @@
             "items": {
               "$ref": "#/components/schemas/CommitSubject"
             },
-            "description": "The commits the `last_change` of the entries name, each once."
+            "description": "The commits the `last_change` and `last_commit` of the entries name, each once."
           },
           "entries": {
             "type": "array",

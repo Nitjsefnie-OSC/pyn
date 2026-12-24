@@ -660,6 +660,7 @@ impl Backend for GitHome {
                 kind,
                 mode: api::TreeMode::Shared,
                 last_change: None,
+                last_commit: None,
                 lock: None,
                 locked_count: (kind == api::TreeEntryKind::Folder).then_some(0),
             });

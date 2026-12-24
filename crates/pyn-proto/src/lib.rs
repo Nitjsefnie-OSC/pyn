@@ -1121,6 +1121,10 @@ pub struct TreeEntry {
     pub mode: TreeMode,
     /// The newest revision at or under the entry (`path` on it names the file). Absent for a file with a lock but no revision.
     pub last_change: Option<Revision>,
+    /// The commit that last changed the entry, as `git log -1 -- path` names it, revision or not. Absent for a locked
+    /// file the commit does not hold, and until the server has indexed the commit.
+    #[serde(default)]
+    pub last_commit: Option<String>,
     /// The live lock on a file; always absent for folders.
     pub lock: Option<Lock>,
     /// Live locks at any depth under a folder, 0 when read at a tag or commit; always absent for files.
@@ -1134,7 +1138,7 @@ pub struct TreeListing {
     pub path: String,
     /// Folders first, then files, each by name.
     pub entries: Vec<TreeEntry>,
-    /// The commits the `last_change` of the entries name, each once.
+    /// The commits the `last_change` and `last_commit` of the entries name, each once.
     #[serde(default)]
     pub commits: Vec<CommitSubject>,
     /// What the read was made at: the `ref` or `branch` asked for, resolved.

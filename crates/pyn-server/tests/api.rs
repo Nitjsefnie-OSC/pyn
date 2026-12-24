@@ -712,6 +712,8 @@ async fn tree_and_summary_describe_the_landing_page() {
         ),
         ("Source/a.cpp", "bob", "add a", false, false)
     );
+    assert_eq!(root.entries[1].last_commit.as_ref(), Some(&source.commit));
+    assert_eq!(wire["entries"][1]["last_commit"], source.commit.as_str());
 
     let (status, bytes) = get_as(&app, "/v1/repos/owner/game/tree?path=Content/", "alice").await;
     assert_eq!(status, StatusCode::OK);

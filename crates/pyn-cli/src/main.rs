@@ -6919,13 +6919,7 @@ fn config_command(
             }
             let answers =
                 userconfig::prompt(yours, &mut std::io::stdin().lock(), &mut std::io::stderr())?;
-            let _lock = credentials::lock_beside(user_config)?;
-            let settings = Settings {
-                server: answers.server,
-                user: answers.user,
-                ..Settings::load(user_config)?
-            };
-            settings.save(user_config)?;
+            let settings = userconfig::save_answers(user_config, answers)?;
             warn_stored_server("server", &settings);
             println!("wrote {}", user_config.display());
         }

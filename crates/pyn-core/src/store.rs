@@ -24,8 +24,8 @@ use futures_util::stream::BoxStream;
 use pyn_object::ObjectId;
 
 use crate::types::{
-    ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, PushedCommit, RepoId,
-    RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
+    ChangesetItem, Commit, CommitFilter, CommitSubject, FileVersion, LfsObject, Lock, PushedCommit,
+    RepoId, RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 
 /// The revision a lock is granted on: the path's pointer at the head of `branch`, a deletion included; `None` for no
@@ -667,6 +667,24 @@ pub trait MetadataStore: Send + Sync {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
+
+    /// The file `commit`'s tree holds at `path`, or `None`. Exclusive: the current revision. Shared: the last commit that
+    /// changed the entry, as git says. Walks history only while the commit is unindexed.
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>>;
+
+    /// The newest removal of a `path` absent from `commit`: the removing commit and the file it removed. Walks history,
+    /// at a cost that grows with the commits since the removal, so no read may use it.
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>>;
 
     /// `revision_at` for each of `paths` that has one, in any order, walking the history once.
     async fn revisions_at(

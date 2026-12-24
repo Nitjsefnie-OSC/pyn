@@ -44,7 +44,7 @@ async fn statements(
     files: usize,
 ) -> (usize, LargePush) {
     let seen = Arc::new(AtomicUsize::new(0));
-    let _guard = tracing::subscriber::set_default(Statements(seen.clone()));
+    let _guard = pyn_testkit::logs::set_default(Statements(seen.clone()));
     let pushed = large_push(store, commits, files).await;
     (seen.load(Ordering::Relaxed), pushed)
 }
@@ -58,7 +58,7 @@ async fn a_push_of_many_commits_costs_a_few_statements_each() {
     assert!(few > 0, "no statements were counted");
     let folders = |n| async move {
         let seen = Arc::new(AtomicUsize::new(0));
-        let _guard = tracing::subscriber::set_default(Statements(seen.clone()));
+        let _guard = pyn_testkit::logs::set_default(Statements(seen.clone()));
         wide_push(store().await, n).await;
         seen.load(Ordering::Relaxed)
     };

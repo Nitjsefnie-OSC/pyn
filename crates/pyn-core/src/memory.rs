@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use pyn_object::ObjectId;
+use pyn_object::{FileMode, ObjectId};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
@@ -78,6 +78,7 @@ use crate::tree::HeadCounts;
 use crate::two_factor::{
     ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord, TwoFactorPolicy,
 };
+use crate::types::FileVersion;
 use crate::types::{
     AccountId, ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, Person,
     PushedCommit, RepoId, RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
@@ -123,6 +124,8 @@ struct State {
     /// Every commit of each repository in the order written; the records carry no revisions.
     commits: HashMap<RepoId, Vec<Commit>>,
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
+    /// Who pushed each commit.
+    pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     branches: HashMap<RepoId, Vec<Branch>>,
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
@@ -375,6 +378,90 @@ impl State {
             at = (entry.mode, entry.id);
         }
         Some(at)
+    }
+
+    /// The file `commit`'s tree holds at `path`.
+    fn entry(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Option<(FileMode, ObjectId)> {
+        let tree = self.commit_record(repo, commit)?.tree;
+        let held = self.held(repo, &tree, path.as_str());
+        held.filter(|(mode, _)| !mode.is_tree())
+    }
+
+    fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
+        let held = self.entry(repo, commit, path)?;
+        let mut at = self.commit_record(repo, commit)?;
+        let maker = loop {
+            if let Some(made) = self.restamped(repo, &at.id, path) {
+                break made;
+            }
+            let same = at
+                .parents
+                .iter()
+                .find(|p| self.entry(repo, p, path) == Some(held));
+            match same {
+                Some(same) => at = self.commit_record(repo, same)?,
+                None => break at.id,
+            }
+        };
+        Some(self.version(repo, maker, path, held))
+    }
+
+    /// The commit that made the exclusive revision of `path` that `commit` points at anew.
+    fn restamped(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<ObjectId> {
+        let pointers = self.pointers.get(&(repo.clone(), *commit))?;
+        let (_, id) = pointers.iter().find(|(p, _)| p == path)?;
+        let revision = self.revision(repo, path, *id)?;
+        (revision.mode == Some(Mode::Exclusive) && !revision.deleted).then_some(revision.commit)
+    }
+
+    fn removal_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
+        let entry = |id: &ObjectId| self.entry(repo, id, path);
+        if entry(commit).is_some() {
+            return None;
+        }
+        let newest = |tip: &ObjectId| {
+            let reachable = self.ancestors(repo, tip);
+            let all = self.commits.get(repo)?.iter().rev();
+            all.filter(|c| reachable.contains(&c.id) && entry(&c.id).is_none())
+                .find_map(|c| Some((c, entry(c.parents.first()?)?)))
+        };
+        let (mut at, mut was) = newest(commit)?;
+        // A merge that took the removal from another parent did not make it.
+        while let Some(older) = at
+            .parents
+            .iter()
+            .skip(1)
+            .filter(|p| entry(p).is_none())
+            .find_map(newest)
+        {
+            (at, was) = older;
+        }
+        Some(self.version(repo, at.id, path, was))
+    }
+
+    fn version(
+        &self,
+        repo: &RepoId,
+        maker: ObjectId,
+        path: &RepoPath,
+        (file_mode, content): (FileMode, ObjectId),
+    ) -> FileVersion {
+        let made = self.revisions.get(&(repo.clone(), path.clone()));
+        let revision = made.and_then(|all| all.iter().rev().find(|r| r.commit == maker));
+        FileVersion {
+            number: revision.map(|r| r.id),
+            path: path.clone(),
+            content,
+            file_mode,
+            commit: maker,
+            mode: revision.and_then(|r| r.mode),
+            pushed_by: self.pushed_by.get(&(repo.clone(), maker)).cloned(),
+        }
     }
 
     /// The commits `git log -- path` shows from `tip`; with `to`, those of `git log to..from -- path`.
@@ -726,6 +813,7 @@ impl State {
     fn append_commit(
         &mut self,
         repo: &RepoId,
+        pusher: &UserId,
         branch: Option<&str>,
         draft: CommitDraft,
         revs: &[Revision],
@@ -738,6 +826,7 @@ impl State {
             (repo.clone(), id),
             revs.iter().map(|r| (r.path.clone(), r.id)).collect(),
         );
+        self.pushed_by.insert((repo.clone(), id), pusher.clone());
         self.commits
             .entry(repo.clone())
             .or_default()
@@ -1341,7 +1430,7 @@ impl State {
                 trees: c.trees,
             };
             let on = (!c.side).then_some(branch);
-            self.append_commit(repo, on, draft, &pointed);
+            self.append_commit(repo, pusher.account(), on, draft, &pointed);
             out.extend(revs);
         }
         self.release_spellings(repo, pusher, &covered, now);
@@ -2078,11 +2167,11 @@ impl MetadataStore for MemoryMetadataStore {
         *st = work;
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
-            st.append_commit(repo, Some(branch), draft, &out);
+            st.append_commit(repo, guard.writer().account(), Some(branch), draft, &out);
             drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
-            st.append_commit(repo, Some(branch), draft, &out);
+            st.append_commit(repo, guard.writer().account(), Some(branch), draft, &out);
         }
         Ok(out)
     }
@@ -2244,7 +2333,13 @@ impl MetadataStore for MemoryMetadataStore {
             .into_iter()
             .chain(made.iter().cloned())
             .collect();
-        st.append_commit(repo, Some(branch), draft, &pointed);
+        st.append_commit(
+            repo,
+            guard.writer().account(),
+            Some(branch),
+            draft,
+            &pointed,
+        );
         if let Some(build) = events {
             let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
             self.outbox.queue(&moved)?;
@@ -2718,6 +2813,24 @@ impl MetadataStore for MemoryMetadataStore {
         let st = self.state.locked();
         let at = st.pointers_at(repo, commit);
         Ok(at.get(path).and_then(|id| st.revision(repo, path, *id)))
+    }
+
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        Ok(self.state.locked().file_at(repo, commit, path))
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        Ok(self.state.locked().removal_at(repo, commit, path))
     }
 
     async fn revisions_at(
@@ -3667,6 +3780,9 @@ impl MetadataStore for MemoryMetadataStore {
             swap(r).filter(|_| tree(c)).map(|r| ((r, *c), v.clone()))
         });
         let record = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.records.contains(id));
+        copy_rows(&mut work.pushed_by, |(r, c), v| {
+            swap(r).filter(|_| record(c)).map(|r| ((r, *c), v.clone()))
+        });
         copy_rows(&mut work.pointers, |(r, c), v| {
             let kept: Vec<_> = v
                 .iter()
@@ -3968,6 +4084,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.revisions.retain(|(r, _), _| r != id);
         st.commits.remove(id);
         st.trees.retain(|(r, _), _| r != id);
+        st.pushed_by.retain(|(r, _), _| r != id);
         st.branches.remove(id);
         st.removed_policies.remove(id);
         st.applied_policies.remove(id);

@@ -8,7 +8,7 @@ use pyn_core::path_map::PathMap;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Lock, Mode, ObjectId, PushedCommit, PynError, RepoId, RepoPath, Result, Revision, RevisionHash,
-    RevisionId, collision,
+    RevisionId, UserId, collision,
 };
 use pyn_object::path_key;
 use sqlx::{Postgres, Transaction};
@@ -114,6 +114,7 @@ struct Counts {
 #[derive(Default)]
 struct Rows {
     paths: Vec<RepoPath>,
+    pushed_by: String,
     /// Places in the list of made revisions, with the content's size and the commit's number.
     revisions: Vec<(usize, u64, u64)>,
     trees: Vec<(ObjectId, Vec<u8>)>,
@@ -183,19 +184,6 @@ impl Rows {
             .await
             .map_err(db)?;
         }
-        self.commit_bytes = 0;
-        for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
-            insert_commits(tx, repo, chunk).await?;
-            for (seq, c, _) in chunk {
-                let indexed = crate::tree_index::Indexed {
-                    seq: *seq,
-                    id: &c.id,
-                    tree: &c.tree,
-                    parents: &c.parents,
-                };
-                self.index.index_commit(tx, repo, &indexed).await?;
-            }
-        }
         for chunk in std::mem::take(&mut self.pointers).chunks(CHUNK) {
             sqlx::query(
                 "INSERT INTO commit_pointers (repo, commit_id, path, revision)
@@ -208,6 +196,21 @@ impl Rows {
             .execute(&mut **tx)
             .await
             .map_err(db)?;
+        }
+        self.commit_bytes = 0;
+        for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
+            insert_commits(tx, repo, &self.pushed_by, chunk).await?;
+            let ids: Vec<ObjectId> = chunk.iter().map(|(_, c, _)| c.id).collect();
+            self.index.load_restamps(tx, repo, &ids).await?;
+            for (seq, c, _) in chunk {
+                let indexed = crate::tree_index::Indexed {
+                    seq: *seq,
+                    id: &c.id,
+                    tree: &c.tree,
+                    parents: &c.parents,
+                };
+                self.index.index_commit(tx, repo, &indexed).await?;
+            }
         }
         self.index.flush(tx, repo).await?;
         Ok(())
@@ -293,6 +296,7 @@ pub(crate) async fn insert_revisions(
 async fn insert_commits(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
+    pushed_by: &str,
     rows: &[(u64, pyn_core::Commit, Counts)],
 ) -> Result<()> {
     let mut seqs = Vec::with_capacity(rows.len());
@@ -313,11 +317,11 @@ async fn insert_commits(
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset, committer_name,
                               committer_email, committer_offset, created_at, message, signature, changeset, parents, raw,
-                              authored_at, file_count, exclusive_count, newest_at, policy_commit)
+                              authored_at, file_count, exclusive_count, newest_at, policy_commit, pushed_by)
          SELECT $1, t.seq, t.id, NULLIF(split_part(t.parents, ',', 1), ''), t.tree, t.an, t.ae, t.ao, t.cn, t.ce, t.co,
                 t.created_at, t.message, t.signature, t.changeset,
                 CASE WHEN t.parents = '' THEN ARRAY[]::text[] ELSE string_to_array(t.parents, ',') END,
-                t.raw, t.authored_at, t.files, t.exclusive, t.newest, t.policy
+                t.raw, t.authored_at, t.files, t.exclusive, t.newest, t.policy, $22
          FROM UNNEST($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[], $8::text[], $9::text[],
                      $10::int[], $11::timestamptz[], $12::text[], $13::text[], $14::text[], $15::text[], $16::bytea[],
                      $17::timestamptz[], $18::bigint[], $19::bigint[], $20::timestamptz[], $21::text[])
@@ -349,6 +353,7 @@ async fn insert_commits(
             .map(|(_, _, s)| s.policy.map(|p| p.to_hex()).unwrap_or_default())
             .collect::<Vec<_>>(),
     )
+    .bind(pushed_by)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -424,7 +429,7 @@ pub(crate) async fn write(
     repo: &RepoId,
     branch: &str,
     commits: Vec<PushedCommit>,
-    first_seq: u64,
+    (first_seq, pusher): (u64, &UserId),
     (held, last_use): (&HashSet<String>, &BTreeMap<RepoPath, usize>),
     tip: Option<ObjectId>,
 ) -> Result<Written> {
@@ -456,7 +461,10 @@ pub(crate) async fn write(
     let mut lines: Vec<(i64, Option<RevisionHash>)> = Vec::new();
     let mut made: HashMap<(ObjectId, u32), u32> = HashMap::new();
     let mut out: Vec<Revision> = Vec::new();
-    let mut rows = Rows::default();
+    let mut rows = Rows {
+        pushed_by: pusher.as_str().to_string(),
+        ..Rows::default()
+    };
     let mut released_paths = Vec::new();
     for (i, c) in commits.into_iter().enumerate() {
         let seq = first_seq + i as u64;

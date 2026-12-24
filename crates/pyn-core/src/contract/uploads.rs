@@ -1268,6 +1268,24 @@ impl MetadataStore for BudgetGateStore {
         self.inner.ancestors_among(repo, commits, descendant).await
     }
 
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.file_at(repo, commit, path).await
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.removal_at(repo, commit, path).await
+    }
+
     async fn revisions_at(
         &self,
         repo: &RepoId,

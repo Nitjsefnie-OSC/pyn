@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use pyn_core::commit_record::CommitDraft;
 use pyn_core::rules::POLICY_PATH;
-use pyn_core::{Mode, NewRevision, ObjectId, RepoId, Result, Revision, RevisionHash, RevisionId};
+use pyn_core::{
+    Mode, NewRevision, ObjectId, RepoId, Result, Revision, RevisionHash, RevisionId, UserId,
+};
 use pyn_object::{fold_key, path_key};
 use sqlx::{Postgres, Row, Transaction};
 
@@ -157,7 +159,7 @@ impl Pushed {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         repo: &RepoId,
-        seq: u64,
+        (seq, pushed_by): (u64, &UserId),
         draft: &CommitDraft,
         (pointed, priors): (&[Revision], &[Option<i64>]),
     ) -> Result<()> {
@@ -173,9 +175,6 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
-        let kept = self.count(tx, repo, draft, pointed, priors).await?;
-        self.index.seed(&draft.trees);
-        insert_commit(tx, repo, seq, &draft.record, Some(&kept), &mut self.index).await?;
         for chunk in pointed.chunks(CHUNK) {
             let mut ids = Vec::with_capacity(chunk.len());
             for r in chunk {
@@ -193,6 +192,18 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
+        let kept = self.count(tx, repo, draft, pointed, priors).await?;
+        self.index.seed(&draft.trees);
+        self.index.pointed(&draft.record.id, pointed);
+        insert_commit(
+            tx,
+            repo,
+            (seq, pushed_by),
+            &draft.record,
+            Some(&kept),
+            &mut self.index,
+        )
+        .await?;
         self.kept.insert(draft.record.id, kept);
         Ok(())
     }

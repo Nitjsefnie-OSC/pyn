@@ -1,6 +1,6 @@
 //! The index record beside a stored folder tree (decision #2556): for each entry, the number of the commit that last
-//! changed it and, for a folder, the record of its own tree. Entries follow the tree's order; commits are named by
-//! their short per-repository number.
+//! changed it and, for a folder, the record of its own tree; a file may also carry the commit of its exclusive revision.
+//! Entries follow the tree's order; commits are named by their short per-repository number.
 
 use std::collections::HashMap;
 
@@ -11,10 +11,25 @@ use crate::ObjectId;
 use crate::error::{PynError, Result};
 
 /// The answer for one entry; `child` is 0 for anything but a folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Slot {
+    /// The last change to the tree entry, which path logs follow.
     pub last: u64,
     pub child: u64,
+    /// The commit of the file's exclusive revision where that is not `last`, else 0.
+    pub stamp: u64,
+}
+
+impl Slot {
+    /// The commit that made what the file holds now.
+    #[must_use]
+    pub fn current(&self) -> u64 {
+        if self.stamp == 0 {
+            self.last
+        } else {
+            self.stamp
+        }
+    }
 }
 
 /// What one parent has at the folder being indexed: its tree's entries and the record that goes with them.
@@ -180,13 +195,21 @@ pub fn prefixes(path: &str) -> Vec<String> {
     out
 }
 
-/// Packs a record: for each entry, its last change and its folder record, as LEB128 numbers.
+/// Packs a record as LEB128 numbers: each entry's last change and folder record. A record with a stamped entry starts
+/// with 0, which no commit number is, and holds each entry's stamp too.
 #[must_use]
 pub fn encode(slots: &[Slot]) -> Vec<u8> {
+    let stamped = slots.iter().any(|s| s.stamp != 0);
     let mut out = Vec::with_capacity(slots.len() * 3);
+    if stamped {
+        put(&mut out, 0);
+    }
     for s in slots {
         put(&mut out, s.last);
         put(&mut out, s.child);
+        if stamped {
+            put(&mut out, s.stamp);
+        }
     }
     out
 }
@@ -194,12 +217,20 @@ pub fn encode(slots: &[Slot]) -> Vec<u8> {
 /// Reads a record of `count` entries; anything else is a corrupt row.
 pub fn decode(body: &[u8], count: usize) -> Result<Vec<Slot>> {
     let bad = || PynError::Storage("an index record is corrupt".into());
-    let mut rest = body;
+    let (stamped, mut rest) = match body.split_first() {
+        Some((0, rest)) => (true, rest),
+        _ => (false, body),
+    };
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let last = take(&mut rest).ok_or_else(bad)?;
         let child = take(&mut rest).ok_or_else(bad)?;
-        out.push(Slot { last, child });
+        let stamp = if stamped {
+            take(&mut rest).ok_or_else(bad)?
+        } else {
+            0
+        };
+        out.push(Slot { last, child, stamp });
     }
     if rest.is_empty() { Ok(out) } else { Err(bad()) }
 }
@@ -246,14 +277,20 @@ mod tests {
     #[test]
     fn records_round_trip_and_a_wrong_length_is_refused() {
         let slots = vec![
-            Slot { last: 1, child: 0 },
+            Slot {
+                last: 1,
+                child: 0,
+                stamp: 0,
+            },
             Slot {
                 last: 300,
                 child: 70_000,
+                stamp: 400,
             },
             Slot {
                 last: u64::MAX,
                 child: 0,
+                stamp: 0,
             },
         ];
         assert_eq!(decode(&encode(&slots), 3).unwrap(), slots);
@@ -263,8 +300,16 @@ mod tests {
 
     #[test]
     fn an_equal_entry_takes_the_first_parents_answer_and_a_changed_one_is_ours() {
-        let kept = Slot { last: 4, child: 0 };
-        let other = Slot { last: 2, child: 0 };
+        let kept = Slot {
+            last: 4,
+            child: 0,
+            stamp: 0,
+        };
+        let other = Slot {
+            last: 2,
+            child: 0,
+            stamp: 0,
+        };
         let old = [
             entry("a", FileMode::Regular, 1),
             entry("b", FileMode::Regular, 2),
@@ -280,7 +325,14 @@ mod tests {
         ];
         let first = Before {
             entries: &old,
-            slots: &[Slot { last: 1, child: 0 }, kept],
+            slots: &[
+                Slot {
+                    last: 1,
+                    child: 0,
+                    stamp: 0,
+                },
+                kept,
+            ],
         };
         let second = Before {
             entries: &side,
@@ -301,11 +353,19 @@ mod tests {
         let first = [entry("d", FileMode::Tree, 1)];
         let second = [entry("d", FileMode::Tree, 2)];
         let new = [entry("d", FileMode::Tree, 2)];
-        let slots = [Slot { last: 5, child: 7 }];
+        let slots = [Slot {
+            last: 5,
+            child: 7,
+            stamp: 0,
+        }];
         let parents = [
             Before {
                 entries: &first,
-                slots: &[Slot { last: 3, child: 6 }],
+                slots: &[Slot {
+                    last: 3,
+                    child: 6,
+                    stamp: 0,
+                }],
             },
             Before {
                 entries: &second,
@@ -323,7 +383,11 @@ mod tests {
         let parents = [
             Before {
                 entries: &file,
-                slots: &[Slot { last: 3, child: 0 }],
+                slots: &[Slot {
+                    last: 3,
+                    child: 0,
+                    stamp: 0,
+                }],
             },
             parents[1],
         ];
@@ -385,7 +449,11 @@ mod tests {
         let new = [entry("d", FileMode::Tree, 2)];
         let parent = Before {
             entries: &old,
-            slots: &[Slot { last: 1, child: 7 }],
+            slots: &[Slot {
+                last: 1,
+                child: 7,
+                stamp: 0,
+            }],
         };
         assert_eq!(
             resolve(&new, &[parent]),
@@ -394,7 +462,11 @@ mod tests {
         let file = [entry("d", FileMode::Regular, 2)];
         let parent = Before {
             entries: &old,
-            slots: &[Slot { last: 1, child: 7 }],
+            slots: &[Slot {
+                last: 1,
+                child: 7,
+                stamp: 0,
+            }],
         };
         assert_eq!(
             resolve(&file, &[parent]),

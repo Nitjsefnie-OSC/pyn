@@ -298,6 +298,22 @@ pub struct Commit {
     pub revisions: Vec<Revision>,
 }
 
+/// A file as one commit holds it, read from trees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileVersion {
+    /// The revision the making commit gave the path; `None` if it gave none.
+    pub number: Option<RevisionId>,
+    pub path: RepoPath,
+    pub content: ObjectId,
+    pub file_mode: FileMode,
+    /// The commit that last changed the path.
+    pub commit: ObjectId,
+    /// The mode recorded with the revision; `None` without a number, or for revisions that predate recording.
+    pub mode: Option<Mode>,
+    /// The user who pushed `commit`. `None` is unrecorded: its git author never stands in.
+    pub pushed_by: Option<UserId>,
+}
+
 /// Longest subject a listing of revisions carries per commit, in bytes; longer subjects are cut, as GitHub
 /// shortens long titles in lists. The stored message is never shortened.
 pub const MAX_SUBJECT_BYTES: usize = 1024;

@@ -104,6 +104,17 @@ between file and folder against a commit's first parent, under the topmost name 
 not one per file in it. Both are derived from the commits, written in the transaction that stores a commit, and rebuilt by
 the start-up fill, so they are an index and never a second history. A release that does not know them ignores their tables.
 
+`MetadataStore::file_at` answers what a commit holds at a path from its tree and this index, and answers nothing for a
+path the tree lacks, without looking at history. For a shared path the commit it names is the last one that changed the
+tree entry, as git's log says, except that a path turned shared keeps the commit of its exclusive revision until its
+content changes. For an exclusive path it is the one that made the current revision, whose number is the lock and stale
+base: a conversion or an identical check-in makes a new revision of the same content, and the index records that commit
+beside the last change to the entry, which path logs follow. A removed path has no index entry, so `removal_at`, which finds the
+commit that removed it, takes the presence events and a walk from the commit back to them: its cost grows with the
+history since the removal, and no read uses it. Each commit also records the user who pushed it (`commits.pushed_by`),
+which need not be its git author. A null there with no revision of the commit to fill it from means the pusher is
+unrecorded (as for an older merge that only adopted revisions); the git author never stands in.
+
 ## The web app and the component library
 
 The web app ([pyn-web](https://github.com/avalon-initiative/pyn-web)) is a Vue 3 client of the same API. It generates its

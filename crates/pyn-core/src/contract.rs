@@ -91,6 +91,8 @@ mod large_push;
 pub use large_push::*;
 mod path_events;
 pub use path_events::*;
+mod file_at;
+pub use file_at::*;
 mod import_histories;
 pub use import_histories::*;
 mod pushed_trees;
@@ -5908,6 +5910,24 @@ impl MetadataStore for HookedMeta {
         descendant: &ObjectId,
     ) -> crate::Result<std::collections::HashSet<ObjectId>> {
         self.inner.ancestors_among(repo, commits, descendant).await
+    }
+
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.file_at(repo, commit, path).await
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.removal_at(repo, commit, path).await
     }
 
     async fn revisions_at(

@@ -2,8 +2,9 @@
 
 use super::push::{Files, build, build_merge, set};
 use super::{Store, blob, harness, who};
+use crate::merge::{FastForward, MergeRequest};
 use crate::tree_index::PathEvent;
-use crate::{MetadataStore, RepoPath};
+use crate::{CommitFilter, FileMode, MetadataStore, RepoPath};
 
 async fn events(store: &dyn MetadataStore, repo: &crate::RepoId, path: &str) -> Vec<(String, u64)> {
     store
@@ -96,7 +97,104 @@ pub async fn path_events_name_the_topmost_entry_against_the_first_parent(store: 
     assert_eq!(events(&*store, repo, "never/there").await, []);
 }
 
-/// Generates the presence-event case for the metadata store built by `$factory`.
+/// A new exclusive revision of the content the other side committed as shared hides none of that side's history.
+pub async fn a_path_log_keeps_the_side_that_changed_a_file_made_exclusive(store: Store) {
+    let h = harness(store.clone());
+    let alice = who("alice");
+    let (zero, one) = (blob(&h, "zero").await, blob(&h, "one").await);
+    let policy = blob(
+        &h,
+        "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"f\"]\n",
+    )
+    .await;
+    let f = RepoPath::new("f").unwrap();
+    let push = |built: &super::push::Built| super::push::objects(&[built]);
+
+    let mut files = Files::new();
+    set(&mut files, "f", zero);
+    let base = build(&files, None, "base", 1);
+    h.svc
+        .push_commits_recorded(&alice, "main", push(&base))
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&alice, "feature", Some("main"))
+        .await
+        .unwrap();
+    set(&mut files, "f", one);
+    let p = build(&files, Some(base.id), "p", 2);
+    h.svc
+        .push_commits_recorded(&alice, "feature", push(&p))
+        .await
+        .unwrap();
+
+    let toml = RepoPath::new(".pyn/pyn.toml").unwrap();
+    h.svc
+        .checkin_recorded(
+            "main",
+            &alice,
+            &toml,
+            policy,
+            FileMode::Regular,
+            None,
+            "policy".into(),
+        )
+        .await
+        .unwrap();
+    let converted = h.svc.head_of("main").await.unwrap().unwrap();
+    let current = store
+        .head_revision(h.svc.repo(), &f)
+        .await
+        .unwrap()
+        .unwrap();
+    h.svc.checkout(&f, &alice, Some(current.id)).await.unwrap();
+    h.svc
+        .checkin_recorded(
+            "main",
+            &alice,
+            &f,
+            one,
+            FileMode::Regular,
+            Some(current.id),
+            "q".into(),
+        )
+        .await
+        .unwrap();
+    let q = h.svc.head_of("main").await.unwrap().unwrap();
+    let merge = MergeRequest {
+        source: "main".to_string(),
+        target: Some("feature".to_string()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    h.svc.merge(&alice, merge).await.unwrap();
+    let tip = h.svc.head_of("feature").await.unwrap().unwrap();
+
+    let filter = CommitFilter {
+        path: Some(f.clone()),
+        ..Default::default()
+    };
+    let page = h
+        .svc
+        .commits_filtered("feature", None, &filter, None, None)
+        .await
+        .unwrap();
+    let mut shown: Vec<_> = page.commits.iter().map(|c| c.id.to_hex()).collect();
+    shown.sort();
+    let mut want = [q, converted, p.id, base.id].map(|c| c.to_hex());
+    want.sort();
+    assert_eq!(shown, want);
+    let file = store
+        .file_at(h.svc.repo(), &tip, &f)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(file.commit, q);
+}
+
+/// Generates the presence-event and file-at-commit cases for the metadata store built by `$factory`.
 #[macro_export]
 macro_rules! path_events_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
@@ -106,6 +204,21 @@ macro_rules! path_events_contract_tests {
             let store: $crate::contract::Store = ($factory).await;
             $crate::contract::path_events_name_the_topmost_entry_against_the_first_parent(store)
                 .await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        $(#[$attr])*
+        async fn a_path_log_keeps_the_side_that_changed_a_file_made_exclusive() {
+            let store: $crate::contract::Store = ($factory).await;
+            $crate::contract::a_path_log_keeps_the_side_that_changed_a_file_made_exclusive(store)
+                .await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        $(#[$attr])*
+        async fn a_file_at_a_commit_reads_from_trees() {
+            let store: $crate::contract::Store = ($factory).await;
+            $crate::contract::a_file_at_a_commit_reads_from_trees(store).await;
         }
     };
 }

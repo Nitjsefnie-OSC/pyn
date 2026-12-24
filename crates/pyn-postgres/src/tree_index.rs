@@ -11,7 +11,7 @@ use pyn_core::range_walk::{RangeGraph, RangeWalk, judge};
 use pyn_core::tree_index::{
     Answer, Before, PathEvent, Slot, decode, diff_level, encode, join, prefixes, resolve,
 };
-use pyn_core::{ObjectId, PynError, RepoId, Result};
+use pyn_core::{Mode, ObjectId, PynError, RepoId, Result, Revision};
 use pyn_object::{FileMode, TreeEntry, parse_tree};
 use sqlx::{PgConnection, PgPool, Row};
 
@@ -43,6 +43,8 @@ pub(crate) struct Indexer {
     roots: HashMap<String, (ObjectId, i64)>,
     /// Record numbers taken from the sequence and not used yet, and the rows waiting for `flush`.
     spare: Vec<i64>,
+    /// Restamps read ahead for commits not indexed yet, taken as each is.
+    restamps: HashMap<ObjectId, Vec<(String, u64)>>,
     records_waiting: Vec<(i64, String, Vec<u8>)>,
     roots_waiting: Vec<(String, i64)>,
     events_waiting: Vec<(String, i64)>,
@@ -66,6 +68,43 @@ impl Indexer {
                 self.trees.insert(id.to_hex(), Arc::new(entries));
             }
         }
+    }
+
+    /// Spares the query for a commit whose pointers hold no exclusive revision.
+    pub(crate) fn pointed(&mut self, commit: &ObjectId, pointed: &[Revision]) {
+        let exclusive = |r: &Revision| r.mode == Some(Mode::Exclusive) && !r.deleted;
+        if !pointed.iter().any(exclusive) {
+            self.restamps.insert(*commit, Vec::new());
+        }
+    }
+
+    /// Reads, in one query, the exclusive files each of `commits` points at a new revision of, with the commit number
+    /// that made each.
+    pub(crate) async fn load_restamps(
+        &mut self,
+        conn: &mut PgConnection,
+        repo: &RepoId,
+        commits: &[ObjectId],
+    ) -> Result<()> {
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT p.commit_id, p.path, r.commit_no FROM commit_pointers p
+             JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+             WHERE p.repo = $1 AND p.commit_id = ANY($2) AND r.mode = 'exclusive' AND NOT r.deleted",
+        )
+        .bind(repo.as_str())
+        .bind(commits.iter().map(ObjectId::to_hex).collect::<Vec<_>>())
+        .fetch_all(conn)
+        .await
+        .map_err(db)?;
+        for commit in commits {
+            self.restamps.insert(*commit, Vec::new());
+        }
+        for (commit, path, seq) in rows {
+            let commit = object_id(&commit, "commit id")?;
+            let seq = stored(seq, "commit number")?;
+            self.restamps.entry(commit).or_default().push((path, seq));
+        }
+        Ok(())
     }
 
     /// Writes the record of `c`'s root tree and what it needs below. False, writing nothing, when a parent is not indexed
@@ -110,6 +149,11 @@ impl Indexer {
             };
             above.push(*found);
         }
+        if !self.restamps.contains_key(c.id) {
+            self.load_restamps(conn, repo, std::slice::from_ref(c.id))
+                .await?;
+        }
+        let stamps = Stamps::new(&self.restamps.remove(c.id).unwrap_or_default());
         let (mark, events_mark) = (self.records_waiting.len(), self.events_waiting.len());
         let first = above.first().map(|(tree, _)| *tree);
         let mut root = if above.iter().any(|(_, record)| *record == SKIPPED) {
@@ -124,7 +168,8 @@ impl Indexer {
                 &above,
             )
             .await?;
-            self.build(conn, repo, *c.tree, above, c.seq).await?
+            self.build(conn, repo, *c.tree, above, (c.seq, stamps.as_ref()))
+                .await?
         };
         if root.is_some() && !self.presence(conn, repo, first, *c.tree, c.seq).await? {
             root = None;
@@ -323,11 +368,12 @@ impl Indexer {
         repo: &'a RepoId,
         tree: ObjectId,
         parents: Vec<(ObjectId, i64)>,
-        seq: u64,
+        (seq, stamps): (u64, Option<&'a Stamps>),
     ) -> Built<'a> {
         Box::pin(async move {
             if let Some((same, record)) = parents.first()
                 && *same == tree
+                && stamps.is_none()
             {
                 return Ok(Some(*record));
             }
@@ -370,6 +416,15 @@ impl Indexer {
                         level_records.extend(below.iter().copied());
                         Some(below)
                     }
+                    Answer::Kept(slot)
+                        if entry.mode.is_tree()
+                            && stamps.is_some_and(|s| s.below(&entry.name).is_some()) =>
+                    {
+                        let child = stored::<_, i64>(slot.child, "index record")?;
+                        level.push(entry.id);
+                        level_records.push((entry.id, child));
+                        Some(vec![(entry.id, child)])
+                    }
                     _ => None,
                 });
             }
@@ -379,32 +434,37 @@ impl Indexer {
                 .await?;
             let mut slots = Vec::with_capacity(entries.len());
             for ((entry, answer), below) in entries.iter().zip(answers).zip(plan) {
-                slots.push(match answer {
-                    Answer::Kept(slot) => slot,
-                    Answer::Rebuilt { last, .. } => {
-                        let below = below.unwrap_or_default();
-                        let Some(child) = self.build(conn, repo, entry.id, below, seq).await?
+                let (last, kept) = match &answer {
+                    Answer::Kept(slot) => (slot.last, slot.stamp),
+                    Answer::Rebuilt { last, .. } => (*last, 0),
+                    Answer::Own { .. } => (seq, 0),
+                };
+                slots.push(match (answer, below) {
+                    (_, Some(below)) => {
+                        let stamps = stamps.and_then(|s| s.below(&entry.name));
+                        let Some(child) = self
+                            .build(conn, repo, entry.id, below, (seq, stamps))
+                            .await?
                         else {
                             return Ok(None);
                         };
                         Slot {
                             last,
                             child: stored(child, "index record")?,
+                            stamp: 0,
                         }
                     }
-                    Answer::Own { .. } if !entry.mode.is_tree() => Slot {
-                        last: seq,
-                        child: 0,
-                    },
-                    Answer::Own { .. } => {
-                        let below = below.unwrap_or_default();
-                        let Some(child) = self.build(conn, repo, entry.id, below, seq).await?
-                        else {
-                            return Ok(None);
-                        };
+                    (Answer::Kept(slot), None) if entry.mode.is_tree() => slot,
+                    (answer, None) => {
+                        let new = stamps.and_then(|s| s.files.get(entry.name.as_slice()));
+                        let stamp = new.copied().unwrap_or(kept);
                         Slot {
-                            last: seq,
-                            child: stored(child, "index record")?,
+                            last,
+                            child: match answer {
+                                Answer::Kept(slot) => slot.child,
+                                _ => 0,
+                            },
+                            stamp: if stamp == last { 0 } else { stamp },
                         }
                     }
                 });
@@ -476,6 +536,35 @@ impl Indexer {
         let slots = Arc::new(slots);
         self.records.insert(record, slots.clone());
         Ok(Some(slots))
+    }
+}
+
+/// A commit's restamped files in one folder, by name, and those below it.
+#[derive(Default)]
+struct Stamps {
+    files: HashMap<Vec<u8>, u64>,
+    folders: HashMap<Vec<u8>, Stamps>,
+}
+
+impl Stamps {
+    fn new(paths: &[(String, u64)]) -> Option<Self> {
+        let mut root = Self::default();
+        for (path, seq) in paths {
+            let mut at = &mut root;
+            let mut names = path.split('/').peekable();
+            while let Some(name) = names.next() {
+                if names.peek().is_some() {
+                    at = at.folders.entry(name.into()).or_default();
+                } else {
+                    at.files.insert(name.into(), *seq);
+                }
+            }
+        }
+        (!paths.is_empty()).then_some(root)
+    }
+
+    fn below(&self, name: &[u8]) -> Option<&Self> {
+        self.folders.get(name)
     }
 }
 
@@ -598,8 +687,12 @@ async fn fill_once(
         skip_failed: true,
         ..Indexer::default()
     };
-    for row in &rows {
-        let id = object_id(row.get("id"), "commit id")?;
+    let ids = rows
+        .iter()
+        .map(|r| object_id(r.get("id"), "commit id"))
+        .collect::<Result<Vec<_>>>()?;
+    index.load_restamps(&mut tx, repo, &ids).await?;
+    for (row, id) in rows.iter().zip(ids) {
         let tree = object_id(row.get("tree"), "commit tree")?;
         let parents = row
             .get::<Vec<String>, _>("parents")
@@ -1144,7 +1237,7 @@ fn lowest_reach(up: &[Vec<usize>]) -> Vec<usize> {
 
 /// The slot of `path` under each of `roots`, level by level with a query for the trees and one for the records of a
 /// level; `None` when something it needs is missing.
-async fn read_down(
+pub(crate) async fn read_down(
     pool: &PgPool,
     repo: &RepoId,
     roots: Vec<Node>,

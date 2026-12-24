@@ -18,16 +18,16 @@ use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FolderUsage, ForkCopy,
-    ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject,
-    Lock, LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant,
-    MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person,
-    PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM,
-    RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
-    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
-    ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId,
-    TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard,
-    subtree_ids,
+    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FileVersion,
+    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder,
+    LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase, LockChange,
+    LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek,
+    PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError,
+    REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink,
+    RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode,
+    Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag,
+    TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility,
+    WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -47,6 +47,7 @@ mod agents;
 mod audit;
 mod branch_migration;
 mod counts;
+mod file_at;
 mod folds;
 mod hashing;
 mod history;
@@ -837,7 +838,7 @@ async fn draft_with(
 async fn store_commit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
-    seq: u64,
+    (seq, pushed_by): (u64, &UserId),
     branch: Option<&str>,
     draft: &CommitDraft,
     revisions: &[Revision],
@@ -853,10 +854,6 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
-    let mut index = tree_index::Indexer::default();
-    index.seed(&draft.trees);
-    insert_commit(tx, repo, seq, &draft.record, None, &mut index).await?;
-    index.flush(tx, repo).await?;
     for r in revisions {
         sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision) VALUES ($1, $2, $3, $4)",
@@ -869,6 +866,11 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
+    let mut index = tree_index::Indexer::default();
+    index.seed(&draft.trees);
+    index.pointed(&draft.record.id, revisions);
+    insert_commit(tx, repo, (seq, pushed_by), &draft.record, None, &mut index).await?;
+    index.flush(tx, repo).await?;
     counts::count_commit(tx, repo, &draft.record.id).await?;
     keep_policy(tx, repo, &draft.record.id).await?;
     if let Some(branch) = branch {
@@ -886,7 +888,7 @@ async fn store_commit(
 async fn insert_commit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
-    seq: u64,
+    (seq, pushed_by): (u64, &UserId),
     c: &Commit,
     kept: Option<&pushed::Kept>,
     index: &mut tree_index::Indexer,
@@ -894,8 +896,8 @@ async fn insert_commit(
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
                               committer_name, committer_email, committer_offset, created_at, message, signature, changeset, parents, raw, authored_at,
-                              file_count, exclusive_count, newest_at, policy_commit)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
+                              file_count, exclusive_count, newest_at, policy_commit, pushed_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
     )
     .bind(repo.as_str())
     .bind(column(seq, "sequence")?)
@@ -922,6 +924,7 @@ async fn insert_commit(
         kept.and_then(|k| k.policy)
             .map(|p| p.map(|c| c.to_hex()).unwrap_or_default()),
     )
+    .bind(pushed_by.as_str())
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -2964,7 +2967,8 @@ impl MetadataStore for PgMetadataStore {
             released
                 .extend(release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?);
         }
-        store_commit(&mut tx, repo, seq, Some(branch), &draft, &out).await?;
+        let by = guard.writer().account();
+        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &out).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         self.queue_moved(
             &mut tx,
@@ -3257,8 +3261,16 @@ impl MetadataStore for PgMetadataStore {
                 .map_err(db)?;
         }
         if import {
-            let written =
-                import::write(&mut tx, repo, branch, commits, seq, (&held, &last_use), tip).await?;
+            let written = import::write(
+                &mut tx,
+                repo,
+                branch,
+                commits,
+                (seq, pusher.account()),
+                (&held, &last_use),
+                tip,
+            )
+            .await?;
             out = written.revisions;
             released.extend(written.released);
         } else {
@@ -3322,7 +3334,13 @@ impl MetadataStore for PgMetadataStore {
                     trees: c.trees,
                 };
                 progress
-                    .commit(&mut tx, repo, seq, &draft, (&pointed, &priors))
+                    .commit(
+                        &mut tx,
+                        repo,
+                        (seq, pusher.account()),
+                        &draft,
+                        (&pointed, &priors),
+                    )
                     .await?;
                 if !c.side {
                     moved_to = Some(draft.record.id);
@@ -3533,7 +3551,8 @@ impl MetadataStore for PgMetadataStore {
             release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?;
         }
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
-        store_commit(&mut tx, repo, seq, Some(branch), &draft, &pointed).await?;
+        let by = guard.writer().account();
+        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &pointed).await?;
         self.queue_moved(
             &mut tx,
             events,
@@ -4313,6 +4332,24 @@ impl MetadataStore for PgMetadataStore {
         };
         self.get_revision(repo, path, RevisionId(stored(id, "revision id")?))
             .await
+    }
+
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        file_at::read(&self.pool, repo, commit, path).await
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<pyn_core::FileVersion>> {
+        file_at::removal_of(&self.pool, repo, commit, path).await
     }
 
     async fn revisions_at(

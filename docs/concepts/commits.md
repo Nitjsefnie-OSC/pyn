@@ -569,10 +569,10 @@ already published. Nothing is sent: the result is an unpublished commit like any
   against an edit is a conflict. A file that the server's tip of the branch does not have takes its mode
   [as in a merge](merging.md#merges-in-a-workspace-with-local-commits); the policy file that decides is that of the
   branch with the commits applied so far. An exclusive path only the picked commit changed is taken (the server asks for
-  the lock at push, as for any local commit). An exclusive path both sides changed is always a conflict, even when the person holds
-  its lock: they choose a side with `pyn checkout --ours|--theirs`, stage it and conclude. Concluding needs the lock for the
-  person's own version or new content, and none for the file as the server's tip has it; an earlier local commit that
-  changed the file still needs it at push. A commit that changes nothing here is dropped and said so.
+  the lock at push, as for any local commit). An exclusive path both sides changed is always a conflict, even when the
+  person holds its lock: they choose a side with `pyn checkout --ours|--theirs`, stage it and conclude. Concluding needs
+  the lock for the person's own version or new content, and none for the file as the server's tip has it; an earlier
+  local commit that changed the file still needs it at push. A commit that changes nothing here is dropped and said so.
 - **Stopping.** A conflict stops the run with the clean changes and the markers in the working tree, recorded in the same
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick
   --continue` (or `pyn commit`) records the resolved commit and goes on, `--skip` drops it and goes on, and `--abort` (or

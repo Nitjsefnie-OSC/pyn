@@ -492,20 +492,34 @@ fn the_policy_file_of_the_new_base_gives_new_files_their_mode() {
 }
 
 #[test]
-fn a_policy_file_replayed_before_an_edit_gives_a_new_file_its_mode() {
+fn each_replayed_commit_takes_the_mode_of_a_new_file_from_the_policy_before_it() {
     let (env, ws) = with_local();
-    // Exclusive under the initial policy, so only the replayed policy file shares it.
-    let path = "Content/new.obj";
-    commit_local(&env, &ws, path, "one\ntwo\nthree\n", "new file");
+    // The initial policy shares the first two; only the policy file `main` adds after editing them shares the last.
+    let (early, late) = (["Source/new.cpp", "Source/new.h"], "Content/new.obj");
+    let edit_all = |text: &str| {
+        for path in early.into_iter().chain([late]) {
+            commit_local(&env, &ws, path, text, path);
+        }
+    };
+    edit_all("one\ntwo\nthree\n");
     env.ok(&ws, "alice", &["switch", "-c", "topic"]);
-    commit_local(&env, &ws, path, "ONE\ntwo\nthree\n", "first line");
+    edit_all("ONE\ntwo\nthree\n");
     env.ok(&ws, "alice", &["switch", "main"]);
+    for path in early {
+        commit_local(&env, &ws, path, "one\ntwo\nTHREE\n", path);
+    }
     let policy = "[meta]\ndefault = \"shared\"\n";
     commit_local(&env, &ws, ".pyn/pyn.toml", policy, "policy");
-    commit_local(&env, &ws, path, "one\ntwo\nTHREE\n", "last line");
+    commit_local(&env, &ws, late, "one\ntwo\nTHREE\n", late);
 
+    env.take_requests();
     env.ok(&ws, "alice", &["rebase", "topic"]);
-    assert_eq!(read(&ws, path), "ONE\ntwo\nTHREE\n");
+    let mut asked = env.take_requests();
+    asked.retain(|r| r.ends_with("/policy"));
+    assert_eq!(asked.len(), 1, "asked once for both commits: {asked:?}");
+    for path in early.into_iter().chain([late]) {
+        assert_eq!(read(&ws, path), "ONE\ntwo\nTHREE\n", "{path}");
+    }
 }
 
 #[test]

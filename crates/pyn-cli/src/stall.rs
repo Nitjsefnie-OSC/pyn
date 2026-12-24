@@ -1,9 +1,9 @@
 //! Sends a request with a large body, giving up only after a time without progress, not after a total.
 
 use std::io::{self, Read};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::{RequestBuilder, Response};
@@ -16,6 +16,7 @@ pub struct Progress {
     began: Instant,
     last: Arc<AtomicU64>,
     given_up: Arc<AtomicBool>,
+    body: Arc<Mutex<Option<Box<dyn Read + Send>>>>,
 }
 
 impl Progress {
@@ -24,6 +25,7 @@ impl Progress {
             began: Instant::now(),
             last: Arc::default(),
             given_up: Arc::default(),
+            body: Arc::default(),
         }
     }
 
@@ -36,29 +38,53 @@ impl Progress {
         let last = Duration::from_millis(self.last.load(Ordering::Relaxed));
         self.began.elapsed().saturating_sub(last)
     }
-}
 
-/// A request body that notes each read, which the connection makes only when it can send more.
-pub struct Watched<R> {
-    inner: R,
-    progress: Progress,
-}
+    /// Drops the body, so what writes into it fails rather than waits on a connection that takes no more.
+    fn give_up(&self) {
+        self.given_up.store(true, Ordering::SeqCst);
+        match self.body.try_lock() {
+            Ok(mut body) => *body = None,
+            Err(TryLockError::Poisoned(body)) => *body.into_inner() = None,
+            // Being read: the reader drops it.
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
 
-impl<R> Watched<R> {
-    pub fn new(inner: R, progress: Progress) -> Self {
-        Self { inner, progress }
+    fn drop_body_if_given_up(&self) -> bool {
+        let given_up = self.given_up.load(Ordering::SeqCst);
+        if given_up {
+            *self.body.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        given_up
     }
 }
 
-impl<R: Read> Read for Watched<R> {
+/// A request body that notes each read, which the connection makes only when it can send more.
+pub struct Watched(Progress);
+
+impl Watched {
+    pub fn new(inner: impl Read + Send + 'static, progress: Progress) -> Self {
+        *progress.body.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(inner));
+        Self(progress)
+    }
+}
+
+impl Read for Watched {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.progress.given_up.load(Ordering::Relaxed) {
+        let progress = &self.0;
+        progress.touch();
+        let read = progress
+            .body
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .map(|inner| inner.read(buf));
+        progress.touch();
+        // Checked once unlocked, so a body given up on during the read is dropped here.
+        if progress.drop_body_if_given_up() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.progress.touch();
-        let n = self.inner.read(buf)?;
-        self.progress.touch();
-        Ok(n)
+        read.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into()))
     }
 }
 
@@ -102,7 +128,7 @@ pub fn send(request: RequestBuilder, progress: &Progress, limit: Duration) -> Re
     loop {
         let left = limit.saturating_sub(progress.idle());
         if left.is_zero() {
-            progress.given_up.store(true, Ordering::Relaxed);
+            progress.give_up();
             return Err(Failed::Stalled);
         }
         match head_rx.recv_timeout(left) {

@@ -257,8 +257,9 @@ of its body). Every frame is checked against its id as it is read, as the JSON r
 without its end marker or with anything after it, is refused. Readers hold one frame at a time.
 
 `POST /v1/repos/{owner}/{name}/push/packed?branch=&revisions=` takes a pack of blobs (the CLI sends those at or under 1 MiB,
-as many as keep the pack within its `upload_part_size` setting, 32 MiB by default, and sends the rest first in packs of
-their own, below), chunks, assemblies, trees and commits, and answers as `POST .../push` does. With `revisions=paths` the
+as many as keep the pack within its `upload_part_size` setting, 32 MiB by default, up to 2,000, and sends the rest first
+in packs of their own, below, so that each request is answered within the client's wait), chunks, assemblies, trees and
+commits, and answers as `POST .../push` does. With `revisions=paths` the
 answer lists, instead of every revision in full, each path the push changed once, at its last revision, as
 `paths: [{path, revision, mode, deleted}]`, with `counts: {commits, revisions}`; `revisions` is then empty and the full
 revisions stay readable through the history routes. `revisions=all`, the default, answers as before. The CLI asks for
@@ -274,7 +275,8 @@ over 64 MiB in all.
 
 `POST /v1/repos/{owner}/{name}/objects/packed` stores the blob, chunk and assemble frames of a pack as `PUT .../objects`
 stores each (the same permission, upload slots and limits, frames checked against their ids) and answers `204`; any other
-frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack. The server stores the
+frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack, at most 2,000 to a
+pack from the CLI. The server stores the
 blobs and chunks of either route several at a time (at most 16 and 64 MiB of them), so the writes of a pack of many small
 files overlap, and stores a frame repeated in a pack once; an assembly names at most as many chunks as the largest object
 holds. When either route refuses a pack part way, it reads and discards the rest of the body (up to 256 MiB) before it
@@ -504,7 +506,8 @@ says there is nothing to push).
   a merge took from the fetched side), then sends the commits and the trees they need in one `POST .../push`, merge commits
   included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
   streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
-  assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge of commits the server lacks takes
+  assembly, and small files beyond `upload_part_size` or 2,000 go first in `POST .../objects/packed` packs.
+  The local history must contain the fetched tip, else `non-fast-forward`; a merge of commits the server lacks takes
   them along as [side commits](#side-commits). It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` or `pyn rebase` made is
   sent as the server's own fast-forward instead
   ([merging](merging.md#merges-in-a-workspace-with-local-commits)). On success the

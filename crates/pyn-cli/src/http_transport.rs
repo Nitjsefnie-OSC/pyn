@@ -183,7 +183,11 @@ impl HttpTransport {
 }
 
 fn client(connect_limit: Duration, timeout: Option<Duration>) -> Result<Client> {
-    Client::builder()
+    let builder = Client::builder();
+    // reqwest's 30 s default drops the connection while a busy server leaves a push unread; `STALL_TIMEOUT` governs.
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(None);
+    builder
         .connect_timeout(connect_limit)
         .timeout(timeout)
         .redirect(redirects())
@@ -426,6 +430,25 @@ mod tests {
         assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 
+    #[test]
+    fn a_stalled_stream_closes_its_pipe() {
+        let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = deaf.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let _held: Vec<_> = deaf.incoming().collect();
+        });
+        let mut http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        http.stall = Duration::from_millis(500);
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let (tx, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(writer.write_all(&vec![0; 64 << 20])));
+        let out = http.send(Call::new(reqwest::Method::POST, "/v1/push").stream(reader));
+        let err = out.err().unwrap();
+        assert!(err.downcast_ref::<Unreachable>().unwrap().offline.is_some());
+        let written = written.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
     /// Gives one byte at a time, `gap` apart.
     struct Trickle {
         left: usize,
@@ -442,6 +465,37 @@ mod tests {
             buf[0] = b'x';
             Ok(1)
         }
+    }
+
+    /// Longer than reqwest's own 30 s limit on unacknowledged data, so the test cannot be shorter.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_busy_past_thirty_seconds_does_not_cut_an_upload() {
+        const SIZE: usize = 32 << 20;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            std::thread::sleep(Duration::from_secs(45));
+            let mut seen = Vec::new();
+            let mut buf = vec![0u8; 1 << 16];
+            while !seen.ends_with(b"0\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    return;
+                }
+                seen.extend_from_slice(&buf[..n]);
+                seen.drain(..seen.len().saturating_sub(5));
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone");
+        });
+        let http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        let body = std::io::Cursor::new(vec![b'x'; SIZE]);
+        let call = Call::new(reqwest::Method::POST, "/v1/pack").stream(body);
+        let mut answer = String::new();
+        let mut reply = http.send(call).unwrap().into_reader();
+        reply.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "done");
     }
 
     #[test]

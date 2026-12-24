@@ -2396,9 +2396,11 @@ fn pushed_paths(response: &api::PushResponse) -> Vec<api::PushedPath> {
     last.into_values().collect()
 }
 
+/// The most blobs one pack carries, so the server answers within the client's wait however small they are.
+const PACK_BLOBS: usize = 2_000;
+
 /// One packed push, streamed as it is built: small blobs, the assemblies of large ones (their chunks go up first, in
-/// parallel), trees and commits. Small blobs that would take the pack past `api.part_size` go up first in packs of
-/// their own, each within that size.
+/// parallel), trees and commits. Small blobs past `api.part_size` or `PACK_BLOBS` go up first in packs of their own.
 fn push_packed(
     api: &Api,
     store: &LocalStore,
@@ -2446,11 +2448,11 @@ fn push_packed(
     let (mut packed, mut aside) = (Vec::new(), Vec::new());
     for (id, path, len) in small {
         match room.checked_sub(framed(len)) {
-            Some(left) => {
+            Some(left) if packed.len() < PACK_BLOBS => {
                 room = left;
                 packed.push(id);
             }
-            None => aside.push((id, path, len)),
+            _ => aside.push((id, path, len)),
         }
     }
     store_aside(api, &aside, budget, read)?;
@@ -2471,29 +2473,35 @@ fn push_packed(
     })
 }
 
-/// Stores the small blobs a push pack has no room for, in packs of at most `budget` bytes before compression; a
-/// server without the route takes them one request each.
+/// Splits `items` in order into packs of at most `budget` bytes before compression and `PACK_BLOBS` items.
+fn pack_groups<T>(items: &[T], len: impl Fn(&T) -> usize, budget: usize) -> Vec<Vec<&T>> {
+    let mut groups: Vec<Vec<&T>> = Vec::new();
+    let mut size = 0;
+    for item in items {
+        let framed = len(item) + pyn_pack::FRAME_HEAD;
+        match groups.last_mut() {
+            Some(group) if size + framed <= budget && group.len() < PACK_BLOBS => {
+                group.push(item);
+                size += framed;
+            }
+            _ => {
+                groups.push(vec![item]);
+                size = pyn_pack::MAGIC.len() + 1 + framed;
+            }
+        }
+    }
+    groups
+}
+
+/// Stores the small blobs a push pack has no room for, in packs of their own; a server without the route takes them
+/// one request each.
 fn store_aside(
     api: &Api,
     aside: &[(ObjectId, &String, usize)],
     budget: usize,
     read: impl Fn(&ObjectId) -> Result<Vec<u8>> + Sync,
 ) -> Result<()> {
-    let mut groups: Vec<Vec<&(ObjectId, &String, usize)>> = Vec::new();
-    let mut size = 0;
-    for blob in aside {
-        let framed = blob.2 + pyn_pack::FRAME_HEAD;
-        match groups.last_mut() {
-            Some(group) if size + framed <= budget => {
-                group.push(blob);
-                size += framed;
-            }
-            _ => {
-                groups.push(vec![blob]);
-                size = pyn_pack::MAGIC.len() + 1 + framed;
-            }
-        }
-    }
+    let groups = pack_groups(aside, |blob| blob.2, budget);
     for (n, group) in groups.iter().enumerate() {
         let stored = packed::store(api, |pack| {
             for (id, ..) in group {
@@ -2750,6 +2758,19 @@ fn print_pushed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_of_small_blobs_are_bounded_by_bytes_and_by_count() {
+        let sizes = |items: &[usize], budget| -> Vec<usize> {
+            pack_groups(items, |n| *n, budget)
+                .iter()
+                .map(Vec::len)
+                .collect()
+        };
+        let tiny = vec![1; PACK_BLOBS * 2 + 1];
+        assert_eq!(sizes(&tiny, 1 << 30), [PACK_BLOBS, PACK_BLOBS, 1]);
+        assert_eq!(sizes(&[600, 600, 600], 1500), [2, 1]);
+    }
 
     fn api_error(code: &str) -> anyhow::Error {
         ApiError {

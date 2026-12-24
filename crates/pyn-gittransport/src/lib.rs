@@ -23,4 +23,4 @@ pub use error::{Error, Result};
 pub use http::{HttpTransport, USER_AGENT};
 pub use local::LocalTransport;
 pub use ssh::{SshTransport, Variant, remote_command};
-pub use url::{RemoteUrl, SshUrl, redact_text, rewrite};
+pub use url::{RemoteUrl, SshUrl, redact_text, rewrite, scoped_value};

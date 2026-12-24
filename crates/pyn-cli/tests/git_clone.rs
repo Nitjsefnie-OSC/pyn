@@ -7,9 +7,12 @@ use crate::gitsrv;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gitsrv::*;
@@ -790,8 +793,6 @@ fn the_probe_wait_fails_at_its_deadline_when_no_probe_is_made() {
 
 #[test]
 fn the_probe_wait_rejects_an_entry_its_deadline_has_already_expired() {
-    use std::io::Write;
-
     let mut t = Rig::new("sha1", Via::Http);
     let server = t.server.take().unwrap();
     server.clear_log();
@@ -827,13 +828,178 @@ fn a_pyn_server_answering_the_probe_is_cloned_as_a_pyn_server() {
 }
 
 #[test]
-fn a_silent_server_is_tried_as_git_and_the_failure_mentions_a_pyn_server() {
+fn a_server_that_does_not_answer_is_reported_as_such() {
     let t = Rig::new("sha1", Via::Ssh);
     // Nothing listens on port 1; a released port could be taken by another process and answer.
     let p = t.pyn_clone("http://127.0.0.1:1/team/r.git", &[], Some("never"));
     assert_eq!(p.code, 128, "{}", p.stderr);
-    assert!(p.stderr.contains("pyn server"), "{}", p.stderr);
+    assert!(p.stderr.contains("did not answer"), "{}", p.stderr);
     assert!(!t.pyn_dir("never").exists());
+
+    let p = t.pyn_clone(
+        "http://someone:s3cret@127.0.0.1:1/team/r.git",
+        &[],
+        Some("never"),
+    );
+    assert_eq!(p.code, 128, "{}", p.stderr);
+    assert!(!p.stderr.contains("s3cret"), "{}", p.stderr);
+}
+
+/// Answers one request per connection with `answer(target)`: status line, content type and body.
+fn fake_host(
+    answer: impl Fn(&str) -> (&'static str, &'static str, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let targets = Arc::new(Mutex::new(Vec::new()));
+    let seen = targets.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let target = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            let mut header = String::new();
+            while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
+                header.clear();
+            }
+            seen.lock().unwrap().push(target.clone());
+            let (status, kind, body) = answer(&target);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, targets)
+}
+
+fn pyn_clone_in(dir: &Path, url: &str) -> Out {
+    out_of(
+        Command::new(env!("CARGO_BIN_EXE_pyn"))
+            .current_dir(dir)
+            .args(["clone", url, "dest"])
+            .env_clear()
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn a_pyn_server_slow_to_answer_the_probe_is_not_taken_for_a_git_remote() {
+    let (url, targets) = fake_host(|target| {
+        if target == "/openapi.json" {
+            std::thread::sleep(Duration::from_secs(5));
+            let document = r#"{"paths":{"/v1/registration":{}}}"#;
+            ("200 OK", "application/json", document.into())
+        } else {
+            ("404 Not Found", "text/plain", String::new())
+        }
+    });
+    let dir = tempdir().unwrap();
+    pyn_clone_in(dir.path(), &format!("{url}/team/r"));
+    let targets = targets.lock().unwrap();
+    assert!(targets.len() > 1, "{targets:?}");
+    assert!(
+        targets.iter().all(|s| !s.contains("info/refs")),
+        "{targets:?}"
+    );
+}
+
+// The advertisement of an empty repository, as `git http-backend` sends it.
+#[test]
+fn a_git_host_whose_probe_fails_is_still_cloned() {
+    let (url, _) = fake_host(|target| {
+        if !target.contains("info/refs") {
+            return ("503 Service Unavailable", "text/plain", String::new());
+        }
+        let pkt = |line: String| format!("{:04x}{line}", line.len() + 4);
+        let refs = format!(
+            "{}0000{}0000",
+            pkt("# service=git-upload-pack\n".into()),
+            pkt(format!(
+                "{} capabilities^{{}}\0agent=git/2\n",
+                "0".repeat(40)
+            )),
+        );
+        (
+            "200 OK",
+            "application/x-git-upload-pack-advertisement",
+            refs,
+        )
+    });
+    let dir = tempdir().unwrap();
+    let o = pyn_clone_in(dir.path(), &format!("{url}/team/served.git"));
+    assert_ok(&o);
+    assert!(dir.path().join("dest/.git").is_dir());
+}
+
+#[test]
+fn a_refused_credential_is_not_reported_as_a_missing_repository() {
+    let (url, _) = fake_host(|target| {
+        let status = if target.contains("info/refs") {
+            "403 Forbidden"
+        } else {
+            "503 Service Unavailable"
+        };
+        (status, "text/plain", String::new())
+    });
+    let dir = tempdir().unwrap();
+    let o = pyn_clone_in(dir.path(), &format!("{url}/team/r.git"));
+    assert_eq!(o.code, 128, "{}", o.stderr);
+    assert!(
+        !o.stderr.contains("no git repository answered"),
+        "{}",
+        o.stderr
+    );
+}
+
+fn pyn_document(_: &str) -> (&'static str, &'static str, String) {
+    let document = r#"{"paths":{"/v1/registration":{}}}"#;
+    ("200 OK", "application/json", document.into())
+}
+
+fn proxy_in(dir: &Path, proxy: &str) {
+    fs::write(
+        dir.join(".gitconfig"),
+        format!("[http]\n\tproxy = {proxy}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_probe_goes_through_the_git_proxy() {
+    let (proxy, targets) = fake_host(pyn_document);
+    let dir = tempdir().unwrap();
+    proxy_in(dir.path(), &proxy);
+    pyn_clone_in(dir.path(), "http://pyn.invalid/team/r");
+    let targets = targets.lock().unwrap();
+    assert_eq!(
+        targets.first().map(String::as_str),
+        Some("http://pyn.invalid/openapi.json")
+    );
+    assert!(
+        targets.iter().all(|s| !s.contains("info/refs")),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn a_pyn_server_the_git_proxy_cannot_reach_is_still_found() {
+    let (url, targets) = fake_host(pyn_document);
+    let dir = tempdir().unwrap();
+    proxy_in(dir.path(), "http://127.0.0.1:1");
+    pyn_clone_in(dir.path(), &format!("{url}/team/r"));
+    let targets = targets.lock().unwrap();
+    assert!(targets.len() > 1, "{targets:?}");
+    assert!(
+        targets.iter().all(|s| !s.contains("info/refs")),
+        "{targets:?}"
+    );
 }
 
 #[test]

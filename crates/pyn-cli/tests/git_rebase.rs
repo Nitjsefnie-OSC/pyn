@@ -72,8 +72,12 @@ impl Env {
     }
 
     fn pyn_env(&self, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_pyn"))
-            .args(args)
+        self.pyn_command(cwd, args, envs).output().unwrap()
+    }
+
+    fn pyn_command(&self, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pyn"));
+        cmd.args(args)
             .current_dir(cwd)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("xdg"))
@@ -84,9 +88,8 @@ impl Env {
             .env("PYN_CONFIG_DIR", self.home.join("pyn-config"))
             .env_remove("PYN_SERVER")
             .env_remove("PYN_REPO")
-            .envs(envs.iter().copied())
-            .output()
-            .unwrap()
+            .envs(envs.iter().copied());
+        cmd
     }
 }
 
@@ -1884,6 +1887,61 @@ fn note_rewriting_follows_its_settings() {
             p.notes(&label);
         }
     });
+}
+
+#[test]
+fn note_rewriting_matches_ref_patterns_like_git() {
+    both_formats(|f| {
+        let cases: [(&str, &[&str]); 5] = [
+            ("refs/notes/[c]ommits", &["commits"]),
+            ("refs/notes/[!x]*", &["commits"]),
+            ("refs/notes/[[:lower:]]*", &["commits", "x/deep"]),
+            (r"refs/notes/\commit?", &["commits"]),
+            // Without a wildcard the name is literal, backslash included.
+            (r"refs/notes/\commits", &[]),
+        ];
+        for (pattern, copied) in cases {
+            let p = history(f);
+            p.on("clean");
+            p.config("notes.rewriteRef", pattern);
+            p.note("clean", "note");
+            p.both(|env, d| {
+                env.ok(d, &["notes", "--ref=x/deep", "add", "-m", "deep", "clean"]);
+            });
+            let label = format!("{f} {pattern}");
+            assert_eq!(p.same(&["main"], &label), 0);
+            for name in ["commits", "x/deep"] {
+                let notes_ref = format!("--ref={name}");
+                let shown = p.env.git(&p.pyn, &["notes", &notes_ref, "show", "clean"]);
+                assert_eq!(
+                    shown.status.success(),
+                    copied.contains(&name),
+                    "{label}: the note in {name}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_many_star_note_rewrite_pattern_against_a_long_ref_name_finishes() {
+    let p = history("sha1");
+    p.on("clean");
+    p.note("clean", "note");
+    let long = format!("--ref={}", "a".repeat(200));
+    p.env
+        .ok(&p.pyn, &["notes", &long, "add", "-m", "long", "clean"]);
+    let stars = "*a".repeat(40) + "*b";
+    let refs = format!("refs/notes/{stars}:refs/notes/commits");
+    let cmd = p.env.pyn_command(
+        &p.pyn,
+        &["rebase", "main"],
+        &[("GIT_NOTES_REWRITE_REF", refs.as_str())],
+    );
+    let out = common::spawn_with_open_stdin(cmd, std::time::Duration::from_secs(60));
+    let code = out.and_then(|o| o.status.code());
+    assert_eq!(code, Some(0), "None: killed at the limit");
+    assert_eq!(p.env.ok(&p.pyn, &["notes", "show", "clean"]), "note\n");
 }
 
 // Rebasing merges (`--rebase-merges`), `--root`, `--update-refs` and the fork point.

@@ -4290,9 +4290,26 @@ impl MetadataStore for PgMetadataStore {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>> {
-        let found = pointers(&self.pool, repo, commit, Some(&[path.as_str().to_string()])).await?;
-        let Some((_, id)) = found.into_iter().next() else {
-            return Ok(None);
+        // The commit's own pointer needs no walk of the history before it.
+        let own: Option<i64> = sqlx::query_scalar(
+            "SELECT revision FROM commit_pointers WHERE repo = $1 AND commit_id = $2 AND path = $3",
+        )
+        .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .bind(path.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        let id = match own {
+            Some(id) => id,
+            None => {
+                let only = [path.as_str().to_string()];
+                let found = pointers(&self.pool, repo, commit, Some(&only)).await?;
+                let Some((_, id)) = found.into_iter().next() else {
+                    return Ok(None);
+                };
+                id
+            }
         };
         self.get_revision(repo, path, RevisionId(stored(id, "revision id")?))
             .await

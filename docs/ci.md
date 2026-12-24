@@ -161,6 +161,18 @@ thousand versions of a 1 GB file, a million pieces) take minutes, so `make test-
 PYN_MEASURE=1 cargo test -p pyn-postgres --test it -- --ignored --nocapture object_record::measure
 ```
 
+`crates/pyn-server/tests/history_cost.rs` seeds 1,000 and 100,000 commits of the same files and fails when a read or a small
+push takes more than twice as long plus 20 ms on the long history. It is gated the same way and runs weekly, in
+[`history-cost.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/history-cost.yml). The upload
+check and the repository summary are held to that. The other operations still grow
+([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), so each is marked in the test with its cause: it is
+reported and not held to the allowance. A fixed one loses its mark.
+`PYN_MEASURE_SMALL` and `PYN_MEASURE_LARGE` change the sizes:
+
+```
+PYN_MEASURE=1 cargo test --release -p pyn-server --test it -- --ignored --nocapture history_cost
+```
+
 The end-to-end tests (`crates/pyn-cli/tests/common/real.rs`) run the real `pyn-server` binary on port 0 and read the address it took
 from its `listening on` log line, so no two tests race for a port. Run alone, they build `pyn-server` first; `make test` and
 `make test-live` set `E2E_SERVER_PREBUILT=1` instead, since their workspace build already made it and a `cargo build -p pyn-server`

@@ -811,9 +811,18 @@ impl RepoService {
 
     /// The policy file `commit` holds. A deleted one is none, though its revision stays the path's pointer.
     async fn policy_file_at(&self, commit: &ObjectId) -> Result<Option<Revision>> {
-        let policy = RepoPath::new(POLICY_PATH)?;
-        let found = self.meta.revision_at(&self.repo, commit, &policy).await?;
+        let found = self.policy_entry_at(commit).await?;
         Ok(found.filter(|r| !r.deleted))
+    }
+
+    /// The policy path's revision at `commit`, a deletion included, read from the commit that made it: a repository
+    /// without the file has none to search its history for.
+    async fn policy_entry_at(&self, commit: &ObjectId) -> Result<Option<Revision>> {
+        let Some(made) = self.meta.policy_pointer(&self.repo, commit).await? else {
+            return Ok(None);
+        };
+        let policy = RepoPath::new(POLICY_PATH)?;
+        self.meta.revision_at(&self.repo, &made, &policy).await
     }
 
     /// The rules without a policy commit: the import policy while the default branch has no policy file, else the initial.
@@ -870,7 +879,7 @@ impl RepoService {
         tip: &ObjectId,
     ) -> Result<Option<Revision>> {
         let policy = RepoPath::new(POLICY_PATH)?;
-        let Some(top) = self.meta.revision_at(&self.repo, commit, &policy).await? else {
+        let Some(top) = self.policy_entry_at(commit).await? else {
             return Ok(None);
         };
         if self.meta.is_ancestor(&self.repo, &top.commit, tip).await? {
@@ -910,11 +919,15 @@ impl RepoService {
         let Some(tip) = self.default_head().await? else {
             return Ok(());
         };
-        if let Some(head) = self.policy_file_at(&tip).await? {
-            let made = self.policy_commit(head.commit).await?;
-            if self.applied.read_locked().policy.is_some_and(|p| p >= made) {
-                return Ok(());
-            }
+        let Some(at) = self.meta.policy_pointer(&self.repo, &tip).await? else {
+            return Ok(());
+        };
+        // Every request comes here, so an applied policy is not read again.
+        let made = self.policy_commit(at).await?;
+        if self.applied.read_locked().policy.is_some_and(|p| p >= made) {
+            return Ok(());
+        }
+        if let Some(head) = self.policy_file_at(&at).await? {
             let rules = self.parse_policy(&head.content).await?;
             self.apply(made, rules);
         }

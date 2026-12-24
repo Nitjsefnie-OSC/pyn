@@ -1,0 +1,58 @@
+name: History cost
+
+# Weekly check that common reads and small pushes cost the same on a long history (see docs/ci.md). A pull request
+# that touches the test or this file runs it at a small size, so a broken run is caught before the schedule.
+on:
+  schedule:
+    - cron: '23 3 * * 6'
+  pull_request:
+    paths:
+      - 'crates/pyn-server/tests/history_cost.rs'
+      - '.github/workflows/history-cost.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: history-cost-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  history-cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pyn
+          POSTGRES_PASSWORD: pyn
+          POSTGRES_DB: pyn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pyn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PYN_DATABASE_URL: postgres://pyn:pyn@localhost:5432/pyn
+      PYN_MEASURE: '1'
+      PYN_MEASURE_LARGE: ${{ github.event_name == 'pull_request' && '2000' || '100000' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: history-cost
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Measure
+        run: cargo test --locked --release -p pyn-server --test it -- --ignored --nocapture history_cost

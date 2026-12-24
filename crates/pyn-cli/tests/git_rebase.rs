@@ -1,7 +1,7 @@
 //! `pyn rebase` on a git repository, compared with the real `git rebase` on a copy of the same repository: the exit
 //! status, the commits made (same ids), the refs, the index, the work tree, the stash and the `rebase-merge` state
 //! (never the messages; the reflog subjects of `HEAD` only where a test sets `Pair::reflog`). Needs `git` on the PATH
-//! (tests only).
+//! (tests only), except for the tests on [`noted`], which start no git.
 
 use crate::common;
 use crate::script;
@@ -71,9 +71,24 @@ impl Env {
         self.pyn_env(cwd, args, &[])
     }
 
+    /// Runs pyn, which must succeed, and returns what it printed.
+    fn pyn_ok(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = self.pyn(cwd, args);
+        assert!(
+            out.status.success(),
+            "pyn {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     fn pyn_env(&self, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_pyn"))
-            .args(args)
+        self.pyn_command(cwd, args, envs).output().unwrap()
+    }
+
+    fn pyn_command(&self, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pyn"));
+        cmd.args(args)
             .current_dir(cwd)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("xdg"))
@@ -84,9 +99,8 @@ impl Env {
             .env("PYN_CONFIG_DIR", self.home.join("pyn-config"))
             .env_remove("PYN_SERVER")
             .env_remove("PYN_REPO")
-            .envs(envs.iter().copied())
-            .output()
-            .unwrap()
+            .envs(envs.iter().copied());
+        cmd
     }
 }
 
@@ -1884,6 +1898,143 @@ fn note_rewriting_follows_its_settings() {
             p.notes(&label);
         }
     });
+}
+
+/// A repository made by pyn alone: from `base`, `main` (`m1`) and the checked-out `clean` (`c1`, another file), and a
+/// note on `clean` for each `(name, text)` of `notes`. pyn has no `notes` command, so each `refs/notes/<name>` is set to
+/// the commit `git notes add` makes: a root commit whose one file, named by the id of `clean`, holds the text.
+fn noted(format: &str, notes: [(&str, &str); 2]) -> (tempfile::TempDir, Env, PathBuf) {
+    let (tmp, env, dir) = Pair::root();
+    let ok = |args: &[&str]| env.pyn_ok(&dir, args);
+    let commit = |name: &str, text: &str, message: &str| {
+        write(&dir, name, text);
+        ok(&["add", name]);
+        ok(&["commit", "-q", "-m", message]);
+    };
+    ok(&["init-git", "-q", "-b", "main", "--object-format", format]);
+    commit("a", "a\n", "base");
+    ok(&["switch", "-q", "-c", "clean"]);
+    commit("b", "b\n", "c1");
+    ok(&["switch", "-q", "main"]);
+    commit("c", "c\n", "m1");
+    let clean = ok(&["rev-parse", "clean"]);
+    for (name, text) in notes {
+        ok(&["switch", "-q", "--orphan", name]);
+        commit(clean.trim(), text, "Notes added by 'git notes add'");
+        let tip = ok(&["rev-parse", "HEAD"]);
+        write(&dir, &format!(".git/refs/notes/{name}"), &tip);
+    }
+    ok(&["switch", "-q", "clean"]);
+    (tmp, env, dir)
+}
+
+/// The tables are what git ended with on the same steps (recorded by hand with git 2.56.0, with the names and dates of
+/// [`IDENTITY`], for each format and pattern); its exit status was always 0.
+#[test]
+fn note_rewriting_matches_ref_patterns_like_git() {
+    // The ids of `clean`, `refs/notes/commits` and `refs/notes/x/deep`, each before the rebase and after it; a notes
+    // ref whose note is not copied keeps the first.
+    let recorded = [
+        (
+            "sha1",
+            [
+                "f379afca17f50a9ccd993fd9bf545cf8f7a5b3bc",
+                "bd2fbe17d3ddfdf99924b53eef879fbc63828e93",
+            ],
+            [
+                "26027480eddea451bd289c7cb5780192b4d5254e",
+                "beb8e094ded1475452faff8a80d60fd632b5ffe6",
+            ],
+            [
+                "df7ed129ecb69b317dfed356c1b7a21a316c8b3a",
+                "b9ac11da16fc9cef9fbe9fc9fc29ad31a1138b16",
+            ],
+        ),
+        (
+            "sha256",
+            [
+                "80f26b7488352d10cd4b27759f07e00cee9677a34a4431c8aaf03ce041eb8618",
+                "2748455b38cf77932e14a0da1dff9046722c3213fbad13111d04437463587fb2",
+            ],
+            [
+                "e67e1b33dbc78adfcde55ded49f963c0ef1394dd583bd05f8fb1d9887adb8a0f",
+                "561f674e51d1f9348284acdac44045bf907788dd12c168c65ef78338136718e1",
+            ],
+            [
+                "2c6af929b4892debe5264299e0c75a025dfb2f7c720e4683efbc6519e05c49b8",
+                "283db3530ec302c14366ea6fa147911131b7ce8fe127283701a81387f32203e4",
+            ],
+        ),
+    ];
+    // The notes refs in which git copied the note.
+    let cases: [(&str, &[&str]); 5] = [
+        ("refs/notes/[c]ommits", &["commits"]),
+        ("refs/notes/[!x]*", &["commits"]),
+        ("refs/notes/[[:lower:]]*", &["commits", "x/deep"]),
+        (r"refs/notes/\commit?", &["commits"]),
+        // Without a wildcard the name is literal, backslash included.
+        (r"refs/notes/\commits", &[]),
+    ];
+    for (format, clean, commits, deep) in recorded {
+        for (pattern, copied) in cases {
+            let label = format!("{format} {pattern}");
+            let (_tmp, env, dir) = noted(format, [("commits", "note\n"), ("x/deep", "deep\n")]);
+            let id = |rev: &str| env.pyn_ok(&dir, &["rev-parse", rev]).trim().to_string();
+            for (rev, [before, _]) in [
+                ("clean", clean),
+                ("refs/notes/commits", commits),
+                ("refs/notes/x/deep", deep),
+            ] {
+                assert_eq!(id(rev), before, "{label}: the setup's {rev} is not git's");
+            }
+            env.pyn_ok(&dir, &["config", "notes.rewriteRef", pattern]);
+            let out = env.pyn(&dir, &["rebase", "main"]);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{label}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let [_, rebased] = clean;
+            assert_eq!(id("clean"), rebased, "{label}: the rebased clean");
+            for (name, text, [before, after]) in
+                [("commits", "note\n", commits), ("x/deep", "deep\n", deep)]
+            {
+                let copied = copied.contains(&name);
+                let notes_ref = format!("refs/notes/{name}");
+                let want = if copied { after } else { before };
+                assert_eq!(id(&notes_ref), want, "{label}: {notes_ref}");
+                let shown = env.pyn(&dir, &["cat-file", "-p", &format!("{notes_ref}:{rebased}")]);
+                let note = String::from_utf8_lossy(&shown.stdout);
+                assert_eq!(
+                    (shown.status.success(), &*note),
+                    (copied, if copied { text } else { "" }),
+                    "{label}: the note in {name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_many_star_note_rewrite_pattern_against_a_long_ref_name_finishes() {
+    let long = "a".repeat(200);
+    let (_tmp, env, dir) = noted("sha1", [("commits", "note\n"), (long.as_str(), "long\n")]);
+    let stars = "*a".repeat(40) + "*b";
+    // Named again by a pattern and by its name, `commits` is still rewritten once: twice would double its note.
+    let refs =
+        format!("refs/notes/{stars}:refs/notes/commits:refs/notes/commit?:refs/notes/commits");
+    let cmd = env.pyn_command(
+        &dir,
+        &["rebase", "main"],
+        &[("GIT_NOTES_REWRITE_REF", refs.as_str())],
+    );
+    let out = common::spawn_with_open_stdin(cmd, std::time::Duration::from_secs(60));
+    let code = out.and_then(|o| o.status.code());
+    assert_eq!(code, Some(0), "None: killed at the limit");
+    let rebased = env.pyn_ok(&dir, &["rev-parse", "clean"]);
+    let note = format!("refs/notes/commits:{}", rebased.trim());
+    assert_eq!(env.pyn_ok(&dir, &["cat-file", "-p", &note]), "note\n");
 }
 
 // Rebasing merges (`--rebase-merges`), `--root`, `--update-refs` and the fork point.

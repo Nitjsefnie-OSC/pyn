@@ -289,9 +289,8 @@ async fn count_versions(
     Ok(())
 }
 
-/// Fills `path_versions` from the revisions for each repository not filled since its last commit, one transaction each
-/// under the row lock every writer takes first, so no version is counted twice or missed. A repository an older server
-/// wrote to after its fill is counted again. Returns the repositories filled.
+/// Counts each repository not marked as of its last commit (from before the counts, or written by an older server since),
+/// one transaction each under the writers' row lock. Returns the repositories filled.
 pub(crate) async fn fill_path_versions(pool: &PgPool) -> Result<u64> {
     let repos: Vec<String> = sqlx::query_scalar(
         "SELECT r.id FROM repositories r
@@ -358,11 +357,12 @@ async fn fill_paths_of(pool: &PgPool, repo: &RepoId) -> Result<bool> {
     Ok(marked == 1)
 }
 
+/// Raises each path's count to its number of revisions; never lowers one, as not every version has a revision.
 async fn count_revisions(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
     sqlx::query(
-        "INSERT INTO path_versions (repo, path, versions)
+        "INSERT INTO path_versions AS v (repo, path, versions)
          SELECT repo, path, count(*) FROM revisions WHERE repo = $1 GROUP BY repo, path ORDER BY path COLLATE \"C\"
-         ON CONFLICT (repo, path) DO UPDATE SET versions = EXCLUDED.versions",
+         ON CONFLICT (repo, path) DO UPDATE SET versions = GREATEST(v.versions, EXCLUDED.versions)",
     )
     .bind(repo.as_str())
     .execute(&mut **tx)
@@ -371,18 +371,39 @@ async fn count_revisions(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> R
     Ok(())
 }
 
-/// Counts the versions of the revisions a fork just copied, as current as its last commit.
-pub(crate) async fn count_fork(tx: &mut Transaction<'_, Postgres>, fork: &RepoId) -> Result<()> {
-    count_revisions(tx, fork).await?;
+/// Marks a new repository as counted: every later write counts its own versions.
+pub(crate) async fn mark_counted(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
     sqlx::query(
         "INSERT INTO derived_filled (repo, kind, at)
          VALUES ($1, 'path_versions', COALESCE((SELECT last FROM repo_commits WHERE repo = $1), 0))",
     )
-    .bind(fork.as_str())
+    .bind(repo.as_str())
     .execute(&mut **tx)
     .await
     .map_err(db)?;
     Ok(())
+}
+
+/// Counts a fork's versions. A copy of everything takes the source's counts; one branch's is counted from its revisions.
+pub(crate) async fn count_fork(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &RepoId,
+    fork: &RepoId,
+    everything: bool,
+) -> Result<()> {
+    if everything {
+        sqlx::query(
+            "INSERT INTO path_versions (repo, path, versions)
+             SELECT $2, path, versions FROM path_versions WHERE repo = $1 ORDER BY path COLLATE \"C\"",
+        )
+        .bind(source.as_str())
+        .bind(fork.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
+    count_revisions(tx, fork).await?;
+    mark_counted(tx, fork).await
 }
 
 async fn named_bytes(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<u64> {

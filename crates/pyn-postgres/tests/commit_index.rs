@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use pyn_core::merge::MergeWrite;
 use pyn_core::range_walk::{RangeGraph, RangeWalk, judge};
 use pyn_core::tree_index::decode;
 use pyn_core::{
-    ChangesetItem, FileMode, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId, RepoPath,
-    RepoRecord, RepoSettings, UserId, Visibility, WriteGuard,
+    ChangesetItem, FileMode, ForkCopy, ForkLimits, MetadataStore, Mode, NewRevision, ObjectId,
+    Person, RepoId, RepoPath, RepoRecord, RepoSettings, UserId, Visibility, WriteGuard,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -77,6 +78,14 @@ async fn head(store: &PgMetadataStore, repo: &RepoId, branch: &str) -> ObjectId 
         .unwrap()
         .head
         .unwrap()
+}
+
+/// Leaves the repository as a release without the mark would.
+async fn unmark(store: &PgMetadataStore) {
+    sqlx::query("DELETE FROM derived_filled WHERE kind = 'path_versions'")
+        .execute(store.pool())
+        .await
+        .unwrap();
 }
 
 /// A history with a folder, a side branch and a merge that takes one side's file.
@@ -311,10 +320,16 @@ async fn path_versions_count_every_revision_and_the_fill_agrees() {
             .unwrap(),
         want
     );
+    assert_eq!(
+        store.fill_path_versions().await.unwrap(),
+        0,
+        "a new repository is marked as counted"
+    );
     sqlx::query("DELETE FROM path_versions")
         .execute(store.pool())
         .await
         .unwrap();
+    unmark(&store).await;
     assert_eq!(store.fill_path_versions().await.unwrap(), 1);
     assert_eq!(
         sqlx::query_as::<_, (String, i64)>(kept)
@@ -343,6 +358,8 @@ async fn usage_reads_a_current_count_and_the_revisions_behind_one() {
     };
     let (files, revisions) = counted().await;
     assert!(files > 0 && revisions > files);
+    unmark(&store).await;
+    assert_eq!(counted().await, (files, revisions));
     assert_eq!(store.fill_path_versions().await.unwrap(), 1);
     assert_eq!(counted().await, (files, revisions));
     sqlx::query("UPDATE path_versions SET versions = versions + 1 WHERE path = 'b'")
@@ -359,6 +376,108 @@ async fn usage_reads_a_current_count_and_the_revisions_behind_one() {
         .await
         .unwrap();
     assert_eq!(counted().await, (files, revisions));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_fork_of_everything_keeps_the_versions_without_a_revision() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    sqlx::query("UPDATE path_versions SET versions = versions + 5 WHERE path = 'b'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let source = store.repo_usage(&repo).await.unwrap();
+    let mut fork = store.get_repo(&repo).await.unwrap().unwrap();
+    fork.id = RepoId::new("f");
+    fork.name = "f".into();
+    fork.fork_of = Some(repo);
+    let fork = store
+        .fork_repo_with_events(fork, &ForkCopy::All, ForkLimits::default(), &[])
+        .await
+        .unwrap();
+    let copied = store.repo_usage(&fork.id).await.unwrap();
+    assert_eq!(
+        (copied.files, copied.revisions),
+        (source.files, source.revisions)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_push_during_a_fork_does_not_reach_the_forks_counts() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let before = store.repo_usage(&repo).await.unwrap();
+    let schema = store.scratch_schema().unwrap().to_string();
+    // Stops the fork right after its revisions are copied, for as long as `holder` has the lock.
+    for sql in [
+        "CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext(TG_TABLE_SCHEMA)); RETURN NULL; END $$",
+        "CREATE TRIGGER pause AFTER INSERT ON revisions FOR EACH ROW WHEN (NEW.repo = 'f')
+             EXECUTE FUNCTION pause()",
+    ] {
+        sqlx::query(sql).execute(store.pool()).await.unwrap();
+    }
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&schema)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let waiting = async |n: i64| {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock' AND datname = current_database()
+                 AND pid IN (SELECT l.pid FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                     JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = $1)",
+        )
+        .bind(&schema)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        found >= n
+    };
+    let mut record = store.get_repo(&repo).await.unwrap().unwrap();
+    record.id = RepoId::new("f");
+    record.name = "f".into();
+    record.fork_of = Some(repo.clone());
+    let forking = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .fork_repo_with_events(record, &ForkCopy::All, ForkLimits::default(), &[])
+                .await
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !waiting(1).await {
+        assert!(Instant::now() < deadline, "the fork never paused");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pushing = tokio::spawn({
+        let (store, repo) = (store.clone(), repo.clone());
+        async move {
+            let items = vec![item("b", 8, Some(2))];
+            store
+                .commit_changeset_on(&repo, "main", items, Utc::now(), None)
+                .await
+        }
+    });
+    while !pushing.is_finished() && !waiting(2).await {
+        assert!(Instant::now() < deadline, "the push neither ran nor waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    holder.rollback().await.unwrap();
+    forking.await.unwrap().unwrap();
+    pushing.await.unwrap().unwrap();
+    let fork = store.repo_usage(&RepoId::new("f")).await.unwrap();
+    assert_eq!(
+        (fork.files, fork.revisions),
+        (before.files, before.revisions)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -410,7 +529,6 @@ async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_
     let store = store().await;
     let repo = repo(&store).await;
     history(&store, &repo).await;
-    assert_eq!(store.fill_path_versions().await.unwrap(), 1);
     store
         .commit_changeset_on(&repo, "main", vec![item("b", 8, Some(2))], Utc::now(), None)
         .await
@@ -429,7 +547,20 @@ async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_
         .execute(store.pool())
         .await
         .unwrap();
+    // A version with no revision of its own, which the recount must keep.
+    sqlx::query("UPDATE path_versions SET versions = versions + 5 WHERE path = 'a/x'")
+        .execute(store.pool())
+        .await
+        .unwrap();
     assert_eq!(store.fill_path_versions().await.unwrap(), 1);
+    let (kept, revisions): (i64, i64) = sqlx::query_as(
+        "SELECT v.versions, (SELECT count(*) FROM revisions WHERE repo = 'r' AND path = 'a/x')
+         FROM path_versions v WHERE v.path = 'a/x'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, revisions + 5);
     let (n, want): (i64, i64) = sqlx::query_as(
         "SELECT v.versions, (SELECT count(*) FROM revisions WHERE repo = 'r' AND path = 'b')
          FROM path_versions v WHERE v.path = 'b'",

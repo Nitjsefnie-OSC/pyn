@@ -82,6 +82,11 @@ async fn the_counts_a_push_stores_are_those_of_its_snapshot() {
     let pushed = large_push(store.clone(), 12, 5).await;
     let stored = store.head_counts(&pushed.repo, &pushed.tip).await.unwrap();
     assert_eq!((stored.files, stored.exclusive_files), pushed.files);
+    assert_eq!(
+        store.fill_path_versions().await.unwrap(),
+        0,
+        "a push keeps the version counts marked"
+    );
     let unindexed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM commits c WHERE NOT EXISTS
          (SELECT 1 FROM commit_index i WHERE i.repo = c.repo AND i.commit_id = c.id)",

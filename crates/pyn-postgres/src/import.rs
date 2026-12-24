@@ -435,6 +435,16 @@ pub(crate) async fn write(
             .execute(&mut **tx)
             .await
             .map_err(db)?;
+        // A count current at the first commit stays current: the push counts its own versions.
+        sqlx::query(
+            "UPDATE derived_filled SET at = at + $2 WHERE repo = $1 AND kind = 'path_versions' AND at = $3",
+        )
+        .bind(repo.as_str())
+        .bind(column(commits.len() as u64 - 1, "commit number")?)
+        .bind(column(first_seq, "commit number")?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     }
     // How many commits are still to be written on top of, or merge, each one.
     let mut waiting: HashMap<ObjectId, usize> = HashMap::new();

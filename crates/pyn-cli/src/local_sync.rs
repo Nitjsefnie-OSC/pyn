@@ -1631,7 +1631,8 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "lock_required" => (
             format!(" ! [rejected]        {branch} -> {branch} (lock required)"),
-            "An exclusive path needs your live lock when you push; a lease can lapse while you work.\n\
+            "An exclusive path needs your live lock when you push, also a file added where one was deleted; a lease \
+             can lapse while you work.\n\
              hint: Run `pyn lock <path>` for the path named above, then push again.",
         ),
         "lock_held" if let Some(lock) = e.lock.as_ref().filter(|l| l.agent.is_some()) => {

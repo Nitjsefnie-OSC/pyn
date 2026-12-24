@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pyn_object::ObjectId;
+use pyn_proto::Mode;
 
 use super::convert_history::History;
 use super::convert_model::{ReadPolicy, Reason, Refusal, Ruled, Server};
@@ -101,6 +102,8 @@ pub(super) enum Step {
         branch: String,
         commits: Vec<usize>,
         trees: Vec<ObjectId>,
+        /// The whole default branch as the first push, which the server takes as an import.
+        whole: bool,
     },
     Create {
         branch: String,
@@ -124,6 +127,8 @@ struct Cut {
     first: Option<usize>,
     /// Commits that begin a push.
     breaks: BTreeSet<usize>,
+    /// The default branch goes whole, first.
+    whole: bool,
 }
 
 struct Planner<'a> {
@@ -328,6 +333,27 @@ impl<'a> Planner<'a> {
             branch: branch.to_string(),
             commits,
             trees,
+            whole: false,
+        });
+    }
+
+    /// Sends everything the default branch holds as one push.
+    fn push_whole(&mut self) {
+        let Some((name, tip)) = self.branches.first() else {
+            return;
+        };
+        let mut commits: Vec<usize> = self.history.ancestors(*tip).into_iter().collect();
+        commits.sort_unstable();
+        let trees = self.weigh(&commits, &HashSet::new()).trees;
+        self.sent.extend(commits.iter().copied());
+        self.sent_trees.extend(trees.iter().copied());
+        self.default_at = Some(*tip);
+        self.done.insert(name);
+        self.steps.push(Step::Push {
+            branch: name.clone(),
+            commits,
+            trees,
+            whole: true,
         });
     }
 
@@ -375,6 +401,9 @@ impl<'a> Planner<'a> {
     }
 
     fn run(mut self) -> Vec<Step> {
+        if self.cut.whole {
+            self.push_whole();
+        }
         if let Some(first) = self.cut.first {
             let on_default = self
                 .branches
@@ -409,6 +438,8 @@ pub(super) struct Job<'a> {
     pub target: Option<Rc<Ruled>>,
     pub read_policy: ReadPolicy<'a>,
     pub limits: Limits,
+    /// How many locks the pusher may hold at once.
+    pub lock_limit: usize,
     pub search: &'a Search,
 }
 
@@ -416,6 +447,8 @@ pub(super) struct Job<'a> {
 pub(super) struct Judged {
     pub steps: Vec<Step>,
     pub refused: BTreeMap<usize, Vec<Refusal>>,
+    /// The files to lock before a step, which adds them back after a deletion.
+    pub locks: BTreeMap<usize, Vec<usize>>,
     /// Whether the server puts a commit of its own on the default branch.
     pub converts: bool,
     /// Whether the server's initial policy, which it does not tell, plays a part, so that it may refuse an earlier step.
@@ -490,13 +523,42 @@ impl Job<'_> {
     fn judge_under(&self, steps: Vec<Step>, policies: (Rc<Ruled>, Rc<Ruled>)) -> (Judged, bool) {
         let mut server = Server::new(self.history, self.read_policy, self.default(), policies);
         let mut refused = BTreeMap::new();
+        let mut locks = BTreeMap::new();
         for (at, step) in steps.iter().enumerate() {
             let found = match step {
                 Step::Push {
-                    branch, commits, ..
+                    branch,
+                    commits,
+                    whole,
+                    ..
                 } => {
-                    let mut found = server.push(branch, commits);
+                    let first = server.empty() && branch == self.default();
+                    let applied = server.applied();
+                    let mut found = match whole {
+                        true => server.import(branch, commits),
+                        false => server.push(branch, commits),
+                    };
                     found.extend(self.oversized(step));
+                    // the first push takes no lock; a later one may lock what it adds back
+                    let readded: BTreeSet<usize> = found
+                        .iter()
+                        .filter_map(|r| match r.reason {
+                            Reason::Readded { path, .. } => {
+                                self.history.same_file(path).first().copied()
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let lockable = readded.len() <= self.lock_limit
+                        && readded
+                            .iter()
+                            .all(|p| applied.mode(self.history, *p) == Mode::Exclusive);
+                    if first || lockable {
+                        found.retain(|r| !matches!(r.reason, Reason::Readded { .. }));
+                        if !first && !readded.is_empty() {
+                            locks.insert(at, readded.into_iter().collect());
+                        }
+                    }
                     found
                 }
                 Step::Create { branch, at } => server.create_branch(branch, *at),
@@ -509,6 +571,7 @@ impl Job<'_> {
         let judged = Judged {
             steps,
             refused,
+            locks,
             converts: server.converted(),
             unsure: false,
             guessed: false,
@@ -585,6 +648,7 @@ impl Job<'_> {
                     unfiled_first,
                     first,
                     breaks: BTreeSet::new(),
+                    whole: false,
                 })
             })
         };
@@ -609,7 +673,7 @@ impl Job<'_> {
                         cuts.extend(ways(Some(refusal.commit), self.limits));
                     }
                     match refusal.reason {
-                        Reason::Locked { path, .. } => {
+                        Reason::Locked { path, .. } | Reason::Readded { path, .. } => {
                             if let Some(added) = self.added(refusal.commit, path) {
                                 // both commits go in one push, so nothing between them begins another
                                 let between = |b: &usize| {
@@ -665,6 +729,24 @@ impl Job<'_> {
                 break;
             }
         }
+        // a new repository takes the default branch as its first push, which adds files back without a lock
+        let readded_only = best.as_ref().is_none_or(|b| {
+            let mut all = b.refused.values().flatten();
+            all.all(|r| matches!(r.reason, Reason::Readded { .. }))
+        });
+        if self.target.is_none() && readded_only {
+            let found = plan(&Cut {
+                limits: Limits::MOST,
+                inline: true,
+                unfiled_first: false,
+                first: None,
+                breaks: BTreeSet::new(),
+                whole: true,
+            });
+            if let Some(found) = found.filter(|f| f.refused.is_empty()) {
+                return found;
+            }
+        }
         best.unwrap_or_else(|| self.judge(Vec::new()))
     }
 
@@ -708,6 +790,7 @@ impl Job<'_> {
                 target: self.target.clone(),
                 read_policy: self.read_policy,
                 limits: self.limits,
+                lock_limit: self.lock_limit,
                 search: self.search,
             }
             .choose()
@@ -778,12 +861,15 @@ impl Report<'_> {
         let mut out = Vec::new();
         for Refusal { commit, reason } in found.refusals() {
             let said = match reason {
-                Reason::Locked { path, .. } | Reason::Unsettled { path } => {
+                Reason::Locked { path, .. }
+                | Reason::Readded { path, .. }
+                | Reason::Unsettled { path } => {
                     let mut own = h.changes(*commit).iter().filter(|c| c.path == *path);
                     let removes = own.next().is_some_and(|c| c.new.is_none());
                     let verb = match reason {
                         Reason::Locked { merge: false, .. } if removes => "deletes",
                         Reason::Locked { merge: false, .. } => "changes",
+                        Reason::Readded { .. } => "adds back",
                         _ => "merges a change to",
                     };
                     files
@@ -874,7 +960,13 @@ impl Report<'_> {
             false => "the server would refuse part of this history",
         }
         .to_string();
-        if any(|r| matches!(r, Reason::Locked { .. } | Reason::Unsettled { .. })) {
+        let locked = |r: &Reason| {
+            matches!(
+                r,
+                Reason::Locked { .. } | Reason::Readded { .. } | Reason::Unsettled { .. }
+            )
+        };
+        if any(locked) {
             let own = self.history.find(POLICY_PATH).is_some();
             let policy = match (self.existing, own) {
                 (true, true) => format!("the repository's policy or the {POLICY_PATH} in it"),

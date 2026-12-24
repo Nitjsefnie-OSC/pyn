@@ -12,12 +12,18 @@ pub struct Presence {
 }
 
 impl Presence {
-    /// `live` are the files of the branch being written and of the commit the chain starts from.
-    pub fn new(live: impl IntoIterator<Item = String>) -> Self {
+    /// `held` are the paths the branch being written and the commit the chain starts from have or have deleted
+    /// (decision #2666).
+    pub fn new(held: impl IntoIterator<Item = String>) -> Self {
         Self {
-            present: live.into_iter().collect(),
+            present: held.into_iter().collect(),
             created: HashSet::new(),
         }
+    }
+
+    /// Adds paths the history held, as a merge brings its second parent's; what the chain made stays new.
+    pub fn hold(&mut self, held: impl IntoIterator<Item = String>) {
+        self.present.extend(held);
     }
 
     /// Judges the next commit: whether each of its writes, `(path, removes)`, changes a file. `merged` are the files of

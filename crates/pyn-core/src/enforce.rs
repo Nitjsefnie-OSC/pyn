@@ -265,7 +265,64 @@ impl WriteGuard {
     }
 }
 
-/// The stored commits whose live files `changed_by_push` reads: the branch `head`, the parent the pushed line starts
+/// By fold key, the paths a commit's history holds: `true` for a live file, `false` for one it only held before.
+pub type PathKeys = HashMap<String, bool>;
+
+/// What the history of some commits, through every parent, did with a path under any spelling (decision #2666).
+#[derive(Debug, Default, Clone)]
+pub struct PathPast {
+    /// Every spelling the repository has for the path.
+    pub spellings: Vec<RepoPath>,
+    /// The commits that added or removed it against every parent.
+    pub changes: Vec<ObjectId>,
+}
+
+/// Whether `commit` added or removed what `holds` reads, against every parent: a merge that takes one side's
+/// presence changes nothing.
+pub fn changes_presence(
+    commit: &ObjectId,
+    parents: &[ObjectId],
+    holds: impl Fn(&ObjectId) -> bool,
+) -> bool {
+    let here = holds(commit);
+    match parents.is_empty() {
+        true => here,
+        false => parents.iter().all(|p| holds(p) != here),
+    }
+}
+
+/// `MetadataStore::path_history`: by fold key, only for paths the repository has a spelling of.
+#[derive(Debug, Default, Clone)]
+pub struct PathHistory {
+    pub paths: HashMap<String, PathPast>,
+    /// The commits walked, with their parents.
+    pub parents: HashMap<ObjectId, Vec<ObjectId>>,
+    /// The roots whose history is not indexed yet: they are taken to have held every path asked about.
+    pub unindexed: HashSet<ObjectId>,
+}
+
+impl PathHistory {
+    /// The fold keys of the paths `root` or a commit before it held.
+    pub fn held_by(&self, root: &ObjectId) -> HashSet<String> {
+        if self.unindexed.contains(root) {
+            return self.paths.keys().cloned().collect();
+        }
+        let mut seen = HashSet::new();
+        let mut stack = vec![*root];
+        while let Some(id) = stack.pop() {
+            if seen.insert(id) {
+                stack.extend(self.parents.get(&id).into_iter().flatten());
+            }
+        }
+        let held = self
+            .paths
+            .iter()
+            .filter(|(_, past)| past.changes.iter().any(|c| seen.contains(c)));
+        held.map(|(key, _)| key.clone()).collect()
+    }
+}
+
+/// The stored commits whose paths `changed_by_push` reads: the branch `head`, the parent the pushed line starts
 /// from, each merged one and each one a new commit builds on. A stored commit of the push is read like any other.
 pub fn push_bases(commits: &[PushedCommit], head: Option<ObjectId>) -> HashSet<ObjectId> {
     let new = || commits.iter().filter(|c| !c.known);
@@ -285,23 +342,24 @@ pub fn push_bases(commits: &[PushedCommit], head: Option<ObjectId>) -> HashSet<O
         .collect()
 }
 
-/// The pushed paths that change a file instead of adding one, each needing the pusher's lock if exclusive. `live`
-/// holds the fold keys of the files at each of `push_bases`, at least those of the paths asked about. Side commits are
-/// judged as a push of their own branch would be.
+/// The pushed paths that change a file or bring a deleted one back, each needing the pusher's lock if exclusive.
+/// `bases` holds the paths at each of `push_bases`, at least those asked about. Side commits are judged as a push of
+/// their own branch would be.
 pub fn changed_by_push(
     commits: &[PushedCommit],
     head: Option<ObjectId>,
-    live: &HashMap<ObjectId, HashSet<String>>,
+    bases: &HashMap<ObjectId, PathKeys>,
 ) -> HashSet<RepoPath> {
-    let none = HashSet::new();
+    let none = PathKeys::new();
     let start = commits
         .iter()
         .find(|c| !c.side)
         .and_then(|c| c.record.parents.first());
-    let stored = |c: Option<&ObjectId>| c.and_then(|c| live.get(c)).unwrap_or(&none);
-    let mut line = Presence::new(stored(head.as_ref()).union(stored(start)).cloned());
-    // The files at each new commit, and for the side commits what their own chain has made.
-    let mut files: HashMap<ObjectId, HashSet<String>> = HashMap::new();
+    let stored = |c: Option<&ObjectId>| c.and_then(|c| bases.get(c)).unwrap_or(&none);
+    let held = stored(head.as_ref()).keys().chain(stored(start).keys());
+    let mut line = Presence::new(held.cloned());
+    // The paths at each new commit, and for the side commits what their own chain has made.
+    let mut files: HashMap<ObjectId, PathKeys> = HashMap::new();
     let mut sides: HashMap<ObjectId, Presence> = HashMap::new();
     // Each set is moved to its last child and cloned only where the history forks, so memory stays linear.
     let mut children: HashMap<ObjectId, usize> = HashMap::new();
@@ -318,21 +376,30 @@ pub fn changed_by_push(
         let parent = c.record.parents.first();
         let last = parent.is_some_and(|p| children.get(p) == Some(&1));
         let at = |c: Option<&ObjectId>| c.and_then(|c| files.get(c)).unwrap_or(stored(c));
-        let merged = at(c.record.parents.get(1));
+        let second = at(c.record.parents.get(1));
+        let held: Vec<String> = second.keys().cloned().collect();
+        let merged: HashSet<String> = second
+            .iter()
+            .filter(|(_, live)| **live)
+            .map(|(key, _)| key.clone())
+            .collect();
         let verdicts = if c.side {
             let mut side = parent
                 .and_then(|p| match last {
                     true => sides.remove(p),
                     false => sides.get(p).cloned(),
                 })
-                .unwrap_or_else(|| Presence::new(at(parent).iter().cloned()));
-            let verdicts = side.commit(&writes, merged, true);
+                .unwrap_or_else(|| Presence::new(at(parent).keys().cloned()));
+            let verdicts = side.commit(&writes, &merged, true);
+            side.hold(held.iter().cloned());
             sides.insert(c.record.id, side);
             verdicts
         } else {
-            line.commit(&writes, merged, !c.known)
+            let verdicts = line.commit(&writes, &merged, !c.known);
+            line.hold(held.iter().cloned());
+            verdicts
         };
-        // A stored commit's items are not all it holds, so its files are the stored ones.
+        // A stored commit's items are not all it holds, so its paths are the stored ones.
         if !c.known {
             let mut after = parent
                 .and_then(|p| match last {
@@ -341,11 +408,15 @@ pub fn changed_by_push(
                 })
                 .unwrap_or_else(|| stored(parent).clone());
             let adopted = c.adopted.iter().map(|r| (r.path.as_str(), r.deleted));
-            for (path, removes) in writes.iter().copied().chain(adopted) {
-                match removes {
-                    true => after.remove(&fold_key(path)),
-                    false => after.insert(fold_key(path)),
-                };
+            let all: Vec<_> = writes.iter().copied().chain(adopted).collect();
+            // Removals first: a case rename leaves its key live.
+            for removes in [true, false] {
+                for (path, _) in all.iter().filter(|(_, r)| *r == removes) {
+                    after.insert(fold_key(path), !removes);
+                }
+            }
+            for key in held {
+                after.entry(key).or_default();
             }
             files.insert(c.record.id, after);
         }

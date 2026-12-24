@@ -121,10 +121,19 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   - an existing empty repository, which keeps the policy it was created with until the history brings its own
     `.pyn/pyn.toml`: a history that changes or deletes a file that policy makes exclusive. A repository that does not exist
     yet may take it, and the refusal says so when it does;
-  - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive, or merges such a change.
+  - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive, or merges
+    such a change.
+
+  Adding a file back after deleting it takes a lock too ([new files](../enforcement.md#new-files-need-no-lock)). For a
+  repository that does not exist yet, a history that would be refused for it sends its whole default branch as the
+  [first push](../commits.md#the-first-push-is-an-import), which takes no lock, within that push's limits. Otherwise the
+  command locks the files added back, up to the [lock limit](../pyn-toml.md#lock-limit), before the push that adds them,
+  and releases them after it; past the limit, or where the path is not exclusive on the server before that push, the move is
+  refused.
 
   [Adding a file needs no lock](../enforcement.md#new-files-need-no-lock), and the server judges a push as a whole: a file that is
-  added and changed again within one push is new, and one that an earlier push or a merge brought is changed. So whether a
+  added and changed again within one push is new, and one that an earlier push or a merge brought is changed, also when
+  that push or merge brought only its deletion. So whether a
   history is taken depends on where the pushes are cut, which the command chooses (see **How**). Where two branches both change an
   exclusive file they already had when they parted, one of them cannot be moved.
 - **A mode change partway through the default branch:** when a commit of the history makes existing files exclusive, the

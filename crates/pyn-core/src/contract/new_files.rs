@@ -282,7 +282,8 @@ pub async fn a_file_added_earlier_in_the_push_stays_new(store: Store) {
     );
 }
 
-pub async fn a_deleted_file_and_one_only_on_another_branch_are_new(store: Store) {
+/// Decision #2666: a path the branch has deleted is added back only under the writer's lock, on every write path.
+pub async fn a_deleted_file_needs_the_lock_and_one_only_on_another_branch_is_new(store: Store) {
     let h = harness_with(store, LIMIT_ONE);
     checkin(&h, "main", "alice", "Source/a.cpp", "a", None)
         .await
@@ -297,19 +298,42 @@ pub async fn a_deleted_file_and_one_only_on_another_branch_are_new(store: Store)
     checkin(&h, "main", "bob", "Content/a.umap", "main", None)
         .await
         .unwrap();
-    let main = h.svc.revision_on("main", &path("Content/a.umap")).await;
-    let main = main.unwrap().unwrap().id;
-
+    let p = path("Content/a.umap");
+    let main = h.svc.revision_on("main", &p).await.unwrap().unwrap().id;
     h.svc
-        .checkout(&path("Content/a.umap"), &user("alice"), Some(main))
+        .checkout(&p, &user("alice"), Some(main))
         .await
         .unwrap();
     changeset(&h, &[], &[("Content/a.umap", main.0)])
         .await
         .unwrap();
-    checkin(&h, "main", "carol", "Content/a.umap", "again", None)
+    let gone = head(&h, "main").await;
+
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(&h, "a").await);
+    for (n, to) in ["Content/a.umap", "Content/A.umap"].into_iter().enumerate() {
+        let mut back = files.clone();
+        set(&mut back, to, blob(&h, "main").await);
+        let back = build(&back, gone, "back", 2 + n as i64);
+        needs_lock(&push(&h, "alice", &[&back]).await.unwrap_err(), to);
+        let err = checkin(&h, "main", "alice", to, "main", None).await;
+        needs_lock(&err.unwrap_err(), to);
+        let err = changeset(&h, &[(to, "main", None)], &[]).await;
+        needs_lock(&err.unwrap_err(), to);
+    }
+    assert_eq!(head(&h, "main").await, gone);
+
+    // A copy of the deleted file cannot take the lock; a caller with no copy of it can.
+    let stale = h.svc.checkout(&p, &user("alice"), Some(main)).await;
+    assert!(
+        matches!(stale, Err(PynError::StaleBase { .. })),
+        "{stale:?}"
+    );
+    h.svc.checkout(&p, &user("alice"), None).await.unwrap();
+    checkin(&h, "main", "alice", p.as_str(), "unrelated", None)
         .await
         .unwrap();
+    assert!(h.svc.locks().await.unwrap().is_empty());
 }
 
 /// Adding one path on two branches is not stopped by locks; merging the second one conflicts, and settling it changes
@@ -616,19 +640,42 @@ async fn added_and_deleted(store: Store) -> (Forked, ObjectId, Built, Files) {
     (f, gone.id, add, mine)
 }
 
-pub async fn a_file_added_over_one_since_deleted_merges_without_a_lock(store: Store) {
+/// Free on a branch that never had the file; the branch that deleted it takes it only under a lock (decision #2666).
+pub async fn a_file_added_over_one_since_deleted_needs_the_lock_only_where_it_was_deleted(
+    store: Store,
+) {
     let (f, gone, add, mine) = added_and_deleted(store).await;
     let merge = build_merge(&mine, vec![add.id, gone], "merge", 6);
-    push(&f.h, "alice", &[&add, &merge]).await.unwrap();
-    let now = f.h.svc.head(&path(MAP)).await.unwrap().unwrap();
+    needs_lock(
+        &push(&f.h, "alice", &[&add, &merge]).await.unwrap_err(),
+        MAP,
+    );
+    f.h.svc
+        .push_commits(&who("alice"), "side", objects(&[&add, &merge]))
+        .await
+        .unwrap();
+    let now =
+        f.h.svc
+            .revision_on("side", &path(MAP))
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(now.content, blob(&f.h, "mine").await);
     assert!(f.h.svc.locks().await.unwrap().is_empty());
     let report = f.h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
 
+    // `main` deleted it, and a fast-forward to a revision added without its lock would bring it back.
+    needs_lock(&f.forward().await.unwrap_err(), MAP);
+
     // Once pushed it is a file of the branch.
     let next = build(&f.with("next").await, Some(merge.id), "next", 7);
-    needs_lock(&push(&f.h, "alice", &[&next]).await.unwrap_err(), MAP);
+    let err =
+        f.h.svc
+            .push_commits(&who("alice"), "side", objects(&[&next]))
+            .await
+            .unwrap_err();
+    needs_lock(&err, MAP);
 }
 
 pub async fn someone_elses_lock_stops_a_file_added_over_a_deleted_one(store: Store) {
@@ -647,6 +694,10 @@ pub async fn merging_a_deletion_does_not_replace_a_live_file_without_a_lock(stor
     let (f, gone, add, mine) = added_and_deleted(store).await;
     let live = f.with("live").await;
     let back = build(&live, Some(gone), "back", 7);
+    f.h.svc
+        .checkout(&path(MAP), &user("bob"), None)
+        .await
+        .unwrap();
     push(&f.h, "bob", &[&back]).await.unwrap();
     let merge = build_merge(&mine, vec![add.id, gone], "merge", 8);
 

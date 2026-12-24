@@ -19,7 +19,7 @@ is `400 invalid_request` too. The usual ones, with what to do.
 | --- | --- | --- |
 | `lock_held` | Someone else holds the lock on that path. The message names them and when their lease ends. | Ask them to unlock, wait for the lease, or have a user with `force_unlock` remove it (`pyn unlock --force --reason "..."`). |
 | `path_collision` | The change adds a path that differs from one on the branch only in extension case or Unicode form. | Use the existing path, or remove the old one in the same change with unchanged bytes ([paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file)). |
-| `lock_required` | You changed or deleted an exclusive file without a live lock on it, or your lease lapsed. Another letter case of an existing name counts as that file. | `pyn lock <path>`, then commit again. |
+| `lock_required` | You changed or deleted an exclusive file, or added one at a path the branch had deleted, without a live lock on it, or your lease lapsed. Another letter case of an existing name counts as that file. | `pyn lock <path>`, then commit again. |
 | `not_lock_holder` | You tried to unlock or commit a path locked by someone else, or not locked by you. | `pyn locks` to see the holder. |
 | `lock_limit_reached` | You already hold the per-user maximum of locks in this repository (5 by default). | Unlock one first, publish your changes in several pushes, or have the limit raised in the policy ([lock limit](concepts/pyn-toml.md#lock-limit)). |
 | `lease_limit_reached` | `pyn lock --renew` named a lock that is already held as long as the policy allows (`meta.max_lease_hours`). | Commit and push, or unlock; then lock the path again ([lease cap](concepts/pyn-toml.md#lease-cap)). |

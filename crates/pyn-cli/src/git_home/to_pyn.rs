@@ -467,6 +467,49 @@ impl Sender<'_> {
         Ok(node.id)
     }
 
+    /// `send`, holding the locks on the files the step adds back.
+    fn send_locked(&mut self, step: &Step, paths: &[usize], default: &str) -> Result<()> {
+        if paths.is_empty() {
+            return self.send(step);
+        }
+        let head = server_branches(self.api)?
+            .into_iter()
+            .flatten()
+            .find(|b| b.name == default)
+            .and_then(|b| b.commit);
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|p| self.history.text(*p).to_string())
+            .collect();
+        let sent = (|| {
+            for path in &paths {
+                let body = api::CheckoutRequest {
+                    path: path.clone(),
+                    base_commit: head.clone(),
+                    base_revision: None,
+                    branch: None,
+                    take_over: false,
+                };
+                let call = self
+                    .api
+                    .request(Method::POST, &self.api.repo_route("/checkout")?);
+                self.api
+                    .send(call.json(&body))
+                    .with_context(|| format!("locking '{path}', which the history adds back"))?;
+            }
+            self.send(step)
+        })();
+        // a push that adds the file releases its lock; what is left is given back
+        for path in paths {
+            let body = api::ReleaseRequest { path };
+            let call = self
+                .api
+                .request(Method::POST, &self.api.repo_route("/release")?);
+            let _ = self.api.send(call.json(&body));
+        }
+        sent
+    }
+
     fn send(&mut self, step: &Step) -> Result<()> {
         let api = self.api;
         match step {
@@ -474,6 +517,7 @@ impl Sender<'_> {
                 branch,
                 commits,
                 trees,
+                ..
             } => {
                 self.touched.borrow_mut().push(branch.clone());
                 self.push(branch, commits, trees)?
@@ -722,6 +766,30 @@ fn existing_policy(api: &Api) -> Result<Policy> {
     let active: api::ActivePolicy = api.send(api.get(&api.repo_route("/policy")?))?.json()?;
     Policy::of_active(&active)
         .context("the repository's policy could not be read; nothing was changed")
+}
+
+/// How many locks the pusher may hold: what the history's policy sets, else the repository's setting.
+fn lock_limit(
+    api: &Api,
+    (owner, name): (&str, &str),
+    exists: bool,
+    policy: Option<Vec<u8>>,
+) -> Result<usize> {
+    /// What a repository is created with.
+    const USUAL: usize = 5;
+    let set = policy
+        .and_then(|bytes| String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("meta")?.get("max_locks_per_user")?.as_integer())
+        .and_then(|n| usize::try_from(n).ok());
+    if let Some(set) = set {
+        return Ok(set);
+    }
+    if !exists {
+        return Ok(USUAL);
+    }
+    let route = route("/v1/repos/{owner}/{name}", &[&owner, &name]);
+    let info: api::RepoInfo = api.send(api.get(route))?.json()?;
+    Ok(info.max_locks_per_user as usize)
 }
 
 /// Refuses a history that passes a storage limit, or says plainly that the limits could not be read.
@@ -1269,6 +1337,22 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         };
         read.borrow_mut().entry(*id).or_insert_with(parse).clone()
     };
+    let lock_limit = lock_limit(
+        &api,
+        (&owner, &name),
+        existing.is_some(),
+        tracked
+            .contains_key(POLICY_PATH.as_bytes())
+            .then(|| history.find(POLICY_PATH))
+            .flatten()
+            .and_then(|path| {
+                let tip = history.number(default_tip)?;
+                let set = |c| history.changes(c).iter().find(|c| c.path == path);
+                history.line(tip).find_map(set)?.new
+            })
+            .map(|(_, id)| id)
+            .and_then(|id| git.repo.blob(&id).ok()),
+    )?;
     let settings = test_settings();
     let forced = settings.force;
     let seconds = settings.seconds.map(std::time::Duration::from_secs);
@@ -1285,6 +1369,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             commits: settings.commits.unwrap_or(Limits::USUAL.commits),
             ..Limits::USUAL
         },
+        lock_limit,
         search: &search,
     };
     let plan = job.choose();
@@ -1455,7 +1540,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             touched: &touched,
         };
         for (at, step) in plan.steps.iter().enumerate() {
-            let sent = sender.send(step);
+            let locked = plan.locks.get(&at).map_or(&[][..], Vec::as_slice);
+            let sent = sender.send_locked(step, locked, &default);
             if forced && sent.is_err() {
                 let first = plan.refused.keys().next();
                 let early = if plan.unsure { " or before" } else { "" };

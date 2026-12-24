@@ -1159,6 +1159,11 @@ impl RepoService {
             .iter()
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
             .collect();
+        if let Some(head) = &target.head {
+            let tip = (head, std::slice::from_ref(head));
+            self.require_readd_locks(who, &Pending::default(), tip, &moves)
+                .await?;
+        }
         if target.default {
             self.require_replacement_locks(who, &Pending::default(), &moves)
                 .await?;
@@ -1275,16 +1280,19 @@ impl RepoService {
         if let Some(content) = &policy_content {
             self.check_arriving_policy(who, target, content).await?;
         }
+        let moves: Vec<_> = plan
+            .paths
+            .iter()
+            .filter(|p| p.mode == Mode::Exclusive)
+            .filter_map(|p| match &p.verdict {
+                Verdict::Point(r) => Some((p.ours.clone(), Some((**r).clone()))),
+                _ => None,
+            })
+            .collect();
+        let tip = (&head, std::slice::from_ref(&head));
+        self.require_readd_locks(who, &Pending::default(), tip, &moves)
+            .await?;
         if target.default {
-            let moves: Vec<_> = plan
-                .paths
-                .iter()
-                .filter(|p| p.mode == Mode::Exclusive)
-                .filter_map(|p| match &p.verdict {
-                    Verdict::Point(r) => Some((p.ours.clone(), Some((**r).clone()))),
-                    _ => None,
-                })
-                .collect();
             self.require_replacement_locks(who, &Pending::default(), &moves)
                 .await?;
         }

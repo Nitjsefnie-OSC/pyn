@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use pyn_core::enforce::{PathHistory, PathKeys};
 use pyn_core::{ChangesetItem, Claimant, ObjectId, PynError, RepoId, RepoPath, Result, collision};
 use pyn_object::{fold_key, path_key};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-use crate::{agent_key, db, object_id, pointers};
+use crate::{agent_key, db, history, object_id, pointers};
 
 const BATCH: usize = 5_000;
 
@@ -245,7 +246,7 @@ pub(crate) struct Unlocked {
     pub covered: HashSet<String>,
 }
 
-/// The paths of `items` that need their writer's lock and may land without it; a file none of `bases` has is new.
+/// The paths of `items` that need their writer's lock and may land without it; a file none of `bases` has or had is new.
 /// Asked inside the write; a path left out needs its lock.
 pub(crate) async fn may_land_unlocked(
     tx: &mut Transaction<'_, Postgres>,
@@ -283,52 +284,128 @@ pub(crate) async fn may_land_unlocked(
         .filter(|p| !held.contains(p.as_str()))
         .collect();
     let covered = spellings_locked(tx, repo, writer, unlocked.iter().copied(), now).await?;
-    let mut taken = HashSet::new();
-    for base in bases {
-        taken.extend(taken_keys(tx, repo, *base, unlocked.iter().copied()).await?);
+    let roots: Vec<ObjectId> = bases.iter().copied().flatten().copied().collect();
+    let mut taken = PathKeys::new();
+    for keys in taken_keys(tx, repo, &roots, unlocked.iter().copied())
+        .await?
+        .into_values()
+    {
+        for (key, live) in keys {
+            *taken.entry(key).or_default() |= live;
+        }
     }
     let paths = unlocked
         .into_iter()
         .filter(|p| {
             let key = fold_key(p.as_str());
-            covered.contains(&key) || !taken.contains(&key)
+            covered.contains(&key) || !taken.contains_key(&key)
         })
         .map(ToString::to_string)
         .collect();
     Ok(Unlocked { paths, covered })
 }
 
-/// The fold keys of those of `paths` that `commit` has a live file at, in any spelling.
-pub(crate) async fn taken_keys(
-    tx: &mut Transaction<'_, Postgres>,
+/// Every path repository has under any spelling of one of `paths`, itself included when it was written before.
+async fn spellings_known(
+    conn: &mut PgConnection,
     repo: &RepoId,
-    commit: Option<&ObjectId>,
-    paths: impl IntoIterator<Item = &RepoPath>,
-) -> Result<HashSet<String>> {
-    let mut named: BTreeSet<String> = paths.into_iter().map(|p| p.to_string()).collect();
-    if commit.is_none() || named.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let keys: HashSet<String> = named.iter().map(|p| fold_key(p)).collect();
+    paths: &[&RepoPath],
+) -> Result<BTreeMap<String, Vec<RepoPath>>> {
+    let keys: HashSet<String> = paths.iter().map(|p| fold_key(p.as_str())).collect();
     let wanted: Vec<&str> = keys.iter().map(String::as_str).collect();
-    // A row an older server wrote has no key yet.
-    let spellings: Vec<String> = sqlx::query_scalar(
+    // Rows the backfill has not reached have no key and are folded here.
+    let found: Vec<String> = sqlx::query_scalar(
         "SELECT path FROM path_keys WHERE repo = $1 AND (fold_key = ANY($2) OR fold_key IS NULL)",
     )
     .bind(repo.as_str())
     .bind(wanted)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
-    named.extend(
-        spellings
-            .into_iter()
-            .filter(|p| keys.contains(&fold_key(p))),
-    );
-    let listed: Vec<String> = named.into_iter().collect();
-    Ok(contents(tx, repo, At::Commit(commit), &listed)
+    let mut out: BTreeMap<String, Vec<RepoPath>> = BTreeMap::new();
+    for path in found {
+        let key = fold_key(&path);
+        if keys.contains(&key) {
+            out.entry(key)
+                .or_default()
+                .push(RepoPath::from_stored(path)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The fold keys of `paths` that each of `commits` has a live file at, under any spelling.
+async fn live_keys(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    commit: &ObjectId,
+    spellings: &BTreeMap<String, Vec<RepoPath>>,
+) -> Result<HashSet<String>> {
+    let named: Vec<String> = spellings
+        .values()
+        .flatten()
+        .map(ToString::to_string)
+        .collect();
+    let found = pointers(&mut **tx, repo, commit, Some(&named)).await?;
+    Ok(live(tx, repo, found)
         .await?
-        .keys()
+        .into_keys()
         .map(|p| fold_key(p.as_str()))
         .collect())
+}
+
+/// By fold key, those of `paths` that each of `commits` holds or held in its history: one walk for all of them.
+pub(crate) async fn taken_keys(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    commits: &[ObjectId],
+    paths: impl IntoIterator<Item = &RepoPath>,
+) -> Result<HashMap<ObjectId, PathKeys>> {
+    let paths: Vec<&RepoPath> = paths.into_iter().collect();
+    let mut out: HashMap<ObjectId, PathKeys> =
+        commits.iter().map(|c| (*c, PathKeys::new())).collect();
+    if paths.is_empty() || commits.is_empty() {
+        return Ok(out);
+    }
+    let spellings = spellings_known(tx, repo, &paths).await?;
+    if spellings.is_empty() {
+        return Ok(out);
+    }
+    let mut gone: BTreeMap<String, Vec<RepoPath>> = BTreeMap::new();
+    for commit in commits {
+        let live = live_keys(tx, repo, commit, &spellings).await?;
+        for (key, at) in &spellings {
+            if !live.contains(key) {
+                gone.insert(key.clone(), at.clone());
+            }
+        }
+        let held = live.into_iter().map(|key| (key, true));
+        out.entry(*commit).or_default().extend(held);
+    }
+    // Only a path one of them has no live file at needs the history.
+    if gone.is_empty() {
+        return Ok(out);
+    }
+    let history = history::read(tx, repo, commits, gone).await?;
+    for (commit, keys) in &mut out {
+        for key in history.held_by(commit) {
+            keys.entry(key).or_insert(false);
+        }
+    }
+    Ok(out)
+}
+
+/// `MetadataStore::path_history`.
+pub(crate) async fn path_history(
+    conn: &mut PgConnection,
+    repo: &RepoId,
+    roots: &[ObjectId],
+    paths: &[RepoPath],
+) -> Result<PathHistory> {
+    let paths: Vec<&RepoPath> = paths.iter().collect();
+    let spellings = spellings_known(conn, repo, &paths).await?;
+    if spellings.is_empty() {
+        return Ok(PathHistory::default());
+    }
+    history::read(conn, repo, roots, spellings).await
 }

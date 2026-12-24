@@ -3247,7 +3247,11 @@ impl RepoService {
             }
         }
         let mut children: BTreeMap<(EntryKind, String), TreeEntry> = BTreeMap::new();
-        let mut fold = |path: &RepoPath, rev: Option<Revision>, lock: Option<Lock>| -> Result<()> {
+        let mut fold = |path: &RepoPath,
+                        file_mode: Option<FileMode>,
+                        rev: Option<Revision>,
+                        lock: Option<Lock>|
+         -> Result<()> {
             let Some(rest) = path.as_str().strip_prefix(&prefix) else {
                 return Ok(());
             };
@@ -3265,6 +3269,7 @@ impl RepoService {
                         path: child,
                         kind,
                         mode: mode.into(),
+                        file_mode: file_mode.filter(|_| !folder),
                         last_change: rev,
                         last_commit: None,
                         locked_count: folder.then(|| u64::from(lock.is_some())),
@@ -3308,14 +3313,14 @@ impl RepoService {
             let full = page.len() == page_size;
             for file in page {
                 let lock = locks.remove(&file.path);
-                fold(&file.path, file.revision, lock)?;
+                fold(&file.path, Some(file.file_mode), file.revision, lock)?;
             }
             if !full {
                 break;
             }
         }
         for (path, lock) in std::mem::take(&mut locks) {
-            fold(&path, None, Some(lock))?;
+            fold(&path, None, None, Some(lock))?;
         }
         if children.is_empty()
             && let Some(dir) = dir

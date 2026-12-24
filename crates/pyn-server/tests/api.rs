@@ -714,6 +714,11 @@ async fn tree_and_summary_describe_the_landing_page() {
     );
     assert_eq!(root.entries[1].last_commit.as_ref(), Some(&source.commit));
     assert_eq!(wire["entries"][1]["last_commit"], source.commit.as_str());
+    assert_eq!(wire["entries"][1]["file_mode"], serde_json::Value::Null);
+    let uri = "/v1/repos/owner/game/tree?path=Source";
+    let (_, bytes) = get_as(&app, uri, "alice").await;
+    let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(listed["entries"][0]["file_mode"], "100644");
 
     let (status, bytes) = get_as(&app, "/v1/repos/owner/game/tree?path=Content/", "alice").await;
     assert_eq!(status, StatusCode::OK);

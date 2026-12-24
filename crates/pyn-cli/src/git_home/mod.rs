@@ -643,9 +643,10 @@ impl Backend for GitHome {
         let mut entries: Vec<api::TreeEntry> = Vec::new();
         for e in self.repo.tree(&tree)? {
             let name = path_string(&e.name);
+            let mode = file_mode(e.mode);
             let kind = if e.mode.is_tree() {
                 api::TreeEntryKind::Folder
-            } else if file_mode(e.mode).is_some() {
+            } else if mode.is_some() {
                 api::TreeEntryKind::File
             } else {
                 continue;
@@ -659,6 +660,7 @@ impl Backend for GitHome {
                 name,
                 kind,
                 mode: api::TreeMode::Shared,
+                file_mode: mode,
                 last_change: None,
                 last_commit: None,
                 lock: None,

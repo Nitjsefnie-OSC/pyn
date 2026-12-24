@@ -2,10 +2,10 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::ObjectId;
 use crate::audit::{AuditAction, AuditEvent};
 use crate::rules::Mode;
 use crate::types::{Lock, RepoPath, Revision};
+use crate::{FileMode, ObjectId};
 
 /// Audit actions that describe work on files; administrative events stay behind `view_audit`.
 pub const ACTIVITY_ACTIONS: [AuditAction; 6] = [
@@ -61,6 +61,8 @@ pub struct TreeEntry {
     pub path: RepoPath,
     pub kind: EntryKind,
     pub mode: EntryMode,
+    /// Git's mode of the file in the tree read; `None` for folders and for a locked file the tree does not hold.
+    pub file_mode: Option<FileMode>,
     pub last_change: Option<Revision>,
     /// The commit that last changed the entry in the tree read, as git says.
     pub last_commit: Option<ObjectId>,

@@ -1119,6 +1119,9 @@ pub struct TreeEntry {
     pub path: String,
     pub kind: TreeEntryKind,
     pub mode: TreeMode,
+    /// Git's mode of the file. Absent for a folder, and for a locked file the commit does not hold.
+    #[serde(default)]
+    pub file_mode: Option<FileMode>,
     /// The newest revision at or under the entry (`path` on it names the file). Absent for a file with a lock but no revision.
     pub last_change: Option<Revision>,
     /// The commit that last changed the entry, as `git log -1 -- path` names it, revision or not. Absent for a locked

@@ -2628,6 +2628,7 @@ fn tree_entry_dto(e: pyn_core::TreeEntry, viewer: &Claimant) -> api::TreeEntry {
             pyn_core::EntryMode::Exclusive => api::TreeMode::Exclusive,
             pyn_core::EntryMode::Mixed => api::TreeMode::Mixed,
         },
+        file_mode: e.file_mode.map(file_mode_dto),
         last_change: e.last_change.map(revision_dto),
         last_commit: e.last_commit.map(|c| c.to_hex()),
         lock: e.lock.map(|l| lock_dto(l, viewer)),

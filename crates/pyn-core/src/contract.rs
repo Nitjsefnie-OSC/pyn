@@ -700,6 +700,31 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
         .unwrap();
     let root = svc.tree(None).await.unwrap();
     assert_eq!(committed(&svc, &root).await[2].as_deref(), Some("drop b"));
+
+    // The mode is the tree's, on files only.
+    for (p, mode) in [
+        ("Bin/link", FileMode::Symlink),
+        ("Bin/run.sh", FileMode::Executable),
+    ] {
+        let c = blob(&h, p).await;
+        svc.checkin_as(&who("alice"), &path(p), c, mode, None, p.into())
+            .await
+            .unwrap();
+    }
+    let bin = svc.tree(Some(&path("Bin"))).await.unwrap();
+    assert_eq!(
+        file_modes(&bin),
+        [Some(FileMode::Symlink), Some(FileMode::Executable)]
+    );
+    let root = svc.tree(None).await.unwrap();
+    let regular = Some(FileMode::Regular);
+    assert_eq!(file_modes(&root), [None, None, None, None, regular]);
+    let content = svc.tree(Some(&path("Content"))).await.unwrap();
+    assert_eq!(file_modes(&content), [None, None]);
+}
+
+fn file_modes(entries: &[crate::TreeEntry]) -> Vec<Option<FileMode>> {
+    entries.iter().map(|e| e.file_mode).collect()
 }
 
 /// The message of each entry's `last_commit`.

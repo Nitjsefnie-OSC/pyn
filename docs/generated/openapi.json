@@ -32004,6 +32004,17 @@
           "mode"
         ],
         "properties": {
+          "file_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FileMode",
+                "description": "Git's mode of the file. Absent for a folder, and for a locked file the commit does not hold."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "$ref": "#/components/schemas/TreeEntryKind"
           },

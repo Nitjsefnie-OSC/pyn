@@ -71,10 +71,10 @@ Only an `.lfsconfig` in the work tree is read; a bare repository has none.
 
 **Credentials** go through git's own flow: credentials in the URL, then `credential.helper` (`get`, then `store` on success and
 `erase` on a refusal), `credential.username`, `credential.useHttpPath`, askpass and the terminal, scoped by URL like every other
-`credential.*` key. `http.proxy`, `http.sslVerify`, `http.sslCAInfo` and `http.extraHeader` apply too. Credentials go only to the
-endpoint's host; an action URL on another host (object storage) is called without them, unless the server's response names an
-`Authorization` header for it. The `basic` HTTP scheme is the only one used, and an action URL that downgrades `https` to `http`
-is refused.
+`credential.*` key. `http.proxy` (the `NO_PROXY` hosts excepted), `http.sslVerify`, `http.sslCAInfo` and `http.extraHeader` apply
+too. Credentials go only to the endpoint's host; an action URL on another host (object storage) is called without them, unless the
+server's response names an `Authorization` header for it. The `basic` HTTP scheme is the only one used, and an action URL that
+downgrades `https` to `http` is refused.
 
 **Settings.** `lfs.concurrenttransfers` is how many objects of a batch move at once (default 8, as in git-lfs); it must be a
 positive integer, and 0, a negative number or text is an error that names the setting. Each batch request is made first, so

@@ -304,15 +304,21 @@ pub fn record_commit(
             let Some(staged) = index.entries.get(&path) else {
                 continue;
             };
+            let known = state.get(&path);
             let base = match below.get(&path) {
                 Some(Origin::Local(under)) => match bases.get(&path, under) {
                     Some(base) => base,
                     None => continue,
                 },
-                _ => staged
+                // A shared version has no number to record.
+                _ => match staged
                     .base_revision
-                    .or(state.get(&path).map(|k| k.revision))
-                    .unwrap_or(0),
+                    .or(known.and_then(|k| k.revision))
+                    .or(known.is_none().then_some(0))
+                {
+                    Some(base) => base,
+                    None => continue,
+                },
             };
             bases.put(&path, &blob, base);
         }
@@ -471,7 +477,7 @@ pub fn record_choices(
                 Some(Origin::Server(id)) => {
                     let entry = snaps.get(id, path);
                     (
-                        entry.map(|e| e.revision.unwrap_or_default()),
+                        entry.and_then(|e| e.revision),
                         entry.map(|e| e.content.clone()),
                     )
                 }
@@ -627,17 +633,12 @@ pub fn stale_in_commits(
                 continue;
             };
             let base = bases.get(&path, blob);
-            let head = under.revision;
+            // A version without a number is not judged here.
+            let Some(head) = under.revision else {
+                continue;
+            };
             let content = under.content.clone();
-            made.push((
-                Behind {
-                    path,
-                    base,
-                    head: head.unwrap_or_default(),
-                },
-                content,
-                now.revision,
-            ));
+            made.push((Behind { path, base, head }, content, now.revision));
         }
     }
     let bases: Vec<_> = made
@@ -652,7 +653,7 @@ pub fn stale_in_commits(
         };
         if !has_it {
             stale.entry(b.path.clone()).or_insert(Behind {
-                head: head.unwrap_or_default(),
+                head: head.unwrap_or(b.head),
                 ..b
             });
         }
@@ -691,6 +692,7 @@ pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) ->
         .map(|e| Behind {
             path: e.path,
             base: None,
+            // Exclusive versions always have a number.
             head: e.revision.unwrap_or_default(),
         })
         .collect();
@@ -748,25 +750,19 @@ fn behind_in(
 ) -> Result<Vec<Behind>> {
     let mut left = Vec::new();
     for e in snap.iter().filter(|e| wanted(e)) {
-        let Some(base) = bases.get(&e.path) else {
+        // A shared version has no number to judge by.
+        let (Some(base), Some(head)) = (bases.get(&e.path), e.revision) else {
             continue;
         };
-        let there = (e.revision.unwrap_or_default(), Some(e.content.as_str()));
-        let known = *base <= e.revision.unwrap_or_default() || lines.knows(&e.path, *base);
+        let there = (head, Some(e.content.as_str()));
+        let known = *base <= head || lines.knows(&e.path, *base);
         if known && lines.includes(&e.path, *base, there)? {
             continue;
         }
         if edited(&e.path)? {
-            let (base, head) = (Some(*base), e.revision);
+            let base = Some(*base);
             let path = e.path.clone();
-            left.push((
-                Behind {
-                    path,
-                    base,
-                    head: head.unwrap_or_default(),
-                },
-                e.content.as_str(),
-            ));
+            left.push((Behind { path, base, head }, e.content.as_str()));
         }
     }
     let unsure: Vec<_> = (left.iter())
@@ -775,7 +771,8 @@ fn behind_in(
     lines.find(&unsure, &[])?;
     let mut out = Vec::new();
     for (b, content) in left {
-        if !lines.includes(&b.path, b.base.unwrap_or(0), (b.head, Some(content)))? {
+        let there = (b.head, Some(content));
+        if !lines.includes(&b.path, b.base.unwrap_or(0), there)? {
             out.push(b);
         }
     }
@@ -853,6 +850,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     };
     let mut suspects = BTreeMap::new();
     let mut shared = BTreeMap::new();
+    let mut unnumbered = BTreeSet::new();
     let (tracked, named) = match taking {
         Taking::Staged { all } => (all, None),
         Taking::Paths(paths) => (true, Some(paths)),
@@ -862,14 +860,20 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         let known = state.get(path);
         if let Some(k) = known.filter(|k| k.mode != "exclusive") {
             if !k.legacy && !on_tip(path, k) {
-                shared.insert(path.clone(), k.revision);
+                match k.revision {
+                    Some(r) => drop(shared.insert(path.clone(), r)),
+                    None => drop(unnumbered.insert(path.clone())),
+                }
             }
             continue;
         }
-        let Some(base) = staged.base_revision.or(known.map(|k| k.revision)) else {
+        let Some(base) = staged.base_revision.or(known.and_then(|k| k.revision)) else {
+            if known.is_some_and(|k| !on_tip(path, k)) {
+                unnumbered.insert(path.clone());
+            }
             continue;
         };
-        if known.is_some_and(|k| k.revision == base && on_tip(path, k)) {
+        if known.is_some_and(|k| k.revision == Some(base) && on_tip(path, k)) {
             continue;
         }
         suspects.insert(path.clone(), base);
@@ -877,15 +881,16 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     if tracked {
         for (path, known) in state.iter().filter(|(p, _)| taken(p)) {
             if !index.entries.contains_key(path) && !on_tip(path, known) {
-                match known.mode == "exclusive" {
-                    true => suspects.insert(path.clone(), known.revision),
-                    false if known.legacy || !changed(ws, path, Some(known))? => None,
-                    false => shared.insert(path.clone(), known.revision),
-                };
+                match known.revision {
+                    Some(r) if known.mode == "exclusive" => drop(suspects.insert(path.clone(), r)),
+                    _ if known.legacy || !changed(ws, path, Some(known))? => {}
+                    Some(r) => drop(shared.insert(path.clone(), r)),
+                    None => drop(unnumbered.insert(path.clone())),
+                }
             }
         }
     }
-    if suspects.is_empty() && shared.is_empty() {
+    if suspects.is_empty() && shared.is_empty() && unnumbered.is_empty() {
         return Ok(());
     }
     let Some(at) = server_commit_under(&store, &branch, &[tip])? else {
@@ -896,7 +901,20 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         |path: &str| Ok(index.entries.contains_key(path) || changed(ws, path, state.get(path))?);
     let mut known = Lines::new(backend, ws, Some(&store));
     let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
-    let behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
+    let mut behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
+    // With no number to place it, an exclusive copy that is not the tip's must have the server's content.
+    for e in &snap {
+        let Some(k) = state.get(&e.path).filter(|_| unnumbered.contains(&e.path)) else {
+            continue;
+        };
+        if (exclusive(e) || k.mode == "exclusive") && e.content != k.hash && edited(&e.path)? {
+            behind.push(Behind {
+                path: e.path.clone(),
+                base: None,
+                head: e.revision.unwrap_or_default(),
+            });
+        }
+    }
     refuse(&behind, "the local branch")?;
     // What was exclusive at the older revision and is shared now belongs here too. The same content loses nothing.
     shared.extend(suspects);
@@ -950,7 +968,7 @@ pub fn refuse_merge(
         .filter(|(p, _)| !resolved(p))
         .filter(|(p, _)| state.get(p).is_none_or(|k| k.mode == "exclusive"))
         .filter_map(|(p, s)| {
-            let base = s.base_revision.or(state.get(&p).map(|k| k.revision))?;
+            let base = s.base_revision.or(state.get(&p).and_then(|k| k.revision))?;
             Some((p, base))
         })
         .collect();

@@ -167,6 +167,11 @@ pub trait Backend {
     /// Downloads to `dest`; returns the revision and the content hash.
     fn download(&self, path: &str, revision: Option<u64>, dest: &Path) -> Result<(u64, String)>;
 
+    /// [`Self::download`] of the content `id` of `path`.
+    fn download_object(&self, path: &str, _id: &str, _dest: &Path) -> Result<(u64, String)> {
+        anyhow::bail!("{path} has no revision to download from here")
+    }
+
     /// Stores a local file's content and returns its content id.
     fn upload(&self, file: &Path) -> Result<String>;
 

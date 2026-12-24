@@ -35,7 +35,10 @@ pub fn print(heading: &str, versions: &[api::StrandedVersion]) {
             vec![
                 v.branch.clone(),
                 v.branch_owner.clone(),
-                format!("r{}", v.revision.unwrap_or_default()),
+                v.revision.map_or_else(
+                    || crate::snapshot::short(&v.commit).to_string(),
+                    |r| format!("r{r}"),
+                ),
                 crate::commit_format::shown_name(&v.author, v.author_current.as_deref()),
                 time::local(v.created_at),
                 v.path.clone(),

@@ -270,7 +270,9 @@ impl Held {
 /// What the workspace knows about a file it has downloaded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileState {
-    pub revision: u64,
+    /// None for a version of a shared path, which has no number; 0 for one the server has not given a revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     /// Git blob id of the content at that revision, to tell whether the local copy changed.
     pub hash: String,
     /// Set for a state recorded before blob ids, whose `hash` is the SHA-256 of the bare content, until it is next updated.
@@ -353,6 +355,12 @@ impl FileState {
     pub fn shared_base(&self) -> Option<String> {
         let base = self.base.as_ref().filter(|b| b.hash == self.hash)?;
         (self.mode == "shared").then(|| base.commit.clone())
+    }
+
+    /// The recorded commit that holds the content, whatever the mode.
+    pub fn base_commit(&self) -> Option<String> {
+        let base = self.base.as_ref().filter(|b| b.hash == self.hash)?;
+        Some(base.commit.clone())
     }
 
     /// Whether `bytes` are the content this state recorded.
@@ -608,7 +616,7 @@ impl Workspace {
 
     /// With no server a file has no revision to ask for and no exclusive mode, whatever an earlier connection recorded.
     fn drop_revisions(&self, files: &mut BTreeMap<String, FileState>) {
-        let served = |k: &FileState| k.revision != 0 || k.mode == "exclusive";
+        let served = |k: &FileState| k.revision != Some(0) || k.mode == "exclusive";
         if !files.values().any(served)
             || self.settings().repo.is_some()
             || !crate::standalone::marked_at(self).unwrap_or(false)
@@ -616,7 +624,7 @@ impl Workspace {
             return;
         }
         for known in files.values_mut() {
-            known.revision = 0;
+            known.revision = Some(0);
             known.mode = "shared".into();
         }
     }
@@ -1617,7 +1625,7 @@ mod tests {
         std::fs::write(dir.path().join("same.txt"), b"hello").unwrap();
         std::fs::write(dir.path().join("edited.txt"), b"changed").unwrap();
         let old = |content: &[u8]| FileState {
-            revision: 1,
+            revision: Some(1),
             hash: hex::encode(Sha256::digest(content)),
             legacy: false,
             mode: "shared".into(),

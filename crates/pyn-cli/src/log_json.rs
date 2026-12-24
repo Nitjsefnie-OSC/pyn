@@ -18,7 +18,7 @@ fn author(written: &str, current: Option<&str>) -> String {
     current.unwrap_or(written).to_string()
 }
 
-fn commit_entry(c: &api::Commit, published: bool) -> Value {
+fn commit_entry(c: &api::Commit, published: bool, in_head: bool) -> Value {
     json!({
         "commit": c.id,
         "author": author(&c.author.name, c.author_current.as_deref()),
@@ -26,6 +26,7 @@ fn commit_entry(c: &api::Commit, published: bool) -> Value {
         "summary": subject_and_body(&c.message).0,
         "body": subject_and_body(&c.message).1,
         "published": published,
+        "in_head": in_head,
     })
 }
 
@@ -43,6 +44,15 @@ pub fn print(
         Some(path) => path_entries(backend, store.as_ref(), &here, path, limit, at)?,
         None => commit_entries(backend, store.as_ref(), &here, limit.unwrap_or(50), at)?,
     };
+    // Without local commits, or reading another ref, there is no HEAD to judge by.
+    let mut entries = entries;
+    if store.is_none() || at.is_some() {
+        for entry in &mut entries {
+            if let Value::Object(fields) = entry {
+                fields.remove("in_head");
+            }
+        }
+    }
     crate::json_out::print(json!({ "entries": entries }));
     Ok(())
 }
@@ -81,7 +91,7 @@ fn commit_entries(
     }
     Ok(log_list::commits(backend, store, here, &narrow, limit)?
         .iter()
-        .map(|l| commit_entry(&l.commit, l.published))
+        .map(|l| commit_entry(&l.commit, l.published, l.in_head))
         .collect())
 }
 
@@ -120,12 +130,13 @@ fn path_entry(row: &Row) -> Value {
                 "summary": summary,
                 "body": body,
                 "published": r.published,
+                "in_head": true,
                 "deleted": r.deleted,
                 "restored_from": null,
                 "mode": null,
             })
         }
-        Row::Server(r) => {
+        Row::Server(r, in_head) => {
             let (summary, body) = subject_and_body(r.message.as_deref().unwrap_or_default());
             json!({
                 "revision": r.id,
@@ -135,6 +146,7 @@ fn path_entry(row: &Row) -> Value {
                 "summary": summary,
                 "body": body,
                 "published": true,
+                "in_head": in_head,
                 "deleted": r.deleted,
                 "restored_from": r.restored_from,
                 "mode": r.mode,

@@ -171,14 +171,11 @@ pub fn tree_of_snapshot(entries: &[api::SnapshotEntry]) -> Tree {
             let blob = Blob {
                 hash: e.content.clone(),
                 mode: file_mode(e.file_mode),
-                source: if e.revision == Some(0) {
-                    Source::Object {
+                source: match e.revision {
+                    None | Some(0) => Source::Object {
                         id: e.content.clone(),
-                    }
-                } else {
-                    Source::Remote {
-                        revision: e.revision.unwrap_or_default(),
-                    }
+                    },
+                    Some(revision) => Source::Remote { revision },
                 },
             };
             (e.path.clone(), blob)
@@ -194,12 +191,9 @@ pub fn tree_of_state(state: &BTreeMap<String, FileState>) -> Tree {
             let blob = Blob {
                 hash: k.hash.clone(),
                 mode: file_mode(k.file_mode),
-                source: if k.revision == 0 && !k.legacy {
-                    Source::Object { id: k.hash.clone() }
-                } else {
-                    Source::Remote {
-                        revision: k.revision,
-                    }
+                source: match k.revision {
+                    Some(revision) if revision != 0 || k.legacy => Source::Remote { revision },
+                    _ => Source::Object { id: k.hash.clone() },
                 },
             };
             (p.clone(), blob)

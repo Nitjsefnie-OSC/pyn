@@ -334,11 +334,12 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     }
     let files = backend.list_files()?;
     let me = backend.whoami()?;
-    let served: BTreeMap<String, u64> = crate::local_switch::entries_at(backend, &store, &target)?
-        .into_iter()
-        .filter(|e| e.revision > Some(0))
-        .map(|e| (e.path, e.revision.unwrap_or_default()))
-        .collect();
+    let served: BTreeMap<String, Option<u64>> =
+        crate::local_switch::entries_at(backend, &store, &target)?
+            .into_iter()
+            .filter(|e| e.revision != Some(0))
+            .map(|e| (e.path, e.revision))
+            .collect();
     for path in &in_the_way {
         let file = ws.dest(path)?;
         set_read_only(&file, false)?;
@@ -360,7 +361,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         let revision = served
             .get(&path)
             .copied()
-            .unwrap_or_else(|| previous.as_ref().map_or(0, |k| k.revision));
+            .unwrap_or_else(|| previous.as_ref().map_or(Some(0), |k| k.revision));
         let mode = previous.as_ref().map_or_else(
             || {
                 files
@@ -380,7 +381,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                     staging::Entry {
                         hash,
                         file_mode: api_mode(n.mode)?,
-                        base_revision: previous.as_ref().map(|k| k.revision),
+                        base_revision: previous.as_ref().and_then(|k| k.revision),
                         base_commit: previous.as_ref().and_then(FileState::shared_base),
                         deleted: false,
                     }
@@ -388,7 +389,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                 None => staging::Entry {
                     hash: String::new(),
                     file_mode: api_mode(old.map_or(pyn_object::FileMode::Regular, |o| o.mode))?,
-                    base_revision: previous.as_ref().map(|k| k.revision),
+                    base_revision: previous.as_ref().and_then(|k| k.revision),
                     base_commit: previous.as_ref().and_then(FileState::shared_base),
                     deleted: true,
                 },

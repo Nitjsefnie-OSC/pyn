@@ -309,6 +309,7 @@ mod server_log_diff;
 mod server_log_filters;
 mod server_remote;
 mod server_tags;
+mod shared_without_numbers;
 mod snapshots;
 mod staging;
 mod stale_edit_lock;

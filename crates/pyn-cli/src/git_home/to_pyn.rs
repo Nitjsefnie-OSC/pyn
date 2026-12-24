@@ -1773,7 +1773,7 @@ fn finish(
         let mut state = BTreeMap::new();
         let mut differ = 0;
         for entry in sync::entries_at(&on_branch, None)? {
-            let (Some(revision), Some(hash)) = (entry.revision, blob_of(&entry.path)) else {
+            let Some(hash) = blob_of(&entry.path).filter(|_| sync::live(&entry)) else {
                 continue;
             };
             // a tracked link is read as its target text, and nothing is reached through a linked folder
@@ -1789,7 +1789,7 @@ fn finish(
             state.insert(
                 entry.path.clone(),
                 FileState {
-                    revision,
+                    revision: entry.revision,
                     hash,
                     legacy: false,
                     mode: sync::mode_name(entry.mode).to_string(),

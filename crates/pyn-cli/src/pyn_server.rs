@@ -255,10 +255,10 @@ impl Backend for PynServer {
     }
 
     fn blob(&self, id: &str, probe: Option<usize>) -> Result<Vec<u8>> {
-        let Some(store) = &self.store else {
-            anyhow::bail!("this home does not serve objects by id");
+        let mut bytes = match &self.store {
+            Some(store) => store.blob(self, id)?,
+            None => self.object(id)?,
         };
-        let mut bytes = store.blob(self, id)?;
         if let Some(len) = probe {
             bytes.truncate(len);
         }
@@ -358,6 +358,10 @@ impl Backend for PynServer {
 
     fn download(&self, path: &str, revision: Option<u64>, dest: &Path) -> Result<(u64, String)> {
         transfer::download(&self.api, path, revision, dest)
+    }
+
+    fn download_object(&self, path: &str, id: &str, dest: &Path) -> Result<(u64, String)> {
+        transfer::download_object(&self.api, path, id, dest)
     }
 
     fn upload(&self, file: &Path) -> Result<String> {
@@ -597,7 +601,8 @@ fn filtered_histories_at(
             }
         }
         if !more {
-            out.values_mut().for_each(|all| all.sort_by_key(|r| r.id));
+            // Read newest first; a shared version has no number to sort by.
+            out.values_mut().for_each(|all| all.reverse());
             return Some(out);
         }
     }

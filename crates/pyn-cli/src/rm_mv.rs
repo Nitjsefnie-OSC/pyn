@@ -68,7 +68,7 @@ fn text(path: &[u8]) -> String {
 fn held_in_history(
     backend: &dyn Backend,
     ws: &Workspace,
-) -> BTreeMap<String, (u64, api::FileMode)> {
+) -> BTreeMap<String, (Option<u64>, api::FileMode)> {
     let mut out = BTreeMap::new();
     if let Some(store) = crate::local_store::LocalStore::open(ws)
         && let Ok(Some(tip)) = store.tip(&crate::branch::name(Some(ws)))
@@ -82,7 +82,7 @@ fn held_in_history(
             .filter(|(p, e)| pyn_gitwork::is_held(p, e.mode))
         {
             if let Ok(mode) = crate::local_sync::api_mode(e.mode) {
-                out.insert(String::from_utf8_lossy(path).into_owned(), (0, mode));
+                out.insert(String::from_utf8_lossy(path).into_owned(), (Some(0), mode));
             }
         }
     }
@@ -93,7 +93,7 @@ fn held_in_history(
                 _ => pyn_object::FileMode::Regular,
             };
             if pyn_gitwork::is_held(e.path.as_bytes(), mode) {
-                out.insert(e.path, (e.revision.unwrap_or_default(), e.file_mode));
+                out.insert(e.path, (e.revision, e.file_mode));
             }
         }
     }
@@ -108,7 +108,7 @@ fn stage_removal(index: &mut Index, state: &State, path: &str) {
                 Entry {
                     hash: String::new(),
                     file_mode: k.file_mode,
-                    base_revision: Some(k.revision),
+                    base_revision: k.revision,
                     base_commit: k.shared_base(),
                     deleted: true,
                 },
@@ -292,7 +292,7 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
             Entry {
                 hash: String::new(),
                 file_mode,
-                base_revision: Some(revision),
+                base_revision: revision,
                 base_commit: None,
                 deleted: true,
             },
@@ -330,7 +330,7 @@ fn stage_move(
                 Entry {
                     hash,
                     file_mode: mode,
-                    base_revision: known.map(|k| k.revision),
+                    base_revision: known.and_then(|k| k.revision),
                     base_commit: known.and_then(FileState::shared_base),
                     deleted: false,
                 },

@@ -146,7 +146,7 @@ fn modes(
         let policy = snap
             .iter()
             .find(|e| e.path == POLICY_PATH)
-            .map_or(0, |e| e.revision.unwrap_or_default());
+            .and_then(|e| e.revision);
         sides.push((policy, snap));
     }
     sides.sort_by_key(|(policy, _)| *policy);

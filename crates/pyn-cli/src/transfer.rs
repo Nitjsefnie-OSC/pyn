@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::client::{Api, ApiError, HttpError};
 use crate::local_store::ALGORITHM;
+use crate::route::route;
 use crate::workspace::hash_of;
 
 const HASHES_PER_REQUEST: usize = 5000;
@@ -371,6 +372,20 @@ pub fn download(
     revision: Option<u64>,
     dest: &Path,
 ) -> Result<(u64, String)> {
+    fetch_to(api, path, Source::Path(revision), dest)
+}
+
+/// [`download`] of the content `id` of `path`, for a version that no revision number names.
+pub fn download_object(api: &Api, path: &str, id: &str, dest: &Path) -> Result<(u64, String)> {
+    fetch_to(api, path, Source::Object(id), dest)
+}
+
+enum Source<'a> {
+    Path(Option<u64>),
+    Object(&'a str),
+}
+
+fn fetch_to(api: &Api, path: &str, source: Source<'_>, dest: &Path) -> Result<(u64, String)> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -379,12 +394,14 @@ pub fn download(
     for attempt in 0..2 {
         let have =
             std::fs::symlink_metadata(&part).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
-        let mut req = api
-            .get(&api.repo_route("/content")?)
-            .query(&[("path", path)]);
-        req = match revision {
-            Some(r) => req.query(&[("revision", r)]),
-            None => api.on_branch(req),
+        let content = || api.repo_route("/content");
+        let mut req = match source {
+            Source::Object(id) => api.get(&api.repo_route(route("/objects/{}", &[&id]))?),
+            Source::Path(Some(r)) => api
+                .get(&content()?)
+                .query(&[("path", path)])
+                .query(&[("revision", r)]),
+            Source::Path(None) => api.on_branch(api.get(&content()?).query(&[("path", path)])),
         };
         if have > 0 {
             req = req.header("range", format!("bytes={have}-"));
@@ -401,7 +418,10 @@ pub fn download(
             .header(api::REVISION_HEADER)
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        let expected = resp.header(api::CONTENT_HASH_HEADER).map(str::to_string);
+        let expected = match source {
+            Source::Object(id) => Some(id.to_string()),
+            Source::Path(_) => resp.header(api::CONTENT_HASH_HEADER).map(str::to_string),
+        };
         let appending = resp.status == 206;
         let mut out =
             open_part(&part, appending).with_context(|| format!("writing {}", part.display()))?;

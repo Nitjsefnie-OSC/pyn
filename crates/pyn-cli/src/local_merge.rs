@@ -540,7 +540,7 @@ pub(crate) fn materialize(
                         state.insert(
                             name.clone(),
                             FileState {
-                                revision: 0,
+                                revision: Some(0),
                                 hash,
                                 legacy: false,
                                 mode: "shared".into(),
@@ -586,7 +586,7 @@ fn record_revisions(
             && brought.contains(&entry.path)
             && entry.revision > Some(0)
         {
-            known.revision = entry.revision.unwrap_or_default();
+            known.revision = entry.revision;
         }
     }
     ws.save_state(&state)
@@ -2064,7 +2064,9 @@ fn as_before(
         let key = path.as_bytes();
         // What the operation itself creates is recorded at no revision.
         let brought = match touched.contains(&path) {
-            true => taken::is_exclusive(&known) && known.revision > 0 && !orig.contains_key(key),
+            true => {
+                taken::is_exclusive(&known) && known.revision > Some(0) && !orig.contains_key(key)
+            }
             false => !known.legacy && !taken::is_at(&known, disk.get(key)),
         };
         if brought {

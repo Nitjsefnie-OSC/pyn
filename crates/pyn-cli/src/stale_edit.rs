@@ -69,7 +69,7 @@ pub fn pending(ws: &Workspace) -> Result<BTreeMap<String, Pending>> {
     let state = ws.load_state()?;
     Ok(load_all(ws)?
         .into_iter()
-        .filter(|(p, m)| state.get(p).map_or(0, |k| k.revision) == m.base)
+        .filter(|(p, m)| state.get(p).and_then(|k| k.revision).unwrap_or(0) == m.base)
         .collect())
 }
 
@@ -134,14 +134,14 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
     crate::workspace_lock::take_for_locked(ws)?;
     let mut state = ws.load_state()?;
     let known = state.entry(head.path.clone()).or_insert_with(|| FileState {
-        revision: head.id.unwrap_or_default(),
+        revision: head.id,
         hash: head.content.clone(),
         legacy: false,
         mode: "exclusive".into(),
         file_mode: head.file_mode,
         base: None,
     });
-    known.revision = head.id.unwrap_or_default();
+    known.revision = head.id;
     known.hash = head.content.clone();
     known.legacy = false;
     known.file_mode = head.file_mode;
@@ -165,7 +165,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
         index.entries.insert(head.path.clone(), staged);
     }
     if let Some(staged) = index.entries.get_mut(&head.path) {
-        staged.base_revision = Some(head.id.unwrap_or_default());
+        staged.base_revision = head.id;
         staged.base_commit = None;
     }
     index.save(ws)?;
@@ -263,7 +263,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path()).unwrap();
         let state = |revision| crate::workspace::FileState {
-            revision,
+            revision: Some(revision),
             hash: String::new(),
             legacy: false,
             mode: "exclusive".into(),

@@ -514,23 +514,20 @@ pub(crate) fn entries_checked(
         let known = (server.get(&path).into_iter().flatten())
             .max_by_key(|e| (e.content == content, e.revision));
         let (revision, mode) = match (known, &policy) {
-            (Some(s), _) if s.content == content => (s.revision.unwrap_or_default(), s.mode),
-            (_, Some(p)) => (
-                known.map_or(0, |s| s.revision.unwrap_or_default()),
-                p.mode_for(&path),
-            ),
-            (Some(s), None) => (s.revision.unwrap_or_default(), s.mode),
-            (None, None) => (0, api::Mode::Shared),
+            (Some(s), _) if s.content == content => (s.revision, s.mode),
+            (_, Some(p)) => (known.map_or(Some(0), |s| s.revision), p.mode_for(&path)),
+            (Some(s), None) => (s.revision, s.mode),
+            (None, None) => (Some(0), api::Mode::Shared),
         };
         let edited = mode == api::Mode::Exclusive && known.is_none_or(|s| s.content != content);
         let revision = match edited && !store.standalone() {
-            true => made_on.of(&path, &content)?.unwrap_or(revision),
+            true => made_on.of(&path, &content)?.or(revision),
             false => revision,
         };
         out.push(api::SnapshotEntry {
             path,
             mode,
-            revision: Some(revision),
+            revision,
             content,
             file_mode: local_sync::api_mode(entry.mode)?,
         });
@@ -836,7 +833,7 @@ pub(crate) fn bring_to(
         if let (Step::Adopt(w) | Step::Fetch(w, _), Some(known)) = (step, state.get(path))
             && w.revision == Some(0)
         {
-            w.revision = Some(known.revision);
+            w.revision = known.revision;
         }
     }
     let locks: Vec<api::Lock> = backend

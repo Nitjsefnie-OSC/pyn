@@ -143,9 +143,11 @@ pub fn lock_beside(path: &Path) -> Result<Lock> {
     Lock::acquire_at((lock, &path), LOCK_WAIT, cfg!(windows), create_lock)
 }
 
-/// The file `path` leads to, or `path` itself when its links lead nowhere. The links are read, not the path of the open
-/// file: for one replaced at that moment, Windows gives the place where it keeps deleted files.
+/// The file `path` leads to, or `path` when its links lead nowhere, named in its real folder if that can be resolved.
+/// The links are read, as Windows names a file replaced while it is open by the place where it keeps deleted ones.
 fn behind_links(path: &Path) -> PathBuf {
+    use std::io::ErrorKind;
+
     let in_real_folder = |p: &Path| {
         let dir = std::fs::canonicalize(p.parent()?).ok()?;
         Some(dir.join(p.file_name()?))
@@ -157,16 +159,12 @@ fn behind_links(path: &Path) -> PathBuf {
     let mut at = given.clone();
     // No system follows more than 63 links, so a longer way is a circle.
     for _ in 0..64 {
-        let target = match std::fs::read_link(&at) {
-            Ok(target) => target,
-            Err(e) => match e.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => return given,
-                _ => return at,
-            },
+        let next = match std::fs::read_link(&at) {
+            Ok(target) => in_real_folder(&at.with_file_name(target)),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => None,
+            Err(_) => return at,
         };
-        let Some(next) = in_real_folder(&at.with_file_name(target)) else {
-            return given;
-        };
+        let Some(next) = next else { break };
         at = next;
     }
     given
@@ -704,6 +702,7 @@ mod tests {
             (dir.join("real/config.toml"), "links/absolute"),
             ("../real/config.toml".into(), "links/relative"),
             ("relative".into(), "links/chain"),
+            ("../gone/config.toml".into(), "links/lost"),
             ("circle".into(), "links/circle"),
             ("circle".into(), "links/into"),
         ] {
@@ -717,6 +716,8 @@ mod tests {
         assert_eq!(locked("folder/config.toml"), beside);
         // A save replaces a link that leads nowhere, so the lock is beside the link.
         assert_eq!(locked("links/chain"), dir.join("links/.chain.lock"));
+        assert_eq!(locked("links/lost"), dir.join("links/.lost.lock"));
+        assert!(!dir.join("gone").exists());
         assert_eq!(locked("links/into"), dir.join("links/.into.lock"));
         std::fs::write(dir.join("real/config.toml"), "").unwrap();
         for name in [

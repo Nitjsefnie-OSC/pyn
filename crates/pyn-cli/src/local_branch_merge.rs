@@ -15,7 +15,7 @@ use crate::git_home::clean_message;
 use crate::local_commit::{author, require_identity, signature};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
-use crate::local_sync::{Joined, Judge, Rejected};
+use crate::local_sync::{Joined, Judge, Rejected, listing};
 use crate::merging::MergeArgs;
 use crate::policy::{POLICY_PATH, Policy};
 use crate::snapshot::{self, short};
@@ -140,19 +140,10 @@ fn modes(
             at = store.repo().commit(&id)?.parents.first().copied();
         }
         let Some(at) = at else { continue };
-        let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
-        let policy = snap
-            .iter()
-            .find(|e| e.path == POLICY_PATH)
-            .map_or(0, |e| e.revision.unwrap_or_default());
-        sides.push((policy, snap));
+        sides.push(listing(backend, &at)?);
     }
     sides.sort_by_key(|(policy, _)| *policy);
-    let mut modes: HashMap<String, bool> = sides
-        .into_iter()
-        .flat_map(|(_, snap)| snap)
-        .map(|e| (e.path, e.mode == pyn_proto::Mode::Shared))
-        .collect();
+    let mut modes: HashMap<String, bool> = sides.into_iter().flat_map(|(_, modes)| modes).collect();
     let (mine, other) = (files_of(store, Some(ours))?, files_of(store, Some(theirs))?);
     let unlisted: Vec<String> = mine
         .keys()

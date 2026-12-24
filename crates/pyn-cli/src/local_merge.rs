@@ -1016,6 +1016,12 @@ fn replay(
             None => None,
         };
         judge.set_policy_files((ours_policy, theirs_policy));
+        let mut sides = vec![run.tip, id];
+        if run.op == Op::Revert {
+            // What it brings back is as the parent has it.
+            sides.extend(commit.parents.first());
+        }
+        judge.set_sides(sides);
         let theirs_label = format!("{} ({})", short(&id.to_hex()), subject(&commit.message));
         let (mut conflicts, mut kept) = (BTreeMap::new(), Vec::new());
         let changes = repo.diff_trees(before.as_ref(), after.as_ref(), &Pathspec::default())?;
@@ -1230,7 +1236,8 @@ fn print_pick(branch: &str, id: &ObjectId, message: &[u8]) {
     println!("[{branch} {}] {}", short(&id.to_hex()), subject(message));
 }
 
-/// The commits a cherry-pick or revert applies on top of `tip`; `onto` is the commit whose modes the server is asked about.
+/// The commits a cherry-pick or revert applies on top of `tip`; `onto` is the commit whose modes the server is asked about
+/// first.
 pub struct Pick {
     pub op: Op,
     pub commits: Vec<ObjectId>,
@@ -1298,7 +1305,7 @@ pub fn begin_rebase(
 }
 
 /// The commands of a `pyn rebase` over unpublished commits: replayed over `base` from the local tip `tip`;
-/// `published` is the commit whose modes the server is asked about.
+/// `published` is the commit whose modes the server is asked about first.
 pub struct Rewrite {
     pub moves: Vec<Move>,
     pub base: ObjectId,

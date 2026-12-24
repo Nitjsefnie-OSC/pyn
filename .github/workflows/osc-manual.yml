@@ -2,7 +2,7 @@
 # check with scripts/verify_wrapper.py before pushing.
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
-# Provenance step):
+# Provenance step; job-level concurrency is dropped):
 #   - fmt-docs
 #   - clippy [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
 #   - test [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
@@ -32,10 +32,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: osc-manual-${{ github.repository }}-${{ inputs.target_ref }}
-  cancel-in-progress: true
 env:
   NEXTEST_PROFILE: ci
 jobs:

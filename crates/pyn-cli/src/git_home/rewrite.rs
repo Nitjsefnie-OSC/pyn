@@ -86,7 +86,8 @@ fn mode_of(git: &GitHome) -> Mode {
     }
 }
 
-/// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF` or `notes.rewriteRef` (globs allowed), under `refs/notes/`.
+/// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF` or `notes.rewriteRef` (globs allowed), under `refs/notes/`. A name
+/// that is no ref is warned about and left out, as in git.
 fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
     let given: Vec<String> = match std::env::var("GIT_NOTES_REWRITE_REF") {
         Ok(v) if !v.is_empty() => v.split(':').map(str::to_string).collect(),
@@ -111,6 +112,8 @@ fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
                     out.push(name.clone());
                 }
             }
+        } else if !matches!(git.repo.refs().resolve(&pattern), Ok(Some(_))) {
+            eprintln!("warning: notes ref {pattern} is invalid");
         } else if !out.contains(&pattern) {
             out.push(pattern);
         }

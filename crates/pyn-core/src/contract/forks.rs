@@ -5,12 +5,15 @@ use std::collections::HashSet;
 
 use sha2::{Digest, Sha256};
 
+use crate::commit_record::{TreeChange, draft_commit, tree_of};
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
+use crate::merge::MergeWrite;
 use crate::{
     AccessService, AccessSessionReason, AccessSessionRecord, AccountId, AuditAction, AuditQuery,
-    AuditScope, Credential, ForkCopy, ForkLimits, Identity, ManualClock, MemoryLimitEvents,
-    PynError, RepoAccess, RepoRecord, RepoSettings, RepoUpdate, Repositories, Role, Rules,
-    ServiceCredentialRecord, TokenId, TokenRecord, Visibility,
+    AuditScope, ChangesetItem, Credential, ForkCopy, ForkLimits, Identity, ManualClock,
+    MemoryLimitEvents, Mode, NewRevision, Person, PushedCommit, PynError, RepoAccess, RepoRecord,
+    RepoSettings, RepoUpdate, Repositories, Role, Rules, ServiceCredentialRecord, TokenId,
+    TokenRecord, Visibility, WriteGuard,
 };
 
 fn fork_record(id: &str, owner: &str, name: &str) -> RepoRecord {
@@ -781,4 +784,133 @@ pub async fn a_fork_of_an_earlier_head_marks_the_policy_it_copied(store: Store) 
         .await
         .unwrap();
     assert_eq!(store.applied_policy(&fork.id).await.unwrap(), mark);
+}
+
+/// pyn#2694: a commit's changed files count in a one-branch fork whether or not they have revisions.
+pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store: Store) {
+    store
+        .create_repo(repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let repo = RepoId::new("game");
+    let (alice, now) = (user("alice"), Utc::now());
+    let id = |n: u8| ObjectId::from_bytes(pyn_object::Algorithm::Sha256, &[n; 32]).unwrap();
+    let item = |p: &str, n: u8, base: Option<u64>| ChangesetItem {
+        revision: NewRevision {
+            path: path(p),
+            content: id(n),
+            file_mode: FileMode::Regular,
+            author: user("alice"),
+            person: Person::for_user(&user("alice"), None),
+            message: "m".into(),
+            created_at: now,
+            restored_from: None,
+            mode: Mode::Shared,
+            deleted: false,
+            size: 1,
+            changeset: None,
+            from_client: false,
+            pieces: Vec::new(),
+        },
+        expected_head: base.map(RevisionId).into(),
+        lock_holder: None,
+    };
+    let on = async |branch: &str, items| {
+        store
+            .commit_changeset_on(&repo, branch, items, now, None)
+            .await
+            .unwrap()
+    };
+    let head = async |branch: &str| {
+        let found = store.get_branch(&repo, branch).await.unwrap().unwrap();
+        found.head.unwrap()
+    };
+    let start = vec![
+        item("a/x", 1, None),
+        item("a/y", 2, None),
+        item("b", 3, None),
+    ];
+    on("main", start).await;
+    let base = head("main").await;
+    on("main", vec![item("a/x", 4, Some(1))]).await;
+    store
+        .create_branch(&repo, "side", &base, &alice, now, None)
+        .await
+        .unwrap();
+    let side = vec![item("a/y", 5, Some(1)), item("c/d/e", 6, None)];
+    let adopted = on("side", side).await;
+    let merge = MergeWrite {
+        expected_head: head("main").await,
+        other: head("side").await,
+        adopted,
+        items: Vec::new(),
+        author: Person::for_user(&alice, None),
+        message: "merge".into(),
+    };
+    let guard = WriteGuard::unchecked(&alice);
+    store
+        .commit_merge_on(&repo, "main", merge, now, None, &guard, None)
+        .await
+        .unwrap();
+    on("main", vec![item("b", 7, Some(1))]).await;
+    let tip = head("main").await;
+    store
+        .create_branch(&repo, "left", &tip, &alice, now, None)
+        .await
+        .unwrap();
+    on(
+        "left",
+        vec![item("b", 8, Some(2)), item("unmerged", 9, None)],
+    )
+    .await;
+
+    // A commit changing `b` and adding `n` with no revision of either.
+    let files = [("a/x", 4), ("a/y", 5), ("b", 10), ("c/d/e", 6), ("n", 11)];
+    let changes = files.map(|(p, n)| TreeChange {
+        path: path(p),
+        mode: FileMode::Regular,
+        id: id(n),
+        removed: false,
+    });
+    let draft = draft_commit(
+        vec![tip],
+        tree_of(changes.into()).unwrap(),
+        &Person::for_user(&alice, None),
+        "bare",
+        now,
+        None,
+    )
+    .unwrap();
+    let tip = draft.record.id;
+    let pushed = PushedCommit {
+        record: draft.record,
+        trees: draft.trees,
+        items: Vec::new(),
+        unlocked: Vec::new(),
+        adopted: Vec::new(),
+        known: false,
+        side: false,
+    };
+    store
+        .push_commits_on(&repo, "main", vec![pushed], &alice, now, None)
+        .await
+        .unwrap();
+
+    let copy = ForkCopy::DefaultBranch {
+        name: "main".into(),
+        head: Some(tip),
+        lfs: Vec::new(),
+    };
+    let fork = store
+        .fork_repo_with_events(
+            fork_record("fork", "bob", "game"),
+            &copy,
+            Default::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    // a/x and a/y twice, b three times, c/d/e and n once; the merge took the side's files whole.
+    let used = store.repo_usage(&fork.id).await.unwrap();
+    assert_eq!((used.files, used.revisions), (5, 9));
 }

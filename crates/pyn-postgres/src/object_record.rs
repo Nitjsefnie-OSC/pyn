@@ -1,16 +1,18 @@
 //! The object record (migration 0117): one row per stored piece of content, its totals kept by triggers, and the
 //! backfill that names what the revisions already name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use pyn_core::tree_index::changed_files;
 use pyn_core::{
     AccountId, Area, NewRevision, ObjectBackend, ObjectId, ObjectStore, PynError, RepoId,
     RepoScope, RepoStorage, Result, Space, StoredKind, UserId,
 };
+use pyn_object::parse_tree;
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::db;
 use crate::num::{column, stored};
+use crate::{db, object_id};
 
 const BATCH: usize = 5_000;
 const BACKFILL_BATCH: i64 = 10_000;
@@ -384,14 +386,70 @@ pub(crate) async fn mark_counted(tx: &mut Transaction<'_, Postgres>, repo: &Repo
     Ok(())
 }
 
-/// Counts a fork's versions. A copy of everything takes the source's counts; one branch's is counted from its revisions.
+/// The number of `commits` of `repo` that changed each path, read from their trees.
+async fn count_commits(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    commits: &[String],
+) -> Result<()> {
+    let rows: Vec<(String, String, Vec<String>)> = sqlx::query_as(
+        "SELECT c.id, c.tree, ARRAY(SELECT p.tree FROM unnest(c.parents) AS u(id)
+             JOIN commits p ON p.repo = $1 AND p.id = u.id)
+         FROM commits c WHERE c.repo = $1 AND c.id = ANY($2)",
+    )
+    .bind(repo.as_str())
+    .bind(commits)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let bodies: HashMap<String, Vec<u8>> =
+        sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1")
+            .bind(repo.as_str())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?
+            .into_iter()
+            .collect();
+    let mut trees = |id: &ObjectId| parse_tree(id.algorithm(), bodies.get(&id.to_hex())?).ok();
+    let mut per_path: BTreeMap<String, i64> = BTreeMap::new();
+    for (id, tree, parents) in rows {
+        let parents = parents
+            .iter()
+            .map(|p| object_id(p, "commit tree"))
+            .collect::<Result<Vec<_>>>()?;
+        let changed = changed_files(object_id(&tree, "commit tree")?, &parents, &mut trees)
+            .ok_or_else(|| PynError::Storage(format!("a tree of commit {id} cannot be read")))?;
+        for path in changed {
+            *per_path.entry(path).or_default() += 1;
+        }
+    }
+    let all: Vec<(String, i64)> = per_path.into_iter().collect();
+    for chunk in all.chunks(BATCH) {
+        sqlx::query(
+            "INSERT INTO path_versions (repo, path, versions)
+             SELECT $1, t.path, t.n FROM UNNEST($2::text[], $3::bigint[]) AS t(path, n)",
+        )
+        .bind(repo.as_str())
+        .bind(chunk.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, n)| *n).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Counts a fork's versions. A copy of everything takes the source's counts; one branch's is counted from the trees of
+/// its `branch` commits, raised to its revisions, as not every revision changed a tree.
 pub(crate) async fn count_fork(
     tx: &mut Transaction<'_, Postgres>,
     source: &RepoId,
     fork: &RepoId,
-    everything: bool,
+    branch: Option<&[String]>,
 ) -> Result<()> {
-    if everything {
+    if let Some(commits) = branch {
+        count_commits(tx, fork, commits).await?;
+    } else {
         sqlx::query(
             "INSERT INTO path_versions (repo, path, versions)
              SELECT $2, path, versions FROM path_versions WHERE repo = $1 ORDER BY path COLLATE \"C\"",

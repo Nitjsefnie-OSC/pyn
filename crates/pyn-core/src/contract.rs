@@ -4341,6 +4341,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_starts_with_its_sources_policy_applied);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_of_an_earlier_head_marks_the_policy_it_copied);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_fork_copies_only_what_the_default_branch_reaches);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_fork_counts_the_versions_without_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_do_not_share_locks_or_revisions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_users_live_locks_are_listed_across_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_namespaces_live_locks_are_listed_across_its_repositories);

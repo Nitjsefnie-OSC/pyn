@@ -5485,7 +5485,8 @@ impl MetadataStore for PgMetadataStore {
             }
             q.execute(&mut *tx).await.map_err(db)?;
         }
-        object_record::count_fork(&mut tx, &source, &fork.id, picked.is_none()).await?;
+        let branch = picked.as_ref().map(|(commits, ..)| commits.as_slice());
+        object_record::count_fork(&mut tx, &source, &fork.id, branch).await?;
         sqlx::query(
             "INSERT INTO path_keys (repo, path, key, fold_key)
              SELECT $2, path, key, fold_key FROM path_keys WHERE repo = $1",

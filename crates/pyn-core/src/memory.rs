@@ -116,6 +116,8 @@ struct State {
     /// The expiry each path's `lock.expiring` was raised for.
     expiry_warned: HashMap<Key, DateTime<Utc>>,
     revisions: HashMap<Key, Vec<Revision>>,
+    /// Versions written per path, which `repo_usage` counts.
+    versions: HashMap<Key, u64>,
     repos: HashMap<RepoId, RepoRecord>,
     /// What `removed_policies` lists.
     removed_policies: BTreeMap<RepoId, ObjectId>,
@@ -634,6 +636,43 @@ impl State {
             contents,
             records,
         })
+    }
+
+    /// Counts the fork `to` of one branch from the trees of its `commits` in `repo`, raised to its revisions.
+    fn count_branch_fork(
+        &mut self,
+        repo: &RepoId,
+        to: &RepoId,
+        commits: &HashSet<ObjectId>,
+    ) -> Result<()> {
+        let all = self.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let by_id: HashMap<&ObjectId, &Commit> = all.iter().map(|c| (&c.id, c)).collect();
+        let mut trees = |id: &ObjectId| {
+            let body = self.trees.get(&(repo.clone(), *id))?;
+            pyn_object::parse_tree(id.algorithm(), body).ok()
+        };
+        let mut counts: HashMap<RepoPath, u64> = HashMap::new();
+        for commit in commits.iter().filter_map(|id| by_id.get(id)) {
+            let parents: Vec<ObjectId> = commit
+                .parents
+                .iter()
+                .filter_map(|p| by_id.get(p).map(|c| c.tree))
+                .collect();
+            let changed = crate::tree_index::changed_files(commit.tree, &parents, &mut trees)
+                .ok_or_else(|| {
+                    PynError::Storage(format!("a tree of commit {} cannot be read", commit.id))
+                })?;
+            for path in changed {
+                *counts.entry(RepoPath::from_stored(&path)?).or_default() += 1;
+            }
+        }
+        for ((_, path), revs) in self.revisions.iter().filter(|((r, _), _)| r == to) {
+            let n = counts.entry(path.clone()).or_default();
+            *n = (*n).max(revs.len() as u64);
+        }
+        self.versions
+            .extend(counts.into_iter().map(|(p, n)| ((to.clone(), p), n)));
+        Ok(())
     }
 
     /// Every path's revision number at `commit`: the nearest pointer along the first-parent chain.
@@ -1500,6 +1539,7 @@ impl State {
             .entry(key.clone())
             .or_default()
             .push(created.clone());
+        *st.versions.entry(key.clone()).or_default() += 1;
         if consumed {
             st.locks.remove(&key);
         }
@@ -3776,6 +3816,12 @@ impl MetadataStore for MemoryMetadataStore {
                 .filter(|_| !kept.is_empty())
                 .map(|r| ((r, p.clone()), kept))
         });
+        match &pick {
+            None => copy_rows(&mut work.versions, |(r, p), n| {
+                swap(r).map(|r| ((r, p.clone()), *n))
+            }),
+            Some((p, _, _)) => work.count_branch_fork(from, to, &p.commits)?,
+        }
         copy_rows(&mut work.trees, |(r, c), v| {
             swap(r).filter(|_| tree(c)).map(|r| ((r, *c), v.clone()))
         });
@@ -4082,6 +4128,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.locks.retain(|(r, _), _| r != id);
         st.expiry_warned.retain(|(r, _), _| r != id);
         st.revisions.retain(|(r, _), _| r != id);
+        st.versions.retain(|(r, _), _| r != id);
         st.commits.remove(id);
         st.trees.retain(|(r, _), _| r != id);
         st.pushed_by.retain(|(r, _), _| r != id);
@@ -4176,7 +4223,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
         let st = self.state.locked();
-        let in_repo = || st.revisions.iter().filter(|((r, _), _)| r == repo);
+        let in_repo = || st.versions.iter().filter(|((r, _), _)| r == repo);
         let totals = st.storage_of(repo);
         Ok(RepoUsage {
             stored_bytes: totals.named,
@@ -4185,7 +4232,7 @@ impl MetadataStore for MemoryMetadataStore {
             unnamed_bytes: totals.unnamed,
             open_upload_bytes: st.held_bytes(repo),
             files: in_repo().count() as u64,
-            revisions: in_repo().map(|(_, revs)| revs.len() as u64).sum(),
+            revisions: in_repo().map(|(_, n)| n).sum(),
             still_counting: false,
         })
     }

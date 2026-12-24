@@ -18,6 +18,7 @@ use crate::local_store::{
     ALGORITHM, Files, LocalStore, build_trees, file_mode, refuse_linked_pyn_file,
     refuse_local_state,
 };
+use crate::policy::Policy;
 use crate::restore_notes::{self, Header};
 use crate::workspace::{Settings, Workspace};
 
@@ -233,6 +234,27 @@ impl LocalStore {
                 .ok()
                 .and_then(|b| crate::policy::Policy::parse(&String::from_utf8_lossy(&b))),
             None => Some(crate::policy::Policy::none()),
+        })
+    }
+
+    /// The policy that gives a file the server does not list its mode when two sides are joined, from the policy file
+    /// (a blob id) of `ours` and of `theirs`: ours decides, and with one only in theirs every such file is exclusive.
+    /// When neither has one, the server's policy for such commits (`unfiled`) decides, and with no server the file is
+    /// shared. `None`, which leaves it exclusive, when the policy cannot be read.
+    pub(crate) fn unlisted_policy(
+        &self,
+        backend: &dyn Backend,
+        (ours, theirs): (Option<ObjectId>, Option<ObjectId>),
+        unfiled: impl FnOnce() -> Result<Option<Policy>>,
+    ) -> Result<Option<Policy>> {
+        Ok(match (ours, theirs) {
+            (Some(file), _) => self
+                .blob(backend, &file.to_hex())
+                .ok()
+                .and_then(|b| Policy::parse(&String::from_utf8_lossy(&b))),
+            (None, Some(_)) => Some(Policy::none()),
+            (None, None) if self.standalone() => Some(Policy::shared()),
+            (None, None) => unfiled()?,
         })
     }
 

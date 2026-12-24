@@ -33,6 +33,7 @@ struct Section {
 }
 
 /// Most specific first: exact file, glob (`exclusive` wins), deepest folder, then `meta.default`.
+#[derive(Clone)]
 pub struct Policy {
     default: api::Mode,
     exclusive_read_only: Option<bool>,

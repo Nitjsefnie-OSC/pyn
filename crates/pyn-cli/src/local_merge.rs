@@ -25,6 +25,7 @@ use crate::local_sync::{
     dirty_paths, my_locks,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
+use crate::policy::POLICY_PATH;
 use crate::restore_notes;
 use crate::snapshot::short;
 use crate::spelling::Names;
@@ -1008,6 +1009,13 @@ fn replay(
             Op::Revert => (Some(commit.tree), parent),
             _ => (parent, Some(commit.tree)),
         };
+        // Read before the loop below puts the commit's own changes into `files`.
+        let ours_policy = files.get(POLICY_PATH.as_bytes()).map(|e| e.id);
+        let theirs_policy = match &after {
+            Some(tree) => repo.entry_at(tree, POLICY_PATH.as_bytes())?.map(|e| e.id),
+            None => None,
+        };
+        judge.set_policy_files((ours_policy, theirs_policy));
         let theirs_label = format!("{} ({})", short(&id.to_hex()), subject(&commit.message));
         let (mut conflicts, mut kept) = (BTreeMap::new(), Vec::new());
         let changes = repo.diff_trees(before.as_ref(), after.as_ref(), &Pathspec::default())?;

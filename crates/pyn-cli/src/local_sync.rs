@@ -22,6 +22,7 @@ use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
+use crate::local_branch_merge::unfiled_policy;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -29,6 +30,7 @@ use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
+use crate::policy::Policy;
 use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -909,7 +911,7 @@ impl LocalStore {
             ));
         };
         let name = String::from_utf8_lossy(path).into_owned();
-        if !self.standalone() && !judge.shared(&name)? {
+        if !self.standalone() && !judge.shared(self, &name)? {
             let mine = if mine_is_theirs { their } else { our };
             return Ok(if judge.kept(&name, &mine.id)? {
                 Step::Kept(Some(mine))
@@ -1141,6 +1143,12 @@ pub(crate) struct Judge<'a> {
     folds: bool,
     /// The old name of each file renamed in case, which the server may not know by the new one.
     old_names: HashMap<String, String>,
+    /// See [`Judge::set_policy_files`]; when not set, a path the server does not list is exclusive.
+    policy_files: Option<(Option<ObjectId>, Option<ObjectId>)>,
+    /// The policy that follows from `policy_files`, once a path needed it.
+    unlisted: Option<Option<Policy>>,
+    /// The server's policy for commits with no policy file, once asked for.
+    unfiled: Option<Option<Policy>>,
 }
 
 impl<'a> Judge<'a> {
@@ -1154,6 +1162,9 @@ impl<'a> Judge<'a> {
             records: None,
             folds: false,
             old_names: HashMap::new(),
+            policy_files: None,
+            unlisted: None,
+            unfiled: None,
         }
     }
 
@@ -1177,7 +1188,14 @@ impl<'a> Judge<'a> {
         self.old_names.insert(text(&m.new), text(&m.old));
     }
 
-    fn shared(&mut self, name: &str) -> Result<bool> {
+    /// Decides a path the server does not list by [`LocalStore::unlisted_policy`], from the policy files our side and
+    /// the other have in what is joined next.
+    pub(crate) fn set_policy_files(&mut self, files: (Option<ObjectId>, Option<ObjectId>)) {
+        self.policy_files = Some(files);
+        self.unlisted = None;
+    }
+
+    fn shared(&mut self, store: &LocalStore, name: &str) -> Result<bool> {
         if self.modes.is_none() {
             let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
             let mut modes = HashMap::new();
@@ -1191,7 +1209,24 @@ impl<'a> Judge<'a> {
         let modes = self.modes.as_ref();
         let old = self.old_names.get(name);
         let mode = modes.and_then(|m| m.get(name).or_else(|| m.get(old?)));
-        Ok(mode == Some(&true))
+        if let Some(shared) = mode {
+            return Ok(*shared);
+        }
+        let Some(files) = self.policy_files else {
+            return Ok(false);
+        };
+        if self.unlisted.is_none() {
+            let (remote, unfiled) = (self.remote, &mut self.unfiled);
+            let policy = store.unlisted_policy(remote, files, || {
+                if unfiled.is_none() {
+                    *unfiled = Some(unfiled_policy(remote.pyn_server("policy")?)?);
+                }
+                Ok(unfiled.clone().flatten())
+            })?;
+            self.unlisted = Some(policy);
+        }
+        let policy = self.unlisted.as_ref().and_then(Option::as_ref);
+        Ok(policy.is_some_and(|p| p.mode_for(name) == api::Mode::Shared))
     }
 
     /// Whether the person's version `mine` of the exclusive path `name` wins.

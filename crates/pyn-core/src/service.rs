@@ -6,6 +6,7 @@ mod compare;
 mod diff;
 mod enforce;
 mod fetch;
+mod file_states;
 mod head;
 mod import;
 mod lfs;
@@ -52,6 +53,7 @@ pub use verify::VERIFY_BUDGET;
 pub(crate) use verify::verify_log_step;
 
 use enforce::Admission;
+use file_states::FileAt;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
@@ -162,17 +164,27 @@ fn policy_name(commit: &ObjectId) -> String {
     commit.to_hex()[..12].to_string()
 }
 
+const CONVERSION_PREFIX: &str = "Convert to exclusive: policy ";
+
 fn conversion_message(policy: &ObjectId) -> String {
-    format!("Convert to exclusive: policy {}", policy_name(policy))
+    format!("{CONVERSION_PREFIX}{}", policy_name(policy))
+}
+
+fn is_conversion(message: &str) -> bool {
+    message.starts_with(CONVERSION_PREFIX)
 }
 
 /// Joins a stranded version's description to the policy that stranded it.
 const STRANDED: &str = " is stranded by policy ";
 
 fn stranded_version(v: &StrandedVersion) -> String {
+    let version = v.revision.map_or_else(
+        || format!("commit {}", v.commit.to_hex()),
+        |r| format!("r{r}"),
+    );
     format!(
-        "branch {} (created by {}): r{} by {}",
-        v.branch, v.branch_owner, v.revision, v.author
+        "branch {} (created by {}): {version} by {}",
+        v.branch, v.branch_owner, v.author
     )
 }
 
@@ -195,12 +207,25 @@ struct Settle<'a> {
     earlier: (usize, usize),
 }
 
+/// A file's revision number, content and mode.
+type HeadKey = (Option<RevisionId>, ObjectId, FileMode);
+
+fn head_key(file: &FileAt) -> HeadKey {
+    (file.number(), file.content, file.file_mode)
+}
+
+/// A path the policies between may have moved while shared: its head and whether that was written as exclusive.
+struct Left {
+    exclusive: bool,
+    file: FileAt,
+}
+
 /// What the policies between the first and the last of a change left behind.
 #[derive(Default)]
 struct Reshared {
-    /// Files exclusive before and after the change whose pointer moved while shared in between: the head that needs a
+    /// Files exclusive before and after the change that moved while shared in between: the head that needs a
     /// conversion revision, `None` when an exclusive version followed.
-    heads: BTreeMap<RepoPath, Option<RevisionId>>,
+    heads: BTreeMap<RepoPath, Option<HeadKey>>,
     /// Locks on paths the default branch had shared since they were taken.
     locks: Vec<Lock>,
 }
@@ -359,15 +384,35 @@ impl From<RevisionId> for RestoreSource {
 /// What a restore writes: content, mode, `restored_from` and the source's name.
 type Restored = (ObjectId, FileMode, Option<RevisionId>, String);
 
+/// What a base commit holds at the paths a write names.
+struct Read {
+    pointers: HashMap<RepoPath, Revision>,
+    files: HashMap<RepoPath, (ObjectId, FileMode)>,
+}
+
+impl Read {
+    fn take(&mut self, path: &RepoPath) -> Seen {
+        let pointer = self.pointers.remove(path).filter(|r| !r.deleted);
+        Seen::At {
+            file: self.files.remove(path),
+            pointer: pointer.map(Box::new),
+        }
+    }
+}
+
 /// `Base` with the commit read.
 enum Seen {
     Revision(Option<RevisionId>),
-    At(Option<Box<Revision>>),
+    /// The pointer of the named commit, and the file its tree has.
+    At {
+        file: Option<(ObjectId, FileMode)>,
+        pointer: Option<Box<Revision>>,
+    },
 }
 
 impl Seen {
     fn is_none(&self) -> bool {
-        matches!(self, Self::Revision(None) | Self::At(None))
+        matches!(self, Self::Revision(None) | Self::At { pointer: None, .. })
     }
 }
 
@@ -1225,19 +1270,30 @@ impl RepoService {
             .into_iter()
             .map(|r| (r.path, r.id))
             .collect();
-        let heads = self.meta.snapshot(&self.repo, tip).await?;
-        let there: HashSet<RepoPath> = heads.iter().map(|r| r.path.clone()).collect();
-        let mut left: HashMap<RepoPath, Revision> = heads
+        let (diff, _) = self.tree_diff(Some(first), tip, usize::MAX).await?;
+        let diff: HashSet<RepoPath> = diff.into_iter().map(|d| d.path).collect();
+        let heads = self.files_of(tip).await?;
+        let there: HashSet<RepoPath> = heads.keys().cloned().collect();
+        let mut left: HashMap<RepoPath, Left> = heads
             .into_iter()
-            .filter(|r| before.get(&r.path) != Some(&r.id) && both(&r.path, Mode::Exclusive))
-            .map(|r| (r.path.clone(), r))
+            .filter(|(path, f)| {
+                let moved = before.get(path).copied() != f.number() || diff.contains(path);
+                moved && both(path, Mode::Exclusive)
+            })
+            .map(|(path, f)| {
+                let exclusive = !f.shared();
+                (path, Left { exclusive, file: f })
+            })
             .collect();
         for lock in &locks {
-            if !there.contains(&lock.path)
-                && both(&lock.path, Mode::Exclusive)
-                && let Some(r) = self.meta.revision_at(&self.repo, tip, &lock.path).await?
-            {
-                left.insert(r.path.clone(), r);
+            if !there.contains(&lock.path) && both(&lock.path, Mode::Exclusive) {
+                let rev = self.meta.revision_at(&self.repo, tip, &lock.path).await?;
+                let file = rev.filter(|r| r.deleted).map_or_else(
+                    || FileAt::removal(lock.path.clone(), (*tip, FileMode::Regular), None),
+                    FileAt::of,
+                );
+                let exclusive = !file.shared();
+                left.insert(lock.path.clone(), Left { exclusive, file });
             }
         }
         // A lock taken under a policy whose change could not be applied, on a path that is shared again.
@@ -1276,19 +1332,32 @@ impl RepoService {
                 if !left.keys().any(shared) {
                     continue;
                 }
+                // Each path the commit moved, and whether that made the head.
+                let mut moved = Vec::new();
                 for r in self.meta.commit_pointers(&self.repo, &c.id).await? {
-                    if !shared(&r.path) {
+                    let head = left.get(&r.path).map(|l| l.file.number() == Some(r.id));
+                    moved.extend(head.map(|head| (r.path, head)));
+                }
+                let (diff, _) = self.tree_diff(c.parents.first(), &c.id, usize::MAX).await?;
+                for d in diff {
+                    if let Some(l) = left.get(&d.path)
+                        && !moved.iter().any(|(path, _)| path == &d.path)
+                    {
+                        moved.push((d.path, l.file.number().is_none()));
+                    }
+                }
+                for (path, last) in moved {
+                    if !shared(&path) {
                         continue;
                     }
-                    let Some(head) = left.remove(&r.path) else {
+                    let Some(head) = left.remove(&path) else {
                         continue;
                     };
-                    let last = r.id == head.id;
                     if last {
-                        released.insert(r.path.clone());
+                        released.insert(path.clone());
                     }
-                    if there.contains(&r.path) && (last || head.mode == Some(Mode::Exclusive)) {
-                        found.heads.insert(r.path, last.then_some(head.id));
+                    if there.contains(&path) && (last || head.exclusive) {
+                        found.heads.insert(path, last.then(|| head_key(&head.file)));
                     }
                 }
             }
@@ -1508,10 +1577,10 @@ impl RepoService {
             // the ones a cut-short run of this step made are its own author's.
             let wanted: HashSet<&RepoPath> = kept.iter().collect();
             let heads: Vec<Revision> = self
-                .meta
-                .snapshot(&self.repo, &tip)
+                .files_of(&tip)
                 .await?
-                .into_iter()
+                .into_values()
+                .filter_map(|f| f.revision)
                 .filter(|h| wanted.contains(&h.path) && h.author != who.user)
                 .collect();
             let done: HashSet<RepoPath> = self
@@ -1625,42 +1694,62 @@ impl RepoService {
             return Ok(found);
         }
         let wanted: BTreeSet<&RepoPath> = paths.iter().collect();
-        let current: BTreeMap<RepoPath, Revision> = self
-            .meta
-            .snapshot(&self.repo, &tip)
-            .await?
-            .into_iter()
-            .map(|r| (r.path.clone(), r))
-            .collect();
         let mut held = Vec::new();
         for branch in &branches {
             let Some(head) = branch.head else { continue };
-            for rev in self.meta.snapshot(&self.repo, &head).await? {
-                let differs = current
-                    .get(&rev.path)
-                    .is_none_or(|c| c.content != rev.content || c.file_mode != rev.file_mode);
-                if differs && wanted.contains(&rev.path) && rev.mode == Some(Mode::Shared) {
-                    held.push((branch, rev));
+            let (diff, _) = self.tree_diff(Some(&tip), &head, usize::MAX).await?;
+            let differing: Vec<(RepoPath, (ObjectId, FileMode))> = diff
+                .into_iter()
+                .filter(|d| wanted.contains(&d.path))
+                .filter_map(|d| Some((d.path, d.new?)))
+                .collect();
+            let named: Vec<RepoPath> = differing.iter().map(|(p, _)| p.clone()).collect();
+            let mut pointed: HashMap<RepoPath, Revision> = self
+                .meta
+                .revisions_at(&self.repo, &head, &named)
+                .await?
+                .into_iter()
+                .map(|r| (r.path.clone(), r))
+                .collect();
+            for (path, (content, file_mode)) in differing {
+                let revision = pointed
+                    .remove(&path)
+                    .filter(|r| !r.deleted && r.content == content && r.file_mode == file_mode);
+                let mut file = match revision {
+                    Some(r) => FileAt::of(r),
+                    None => FileAt {
+                        path,
+                        content,
+                        file_mode,
+                        deleted: false,
+                        revision: None,
+                        made: None,
+                    },
+                };
+                if file.shared() {
+                    self.fill_made(&head, &mut file).await?;
+                    held.push((branch, file));
                 }
             }
         }
-        let commits: HashSet<ObjectId> = held.iter().map(|(_, r)| r.commit).collect();
+        let commits: HashSet<ObjectId> = held.iter().filter_map(|(_, f)| f.made).collect();
         let in_default = self
             .ancestors_in(&pending::Pending::default(), &commits, &[tip])
             .await?;
-        for (branch, held) in held {
-            if in_default.contains(&held.commit) {
+        for (branch, file) in held {
+            let Some(commit) = file.made.filter(|c| !in_default.contains(c)) else {
                 continue;
-            }
+            };
+            let (author, created_at) = self.made_by(&file).await?;
             found.push(StrandedVersion {
-                conversion: conversions.get(&held.path).copied(),
-                path: held.path,
+                conversion: conversions.get(&file.path).copied(),
+                revision: file.number(),
+                path: file.path,
                 branch: branch.name.clone(),
                 branch_owner: branch.created_by.clone(),
-                revision: held.id,
-                commit: held.commit,
-                author: held.author,
-                created_at: held.created_at,
+                commit,
+                author,
+                created_at,
             });
         }
         found.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1703,7 +1792,7 @@ impl RepoService {
         who: &Principal,
         paths: &[RepoPath],
         (start, policy): (&Revision, &ObjectId),
-        reshared: &BTreeMap<RepoPath, Option<RevisionId>>,
+        reshared: &BTreeMap<RepoPath, Option<HeadKey>>,
         new: &Rules,
     ) -> Result<BTreeMap<RepoPath, RevisionId>> {
         let mut done = BTreeMap::new();
@@ -1720,7 +1809,7 @@ impl RepoService {
         who: &Principal,
         paths: &[RepoPath],
         (start, policy): (&Revision, &ObjectId),
-        reshared: &BTreeMap<RepoPath, Option<RevisionId>>,
+        reshared: &BTreeMap<RepoPath, Option<HeadKey>>,
         new: &Rules,
     ) -> Result<Vec<(RepoPath, RevisionId)>> {
         let wanted: BTreeSet<&RepoPath> = paths.iter().collect();
@@ -1730,40 +1819,54 @@ impl RepoService {
                 return Ok(Vec::new());
             };
             let message: Arc<str> = conversion_message(policy).into();
-            let mut current = self.meta.snapshot(&self.repo, &tip).await?;
-            current.retain(|r| wanted.contains(&r.path));
+            let mut current = self.files_of(&tip).await?;
+            current.retain(|path, _| wanted.contains(path));
             // A change that was cut short converts only what is left.
-            let mut done = self.converted_since(&current, start, &tip).await?;
-            for r in &current {
-                match reshared.get(&r.path) {
-                    Some(head) if *head == Some(r.id) => done.remove(&r.path),
-                    Some(_) => done.insert(r.path.clone(), r.id),
-                    None => None,
-                };
+            let numbered: Vec<Revision> = current
+                .values()
+                .filter_map(|f| f.revision.clone())
+                .collect();
+            let mut done = self.converted_since(&numbered, start, &tip).await?;
+            for (path, file) in &current {
+                match reshared.get(path) {
+                    Some(head) if *head == Some(head_key(file)) => {
+                        done.remove(path);
+                    }
+                    Some(_) => done.extend(file.number().map(|n| (path.clone(), n))),
+                    None => {}
+                }
             }
-            current.retain(|r| !done.contains_key(&r.path));
+            current.retain(|path, _| !done.contains_key(path));
             if current.is_empty() {
                 return Ok(done.into_iter().collect());
             }
-            let contents: Vec<ObjectId> = current.iter().map(|r| r.content).collect();
+            let contents: Vec<ObjectId> = current.values().map(|f| f.content).collect();
             let sizes = self.meta.content_sizes(&self.repo, &contents).await?;
             let changeset = (current.len() > 1).then(changeset_id).transpose()?;
             let now = self.clock.now();
+            // The branch's pointers, which a file a shared write left does not match.
+            let named: Vec<RepoPath> = current.keys().cloned().collect();
+            let pointers: HashMap<RepoPath, RevisionId> = self
+                .meta
+                .revisions_at(&self.repo, &tip, &named)
+                .await?
+                .into_iter()
+                .map(|r| (r.path.clone(), r.id))
+                .collect();
             let mut items = Vec::with_capacity(current.len());
-            for rev in current {
-                rev.verify()?;
-                let size = match sizes.get(&rev.content) {
+            for (path, file) in current {
+                let size = match sizes.get(&file.content) {
                     Some(size) => *size,
-                    None => self.stored_size(&rev.content).await?,
+                    None => self.stored_size(&file.content).await?,
                 };
                 items.push(ChangesetItem {
-                    expected_head: Some(rev.id).into(),
+                    expected_head: pointers.get(&path).copied().into(),
                     lock_holder: None,
                     revision: NewRevision {
-                        mode: new.mode_for(&rev.path),
-                        path: rev.path,
-                        content: rev.content,
-                        file_mode: rev.file_mode,
+                        mode: new.mode_for(&path),
+                        path,
+                        content: file.content,
+                        file_mode: file.file_mode,
                         author: who.user.clone(),
                         person: who.person(),
                         message: message.clone(),
@@ -2076,12 +2179,17 @@ impl RepoService {
         let user = user.into();
         self.ensure_writable().await?;
         self.ensure_lockable(branch, path, user, folders).await?;
-        let head = self.pointer_on(branch, path).await?.map(|r| r.id);
-        let base = self.effective_base(branch, path, base).await?;
-        if head != base {
+        let seen = Seen::Revision(base);
+        let expected = self
+            .expected_head(branch, path, Mode::Exclusive, seen)
+            .await?;
+        let tip = self.head_of(branch).await?;
+        let head = self.pointer_at(tip.as_ref(), path).await?.map(|r| r.id);
+        let file = self.tree_file(tip.as_ref(), path).await?;
+        if !expected.holds(head, file) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
-                expected: base,
+                expected: expected.revision(),
                 actual: head,
             });
         }
@@ -2116,11 +2224,15 @@ impl RepoService {
         self.ensure_lockable(branch, path, user, Folders::Refuse)
             .await?;
         self.branch(branch).await?;
-        let base = self.revision_at_base(path, spec).await?;
-        let head = self.pointer_on(branch, path).await?;
+        let commit = self.base_commit(&base_spec(spec)).await?;
+        let base = self.pointer_at(Some(&commit), path).await?;
+        let tip = self.head_of(branch).await?;
+        let head = self.pointer_at(tip.as_ref(), path).await?;
+        let changed = self.tree_file(Some(&commit), path).await?
+            != self.tree_file(tip.as_ref(), path).await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
         let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
-        if expected != actual && !(absent(&base) && absent(&head)) {
+        if changed || (expected != actual && !(absent(&base) && absent(&head))) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
                 expected,
@@ -2820,35 +2932,51 @@ impl RepoService {
                 lock_holder: (mode == Mode::Exclusive).then(|| who.claimant()),
             });
         }
+        // The branch's files and pointers, read once for every deletion.
+        let held = match deletions.is_empty() {
+            true => None,
+            false => self.head_of(branch).await?,
+        };
+        let mut tip = match held {
+            Some(tip) => {
+                let gone: Vec<RepoPath> = deletions.iter().map(|d| d.path.clone()).collect();
+                Some(self.read_base(&tip, &gone).await?)
+            }
+            None => None,
+        };
         for d in deletions {
-            let current = self
-                .pointer_on(branch, &d.path)
-                .await?
-                .filter(|r| !r.deleted)
+            let current = tip
+                .as_mut()
+                .and_then(|t| t.files.remove(&d.path))
                 .ok_or_else(|| PynError::PathNotFound(d.path.to_string()))?;
+            let pointer = tip
+                .as_ref()
+                .and_then(|t| t.pointers.get(&d.path))
+                .map(|r| r.id);
             let mode = rules.mode_for(&d.path);
             let seen = match commits.get(&d.path) {
                 Some(commit) => self.seen_among(&d.path, commit, &bases, &mut read).await?,
                 None => Seen::Revision(d.base),
             };
             let expected_head = self.expected_head(branch, &d.path, mode, seen).await?;
-            if !expected_head.holds(Some(current.id), Some((current.content, current.file_mode))) {
+            if !expected_head.holds(pointer, Some(current)) {
                 return Err(PynError::StaleBase {
                     path: d.path,
                     expected: expected_head.revision(),
-                    actual: Some(current.id),
+                    actual: pointer,
                 });
             }
+            let (content, file_mode) = current;
             let size = self
                 .objects
-                .size(&current.content)
+                .size(&content)
                 .await?
-                .ok_or_else(|| PynError::ObjectMissing(current.content.to_string()))?;
+                .ok_or_else(|| PynError::ObjectMissing(content.to_string()))?;
             items.push(ChangesetItem {
                 revision: NewRevision {
                     path: d.path,
-                    content: current.content,
-                    file_mode: current.file_mode,
+                    content,
+                    file_mode,
                     author: who.user.clone(),
                     person: who.person(),
                     message: message.clone(),
@@ -3593,6 +3721,19 @@ impl RepoService {
         Ok(rev)
     }
 
+    /// The content and mode `tip`'s tree has at the path.
+    async fn tree_file(
+        &self,
+        tip: Option<&ObjectId>,
+        path: &RepoPath,
+    ) -> Result<Option<(ObjectId, FileMode)>> {
+        let Some(tip) = tip else {
+            return Ok(None);
+        };
+        let file = self.head_file(tip, path).await?;
+        Ok(file.map(|f| (f.content, f.file_mode)))
+    }
+
     /// A caller that sees no file has no base, but the branch's pointer is the deletion that removed it: that is its base.
     async fn effective_base(
         &self,
@@ -3610,12 +3751,6 @@ impl RepoService {
             .map(|r| r.id))
     }
 
-    /// The path's revision at commit `spec`, a deletion included.
-    async fn revision_at_base(&self, path: &RepoPath, spec: &str) -> Result<Option<Revision>> {
-        let commit = self.base_commit(&base_spec(spec)).await?;
-        self.pointer_at(Some(&commit), path).await
-    }
-
     async fn base_commit(&self, spec: &str) -> Result<ObjectId> {
         if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(PynError::InvalidRequest(format!(
@@ -3631,34 +3766,45 @@ impl RepoService {
         path: &RepoPath,
         spec: &str,
         bases: &BTreeMap<String, Vec<RepoPath>>,
-        read: &mut HashMap<String, HashMap<RepoPath, Revision>>,
+        read: &mut HashMap<String, Read>,
     ) -> Result<Seen> {
         let spec = base_spec(spec);
         if !read.contains_key(&spec) {
             let commit = self.base_commit(&spec).await?;
             let paths = bases.get(&spec).map_or(&[][..], Vec::as_slice);
-            let found = self.meta.revisions_at(&self.repo, &commit, paths).await?;
-            found.iter().try_for_each(Revision::verify)?;
-            let found = found.into_iter().map(|r| (r.path.clone(), r)).collect();
-            read.insert(spec.clone(), found);
+            read.insert(spec.clone(), self.read_base(&commit, paths).await?);
         }
-        let at = read.get_mut(&spec).and_then(|found| found.remove(path));
-        Ok(Seen::At(at.filter(|r| !r.deleted).map(Box::new)))
+        let found = read
+            .get_mut(&spec)
+            .ok_or_else(|| PynError::Storage(format!("base {spec} was not read")))?;
+        Ok(found.take(path))
+    }
+
+    async fn read_base(&self, commit: &ObjectId, paths: &[RepoPath]) -> Result<Read> {
+        let pointers = self.meta.revisions_at(&self.repo, commit, paths).await?;
+        pointers.iter().try_for_each(Revision::verify)?;
+        let files = self.tree_files_at(commit, paths).await?;
+        Ok(Read {
+            pointers: pointers.into_iter().map(|r| (r.path.clone(), r)).collect(),
+            files: files
+                .into_iter()
+                .map(|f| (f.path, (f.content, f.file_mode)))
+                .collect(),
+        })
     }
 
     async fn seen(&self, path: &RepoPath, base: &Base) -> Result<Seen> {
         Ok(match base {
             Base::Revision(revision) => Seen::Revision(*revision),
-            Base::Commit(spec) => Seen::At(
-                self.revision_at_base(path, spec)
-                    .await?
-                    .filter(|r| !r.deleted)
-                    .map(Box::new),
-            ),
+            Base::Commit(spec) => {
+                let commit = self.base_commit(&base_spec(spec)).await?;
+                let mut read = self.read_base(&commit, std::slice::from_ref(path)).await?;
+                read.take(path)
+            }
         })
     }
 
-    /// A shared path is compared by content, also when the base is a number; an exclusive one strictly by revision.
+    /// A shared path is compared by content, also when the base is a number; an exclusive one by revision and content.
     async fn expected_head(
         &self,
         branch: &str,
@@ -3668,7 +3814,12 @@ impl RepoService {
     ) -> Result<ExpectedHead> {
         if mode == Mode::Shared {
             let at = match seen {
-                Seen::At(at) => at.map(|r| *r),
+                Seen::At { file, pointer } => {
+                    return Ok(ExpectedHead::Content {
+                        revision: pointer.map(|r| r.id),
+                        file,
+                    });
+                }
                 Seen::Revision(None) => None,
                 Seen::Revision(Some(id)) => {
                     match self.meta.get_revision(&self.repo, path, id).await? {
@@ -3686,12 +3837,31 @@ impl RepoService {
                 file: at.filter(|r| !r.deleted).map(|r| (r.content, r.file_mode)),
             });
         }
-        let base = match seen {
-            Seen::Revision(revision) => revision,
-            Seen::At(at) => at.map(|r| r.id),
+        let (base, file) = match seen {
+            Seen::At { file, pointer } => {
+                let base = pointer.map(|r| r.id);
+                (self.effective_base(branch, path, base).await?, file)
+            }
+            Seen::Revision(base) => {
+                let base = self.effective_base(branch, path, base).await?;
+                let at = match base {
+                    Some(id) => match self.meta.get_revision(&self.repo, path, id).await? {
+                        Some(r) => {
+                            r.verify()?;
+                            Some(r)
+                        }
+                        None => return Ok(ExpectedHead::Revision(base)),
+                    },
+                    None => None,
+                };
+                let file = at.filter(|r| !r.deleted);
+                (base, file.map(|r| (r.content, r.file_mode)))
+            }
         };
-        let base = self.effective_base(branch, path, base).await?;
-        Ok(ExpectedHead::Revision(base))
+        Ok(ExpectedHead::Exact {
+            revision: base,
+            file,
+        })
     }
 
     /// Every file at `tip`, ordered by path.

@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use pyn_core::enforce::{PathHistory, PathKeys};
-use pyn_core::{ChangesetItem, Claimant, ObjectId, PynError, RepoId, RepoPath, Result, collision};
+use pyn_core::{ChangesetItem, Claimant, ObjectId, RepoId, RepoPath, Result, collision};
 use pyn_object::{fold_key, path_key};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-use crate::{agent_key, db, history, object_id, pointers};
+use crate::tree_index::Indexer;
+use crate::{agent_key, db, history, tree_lookup};
 
 const BATCH: usize = 5_000;
 
@@ -96,64 +97,34 @@ pub(crate) async fn record_path(
     Ok(())
 }
 
-/// Where a commit's first parent has its files: a stored commit, or revision numbers already read.
-#[derive(Clone, Copy)]
-pub(crate) enum At<'a> {
-    Commit(Option<&'a ObjectId>),
-    Pointers(&'a HashMap<String, i64>),
-}
-
-/// The live content at `at` of those of `paths` it has.
+/// The content at `commit` of those of `paths` its tree has.
 async fn contents(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    at: At<'_>,
+    known: &mut Indexer,
+    commit: Option<&ObjectId>,
     paths: &[String],
 ) -> Result<collision::Contents> {
-    let found = match at {
-        At::Commit(None) => return Ok(collision::Contents::new()),
-        At::Commit(Some(commit)) => pointers(&mut **tx, repo, commit, Some(paths)).await?,
-        At::Pointers(known) => paths
-            .iter()
-            .filter_map(|p| Some((p.clone(), *known.get(p)?)))
-            .collect(),
+    let Some(commit) = commit else {
+        return Ok(collision::Contents::new());
     };
-    live(tx, repo, found).await
-}
-
-/// The contents of the revisions `found` names, without the deletions.
-async fn live(
-    tx: &mut Transaction<'_, Postgres>,
-    repo: &RepoId,
-    found: Vec<(String, i64)>,
-) -> Result<collision::Contents> {
-    let (named, ids): (Vec<String>, Vec<i64>) = found.into_iter().unzip();
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT r.path, r.content FROM UNNEST($2::text[], $3::bigint[]) AS t(path, id)
-         JOIN revisions r ON r.repo = $1 AND r.path = t.path AND r.id = t.id
-         WHERE NOT r.deleted",
-    )
-    .bind(repo.as_str())
-    .bind(named)
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    rows.into_iter()
-        .map(|(path, content)| {
-            Ok::<_, PynError>((
-                RepoPath::from_stored(path)?,
-                object_id(&content, "revision content")?,
-            ))
-        })
-        .collect()
+    let paths = paths
+        .iter()
+        .map(|p| RepoPath::from_stored(p.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    let found = tree_lookup::files_in(tx, repo, known, commit, &paths).await?;
+    Ok(found
+        .into_iter()
+        .map(|(path, (content, _))| (path, content))
+        .collect())
 }
 
 /// `collision::check` for a commit over `parent`, merging `other`; `tx` must hold the repository's write lock.
 pub(crate) async fn check_spellings(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    parent: At<'_>,
+    known: &mut Indexer,
+    parent: Option<&ObjectId>,
     other: Option<&ObjectId>,
     changes: BTreeMap<RepoPath, Option<ObjectId>>,
 ) -> Result<()> {
@@ -162,7 +133,7 @@ pub(crate) async fn check_spellings(
     }
     let mut named: BTreeSet<String> = changes.keys().map(|p| p.to_string()).collect();
     let listed: Vec<String> = named.iter().cloned().collect();
-    let before = contents(tx, repo, parent, &listed).await?;
+    let before = contents(tx, repo, known, parent, &listed).await?;
     let keys: Vec<String> = collision::added(&changes, &before)
         .map(|(p, _)| path_key(p.as_str()))
         .collect();
@@ -171,9 +142,9 @@ pub(crate) async fn check_spellings(
     }
     named.extend(spellings_of(tx, repo, keys).await?);
     let listed: Vec<String> = named.into_iter().collect();
-    let before = contents(tx, repo, parent, &listed).await?;
+    let before = contents(tx, repo, known, parent, &listed).await?;
     let merged = match other {
-        Some(other) => Some(contents(tx, repo, At::Commit(Some(other)), &listed).await?),
+        Some(other) => Some(contents(tx, repo, known, Some(other), &listed).await?),
         None => None,
     };
     collision::check(&changes, &before, merged.as_ref())
@@ -341,17 +312,14 @@ async fn live_keys(
     commit: &ObjectId,
     spellings: &BTreeMap<String, Vec<RepoPath>>,
 ) -> Result<HashSet<String>> {
-    let named: Vec<String> = spellings
-        .values()
-        .flatten()
-        .map(ToString::to_string)
-        .collect();
-    let found = pointers(&mut **tx, repo, commit, Some(&named)).await?;
-    Ok(live(tx, repo, found)
-        .await?
-        .into_keys()
-        .map(|p| fold_key(p.as_str()))
-        .collect())
+    let named = spellings.values().flatten();
+    Ok(
+        tree_lookup::files_in(tx, repo, &mut Indexer::default(), commit, named)
+            .await?
+            .into_keys()
+            .map(|p| fold_key(p.as_str()))
+            .collect(),
+    )
 }
 
 /// By fold key, those of `paths` that each of `commits` holds or held in its history: one walk for all of them.
@@ -367,9 +335,13 @@ pub(crate) async fn taken_keys(
     if paths.is_empty() || commits.is_empty() {
         return Ok(out);
     }
-    let spellings = spellings_known(tx, repo, &paths).await?;
-    if spellings.is_empty() {
-        return Ok(out);
+    let mut spellings = spellings_known(tx, repo, &paths).await?;
+    // A file of the tree alone is looked for under the spelling asked about.
+    for path in &paths {
+        let known = spellings.entry(fold_key(path.as_str())).or_default();
+        if !known.contains(path) {
+            known.push((*path).clone());
+        }
     }
     let mut gone: BTreeMap<String, Vec<RepoPath>> = BTreeMap::new();
     for commit in commits {

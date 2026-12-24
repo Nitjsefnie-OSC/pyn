@@ -14,7 +14,8 @@ pub struct StrandedVersion {
     pub branch: String,
     /// Who created the branch, told of the stranding through the audit log.
     pub branch_owner: UserId,
-    pub revision: RevisionId,
+    /// `None` for a version no revision names.
+    pub revision: Option<RevisionId>,
     pub commit: ObjectId,
     pub author: UserId,
     pub created_at: DateTime<Utc>,
@@ -31,8 +32,8 @@ pub struct ConversionNote {
     pub policy: Option<RevisionId>,
     pub by: UserId,
     pub at: DateTime<Utc>,
-    /// The diverged shared version the conversion stranded.
-    pub diverged: RevisionId,
+    /// The diverged shared version the conversion stranded; `None` when no revision names it.
+    pub diverged: Option<RevisionId>,
     pub diverged_commit: ObjectId,
     pub diverged_by: UserId,
     pub diverged_at: DateTime<Utc>,

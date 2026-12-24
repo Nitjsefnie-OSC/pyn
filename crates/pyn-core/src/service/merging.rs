@@ -1,6 +1,6 @@
 //! Merging branches: the plan for a merge, its preview and the write (docs/concepts/merging.md).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::ops::Bound;
 use std::pin::Pin;
@@ -9,36 +9,34 @@ use std::sync::Arc;
 use pyn_merge::{Outcome, merge_text, render_markers};
 use pyn_object::{FileMode, ObjectId};
 
-use super::RepoService;
 use super::enforce::{Admission, PullReview};
+use super::file_states::FileAt;
 use super::pending::Pending;
+use super::{RepoService, is_conversion};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
 use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, WritePath};
 use crate::error::{PynError, Result};
+use crate::holder::Claimant;
 use crate::merge::{
     Change, Conflict, ConflictKind, Content, Decision, Entry, FastForward, Inputs, MAX_BASE_DEPTH,
     MAX_MERGE_COST, MAX_TEXT_MERGE, MergeOutcome, MergeReport, MergeRequest, MergeWrite, Pick,
-    Resolution, Side, Version, decide,
+    Resolution, Side, decide,
 };
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::{ConversionNote, StrandedVersion};
-use crate::types::{ChangesetItem, NewRevision, RepoPath, Revision};
+use crate::types::{ChangesetItem, NewRevision, RepoPath, Revision, RevisionId};
 
 /// What the merge does to one path.
 enum Verdict {
     /// The target's revision stands.
     Keep,
-    /// The path points at an existing revision.
-    Point(Box<Revision>),
+    /// The path takes another side's version.
+    Point(Box<FileAt>),
     /// A new revision of the path's line.
     Write(Content, FileMode),
     Conflict(ConflictKind),
-}
-
-pub(super) fn is_shared(rev: &Revision) -> bool {
-    rev.mode == Some(Mode::Shared)
 }
 
 /// One side's version of an exclusive path in a merge.
@@ -119,15 +117,15 @@ impl<'a> Via<'a> {
     }
 }
 
-type Moves = Vec<(Option<Revision>, Option<Revision>)>;
+type Moves = Vec<(Option<FileAt>, Option<FileAt>)>;
 type FastForwardPaths = (Vec<RepoPath>, Vec<RepoPath>, Moves);
 
 struct PathPlan {
     path: RepoPath,
     mode: Mode,
     base: Option<Entry>,
-    ours: Option<Revision>,
-    theirs: Option<Revision>,
+    ours: Option<FileAt>,
+    theirs: Option<FileAt>,
     verdict: Verdict,
 }
 
@@ -192,43 +190,47 @@ struct BaseTree {
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-fn version_of(rev: &Revision) -> Version {
-    Version {
-        content: rev.content,
-        file_mode: rev.file_mode,
-    }
-}
-
-fn side_of(rev: &Revision) -> Side {
+fn side_of(file: &FileAt) -> Side {
     Side {
-        revision: Some(rev.id),
-        content: rev.content,
-        file_mode: rev.file_mode,
+        revision: file.number(),
+        content: file.content,
+        file_mode: file.file_mode,
     }
 }
 
-/// Where the path ends up when `content` is its merged content: on a revision that already holds it, or a new one.
+fn entry_of(file: &FileAt) -> Entry {
+    Entry {
+        revision: file.revision.clone(),
+        content: Content::Blob(file.content),
+        file_mode: file.file_mode,
+    }
+}
+
+/// Where the path ends up when `content` is its merged content: on a side that already holds it, or a new one. Of two
+/// numbered sides only the newer counts.
 fn settle(
     algorithm: pyn_object::Algorithm,
-    ours: Option<&Revision>,
-    theirs: Option<&Revision>,
+    ours: Option<&FileAt>,
+    theirs: Option<&FileAt>,
     content: Content,
     file_mode: FileMode,
 ) -> Result<Verdict> {
     let id = content.id(algorithm)?;
-    let (natural, is_ours) = match (ours, theirs) {
-        (Some(o), Some(t)) if o.id >= t.id => (o, true),
-        (Some(_), Some(t)) => (t, false),
-        (Some(o), None) => (o, true),
-        (None, Some(t)) => (t, false),
+    let holds = |f: &FileAt| f.content == id && f.file_mode == file_mode;
+    let (ours, theirs) = match (ours, theirs) {
         (None, None) => return Ok(Verdict::Keep),
+        (Some(o), Some(t)) => match (o.number(), t.number()) {
+            (Some(a), Some(b)) if a >= b => (Some(o), None),
+            (Some(_), Some(_)) => (None, Some(t)),
+            (None, Some(_)) if holds(t) => (None, Some(t)),
+            _ => (Some(o), Some(t)),
+        },
+        sides => sides,
     };
-    Ok(if natural.content == id && natural.file_mode == file_mode {
-        if is_ours {
-            Verdict::Keep
-        } else {
-            Verdict::Point(Box::new(natural.clone()))
-        }
+    Ok(if ours.is_some_and(holds) {
+        Verdict::Keep
+    } else if let Some(t) = theirs.filter(|t| holds(t)) {
+        Verdict::Point(Box::new(t.clone()))
     } else {
         Verdict::Write(content, file_mode)
     })
@@ -333,18 +335,6 @@ impl RepoService {
         })
     }
 
-    async fn snapshot_tree(&self, commit: &ObjectId) -> Result<BTreeMap<RepoPath, Revision>> {
-        let revisions = self.meta.snapshot(&self.repo, commit).await?;
-        revisions.iter().try_for_each(Revision::verify)?;
-        Ok(revisions.into_iter().map(|r| (r.path.clone(), r)).collect())
-    }
-
-    async fn removal_at(&self, commit: &ObjectId, path: &RepoPath) -> Result<Option<Revision>> {
-        let found = self.meta.revision_at(&self.repo, commit, path).await?;
-        found.iter().try_for_each(Revision::verify)?;
-        Ok(found.filter(|r| r.deleted))
-    }
-
     async fn plan_merge(
         &self,
         target: &Branch,
@@ -378,16 +368,15 @@ impl RepoService {
         } else if fast_forward == FastForward::Only {
             return Err(PynError::NotFastForward(target.name.clone()));
         }
-        let ours = self.snapshot_tree(&head).await?;
-        let theirs = self.snapshot_tree(&source).await?;
+        let mut ours = self.files_of(&head).await?;
+        let mut theirs = self.files_of(&source).await?;
         let base = if plan.bases.is_empty() {
             self.base_tree(head, source, 0).await?
         } else {
             BaseTree {
                 tree: ours
                     .values()
-                    .cloned()
-                    .map(|r| (r.path.clone(), Entry::of(r)))
+                    .map(|f| (f.path.clone(), entry_of(f)))
                     .collect(),
                 bases: plan.bases.clone(),
                 virtual_base: false,
@@ -396,7 +385,7 @@ impl RepoService {
         plan.bases = base.bases;
         plan.virtual_base = base.virtual_base;
         let rules = plan.rules.clone();
-        let paths: BTreeSet<&RepoPath> = ours.keys().chain(theirs.keys()).collect();
+        let paths: BTreeSet<RepoPath> = ours.keys().chain(theirs.keys()).cloned().collect();
         let names: BTreeSet<&str> = paths.iter().map(|p| p.as_str()).collect();
         for path in &names {
             let folder = format!("{path}/");
@@ -411,62 +400,83 @@ impl RepoService {
                 )));
             }
         }
-        struct Met<'a> {
-            path: &'a RepoPath,
-            ours: Option<&'a Revision>,
-            theirs: Option<&'a Revision>,
-            /// The removal a side without a path the base had holds.
-            gone: (Option<Revision>, Option<Revision>),
+        // The exclusive paths a side removed since the split.
+        let (mut lost_ours, mut lost_theirs) = (Vec::new(), Vec::new());
+        for path in &paths {
+            if rules.mode_for(path) != Mode::Exclusive || !base.tree.contains_key(path) {
+                continue;
+            }
+            if !ours.contains_key(path) {
+                lost_ours.push(path.clone());
+            }
+            if !theirs.contains_key(path) {
+                lost_theirs.push(path.clone());
+            }
         }
+        let mut gone_ours = self.removals_since(&head, &plan.bases, &lost_ours).await?;
+        let mut gone_theirs = self
+            .removals_since(&source, &plan.bases, &lost_theirs)
+            .await?;
         let mut met = Vec::new();
         let mut known = Known::default();
         for path in paths {
-            let (o, t) = (ours.get(path), theirs.get(path));
-            if let (Some(o), Some(t)) = (o, t)
-                && o.id == t.id
+            let (mut o, mut t) = (ours.remove(&path), theirs.remove(&path));
+            if let (Some(o), Some(t)) = (&o, &t)
+                && o.same(t)
+                && o.number() == t.number()
             {
                 continue;
             }
-            let held = base.tree.contains_key(path);
-            let gone_o = match o {
-                None if held => self.removal_at(&head, path).await?,
-                _ => None,
-            };
-            let gone_t = match t {
-                None if held => self.removal_at(&source, path).await?,
-                _ => None,
-            };
-            if rules.mode_for(path) == Mode::Exclusive
-                && let (Some(o), Some(t)) = (o.or(gone_o.as_ref()), t.or(gone_t.as_ref()))
-                && (is_shared(o) || is_shared(t))
+            let (gone_o, mut gone_t) = (gone_ours.remove(&path), gone_theirs.remove(&path));
+            if rules.mode_for(&path) == Mode::Exclusive {
+                if let (Some(a), Some(b)) = (
+                    o.as_ref().or(gone_o.as_ref()),
+                    t.as_ref().or(gone_t.as_ref()),
+                ) && (a.shared() || b.shared())
+                {
+                    for (commit, file) in [(&head, &mut o), (&source, &mut t)] {
+                        if let Some(file) = file {
+                            self.fill_made(commit, file).await?;
+                        }
+                    }
+                    known
+                        .ours
+                        .extend(o.as_ref().or(gone_o.as_ref()).and_then(|f| f.made));
+                    known
+                        .theirs
+                        .extend(t.as_ref().or(gone_t.as_ref()).and_then(|f| f.made));
+                }
+            } else if base.tree.contains_key(&path)
+                && t.is_none()
+                && let Some(o) = &o
             {
-                known.ours.insert(o.commit);
-                known.theirs.insert(t.commit);
+                // A shared path takes a removal whether or not a revision records it.
+                let rev = self.meta.revision_at(&self.repo, &source, &path).await?;
+                rev.iter().try_for_each(Revision::verify)?;
+                gone_t = Some(rev.filter(|r| r.deleted).map_or_else(
+                    || FileAt::removal(path.clone(), (o.content, o.file_mode), None),
+                    FileAt::of,
+                ));
             }
-            met.push(Met {
-                path,
-                ours: o,
-                theirs: t,
-                gone: (gone_o, gone_t),
-            });
+            met.push((path, o, t, gone_o, gone_t));
         }
         let none = Pending::default();
         let known = Known {
             ours: self.ancestors_in(&none, &known.ours, &[source]).await?,
             theirs: self.ancestors_in(&none, &known.theirs, &[head]).await?,
         };
-        for m in met {
-            let mode = rules.mode_for(m.path);
-            let b = base.tree.get(m.path);
+        for (path, o, t, gone_o, gone_t) in met {
+            let mode = rules.mode_for(&path);
+            let b = base.tree.get(&path);
             let verdict = match mode {
                 Mode::Shared => {
-                    self.shared_verdict(b, m.ours, m.theirs, m.gone.1.as_ref())
+                    self.shared_verdict(b, o.as_ref(), t.as_ref(), gone_t.as_ref())
                         .await?
                 }
                 Mode::Exclusive => {
                     self.exclusive_verdict(
-                        m.ours.or(m.gone.0.as_ref()),
-                        m.theirs.or(m.gone.1.as_ref()),
+                        o.as_ref().or(gone_o.as_ref()),
+                        t.as_ref().or(gone_t.as_ref()),
                         &known,
                         target.default,
                     )
@@ -474,11 +484,11 @@ impl RepoService {
                 }
             };
             plan.paths.push(PathPlan {
-                path: m.path.clone(),
+                path,
                 mode,
                 base: b.cloned(),
-                ours: m.ours.cloned(),
-                theirs: m.theirs.cloned(),
+                ours: o,
+                theirs: t,
                 verdict,
             });
         }
@@ -529,24 +539,14 @@ impl RepoService {
                     virtual_base: false,
                 });
             };
-            let mut tree: Tree = self
-                .snapshot_tree(first)
-                .await?
-                .into_values()
-                .map(|r| (r.path.clone(), Entry::of(r)))
-                .collect();
+            let mut tree = self.entry_tree(first).await?;
             for next in rest {
                 let inner = if depth < MAX_BASE_DEPTH {
                     self.base_tree(*first, *next, depth + 1).await?.tree
                 } else {
                     Tree::new()
                 };
-                let other: Tree = self
-                    .snapshot_tree(next)
-                    .await?
-                    .into_values()
-                    .map(|r| (r.path.clone(), Entry::of(r)))
-                    .collect();
+                let other = self.entry_tree(next).await?;
                 tree = self.merge_virtual(&inner, tree, other).await?;
             }
             let virtual_base = !rest.is_empty();
@@ -556,6 +556,14 @@ impl RepoService {
                 virtual_base,
             })
         })
+    }
+
+    async fn entry_tree(&self, commit: &ObjectId) -> Result<Tree> {
+        let files = self.files_of(commit).await?;
+        Ok(files
+            .into_iter()
+            .map(|(path, f)| (path, entry_of(&f)))
+            .collect())
     }
 
     /// Merges two base trees into one that is never committed; what cannot merge keeps the conflict markers.
@@ -677,12 +685,12 @@ impl RepoService {
     async fn shared_verdict(
         &self,
         base: Option<&Entry>,
-        ours: Option<&Revision>,
-        theirs: Option<&Revision>,
-        removed_by_theirs: Option<&Revision>,
+        ours: Option<&FileAt>,
+        theirs: Option<&FileAt>,
+        removed_by_theirs: Option<&FileAt>,
     ) -> Result<Verdict> {
         let bv = base.map(|e| e.version(self.algorithm())).transpose()?;
-        let (ov, tv) = (ours.map(version_of), theirs.map(version_of));
+        let (ov, tv) = (ours.map(FileAt::version), theirs.map(FileAt::version));
         let (content, mode) = match decide(bv.as_ref(), ov.as_ref(), tv.as_ref()) {
             Decision::Conflict(kind) => return Ok(Verdict::Conflict(kind)),
             Decision::Remove => {
@@ -703,7 +711,7 @@ impl RepoService {
         let merged = match (content, ours, theirs) {
             (Pick::Merge, Some(o), Some(t)) => {
                 match self
-                    .merge_contents(base, &Entry::of(o.clone()), &Entry::of(t.clone()))
+                    .merge_contents(base, &entry_of(o), &entry_of(t))
                     .await?
                 {
                     Merged::Clean(bytes) => Content::Bytes(bytes),
@@ -721,8 +729,8 @@ impl RepoService {
     /// An exclusive path takes the side that changed it since the two split; `settle_exclusive` names the conflicts.
     async fn exclusive_verdict(
         &self,
-        ours: Option<&Revision>,
-        theirs: Option<&Revision>,
+        ours: Option<&FileAt>,
+        theirs: Option<&FileAt>,
         known: &Known,
         on_default: bool,
     ) -> Result<Verdict> {
@@ -732,28 +740,37 @@ impl RepoService {
             (Some(o), Some(t)) => (o, t),
         };
         let take = || Verdict::Point(Box::new(t.clone()));
-        if o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t)) {
-            return Ok(if o.id > t.id { Verdict::Keep } else { take() });
+        if o.same(t) {
+            let adopts = t.number().is_some() && o.number() <= t.number();
+            return Ok(if adopts { take() } else { Verdict::Keep });
         }
-        let ours = Held {
-            shared: is_shared(o),
-            known: known.ours.contains(&o.commit),
+        let has = |set: &HashSet<ObjectId>, f: &FileAt| f.made.is_some_and(|c| set.contains(&c));
+        let theirs_known = has(&known.theirs, t);
+        let held_ours = Held {
+            shared: o.shared(),
+            known: has(&known.ours, o),
             foreign: false,
         };
-        let theirs_known = known.theirs.contains(&t.commit);
-        let theirs = Held {
-            shared: is_shared(t),
+        let held_theirs = Held {
+            shared: t.shared(),
             known: theirs_known,
-            foreign: on_default && is_shared(t) && !theirs_known,
+            foreign: on_default && t.shared() && !theirs_known,
         };
-        Ok(match settle_exclusive(ours, theirs, o.id > t.id) {
+        let ours_newer = (held_ours.shared || held_theirs.shared) && self.newer(o, t).await?;
+        Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => take(),
             Settled::Conversion => Verdict::Conflict(ConflictKind::ExclusiveConversion),
             Settled::Line => {
-                if self.descends(&Pending::default(), o, t).await? {
+                let none = Pending::default();
+                let (a, b) = (o.revision.as_ref(), t.revision.as_ref());
+                if let (Some(a), Some(b)) = (a, b)
+                    && self.descends(&none, a, b).await?
+                {
                     Verdict::Keep
-                } else if self.descends(&Pending::default(), t, o).await? {
+                } else if let (Some(a), Some(b)) = (a, b)
+                    && self.descends(&none, b, a).await?
+                {
                     take()
                 } else if o.deleted != t.deleted {
                     Verdict::Conflict(ConflictKind::DeleteModify)
@@ -791,13 +808,30 @@ impl RepoService {
                 .await?)
     }
 
-    /// Whether `rev` is a shared version the history ending at `other` does not contain.
-    async fn is_diverged(&self, rev: &Revision, other: &ObjectId) -> Result<bool> {
-        Ok(is_shared(rev)
-            && !self
-                .meta
-                .is_ancestor(&self.repo, &rev.commit, other)
-                .await?)
+    /// Whether `file` is a shared version the history ending at `other` does not contain.
+    async fn is_diverged(&self, file: &FileAt, other: &ObjectId) -> Result<bool> {
+        Ok(match file.made {
+            Some(made) if file.shared() => !self.meta.is_ancestor(&self.repo, &made, other).await?,
+            _ => false,
+        })
+    }
+
+    /// The newest revision of `line` that converted the path: exclusive after a shared one, or made by a conversion.
+    async fn conversion_in(&self, line: &[Revision]) -> Result<Option<Revision>> {
+        for (n, rev) in line.iter().enumerate().rev() {
+            if rev.mode != Some(Mode::Exclusive) {
+                continue;
+            }
+            let after_shared = n
+                .checked_sub(1)
+                .and_then(|p| line.get(p))
+                .is_some_and(|p| p.mode == Some(Mode::Shared));
+            let commit = self.meta.get_commit(&self.repo, &rev.commit).await?;
+            if after_shared || commit.is_some_and(|c| is_conversion(&c.message)) {
+                return Ok(Some(rev.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// What a conversion conflict met: the conversion revision on the side that holds it, and the diverged version.
@@ -814,12 +848,7 @@ impl RepoService {
             .meta
             .history(&self.repo, &p.path, Some(&other_head))
             .await?;
-        let Some(conv) = line.windows(2).rev().find_map(|w| match w {
-            [a, b] if a.mode == Some(Mode::Shared) && b.mode == Some(Mode::Exclusive) => {
-                Some(b.clone())
-            }
-            _ => None,
-        }) else {
+        let Some(conv) = self.conversion_in(&line).await? else {
             return Ok(None);
         };
         let policy = RepoPath::new(POLICY_PATH)?;
@@ -828,15 +857,19 @@ impl RepoService {
             .revision_at(&self.repo, &conv.commit, &policy)
             .await?
             .map(|r| r.id);
+        let Some(diverged_commit) = diverged.made else {
+            return Ok(None);
+        };
+        let (diverged_by, diverged_at) = self.made_by(diverged).await?;
         Ok(Some(ConversionNote {
             revision: conv.id,
             policy,
             by: conv.author,
             at: conv.created_at,
-            diverged: diverged.id,
-            diverged_commit: diverged.commit,
-            diverged_by: diverged.author.clone(),
-            diverged_at: diverged.created_at,
+            diverged: diverged.number(),
+            diverged_commit,
+            diverged_by,
+            diverged_at,
         }))
     }
 
@@ -863,11 +896,17 @@ impl RepoService {
             };
             super::check_file_mode(&r.path, r.file_mode)?;
             self.referenced_size(&r.content).await?;
-            p.verdict = if p.mode == Mode::Exclusive
-                && matches!(
-                    p.verdict,
-                    Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify)
-                ) {
+            let unnumbered = [&p.ours, &p.theirs]
+                .into_iter()
+                .flatten()
+                .any(|f| f.number().is_none());
+            // Keeping or pointing at a version without a number would leave the conflict to return.
+            let write = match p.verdict {
+                Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify) => true,
+                Verdict::Conflict(_) => unnumbered,
+                _ => false,
+            };
+            p.verdict = if p.mode == Mode::Exclusive && write {
                 Verdict::Write(Content::Blob(r.content), r.file_mode)
             } else {
                 settle(
@@ -908,36 +947,24 @@ impl RepoService {
         let mut removed = Vec::new();
         let mut conflicts = Vec::new();
         if plan.outcome == MergeOutcome::FastForward {
-            if let Some(head) = plan.target.head {
-                let mut ours = self.snapshot_tree(&head).await?;
-                for (path, t) in self.snapshot_tree(&plan.source).await? {
-                    let same = ours
-                        .remove(&path)
-                        .is_some_and(|o| version_of(&o) == version_of(&t));
-                    if !same {
-                        changes.push(Change {
-                            mode: plan.rules.mode_for(&path),
-                            path,
-                            content: t.content,
-                            file_mode: t.file_mode,
-                            revision: Some(t.id),
-                            inputs: None,
-                        });
-                    }
+            let mut ours = match &plan.target.head {
+                Some(head) => self.files_of(head).await?,
+                None => BTreeMap::new(),
+            };
+            for (path, t) in self.files_of(&plan.source).await? {
+                if ours.remove(&path).is_some_and(|o| o.same(&t)) {
+                    continue;
                 }
-                removed.extend(ours.into_keys());
-            } else {
-                for (path, t) in self.snapshot_tree(&plan.source).await? {
-                    changes.push(Change {
-                        mode: plan.rules.mode_for(&path),
-                        path,
-                        content: t.content,
-                        file_mode: t.file_mode,
-                        revision: Some(t.id),
-                        inputs: None,
-                    });
-                }
+                changes.push(Change {
+                    mode: plan.rules.mode_for(&path),
+                    path,
+                    content: t.content,
+                    file_mode: t.file_mode,
+                    revision: t.number(),
+                    inputs: None,
+                });
             }
+            removed.extend(ours.into_keys());
         }
         for p in &plan.paths {
             let (content, file_mode, holder) = match &p.verdict {
@@ -963,7 +990,7 @@ impl RepoService {
                     }
                     continue;
                 }
-                Verdict::Point(r) => (r.content, r.file_mode, Some(r.id)),
+                Verdict::Point(r) => (r.content, r.file_mode, r.number()),
                 Verdict::Write(c, fm) => (c.id(self.algorithm())?, *fm, None),
             };
             let same_as_ours = p
@@ -978,7 +1005,7 @@ impl RepoService {
                     .into_iter()
                     .flatten()
                     .find(|r| r.content == content && r.file_mode == file_mode)
-                    .map(|r| r.id)
+                    .and_then(FileAt::number)
             });
             let inputs = if revision.is_none() {
                 Some(self.inputs(p).await?)
@@ -1047,42 +1074,60 @@ impl RepoService {
     /// The paths a fast-forward of the plan's target leaves present, those it removes, and each exclusive one it moves
     /// as `(replaced, arriving)`.
     async fn fast_forward_paths(&self, plan: &Plan) -> Result<FastForwardPaths> {
+        let head = plan.target.head;
         let mut moved = Vec::new();
         match self.fast_forward_candidates(plan).await? {
-            Some(candidates) => {
-                let head = plan.target.head;
-                for path in candidates {
-                    let ours = match &head {
-                        Some(h) => self.meta.revision_at(&self.repo, h, &path).await?,
-                        None => None,
-                    };
-                    let theirs = self
-                        .meta
-                        .revision_at(&self.repo, &plan.source, &path)
-                        .await?;
-                    moved.push((path, ours, theirs));
+            Some(mut candidates) => {
+                let (changed, _) = self
+                    .tree_diff(head.as_ref(), &plan.source, usize::MAX)
+                    .await?;
+                candidates.extend(changed.into_iter().map(|d| d.path));
+                let paths: Vec<RepoPath> = candidates.into_iter().collect();
+                let mut ours = match &head {
+                    Some(h) => self.file_states(h, &paths).await?,
+                    None => HashMap::new(),
+                };
+                let mut theirs = self.file_states(&plan.source, &paths).await?;
+                for path in paths {
+                    let (o, t) = (ours.remove(&path), theirs.remove(&path));
+                    moved.push((path, o, t));
                 }
             }
             None => {
-                let mut ours = match &plan.target.head {
-                    Some(head) => self.snapshot_tree(head).await?,
+                let mut ours = match &head {
+                    Some(head) => self.files_of(head).await?,
                     None => BTreeMap::new(),
                 };
-                let mut theirs = self.snapshot_tree(&plan.source).await?;
+                let mut theirs = self.files_of(&plan.source).await?;
                 let paths: BTreeSet<RepoPath> = ours.keys().chain(theirs.keys()).cloned().collect();
                 for path in paths {
                     let (o, mut t) = (ours.remove(&path), theirs.remove(&path));
                     if o.is_some() && t.is_none() && plan.rules.mode_for(&path) == Mode::Exclusive {
-                        t = self.removal_at(&plan.source, &path).await?;
+                        t = self.file_state(&plan.source, &path).await?;
                     }
                     moved.push((path, o, t));
                 }
             }
         }
         let (mut present, mut removed, mut exclusive) = (Vec::new(), Vec::new(), Vec::new());
-        for (path, o, t) in moved {
-            if o.as_ref().map(|r| r.id) == t.as_ref().map(|r| r.id) {
+        for (path, o, mut t) in moved {
+            let same = match (&o, &t) {
+                (None, None) => true,
+                (Some(o), Some(t)) => o.number() == t.number() && o.same(t),
+                _ => false,
+            };
+            if same {
                 continue;
+            }
+            // A removal no revision records was made while the path was shared.
+            if t.is_none()
+                && let Some(o) = o.as_ref().filter(|o| !o.deleted)
+            {
+                t = Some(FileAt::removal(
+                    path.clone(),
+                    (o.content, o.file_mode),
+                    None,
+                ));
             }
             if t.as_ref().is_some_and(|r| !r.deleted) {
                 present.push(path.clone());
@@ -1205,6 +1250,42 @@ impl RepoService {
         Ok(report)
     }
 
+    /// The new revision a merge writes for a path, on top of the pointer the branch has.
+    async fn merge_item(
+        &self,
+        who: &Principal,
+        p: &PathPlan,
+        (content, file_mode, deleted): (ObjectId, FileMode, bool),
+        (message, now): (&Arc<str>, chrono::DateTime<chrono::Utc>),
+        (head, lock_holder): (Option<RevisionId>, Option<Claimant>),
+    ) -> Result<ChangesetItem> {
+        let size = self
+            .objects
+            .size(&content)
+            .await?
+            .ok_or_else(|| PynError::ObjectMissing(content.to_string()))?;
+        Ok(ChangesetItem {
+            revision: NewRevision {
+                path: p.path.clone(),
+                content,
+                file_mode,
+                author: who.user.clone(),
+                person: who.person(),
+                message: message.clone(),
+                created_at: now,
+                restored_from: None,
+                mode: p.mode,
+                deleted,
+                size,
+                changeset: None,
+                from_client: false,
+                pieces: self.objects.pieces_of(&content).await?,
+            },
+            expected_head: head.into(),
+            lock_holder,
+        })
+    }
+
     async fn write_merge(
         &self,
         who: &Principal,
@@ -1220,7 +1301,17 @@ impl RepoService {
         let now = self.clock.now();
         let detail = brief(&message);
         let shared: Arc<str> = message.as_str().into();
+        let paths: Vec<RepoPath> = plan.paths.iter().map(|p| p.path.clone()).collect();
+        // The branch's pointers, which a new revision replaces; a file a shared write left may not match its own.
+        let pointers: HashMap<RepoPath, _> = self
+            .meta
+            .revisions_at(&self.repo, &head, &paths)
+            .await?
+            .into_iter()
+            .map(|r| (r.path.clone(), r.id))
+            .collect();
         let mut adopted = Vec::new();
+        let mut taken = Vec::new();
         let mut items = Vec::new();
         let mut policy_content = None;
         for p in &plan.paths {
@@ -1233,7 +1324,29 @@ impl RepoService {
                     } else if is_policy {
                         policy_content = Some(r.content);
                     }
-                    adopted.push((**r).clone());
+                    // Nothing to take from a removal of what the target does not have.
+                    if r.deleted && r.revision.is_none() && p.ours.is_none() {
+                        continue;
+                    }
+                    match &r.revision {
+                        Some(rev) => adopted.push(rev.clone()),
+                        // An exclusive path keeps a number for what arrives; the lock rules judge it as adopted.
+                        None if p.mode == Mode::Exclusive
+                            && !p.ours.as_ref().is_some_and(|o| o.same(r)) =>
+                        {
+                            items.push(
+                                self.merge_item(
+                                    who,
+                                    p,
+                                    (r.content, r.file_mode, r.deleted),
+                                    (&shared, now),
+                                    (pointers.get(&p.path).copied(), None),
+                                )
+                                .await?,
+                            );
+                        }
+                        None => taken.push(r.change()),
+                    }
                 }
                 Verdict::Write(content, file_mode) => {
                     let blob = match content {
@@ -1243,37 +1356,17 @@ impl RepoService {
                     if is_policy {
                         policy_content = Some(blob);
                     }
-                    let size = self
-                        .objects
-                        .size(&blob)
-                        .await?
-                        .ok_or_else(|| PynError::ObjectMissing(blob.to_string()))?;
-                    // A target that removed the path has the removal as its head.
-                    let expected_head = match &p.ours {
-                        Some(r) => Some(r.id),
-                        None => self.removal_at(&head, &p.path).await?.map(|r| r.id),
-                    };
                     let lock_holder = (p.mode == Mode::Exclusive).then(|| who.claimant());
-                    items.push(ChangesetItem {
-                        revision: NewRevision {
-                            path: p.path.clone(),
-                            content: blob,
-                            file_mode: *file_mode,
-                            author: who.user.clone(),
-                            person: who.person(),
-                            message: shared.clone(),
-                            created_at: now,
-                            restored_from: None,
-                            mode: p.mode,
-                            deleted: false,
-                            size,
-                            changeset: None,
-                            from_client: false,
-                            pieces: self.objects.pieces_of(&blob).await?,
-                        },
-                        expected_head: expected_head.into(),
-                        lock_holder,
-                    });
+                    items.push(
+                        self.merge_item(
+                            who,
+                            p,
+                            (blob, *file_mode, false),
+                            (&shared, now),
+                            (pointers.get(&p.path).copied(), lock_holder),
+                        )
+                        .await?,
+                    );
                 }
             }
         }
@@ -1329,6 +1422,7 @@ impl RepoService {
                             expected_head: head,
                             other: plan.source,
                             adopted,
+                            taken,
                             items,
                             author: who.person(),
                             message,

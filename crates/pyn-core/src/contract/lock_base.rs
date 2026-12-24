@@ -404,7 +404,7 @@ pub async fn a_lock_lists_other_branches_with_a_change_it_does_not_contain(store
     let found = main().await.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].branch, "feature");
-    assert_eq!(found[0].revision, RevisionId(2));
+    assert_eq!(found[0].revision, Some(RevisionId(2)));
     assert_eq!(found[0].author, user("alice"));
     // The other direction: main has nothing feature lacks, and a branch does not list itself.
     assert!(

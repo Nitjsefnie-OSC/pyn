@@ -39,6 +39,7 @@ pub(crate) struct Indexed<'a> {
 pub(crate) struct Indexer {
     trees: HashMap<String, Arc<Vec<TreeEntry>>>,
     records: HashMap<i64, Arc<Vec<Slot>>>,
+    commit_trees: HashMap<ObjectId, ObjectId>,
     /// Each indexed commit's tree and root record.
     roots: HashMap<String, (ObjectId, i64)>,
     /// Record numbers taken from the sequence and not used yet, and the rows waiting for `flush`.
@@ -68,6 +69,47 @@ impl Indexer {
                 self.trees.insert(id.to_hex(), Arc::new(entries));
             }
         }
+    }
+
+    pub(crate) fn know_commit(&mut self, commit: ObjectId, tree: ObjectId) {
+        self.commit_trees.insert(commit, tree);
+    }
+
+    /// The root tree of a stored commit; neither ever changes, so each is read once.
+    pub(crate) async fn tree_of(
+        &mut self,
+        conn: &mut PgConnection,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> Result<ObjectId> {
+        if let Some(tree) = self.commit_trees.get(commit) {
+            return Ok(*tree);
+        }
+        let tree: String =
+            sqlx::query_scalar("SELECT tree FROM commits WHERE repo = $1 AND id = $2")
+                .bind(repo.as_str())
+                .bind(commit.to_hex())
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(db)?
+                .ok_or_else(|| PynError::CommitNotFound(commit.to_hex()))?;
+        let tree = object_id(&tree, "commit tree")?;
+        self.commit_trees.insert(*commit, tree);
+        Ok(tree)
+    }
+
+    /// Those of the trees `ids` that are stored and readable, read once.
+    pub(crate) async fn folders(
+        &mut self,
+        conn: &mut PgConnection,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, Arc<Vec<TreeEntry>>>> {
+        self.prefetch(conn, repo, ids.to_vec(), &[]).await?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| Some((*id, self.trees.get(&id.to_hex())?.clone())))
+            .collect())
     }
 
     /// Spares the query for a commit whose pointers hold no exclusive revision.

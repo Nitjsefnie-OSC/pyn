@@ -3,6 +3,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::holder::{Claimant, Holder};
 use crate::rules::Mode;
@@ -436,20 +437,31 @@ pub enum ExpectedHead {
         revision: Option<RevisionId>,
         file: Option<(ObjectId, FileMode)>,
     },
+    /// Both the pointer and the file: an exclusive path.
+    Exact {
+        revision: Option<RevisionId>,
+        file: Option<(ObjectId, FileMode)>,
+    },
 }
 
 impl ExpectedHead {
     pub fn revision(&self) -> Option<RevisionId> {
         match self {
-            Self::Revision(revision) | Self::Content { revision, .. } => *revision,
+            Self::Revision(revision)
+            | Self::Content { revision, .. }
+            | Self::Exact { revision, .. } => *revision,
         }
     }
 
-    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is only read for `Content`.
+    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is not read for `Revision`.
     pub fn holds(&self, pointer: Option<RevisionId>, file: Option<(ObjectId, FileMode)>) -> bool {
         match self {
             Self::Revision(revision) => *revision == pointer,
             Self::Content { file: seen, .. } => *seen == file,
+            Self::Exact {
+                revision,
+                file: seen,
+            } => *revision == pointer && *seen == file,
         }
     }
 }
@@ -527,6 +539,8 @@ pub struct PushedCommit {
     pub unlocked: Vec<RepoPath>,
     /// For a merge commit: existing revisions the merge points paths at, taken from the second parent.
     pub adopted: Vec<Revision>,
+    /// Versions no revision names that a merge commit takes from its second parent.
+    pub taken: Vec<TreeChange>,
     /// The repository already holds this commit (from another branch): the push only moves the branch onto it.
     pub known: bool,
     /// A side commit a merge of the push brings in: stored with the push, and no branch moves to it.

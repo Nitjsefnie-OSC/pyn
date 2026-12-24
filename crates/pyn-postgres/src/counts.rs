@@ -7,7 +7,8 @@ use pyn_object::{FileMode, parse_tree};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::num::stored;
-use crate::{CHAIN, db, object_id};
+use crate::tree_index::Indexer;
+use crate::{CHAIN, db, object_id, tree_lookup};
 
 const TREES_PER_READ: usize = 100;
 
@@ -60,6 +61,48 @@ pub(crate) async fn count_commit(
         .execute(&mut **tx)
         .await
         .map_err(db)?;
+    count_tree(tx, repo, commit).await
+}
+
+/// Counts the files of a commit from its tree: a shared one may change with no pointer, which also leaves the newest
+/// time to the commit's.
+async fn count_tree(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    commit: &ObjectId,
+) -> Result<()> {
+    let row: (String, Option<String>, Option<i64>, bool) = sqlx::query_as(
+        "SELECT c.tree, p.tree, p.file_count,
+                EXISTS (SELECT 1 FROM commit_pointers x WHERE x.repo = $1 AND x.commit_id = $2)
+         FROM commits c LEFT JOIN commits p ON p.repo = c.repo AND p.id = c.parent
+         WHERE c.repo = $1 AND c.id = $2",
+    )
+    .bind(repo.as_str())
+    .bind(commit.to_hex())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (tree, parent, before, pointed) = row;
+    let tree = object_id(&tree, "tree id")?;
+    let parent = parent.map(|t| object_id(&t, "tree id")).transpose()?;
+    if parent.is_some() && before.is_none() {
+        return Ok(());
+    }
+    let delta = tree_lookup::file_delta(tx, repo, &mut Indexer::default(), parent, tree).await?;
+    let files = delta.map(|d| before.unwrap_or(0) + d);
+    let unnumbered = !pointed && parent != Some(tree);
+    sqlx::query(
+        "UPDATE commits SET file_count = $3,
+             newest_at = CASE WHEN $4 THEN GREATEST(newest_at, created_at) ELSE newest_at END
+         WHERE repo = $1 AND id = $2",
+    )
+    .bind(repo.as_str())
+    .bind(commit.to_hex())
+    .bind(files)
+    .bind(unnumbered)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 

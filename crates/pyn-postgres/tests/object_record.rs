@@ -996,6 +996,7 @@ async fn push(
         items: items.into_iter().map(|i| i.revision).collect(),
         unlocked: Vec::new(),
         adopted: Vec::new(),
+        taken: Vec::new(),
         known: false,
         side: false,
     };

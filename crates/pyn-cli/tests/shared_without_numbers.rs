@@ -4,10 +4,12 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Env, REPO, make_writable, start_without_shared_numbers};
+use common::{Env, REPO, make_writable, start, start_without_shared_numbers};
+use pyn_core::{RepoId, RepoPath};
 use serde_json::Value;
 
 const A: &str = "Source/a.cpp";
+const MAP: &str = "Content/m.umap";
 
 fn clone_with(env: &Env, extra: &[&str]) -> PathBuf {
     env.seed("alice", A, "one", None);
@@ -205,4 +207,43 @@ fn a_rebuilt_state_file_still_shows_changes_against_local_commits() {
         let entry = status_of(&env, &ws, path, &[]);
         assert!(states(&entry).contains(&state.to_string()), "{entry}");
     }
+}
+
+/// An exclusive file with no number, locked in a fresh clone without local commits.
+fn locked_unnumbered(env: &Env) -> PathBuf {
+    env.seed("alice", MAP, "map", None);
+    let forgotten = [RepoPath::new(MAP).unwrap()];
+    env.meta.forget_revisions(&RepoId::new("t"), &forgotten);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    let args = ["clone", "--no-local-store", &source, ws.to_str().unwrap()];
+    env.ok(&env.dir("home"), "alice", &args);
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    env.ok(&ws, "alice", &["lock", MAP]);
+    ws
+}
+
+#[test]
+fn a_locked_exclusive_file_without_a_number_can_be_committed() {
+    for staged in [false, true] {
+        let env = start();
+        let ws = locked_unnumbered(&env);
+        write(&ws, MAP, "mine");
+        if staged {
+            env.ok(&ws, "alice", &["add", MAP]);
+            env.ok(&ws, "alice", &["commit", "-m", "mine"]);
+        } else {
+            env.ok(&ws, "alice", &["commit", MAP, "-m", "mine"]);
+        }
+        assert_eq!(status_of(&env, &ws, MAP, &[]), Value::Null);
+    }
+}
+
+#[test]
+fn a_locked_exclusive_file_without_a_number_can_be_removed() {
+    let env = start();
+    let ws = locked_unnumbered(&env);
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "gone"]);
+    assert_eq!(status_of(&env, &ws, MAP, &[]), Value::Null);
 }

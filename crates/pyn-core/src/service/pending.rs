@@ -7,10 +7,31 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use pyn_object::ObjectId;
 
 use super::RepoService;
+use super::file_states::FileAt;
 use crate::error::Result;
 use crate::types::{Commit, NewRevision, RepoPath, Revision, RevisionId};
 
 const PROVISIONAL: u64 = u64::MAX / 2;
+
+enum Located {
+    Pending(Box<Option<Revision>>),
+    Stored(ObjectId),
+}
+
+/// `files` with the side commits' pointers `over` them.
+fn files_over(
+    mut files: BTreeMap<RepoPath, FileAt>,
+    over: BTreeMap<RepoPath, Revision>,
+) -> BTreeMap<RepoPath, FileAt> {
+    for (path, rev) in over {
+        if rev.deleted {
+            files.remove(&path);
+        } else {
+            files.insert(path, FileAt::of(rev));
+        }
+    }
+    files
+}
 
 #[derive(Default)]
 pub(super) struct Pending {
@@ -43,6 +64,30 @@ impl Pending {
             }
         }
         roots
+    }
+
+    /// Where the path's pointer at `commit` is: in the side commits, or in the stored commit they build on.
+    fn locate(&self, commit: &ObjectId, path: &RepoPath) -> Located {
+        let mut at = *commit;
+        // No walk back for a path no side commit points anew.
+        if !self.paths.contains(path) {
+            at = self.stored(commit);
+        }
+        while let Some((record, points)) = self.commits.get(&at) {
+            if let Some(rev) = points.get(path) {
+                return Located::Pending(Box::new(Some(rev.clone())));
+            }
+            let Some(parent) = record.parents.first() else {
+                return Located::Pending(Box::new(None));
+            };
+            at = *parent;
+        }
+        Located::Stored(at)
+    }
+
+    /// The stored commit `commit`'s first parents lead to, itself when it is stored.
+    pub(super) fn stored(&self, commit: &ObjectId) -> ObjectId {
+        self.bases.get(commit).copied().unwrap_or(*commit)
     }
 
     /// Whether the side commit `commit` made this revision.
@@ -105,29 +150,42 @@ impl RepoService {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>> {
-        let mut at = *commit;
-        // No walk back for a path no side commit points anew.
-        if !pending.paths.contains(path) {
-            at = pending.bases.get(commit).copied().unwrap_or(at);
+        match pending.locate(commit, path) {
+            Located::Pending(rev) => Ok(*rev),
+            Located::Stored(at) => self.meta.revision_at(&self.repo, &at, path).await,
         }
-        while let Some((record, points)) = pending.commits.get(&at) {
-            if let Some(rev) = points.get(path) {
-                return Ok(Some(rev.clone()));
-            }
-            let Some(parent) = record.parents.first() else {
-                return Ok(None);
-            };
-            at = *parent;
-        }
-        self.meta.revision_at(&self.repo, &at, path).await
     }
 
-    /// The files at `commit`, with whether each is still to be verified as stored.
+    /// The removal of a path `commit` lacks, when a revision records it.
+    pub(super) async fn removal_in(
+        &self,
+        pending: &Pending,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileAt>> {
+        let at = self.pointer_in(pending, commit, path).await?;
+        Ok(at.filter(|r| r.deleted).map(FileAt::of))
+    }
+
+    /// The path at `commit`: the file, or the revision of its removal.
+    pub(super) async fn state_in(
+        &self,
+        pending: &Pending,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileAt>> {
+        match pending.locate(commit, path) {
+            Located::Pending(rev) => Ok((*rev).map(FileAt::of)),
+            Located::Stored(at) => self.file_state(&at, path).await,
+        }
+    }
+
+    /// The files at `commit`.
     pub(super) async fn snapshot_in(
         &self,
         pending: &Pending,
         commit: &ObjectId,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<BTreeMap<RepoPath, FileAt>> {
         let mut at = *commit;
         let mut over: BTreeMap<RepoPath, Revision> = BTreeMap::new();
         while let Some((record, points)) = pending.commits.get(&at) {
@@ -135,16 +193,11 @@ impl RepoService {
                 over.entry(path.clone()).or_insert_with(|| rev.clone());
             }
             let Some(parent) = record.parents.first() else {
-                return Ok(over.into_values().filter(|r| !r.deleted).collect());
+                return Ok(files_over(BTreeMap::new(), over));
             };
             at = *parent;
         }
-        let stored = self.meta.snapshot(&self.repo, &at).await?;
-        stored.iter().try_for_each(Revision::verify)?;
-        let mut files: BTreeMap<RepoPath, Revision> =
-            stored.into_iter().map(|r| (r.path.clone(), r)).collect();
-        files.extend(over);
-        Ok(files.into_values().filter(|r| !r.deleted).collect())
+        Ok(files_over(self.files_of(&at).await?, over))
     }
 
     pub(super) async fn revision_in(

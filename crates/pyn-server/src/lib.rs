@@ -1309,7 +1309,7 @@ pub(crate) fn stranded_dto(v: pyn_core::StrandedVersion) -> api::StrandedVersion
         path: v.path.to_string(),
         branch: v.branch,
         branch_owner: v.branch_owner.to_string(),
-        revision: Some(v.revision.0),
+        revision: v.revision.map(|r| r.0),
         commit: v.commit.to_hex(),
         author: v.author.to_string(),
         author_current: None,
@@ -1557,7 +1557,7 @@ async fn checkout(
         .into_iter()
         .map(|c| api::UnmergedChange {
             branch: c.branch,
-            revision: Some(c.revision.0),
+            revision: c.revision.map(|r| r.0),
             commit: Some(c.commit.to_hex()),
             author: c.author.to_string(),
             at: c.at,

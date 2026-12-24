@@ -230,7 +230,14 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
             &v.author,
             v.conversion
         ),
-        (&a, "feature", &user("alice"), edit.id, &user("bob"), None)
+        (
+            &a,
+            "feature",
+            &user("alice"),
+            Some(edit.id),
+            &user("bob"),
+            None
+        )
     );
 
     let recorded = policy_on(&h, "main", A_EXCLUSIVE, None).await;
@@ -238,7 +245,7 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
     let conversion = line.last().unwrap();
     assert_eq!(conversion.mode, Some(Mode::Exclusive));
     assert_eq!(recorded.stranded.len(), 1);
-    assert_eq!(recorded.stranded[0].revision, edit.id);
+    assert_eq!(recorded.stranded[0].revision, Some(edit.id));
     assert_eq!(recorded.stranded[0].conversion, Some(conversion.id));
 
     let told = h
@@ -300,7 +307,7 @@ pub async fn a_merge_after_a_conversion_shows_what_happened_and_when(store: Stor
         );
         assert_eq!(
             (note.diverged, note.diverged_by.clone(), note.diverged_at),
-            (edit.id, user("bob"), edit.created_at)
+            (Some(edit.id), user("bob"), edit.created_at)
         );
     }
     let other = h
@@ -326,7 +333,7 @@ pub async fn a_version_made_on_a_stale_branch_after_the_conversion_is_still_dive
         .unwrap();
     assert_eq!(preview.outcome, MergeOutcome::Conflicted);
     let note = preview.conflicts[0].conversion.as_ref().unwrap();
-    assert_eq!(note.diverged, later.id);
+    assert_eq!(note.diverged, Some(later.id));
 
     let same = h
         .svc
@@ -412,7 +419,7 @@ pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: S
         .unwrap();
     assert_eq!(h.svc.mode_for(&a), Mode::Exclusive);
     assert_eq!(done.stranded.len(), 1);
-    assert_eq!(done.stranded[0].revision, edit.id);
+    assert_eq!(done.stranded[0].revision, Some(edit.id));
     assert_eq!(done.stranded[0].branch, "feature");
     assert!(done.stranded[0].conversion.is_some());
     let told = h

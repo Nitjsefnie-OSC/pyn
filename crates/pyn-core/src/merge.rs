@@ -2,6 +2,7 @@
 
 use pyn_object::{Algorithm, FileMode, Kind, ObjectId, hash_object};
 
+use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::rules::Mode;
 use crate::stranded::{ConversionNote, StrandedVersion};
@@ -149,6 +150,8 @@ pub struct MergeWrite {
     pub other: ObjectId,
     /// Existing revisions the merge points paths at.
     pub adopted: Vec<Revision>,
+    /// Versions no revision names that the merge takes into its tree.
+    pub taken: Vec<TreeChange>,
     /// New revisions appended to paths' lines.
     pub items: Vec<ChangesetItem>,
     pub author: Person,

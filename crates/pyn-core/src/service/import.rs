@@ -261,11 +261,34 @@ impl Judge<'_> {
         .unwrap_or_default()
     }
 
+    /// The newest removal of `path` in `side` and not in `other`, of a file `other` had too: a push finds the same.
+    fn removal(&self, path: u32, side: &Place, other: &Place) -> Result<Option<(u32, &Made)>> {
+        let line = self.lines.get(path as usize).ok_or_else(overflow)?;
+        for &r in line.iter().rev() {
+            let made = self.made(r)?;
+            let at = &self.commit(made.commit)?.place;
+            if made.version.is_some() || !side.contains(at) || other.contains(at) {
+                continue;
+            }
+            let was = made
+                .base
+                .and_then(|b| usize::try_from(b).ok()?.checked_sub(1));
+            let Some(&was) = was.and_then(|b| line.get(b)) else {
+                continue;
+            };
+            if other.contains(&self.commit(self.made(was)?.commit)?.place) {
+                return Ok(Some((r, made)));
+            }
+        }
+        Ok(None)
+    }
+
     /// The paths of a merge that get a new revision, and those it points at the second parent's. A path both sides
     /// changed is settled by the merged tree: the lock a push would ask for protects nobody here.
     fn merge(
         &self,
         (ours, theirs): (&PathMap, &PathMap),
+        (first, second): (&Place, &Place),
         changes: Vec<Change>,
     ) -> Result<(Vec<Change>, Vec<Pointed>)> {
         let mut touched = ours.differing(theirs);
@@ -281,7 +304,15 @@ impl Judge<'_> {
             let side = |map: &PathMap| -> Result<Option<(u32, &Made)>> {
                 map.get(path).map(|r| Ok((r, self.made(r)?))).transpose()
             };
-            let (o, t) = (side(ours)?, side(theirs)?);
+            let (mut o, mut t) = (side(ours)?, side(theirs)?);
+            if self.named(path)?.1 == Mode::Exclusive {
+                let live = |s: &Option<(u32, &Made)>| s.is_some_and(|(_, m)| m.version.is_some());
+                if o.is_none() && live(&t) {
+                    o = self.removal(path, first, second)?;
+                } else if t.is_none() && live(&o) {
+                    t = self.removal(path, second, first)?;
+                }
+            }
             let version = |side: Option<(u32, &Made)>| side.and_then(|(_, m)| m.version);
             let (was, other) = (version(o), version(t));
             if change.is_none() && was.is_none() && other.is_none() {
@@ -468,7 +499,10 @@ impl Judge<'_> {
             let mut pointed = Vec::new();
             if let Some(second) = second {
                 let theirs = self.release(second);
-                (changes, pointed) = self.merge((&state, &theirs), changes)?;
+                let (Some(a), Some(b)) = (&places.0, &places.1) else {
+                    return Err(overflow());
+                };
+                (changes, pointed) = self.merge((&state, &theirs), (a, b), changes)?;
             }
             total += changes.len() + pointed.len();
             if total > self.bounds.changes {
@@ -538,6 +572,7 @@ impl Judge<'_> {
                 items,
                 unlocked: Vec::new(),
                 adopted,
+                taken: Vec::new(),
                 known: false,
                 side: !on_line,
             });

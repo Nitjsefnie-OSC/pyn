@@ -280,7 +280,8 @@ the conversion is diverged too.
 
 - **To the person making the change.** The response to checking in (or restoring) `.pyn/pyn.toml` on the default branch,
   and the report of a merge that brings a policy file into it, list every stranded version in `stranded`: the path, the
-  branch, who created the branch, the revision, its commit, author and time, and the conversion revision. `pyn commit` and
+  branch, who created the branch, the revision (none for a version that has no number; the commit names it), its commit,
+  author and time, and the conversion revision. `pyn commit` and
   `pyn merge` print it as a table. The preview lists the versions the change would strand.
 - **To the branch owners.** Notifications do not exist yet, so each stranded version is written to the
   repository's [audit log](access.md) as one `version_stranded` event for the path, by whoever made the change, naming the

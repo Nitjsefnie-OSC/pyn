@@ -529,7 +529,7 @@ pub async fn a_push_reports_the_versions_its_policy_strands(store: Store) {
             &a,
             "feature",
             &user("alice"),
-            edit.id,
+            Some(edit.id),
             &user("bob"),
             Some(conversion)
         )

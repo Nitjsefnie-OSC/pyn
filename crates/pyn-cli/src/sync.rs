@@ -196,14 +196,14 @@ pub(crate) fn name_bases(
     }
 }
 
-/// [`name_bases`] from a listing of `commit` (the head if `None`), asked for only when a shared file lacks a base. A
-/// failure leaves it to the write to find one.
+/// [`name_bases`] from a listing of `commit` (the head if `None`), asked for only when a file that names its base
+/// by commit lacks one. A failure leaves it to the write to find one.
 pub(crate) fn learn_bases(
     backend: &dyn Backend,
     state: &mut BTreeMap<String, FileState>,
     commit: Option<&str>,
 ) {
-    let lacks = |k: &FileState| k.mode == "shared" && !k.legacy && k.shared_base().is_none();
+    let lacks = |k: &FileState| k.based_on_commit() && k.base_commit().is_none();
     if !state.values().any(lacks) {
         return;
     }

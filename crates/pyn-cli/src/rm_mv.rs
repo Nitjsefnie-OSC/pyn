@@ -109,7 +109,7 @@ pub(crate) fn stage_removal(index: &mut Index, state: &State, path: &str) {
                     hash: String::new(),
                     file_mode: k.file_mode,
                     base_revision: k.revision,
-                    base_commit: k.shared_base(),
+                    base_commit: k.write_base(),
                     deleted: true,
                 },
             );
@@ -331,7 +331,7 @@ fn stage_move(
                     hash,
                     file_mode: mode,
                     base_revision: known.and_then(|k| k.revision),
-                    base_commit: known.and_then(FileState::shared_base),
+                    base_commit: known.and_then(FileState::write_base),
                     deleted: false,
                 },
             );

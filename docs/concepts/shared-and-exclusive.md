@@ -99,11 +99,12 @@ The comparison is made in the step that writes, so of two writes from the same b
 
 A lock does not wait for a change on another branch. Publishing releases the lock, so a change to the path can sit on
 a branch no one has merged while the path is free to lock again. The grant then carries a warning, `unmerged_changes`: each
-other branch whose current revision of the path is not in the locking branch's history of it, with its revision number, who made
-it and when. `pyn lock` prints one `warning:` line per branch and `--json` has the list under `lock`. The warning never
+other branch whose current version of the path is not in the locking branch's history of it, with its revision number (none for
+a version written while the path was shared and given none), who made it and when. `pyn lock` prints one `warning:` line per branch and `--json` has the list under `lock`. The warning never
 refuses the lock; the two changes still need one side kept at merge time.
 
-The base is compared by revision, not by content. So the rollback cases go as follows:
+The base is compared by revision and by the file the branch has, so a version with no number cannot be replaced from an
+older copy. Equal content alone is not enough. So the rollback cases go as follows:
 
 | Case | Lock from | Result |
 | --- | --- | --- |
@@ -121,7 +122,8 @@ The base is compared by revision, not by content. So the rollback cases go as fo
 | | A commit without the file, the branch with it (or the reverse) | `stale_base`. |
 
 A request without `base_commit` may still name the revision itself (`base_revision`); that form is deprecated and kept
-only for older clients. For an exclusive path the number must be the branch's current one. For a shared path it stands
+only for older clients. For an exclusive path the number must be the branch's current one, and the file it holds the one the branch has; a
+version with no number is named by `base_commit` only. For a shared path it stands
 for the file that revision holds, compared like `base_commit`; no number means no file.
 
 The base check sees only what the client states. A commit recorded in a local store names its parent, and a push is

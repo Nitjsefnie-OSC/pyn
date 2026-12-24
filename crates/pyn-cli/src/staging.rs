@@ -194,7 +194,7 @@ impl Index {
                         hash: String::new(),
                         file_mode: known.file_mode,
                         base_revision: known.revision,
-                        base_commit: known.shared_base(),
+                        base_commit: known.write_base(),
                         deleted: true,
                     },
                 ),
@@ -560,7 +560,7 @@ fn apply(
                         hash,
                         file_mode,
                         base_revision: state.get(&path).and_then(|k| k.revision),
-                        base_commit: state.get(&path).and_then(FileState::shared_base),
+                        base_commit: state.get(&path).and_then(FileState::write_base),
                         deleted: false,
                     },
                 );
@@ -578,7 +578,7 @@ fn apply(
                         hash: String::new(),
                         file_mode,
                         base_revision: state.get(&path).and_then(|k| k.revision),
-                        base_commit: state.get(&path).and_then(FileState::shared_base),
+                        base_commit: state.get(&path).and_then(FileState::write_base),
                         deleted: true,
                     },
                 );
@@ -672,7 +672,7 @@ pub fn stage_content(
                 hash,
                 file_mode,
                 base_revision: known.as_ref().and_then(|k| k.revision),
-                base_commit: known.as_ref().and_then(FileState::shared_base),
+                base_commit: known.as_ref().and_then(FileState::write_base),
                 deleted: false,
             },
         );
@@ -863,8 +863,8 @@ fn stage_for_commit(
     Ok(())
 }
 
-/// The base commits a write of shared paths names (decision #2646). A path whose state recorded none, such as one
-/// written by an older pyn, takes the head while that still holds what the copy was built on.
+/// The base commits a write names (decision #2646). A path whose state recorded none, such as one written by an
+/// older pyn, takes the head while that still holds what the copy was built on.
 pub struct Bases<'a> {
     backend: &'a dyn Backend,
     head: Option<(Option<String>, Vec<api::SnapshotEntry>)>,
@@ -879,10 +879,10 @@ impl<'a> Bases<'a> {
     }
 
     pub fn of(&mut self, path: &str, known: Option<&FileState>) -> Result<Option<String>> {
-        let Some(known) = known.filter(|k| k.mode == "shared" && !k.legacy) else {
+        let Some(known) = known.filter(|k| k.based_on_commit()) else {
             return Ok(None);
         };
-        if let Some(commit) = known.shared_base() {
+        if let Some(commit) = known.write_base() {
             return Ok(Some(commit));
         }
         let (commit, entries) = match &mut self.head {
@@ -891,7 +891,7 @@ impl<'a> Bases<'a> {
         };
         let holds = entries.iter().any(|e| {
             e.path == path
-                && e.mode == api::Mode::Shared
+                && (known.mode != "shared" || e.mode == api::Mode::Shared)
                 && e.content == known.hash
                 && e.file_mode == known.file_mode
         });

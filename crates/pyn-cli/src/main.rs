@@ -6855,14 +6855,21 @@ fn local_base(
 /// The commit of the head revision of `path` on the server's branch: outside a workspace there is no local copy to be
 /// stale. No base when the listing is refused (a missing folder, a locks-only token): the lock request gets the real answer.
 fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
+    let entry = server_head_entry(backend, path)?;
     Ok(LockBase {
-        commit: server_head_revision(backend, path)?.map(|r| r.commit),
+        // A version without a number has only its commit.
+        commit: entry.and_then(|e| e.last_change.map(|r| r.commit).or(e.last_commit)),
         ..Default::default()
     })
 }
 
 /// The head revision of `path` on the server's branch; none when the path has none or the listing is refused.
 fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::Revision>> {
+    Ok(server_head_entry(backend, path)?.and_then(|e| e.last_change))
+}
+
+/// The server's listing of the file at `path`, if it can be read.
+fn server_head_entry(backend: &PynServer, path: &str) -> Result<Option<api::TreeEntry>> {
     let folder = path.rsplit_once('/').map(|(dir, _)| dir);
     let listing = match backend.tree(folder) {
         Ok(listing) => listing,
@@ -6872,8 +6879,7 @@ fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::R
     Ok(listing
         .entries
         .into_iter()
-        .find(|e| e.path == path && e.kind == api::TreeEntryKind::File)
-        .and_then(|e| e.last_change))
+        .find(|e| e.path == path && e.kind == api::TreeEntryKind::File))
 }
 
 /// Prints the granted lock once: before a prompt, or else after any line that brought the copy up to date.

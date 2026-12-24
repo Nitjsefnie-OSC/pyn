@@ -7,7 +7,7 @@ use std::sync::Arc;
 use pyn_object::{ObjectId, fold_key};
 
 use super::RepoService;
-use super::merging::is_shared;
+use super::file_states::FileAt;
 use super::pending::Pending;
 use super::reviews::ReviewStatus;
 use crate::access::{Permission, Principal};
@@ -15,7 +15,7 @@ use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{Mode, POLICY_PATH, Rules};
-use crate::types::{RepoPath, Revision};
+use crate::types::RepoPath;
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
 #[derive(Clone, Copy)]
@@ -39,6 +39,9 @@ pub(super) struct Admission<'a> {
     /// Only for `WritePath::PullMerge`.
     pub pull: Option<PullReview<'a>>,
 }
+
+/// Revisions followed back looking for one written over a file no revision names.
+const UNNUMBERED_BASES: usize = 64;
 
 #[cfg(any(feature = "test-support", feature = "contract"))]
 type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
@@ -106,7 +109,7 @@ impl RepoService {
         who: &Principal,
         pending: &Pending,
         (tip, roots): (&ObjectId, &[ObjectId]),
-        moves: &[(Option<Revision>, Option<Revision>)],
+        moves: &[(Option<FileAt>, Option<FileAt>)],
     ) -> Result<()> {
         let now = self.clock.now();
         let claimant = who.claimant();
@@ -138,7 +141,7 @@ impl RepoService {
             // A live spelling is replaced, not added back.
             let mut live = false;
             for path in &past.spellings {
-                let at = self.pointer_in(pending, tip, path).await?;
+                let at = self.state_in(pending, tip, path).await?;
                 live |= at.is_some_and(|r| !r.deleted);
             }
             if live || (!unindexed && self.added_over(pending, new, &past.changes).await?) {
@@ -154,12 +157,16 @@ impl RepoService {
     async fn added_over(
         &self,
         pending: &Pending,
-        new: &Revision,
+        new: &FileAt,
         changes: &[ObjectId],
     ) -> Result<bool> {
-        if new.mode != Some(Mode::Exclusive) {
+        let Some(new) = new
+            .revision
+            .as_ref()
+            .filter(|r| r.mode == Some(Mode::Exclusive))
+        else {
             return Ok(false);
-        }
+        };
         let commit = self.commit_in(pending, &new.commit).await?;
         let Some(first) = commit.and_then(|c| c.parents.first().copied()) else {
             return Ok(false);
@@ -196,16 +203,13 @@ impl RepoService {
         &self,
         who: &Principal,
         pending: &Pending,
-        moves: &[(Option<Revision>, Option<Revision>)],
+        moves: &[(Option<FileAt>, Option<FileAt>)],
     ) -> Result<()> {
-        fn live(r: &Option<Revision>) -> Option<&Revision> {
-            r.as_ref().filter(|r| !r.deleted)
-        }
-        fn differs(old: &Revision, new: &Revision) -> bool {
-            (old.content, old.file_mode) != (new.content, new.file_mode)
+        fn live(f: &Option<FileAt>) -> Option<&FileAt> {
+            f.as_ref().filter(|f| !f.deleted)
         }
         // The files the write removes, which one arriving under another spelling replaces.
-        let mut removed: HashMap<String, Vec<&Revision>> = HashMap::new();
+        let mut removed: HashMap<String, Vec<&FileAt>> = HashMap::new();
         for (replaced, arriving) in moves {
             if let (Some(old), None) = (live(replaced), live(arriving)) {
                 removed
@@ -217,15 +221,15 @@ impl RepoService {
         for (replaced, arriving) in moves {
             let Some(new) = live(arriving) else {
                 if let (Some(old), Some(_)) =
-                    (live(replaced), arriving.as_ref().filter(|r| is_shared(r)))
+                    (live(replaced), arriving.as_ref().filter(|f| f.shared()))
                 {
                     self.require_own_lock(who, &old.path, &old.path).await?;
                 }
                 continue;
             };
             if let Some(old) = live(replaced) {
-                if differs(old, new)
-                    && (is_shared(new) || !self.edited_from(pending, new, old).await?)
+                if old.version() != new.version()
+                    && (new.shared() || !self.edited_from(pending, new, old).await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
@@ -235,7 +239,7 @@ impl RepoService {
                     .into_iter()
                     .flatten()
                 {
-                    if differs(old, new) {
+                    if old.version() != new.version() {
                         self.require_own_lock(who, &new.path, &old.path).await?;
                     }
                 }
@@ -244,17 +248,40 @@ impl RepoService {
         Ok(())
     }
 
-    /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain.
-    async fn edited_from(&self, pending: &Pending, new: &Revision, old: &Revision) -> Result<bool> {
-        let mut at = new.clone();
-        while at.id > old.id && !at.deleted {
+    /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain. An `old`
+    /// no revision names is reached by a revision written directly over it.
+    async fn edited_from(&self, pending: &Pending, new: &FileAt, old: &FileAt) -> Result<bool> {
+        let Some(mut at) = new.revision.clone() else {
+            return Ok(false);
+        };
+        let Some(old_id) = old.number() else {
+            for _ in 0..UNNUMBERED_BASES {
+                if at.deleted {
+                    break;
+                }
+                let commit = self.commit_in(pending, &at.commit).await?;
+                if let Some(first) = commit.and_then(|c| c.parents.first().copied()) {
+                    let under = self.state_in(pending, &first, &old.path).await?;
+                    if under.is_some_and(|f| !f.deleted && f.version() == old.version()) {
+                        return Ok(true);
+                    }
+                }
+                let Some(base) = at.base else { break };
+                match self.revision_in(pending, &at.path, base).await? {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+            return Ok(false);
+        };
+        while at.id > old_id && !at.deleted {
             let Some(base) = at.base else { break };
             match self.revision_in(pending, &at.path, base).await? {
                 Some(next) => at = next,
                 None => break,
             }
         }
-        Ok(at.id == old.id)
+        Ok(at.id == old_id)
     }
 
     /// The writer's live lock on `path` or on `other`, another spelling of it.

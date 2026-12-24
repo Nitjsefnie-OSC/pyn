@@ -16,7 +16,7 @@ use crate::pull::{
     PullRequest, PullState, PullTransition, validate_body, validate_title,
 };
 use crate::rules::Mode;
-use crate::types::{Commit, Lock, RepoPath, Revision, UserId};
+use crate::types::{Commit, HeadFile, Lock, RepoPath, UserId};
 
 #[derive(Debug, Clone)]
 pub struct OpenPull {
@@ -63,8 +63,8 @@ pub struct PullDetail {
     pub participants: Vec<UserId>,
 }
 
-fn changed(a: Option<&Revision>, b: Option<&Revision>) -> bool {
-    let live = |r: Option<&Revision>| r.filter(|r| !r.deleted).map(|r| (r.content, r.file_mode));
+fn changed(a: Option<&HeadFile>, b: Option<&HeadFile>) -> bool {
+    let live = |f: Option<&HeadFile>| f.map(|f| (f.content, f.file_mode));
     live(a) != live(b)
 }
 
@@ -272,8 +272,8 @@ impl RepoService {
             let (Some(from), head) = (diff.from_commit, diff.head_commit) else {
                 continue;
             };
-            let before = self.meta.revision_at(&self.repo, &from, &lock.path).await?;
-            let now = self.meta.revision_at(&self.repo, &head, &lock.path).await?;
+            let before = self.head_file(&from, &lock.path).await?;
+            let now = self.head_file(&head, &lock.path).await?;
             if changed(before.as_ref(), now.as_ref()) {
                 held.push(lock);
             }

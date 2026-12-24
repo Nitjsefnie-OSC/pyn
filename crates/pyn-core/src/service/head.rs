@@ -187,6 +187,62 @@ impl RepoService {
         Ok(files)
     }
 
+    /// The files `commit` holds at those of `paths` that are files there, without numbers; each folder is read once.
+    pub(super) async fn tree_files_at(
+        &self,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<HeadFile>> {
+        let mut out = Vec::new();
+        let Some(root) = self.root_of(commit).await? else {
+            return Ok(out);
+        };
+        // The folders of one depth, each with the paths still to be found in it.
+        let mut level: HashMap<ObjectId, Vec<(&RepoPath, &str)>> = HashMap::new();
+        level.insert(root, paths.iter().map(|p| (p, p.as_str())).collect());
+        while !level.is_empty() {
+            let mut below: HashMap<ObjectId, Vec<(&RepoPath, &str)>> = HashMap::new();
+            for (id, wanted) in level {
+                let entries = self.entries_of(&id).await?;
+                let held: HashMap<&[u8], &TreeEntry> =
+                    entries.iter().map(|e| (e.name.as_slice(), e)).collect();
+                for (path, rest) in wanted {
+                    let (name, rest) = match rest.split_once('/') {
+                        Some((name, rest)) => (name, Some(rest)),
+                        None => (rest, None),
+                    };
+                    match (held.get(name.as_bytes()), rest) {
+                        (Some(e), Some(rest)) if e.mode.is_tree() => {
+                            below.entry(e.id).or_default().push((path, rest));
+                        }
+                        (Some(e), None) if !e.mode.is_tree() && e.mode != FileMode::Gitlink => {
+                            out.push(HeadFile {
+                                path: path.clone(),
+                                content: e.id,
+                                file_mode: e.mode,
+                                revision: None,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            level = below;
+        }
+        Ok(out)
+    }
+
+    /// `tree_files_at` with the revision numbers.
+    pub(super) async fn head_files_at(
+        &self,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<HeadFile>> {
+        let mut files = self.tree_files_at(commit, paths).await?;
+        self.number(commit, &mut files).await?;
+        Ok(files)
+    }
+
     /// The file `commit` holds at `path`; `None` for no entry or a folder.
     pub(super) async fn head_file(
         &self,

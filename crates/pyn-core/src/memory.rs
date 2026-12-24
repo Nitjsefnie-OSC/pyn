@@ -90,7 +90,7 @@ use crate::webhook::{
     SubscriptionUpdate, WebhookScope, WebhookSecret, WebhookStore, is_repository_event,
     retry_delay,
 };
-use pyn_object::fold_key;
+use pyn_object::{fold_key, path_key};
 
 mod object_record;
 mod objects;
@@ -999,17 +999,61 @@ impl State {
         }
     }
 
-    /// The live content of every path at `commit`.
-    fn contents_at(&self, repo: &RepoId, commit: Option<&ObjectId>) -> collision::Contents {
-        let Some(commit) = commit else {
-            return collision::Contents::new();
-        };
-        self.pointers_at(repo, commit)
-            .into_iter()
-            .filter_map(|(path, id)| self.revision(repo, &path, id))
-            .filter(|r| !r.deleted)
-            .map(|r| (r.path, r.content))
-            .collect()
+    /// The files of `commit`'s tree spelled like one of `paths` under `key`, which folds one path component.
+    fn spelled<'a>(
+        &self,
+        repo: &RepoId,
+        commit: Option<&ObjectId>,
+        paths: impl IntoIterator<Item = &'a str>,
+        key: fn(&str, bool) -> String,
+    ) -> collision::Contents {
+        let mut out = collision::Contents::new();
+        if let Some(record) = commit.and_then(|c| self.commit_record(repo, c)) {
+            let wanted = paths.into_iter().map(|p| p.split('/').collect()).collect();
+            self.spelled_under(repo, &record.tree, ("", wanted), key, &mut out);
+        }
+        out
+    }
+
+    /// One walk for all of `wanted`, each the components still to be matched below `dir`.
+    fn spelled_under(
+        &self,
+        repo: &RepoId,
+        tree: &ObjectId,
+        (dir, wanted): (&str, Vec<Vec<&str>>),
+        key: fn(&str, bool) -> String,
+        out: &mut collision::Contents,
+    ) {
+        let mut files = HashSet::new();
+        let mut folders: HashMap<String, Vec<Vec<&str>>> = HashMap::new();
+        for path in wanted {
+            match path.split_first() {
+                Some((name, [])) => {
+                    files.insert(key(name, true));
+                }
+                Some((name, rest)) => {
+                    let below = folders.entry(key(name, false)).or_default();
+                    below.push(rest.to_vec());
+                }
+                None => {}
+            }
+        }
+        let body = self.trees.get(&(repo.clone(), *tree));
+        let entries = body.and_then(|b| pyn_object::parse_tree(tree.algorithm(), b).ok());
+        for e in entries.into_iter().flatten() {
+            let Ok(name) = std::str::from_utf8(&e.name) else {
+                continue;
+            };
+            let path = format!("{dir}{name}");
+            if e.mode == FileMode::Tree {
+                if let Some(below) = folders.get(&key(name, false)) {
+                    let path = format!("{path}/");
+                    self.spelled_under(repo, &e.id, (&path, below.clone()), key, out);
+                }
+            } else if e.mode != FileMode::Gitlink && files.contains(&key(name, true)) {
+                out.extend(RepoPath::from_stored(path).map(|p| (p, e.id)));
+            }
+        }
     }
 
     /// Those of the `wanted` fold keys that `commit`'s history holds, `true` where it still has the file.
@@ -1017,17 +1061,17 @@ impl State {
         &self,
         repo: &RepoId,
         commit: Option<&ObjectId>,
-        pointers: &BTreeMap<RepoPath, RevisionId>,
         history: &PathHistory,
         wanted: &HashSet<String>,
     ) -> PathKeys {
         let held = commit.map(|c| history.held_by(c)).unwrap_or_default();
         let mut out: PathKeys = held.into_iter().map(|key| (key, false)).collect();
-        for (path, id) in pointers {
-            let key = fold_key(path.as_str());
-            if wanted.contains(&key) && self.revision(repo, path, *id).is_some_and(|r| !r.deleted) {
-                out.insert(key, true);
-            }
+        let sought = wanted.iter().map(String::as_str);
+        for path in self
+            .spelled(repo, commit, sought, |name, _| fold_key(name))
+            .keys()
+        {
+            out.insert(fold_key(path.as_str()), true);
         }
         out
     }
@@ -1141,7 +1185,7 @@ impl State {
         repo: &RepoId,
         items: &[ChangesetItem],
         now: DateTime<Utc>,
-        (head, at_branch): (Option<&ObjectId>, &BTreeMap<RepoPath, RevisionId>),
+        head: Option<&ObjectId>,
         merged_in: Option<&ObjectId>,
     ) -> (HashSet<RepoPath>, HashSet<String>) {
         let unlocked: Vec<&RepoPath> = items
@@ -1165,10 +1209,9 @@ impl State {
         let roots: Vec<ObjectId> = head.into_iter().chain(merged_in).copied().collect();
         let named: Vec<RepoPath> = unlocked.iter().map(|p| (*p).clone()).collect();
         let history = self.path_history(repo, &roots, &named);
-        let mut taken = self.keys_of(repo, head, at_branch, &history, &wanted);
-        if let Some(commit) = merged_in {
-            let at = self.pointers_at(repo, commit);
-            taken.extend(self.keys_of(repo, merged_in, &at, &history, &wanted));
+        let mut taken = self.keys_of(repo, head, &history, &wanted);
+        if merged_in.is_some() {
+            taken.extend(self.keys_of(repo, merged_in, &history, &wanted));
         }
         let paths = unlocked
             .into_iter()
@@ -1189,12 +1232,20 @@ impl State {
         other: Option<&ObjectId>,
         changes: impl IntoIterator<Item = (&'a RepoPath, bool, ObjectId)>,
     ) -> Result<()> {
-        let changes = changes
+        let changes: BTreeMap<RepoPath, Option<ObjectId>> = changes
             .into_iter()
             .map(|(path, deleted, content)| (path.clone(), (!deleted).then_some(content)))
             .collect();
-        let other = other.map(|c| self.contents_at(repo, Some(c)));
-        collision::check(&changes, &self.contents_at(repo, parent), other.as_ref())
+        // As `path_key` folds them: a folder's name by NFC, a file's also by its extension's case.
+        let at = |commit| {
+            let named = changes.keys().map(RepoPath::as_str);
+            self.spelled(repo, commit, named, |name, file| match file {
+                true => path_key(name),
+                false => path_key(&format!("{name}/")),
+            })
+        };
+        let other = other.map(|c| at(Some(c)));
+        collision::check(&changes, &at(parent), other.as_ref())
     }
 
     fn repo_locks(&self, repo: &RepoId) -> Vec<(Key, Lock)> {
@@ -1289,12 +1340,11 @@ impl State {
             Option<&ObjectId>,
         ),
     ) -> Result<Vec<Revision>> {
-        let (fresh, covered) =
-            self.may_land_unlocked(repo, &items, now, (head, at_branch), merged_in);
+        let (fresh, covered) = self.may_land_unlocked(repo, &items, now, head, merged_in);
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push(self.commit(repo, item, now, commit, (at_branch, &fresh))?);
+            out.push(self.commit(repo, item, now, commit, (head, at_branch, &fresh))?);
         }
         if let Some(writer) = writer {
             self.release_spellings(repo, &writer, &covered, now);
@@ -1427,10 +1477,7 @@ impl State {
             let history = self.path_history(repo, &roots, &named);
             let bases: HashMap<_, _> = roots
                 .into_iter()
-                .map(|c| {
-                    let at = self.pointers_at(repo, &c);
-                    (c, self.keys_of(repo, Some(&c), &at, &history, &wanted))
-                })
+                .map(|c| (c, self.keys_of(repo, Some(&c), &history, &wanted)))
                 .collect();
             changed_by_push(&commits, head, &bases)
         };
@@ -1481,7 +1528,8 @@ impl State {
                 c.items
                     .iter()
                     .map(|r| (&r.path, r.deleted, r.content))
-                    .chain(adopted.iter().map(|r| (&r.path, r.deleted, r.content))),
+                    .chain(adopted.iter().map(|r| (&r.path, r.deleted, r.content)))
+                    .chain(c.taken.iter().map(|t| (&t.path, t.removed, t.id))),
             )?;
             let mut beside = match (c.side, parents.first()) {
                 (true, Some(p)) => Some(self.pointers_at(repo, p)),
@@ -1539,7 +1587,11 @@ impl State {
         item: ChangesetItem,
         now: DateTime<Utc>,
         commit: &ObjectId,
-        (at_branch, fresh): (&BTreeMap<RepoPath, RevisionId>, &HashSet<RepoPath>),
+        (branch_head, at_branch, fresh): (
+            Option<&ObjectId>,
+            &BTreeMap<RepoPath, RevisionId>,
+            &HashSet<RepoPath>,
+        ),
     ) -> Result<Revision> {
         let ChangesetItem {
             revision,
@@ -1564,10 +1616,10 @@ impl State {
 
         let head = st.revisions.get(&key).and_then(|v| v.last()).map(|r| r.id);
         let base = at_branch.get(&revision.path).copied();
-        let file = base
-            .and_then(|id| st.revision(repo, &revision.path, id))
-            .filter(|r| !r.deleted)
-            .map(|r| (r.content, r.file_mode));
+        let file = branch_head
+            .filter(|_| !matches!(expected_head, crate::types::ExpectedHead::Revision(_)))
+            .and_then(|head| st.entry(repo, head, &revision.path))
+            .map(|(mode, content)| (content, mode));
         if !expected_head.holds(base, file) {
             return Err(PynError::StaleBase {
                 path: revision.path,
@@ -2404,6 +2456,7 @@ impl MetadataStore for MemoryMetadataStore {
                 .adopted
                 .iter()
                 .map(|r| (&r.path, r.deleted, r.content))
+                .chain(merge.taken.iter().map(|c| (&c.path, c.removed, c.id)))
                 .chain(
                     merge
                         .items
@@ -2420,6 +2473,7 @@ impl MetadataStore for MemoryMetadataStore {
                 id: r.content,
                 removed: r.deleted,
             })
+            .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
         let draft = st.draft_with(
@@ -3616,13 +3670,22 @@ impl MetadataStore for MemoryMetadataStore {
         };
         let mut next = Some(*commit);
         while let Some(id) = next {
-            for (path, rev) in st.pointers.get(&(repo.clone(), id)).into_iter().flatten() {
+            let record = st.commit_record(repo, &id);
+            let pointed = st.pointers.get(&(repo.clone(), id));
+            for (path, rev) in pointed.into_iter().flatten() {
                 let at = st.revision(repo, path, *rev).map(|r| r.created_at);
                 counts.updated_at = counts.updated_at.max(at);
             }
-            next = st
-                .commit_record(repo, &id)
-                .and_then(|c| c.parents.first().copied());
+            next = record.and_then(|c| c.parents.first().copied());
+            // A shared file may change with no pointer; the commit's time stands for it.
+            if pointed.is_none_or(|p| p.is_empty())
+                && let Some(record) = record
+                && next
+                    .and_then(|p| st.commit_record(repo, &p))
+                    .is_some_and(|p| p.tree != record.tree)
+            {
+                counts.updated_at = counts.updated_at.max(Some(record.created_at));
+            }
         }
         for rev in st
             .pointers_at(repo, commit)

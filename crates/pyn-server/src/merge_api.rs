@@ -102,7 +102,7 @@ fn conflict_dto(c: Conflict) -> api::MergeConflict {
             policy_revision: n.policy.map(|p| p.0),
             by: n.by.to_string(),
             at: n.at,
-            diverged_revision: Some(n.diverged.0),
+            diverged_revision: n.diverged.map(|r| r.0),
             diverged_commit: Some(n.diverged_commit.to_hex()),
             diverged_by: n.diverged_by.to_string(),
             diverged_at: n.diverged_at,

@@ -369,10 +369,14 @@ impl FileState {
         !self.matches(bytes) || crate::localfile::mode_differs(self.file_mode, file_mode)
     }
 
-    /// The commit a write of this shared path can name as its base (decision #2646), while it matches the content.
-    pub fn shared_base(&self) -> Option<String> {
-        let base = self.base.as_ref().filter(|b| b.hash == self.hash)?;
-        (self.mode == "shared").then(|| base.commit.clone())
+    /// Whether a write of this copy names its base by commit: it is shared or has no number (decision #2646).
+    pub fn based_on_commit(&self) -> bool {
+        !self.legacy && (self.mode == "shared" || self.revision.is_none())
+    }
+
+    /// The commit such a write names as its base, while it matches the content.
+    pub fn write_base(&self) -> Option<String> {
+        self.base_commit().filter(|_| self.based_on_commit())
     }
 
     /// The recorded commit that holds the content, whatever the mode.

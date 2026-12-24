@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::common::{self, Env, REPO, start};
+use crate::common::{self, Env, REPO, start, start_without_shared_numbers};
 
 const A: &str = "Source/a.cpp";
 const MAP: &str = "Content/m.umap";
@@ -20,7 +20,10 @@ fn clone(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
 
 /// `a.cpp` at "old" then "new", with a map; the id of the "old" commit.
 fn seeded() -> (Env, PathBuf, String) {
-    let env = start();
+    seeded_on(start())
+}
+
+fn seeded_on(env: Env) -> (Env, PathBuf, String) {
     env.seed("alice", A, "old\n", None);
     env.seed("alice", MAP, "map", None);
     let first = head(&env, &clone(&env, "first", &[]));
@@ -406,7 +409,7 @@ fn an_old_exclusive_copy_recorded_as_shared_by_an_older_release_is_still_refused
 
 #[test]
 fn an_upgraded_record_of_a_shared_file_commits_as_before() {
-    let (env, ws, _) = seeded();
+    let (env, ws, _) = seeded_on(start_without_shared_numbers());
     env.seed("alice", A, "newer\n", Some(2));
     // A record ahead of `HEAD`, as an older release's `update` could leave one.
     let newer = clone(&env, "newer", &[]);

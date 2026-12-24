@@ -332,7 +332,7 @@ you are inside the workspace and take paths relative to your current directory.
   branch that follows none and on a detached HEAD.
 - **A file that was exclusive and is now shared.** A copy taken at an older revision while the path was exclusive, and
   changed, is not committed over the newer version under `HEAD`. Copy the changes aside, run `pyn checkout HEAD -- <path>`
-  and make them to that one.
+  and make them to that one. A version with no number is older when the file's history under `HEAD` has had that content.
 - **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
   `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.

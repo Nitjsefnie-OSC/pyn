@@ -86,6 +86,30 @@ impl<'a> Lines<'a> {
         Ok(line.is_some_and(|l| l.upto.get(&other).is_some_and(|c| c == content)))
     }
 
+    /// Whether the version of `path` at the commit `under` is an earlier one than at `over`, for versions with no number.
+    pub(crate) fn older(&mut self, path: &str, under: &str, over: &str) -> Result<bool> {
+        let last = self.history(path, Some(under))?.and_then(<[_]>::last);
+        let Some(then) = last.map(|r| r.commit.clone()) else {
+            return Ok(false);
+        };
+        let all = self.history(path, Some(over))?.and_then(<[_]>::split_last);
+        Ok(all.is_some_and(|(_, before)| before.iter().any(|r| r.commit == then)))
+    }
+
+    /// Whether the history of `path` at the commit `at` has had this content and mode; also when it cannot be had.
+    pub(crate) fn had(
+        &mut self,
+        path: &str,
+        at: &str,
+        (content, file_mode): (&str, api::FileMode),
+    ) -> Result<bool> {
+        let all = self.history(path, Some(at))?;
+        Ok(all.is_none_or(|all| {
+            all.iter()
+                .any(|r| r.content == content && r.file_mode == file_mode)
+        }))
+    }
+
     /// The content id of a revision; `None` as for [`Self::of`].
     pub(crate) fn content(&mut self, path: &str, revision: u64) -> Result<Option<String>> {
         Ok(self.of(path, revision)?.map(|l| l.content.clone()))

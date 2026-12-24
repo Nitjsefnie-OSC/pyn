@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -55,7 +56,7 @@ fn staged_cell(env: &common::Env, ws: &std::path::Path, path: &str) -> String {
 
 #[test]
 fn staged_files_are_committed_together_as_one_commit() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a one", None);
     env.seed("alice", "Source/b.cpp", "b one", None);
     let ws = clone(&env);
@@ -72,7 +73,7 @@ fn staged_files_are_committed_together_as_one_commit() {
     let before = env.ok(&ws, "alice", &["log", "--commits"]).lines().count();
     let out = env.ok(&ws, "alice", &["commit", "-m", "three files"]);
     for path in ["Source/a.cpp", "Source/b.cpp", "Source/new.cpp"] {
-        assert!(out.contains(&format!("{path} is now at revision")), "{out}");
+        assert!(out.contains(&format!("{path} is now at commit")), "{out}");
     }
     let commits = env.ok(&ws, "alice", &["log", "--commits"]);
     assert_eq!(
@@ -357,7 +358,7 @@ fn update_leaves_a_staged_file_alone() {
 
 #[test]
 fn a_deleted_file_is_staged_and_committed_as_a_deletion() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "one", None);
     env.seed("alice", "Source/gone.cpp", "one", None);
     let ws = clone(&env);
@@ -381,10 +382,7 @@ fn a_deleted_file_is_staged_and_committed_as_a_deletion() {
     );
 
     let out = env.ok(&ws, "alice", &["commit", "-m", "drop gone"]);
-    assert!(
-        out.contains("Source/gone.cpp was deleted at revision 2"),
-        "{out}"
-    );
+    assert!(out.contains("Source/gone.cpp was deleted"), "{out}");
     assert!(
         env.ok(&ws, "alice", &["status"])
             .contains("everything is up to date")
@@ -401,7 +399,7 @@ fn a_deleted_file_is_staged_and_committed_as_a_deletion() {
 
 #[test]
 fn commit_all_stages_a_deletion_with_the_edits() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "one", None);
     env.seed("alice", "Source/b.cpp", "one", None);
     let ws = clone(&env);
@@ -409,8 +407,7 @@ fn commit_all_stages_a_deletion_with_the_edits() {
     std::fs::remove_file(ws.join("Source/b.cpp")).unwrap();
     let out = env.ok(&ws, "alice", &["commit", "-am", "edit and drop"]);
     assert!(
-        out.contains("Source/a.cpp is now at revision 2")
-            && out.contains("Source/b.cpp was deleted at revision 2"),
+        out.contains("Source/a.cpp is now at commit") && out.contains("Source/b.cpp was deleted"),
         "{out}"
     );
     let files = env.ok(&ws, "alice", &["files"]);

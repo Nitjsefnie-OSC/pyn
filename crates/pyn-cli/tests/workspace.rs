@@ -1,6 +1,7 @@
 //! Runs the real `pyn` binary against a real server started in this process.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::path::Path;
 
@@ -12,7 +13,7 @@ fn read_only(path: &Path) -> bool {
 
 #[test]
 fn a_workspace_tracks_what_you_cloned_and_handles_locks_and_commits() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "int a;", None);
     env.seed("alice", "Content/m.umap", "map one", None);
 
@@ -83,8 +84,8 @@ fn a_workspace_tracks_what_you_cloned_and_handles_locks_and_commits() {
 
     let out = env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "edit"]);
     assert!(
-        out.contains("revision 2"),
-        "the base revision came from the workspace: {out}"
+        out.contains("is now at commit"),
+        "the base came from the workspace: {out}"
     );
     assert!(
         env.ok(&ws, "alice", &["status"])
@@ -275,7 +276,7 @@ fn ignore_rules_and_settings_work_per_workspace_and_per_user() {
 
 #[test]
 fn commit_takes_several_paths_as_one_atomic_commit() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "int a;", None);
     env.seed("alice", "Source/b.cpp", "int b;", None);
     let ws = env.dir("ws");
@@ -298,7 +299,7 @@ fn commit_takes_several_paths_as_one_atomic_commit() {
         "alice",
         &["commit", "Source/a.cpp", "Source/b.cpp", "-m", "both"],
     );
-    assert_eq!(out.matches("is now at revision 2").count(), 2, "{out}");
+    assert_eq!(out.matches("is now at commit").count(), 2, "{out}");
     assert!(
         env.ok(&ws, "alice", &["status"])
             .contains("everything is up to date")

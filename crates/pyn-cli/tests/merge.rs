@@ -120,7 +120,7 @@ fn a_fast_forward_brings_the_files_and_makes_no_commit() {
 
 #[test]
 fn diverged_branches_merge_into_a_commit_with_two_parents() {
-    let env = start();
+    let env = common::start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a\n", None);
     env.seed("alice", "Source/b.cpp", "b\n", None);
     let ws = clone(&env, "ws");
@@ -150,7 +150,7 @@ fn diverged_branches_merge_into_a_commit_with_two_parents() {
 
 #[test]
 fn no_ff_makes_a_merge_commit_and_ff_only_refuses_one() {
-    let env = start();
+    let env = common::start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a\n", None);
     let ws = clone(&env, "ws");
     env.ok(&ws, "alice", &["switch", "-c", "feature"]);

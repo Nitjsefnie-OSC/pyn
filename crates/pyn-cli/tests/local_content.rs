@@ -2,14 +2,15 @@
 //! revisions `status` measures it by.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::path::{Path, PathBuf};
 
-use common::{Env, REPO, start};
+use common::{Env, REPO};
 
 /// A clone of a repository with `a.txt` and the exclusive `Content/m.umap`, both at revision 1.
 fn clone() -> (Env, PathBuf) {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "a.txt", "one\n", None);
     env.seed("alice", "Content/m.umap", "one", None);
     let ws = env.dir("ws");
@@ -97,7 +98,7 @@ fn a_file_of_a_local_commit_is_not_behind_after_a_switch_or_a_reset() {
     let (env, ws) = clone();
     write(&ws, "a.txt", "two\n");
     env.ok(&ws, "alice", &["commit", "-am", "two"]);
-    let committed = Some((Some(1), vec!["local_commit".to_string()]));
+    let committed = Some((None, vec!["local_commit".to_string()]));
     assert_eq!(status_of(&env, &ws, "a.txt"), committed);
     env.ok(&ws, "alice", &["switch", "main"]);
     assert_eq!(status_of(&env, &ws, "a.txt"), committed);
@@ -112,7 +113,7 @@ fn a_file_of_a_local_commit_is_not_behind_after_a_switch_or_a_reset() {
     // A newer revision on the server is one the branch is behind, until it is merged.
     env.seed("alice", "a.txt", "server\n", Some(1));
     let (revision, states) = status_of(&env, &ws, "a.txt").unwrap();
-    assert_eq!(revision, Some(1));
+    assert_eq!(revision, None);
     assert_eq!(states, ["behind", "local_commit"]);
     env.fails(&ws, "alice", &["pull"]);
     write(&ws, "a.txt", "both\n");
@@ -120,7 +121,7 @@ fn a_file_of_a_local_commit_is_not_behind_after_a_switch_or_a_reset() {
     env.ok(&ws, "alice", &["commit", "-m", "merged"]);
     env.ok(&ws, "alice", &["switch", "topic"]);
     env.ok(&ws, "alice", &["switch", "main"]);
-    let merged = Some((Some(2), vec!["local_commit".to_string()]));
+    let merged = Some((None, vec!["local_commit".to_string()]));
     assert_eq!(status_of(&env, &ws, "a.txt"), merged);
 }
 
@@ -141,7 +142,7 @@ fn a_switch_without_the_server_leaves_nothing_behind_once_it_answers() {
     );
     env.ok(&ws, "alice", &["branch", "-u", "origin/main"]);
     assert_eq!(status_of(&env, &ws, "Content/m.umap"), None);
-    let committed = Some((Some(1), vec!["local_commit".to_string()]));
+    let committed = Some((None, vec!["local_commit".to_string()]));
     assert_eq!(status_of(&env, &ws, "a.txt"), committed);
 }
 

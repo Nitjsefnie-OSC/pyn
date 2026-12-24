@@ -1,12 +1,13 @@
 //! Every listing command prints a header row and aligned columns with the longest-growing column last.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use common::{cell_rows, start, start_empty, start_with_repo_and_accounts};
 
 #[test]
 fn locks_files_and_history_have_stable_columns() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a", None);
     let home = env.dir("home");
     env.ok(&home, "alice", &["lock", "Content/m.umap"]);
@@ -21,7 +22,7 @@ fn locks_files_and_history_have_stable_columns() {
     assert!(
         files
             .iter()
-            .any(|r| r == &["shared", "r1", "-", "Source/a.cpp"])
+            .any(|r| r == &["shared", "-", "-", "Source/a.cpp"])
     );
     assert!(
         files

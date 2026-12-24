@@ -1,6 +1,7 @@
 //! Repositories from the command line: create, list, delete, clone and remembering which one a workspace is.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use common::{cell_rows, start, start_empty};
 
@@ -508,7 +509,7 @@ fn tokens_are_made_for_the_current_or_named_repositories() {
 
 #[test]
 fn ls_and_summary_show_the_landing_page_data() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "int a;", None);
     let home = env.dir("home");
     env.ok(&home, "alice", &["lock", "Content/m.umap"]);
@@ -522,7 +523,7 @@ fn ls_and_summary_show_the_landing_page_data() {
     );
     assert!(
         rows.iter()
-            .any(|r| r == &["shared", "-", "Source/", "seed (alice, r1)"]),
+            .any(|r| r == &["shared", "-", "Source/", "seed (alice)"]),
         "{root}"
     );
     assert!(

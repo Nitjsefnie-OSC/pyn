@@ -1,6 +1,7 @@
 //! Commits, whole-tree snapshots (clone, status and update at a commit) and `pyn diff` / `pyn show`.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use common::{REPO, start};
 
@@ -109,7 +110,7 @@ fn clone_at_a_commit_has_the_files_as_they_were() {
 
 #[test]
 fn status_and_update_at_a_commit_move_the_workspace_both_ways() {
-    let env = start();
+    let env = start_without_shared_numbers();
     history(&env);
     let ws = env.dir("ws");
     let (source, target) = (env.source(REPO), ws.to_str().unwrap());
@@ -126,7 +127,7 @@ fn status_and_update_at_a_commit_move_the_workspace_both_ways() {
         .unwrap()[0]
         .clone();
     let out = env.ok(&ws, "alice", &["status", "--revision", &first]);
-    assert!(out.contains(&format!("ahead ({first} has r1)")), "{out}");
+    assert!(out.contains(&format!("ahead ({first})")), "{out}");
     assert!(out.contains(&format!("ahead (not in {first})")), "{out}");
     assert!(out.contains("3 ahead"), "{out}");
 

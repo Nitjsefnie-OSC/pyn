@@ -1,6 +1,7 @@
 //! The `pyn status` table: stable columns, a summary line and the wording for lock-only paths.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use common::{REPO, start};
 
@@ -13,7 +14,7 @@ fn cells(line: &str) -> Vec<&str> {
 
 #[test]
 fn status_prints_an_aligned_table_with_a_summary() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a one", None);
     env.seed("alice", "Source/behind.cpp", "one", None);
     env.seed("alice", "Content/m.umap", "map one", None);
@@ -55,9 +56,9 @@ fn status_prints_an_aligned_table_with_a_summary() {
     };
     assert_eq!(
         &cells(row("Source/a.cpp"))[0..4],
-        ["shared", "r1", "-", "modified"]
+        ["shared", "-", "-", "modified"]
     );
-    assert_eq!(&cells(row("Source/behind.cpp"))[3..4], ["behind (head r2)"]);
+    assert_eq!(&cells(row("Source/behind.cpp"))[3..4], ["behind"]);
     assert_eq!(
         &cells(row("Source/fresh.cpp"))[0..4],
         ["shared", "-", "-", "new"]

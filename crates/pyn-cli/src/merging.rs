@@ -644,7 +644,7 @@ fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String
         .changes
         .iter()
         .map(|c| {
-            let how = if c.revision.is_some() {
+            let how = if c.inputs.is_none() {
                 "changed"
             } else {
                 "merged"
@@ -913,7 +913,7 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
         api::MergeOutcome::Merge if !args.no_commit => {
             let done = post(api, "/merge", &pinned(Some(message)))?;
             let commit = done.commit.clone().unwrap_or_default();
-            for c in report.changes.iter().filter(|c| c.revision.is_none()) {
+            for c in report.changes.iter().filter(|c| c.inputs.is_some()) {
                 println!("Auto-merging {}", c.path);
             }
             land(backend, api, ws, &commit, &report)?;

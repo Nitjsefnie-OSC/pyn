@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::path::PathBuf;
 
@@ -56,7 +57,7 @@ fn refused(env: &common::Env, ws: &std::path::Path, args: &[&str]) -> (i32, Stri
 }
 
 fn seeded() -> (common::Env, PathBuf) {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a one", None);
     env.seed("alice", "Source/b.cpp", "b one", None);
     env.seed("alice", "Source/deep/c.cpp", "c one", None);
@@ -73,10 +74,7 @@ fn rm_stages_a_deletion_removes_the_file_and_commit_sends_it() {
     assert!(!ws.join("Source/a.cpp").exists());
     assert_eq!(staged_cell(&env, &ws, "Source/a.cpp"), "deleted");
     let out = env.ok(&ws, "alice", &["commit", "-m", "drop a"]);
-    assert!(
-        out.contains("Source/a.cpp was deleted at revision"),
-        "{out}"
-    );
+    assert!(out.contains("Source/a.cpp was deleted"), "{out}");
     let files = env.ok(&ws, "alice", &["files"]);
     assert!(
         !files.contains("Source/a.cpp") && files.contains("Source/b.cpp"),
@@ -223,8 +221,8 @@ fn mv_stages_a_deletion_and_an_addition_and_commit_sends_both() {
     );
     let out = env.ok(&ws, "alice", &["commit", "-m", "rename"]);
     assert!(
-        out.contains("Source/renamed.cpp is now at revision")
-            && out.contains("Source/a.cpp was deleted at revision"),
+        out.contains("Source/renamed.cpp is now at commit")
+            && out.contains("Source/a.cpp was deleted"),
         "{out}"
     );
     assert_eq!(

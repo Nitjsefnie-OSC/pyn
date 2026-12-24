@@ -50,6 +50,14 @@ fn route(tail: &str) -> String {
     format!("/v1/repos/{REPO}{tail}")
 }
 
+/// Single-file downloads: by revision for a numbered version, by content id for one without.
+fn downloads_of(requests: &[String]) -> usize {
+    requests
+        .iter()
+        .filter(|r| r.starts_with("GET ") && (r.ends_with("/content") || r.contains("/objects/")))
+        .count()
+}
+
 /// Pushes small and large files from one workspace, clones them into a second and pulls a change back, checking
 /// the content on each side; returns the requests each step made.
 fn round_trip(env: &Env) -> [Vec<String>; 3] {
@@ -118,7 +126,7 @@ fn clone_push_and_pull_use_one_pack_each_and_chunks_for_large_files() {
         1
     );
     assert_eq!(
-        count(&cloned, &format!("GET {}", route("/content"))),
+        downloads_of(&cloned),
         1,
         "only the large file is downloaded on its own: {cloned:?}"
     );
@@ -207,11 +215,7 @@ fn against_a_server_without_packed_transfer_the_json_routes_are_used() {
 
     assert_eq!(count(&pushed, &format!("POST {}", route("/push"))), 1);
     assert!(count(&pushed, &format!("PUT {}", route("/objects"))) >= 40);
-    assert_eq!(
-        count(&cloned, &format!("GET {}", route("/content"))),
-        42,
-        "one download per file"
-    );
+    assert_eq!(downloads_of(&cloned), 42, "one download per file");
     assert_eq!(count(&pulled, &format!("POST {}", route("/fetch"))), 1);
 }
 

@@ -67,9 +67,9 @@ fn a_workspace_without_local_commits_follows_shared_files_by_content() {
     assert_eq!(std::fs::read_to_string(ws.join(A)).unwrap(), "two");
     assert_eq!(status_of(&env, &ws, A, &[]), Value::Null);
     assert_eq!(status_of(&env, &ws, "Source/new.cpp", &[]), Value::Null);
-    // With no numbers the order is unknown: other content is listed as behind.
+    // With no numbers the history says which side of a named commit the copy is on.
     let older = status_of(&env, &ws, A, &["--revision", &cloned]);
-    assert_eq!(states(&older), ["behind"], "{older}");
+    assert_eq!(states(&older), ["ahead"], "{older}");
 
     std::fs::write(ws.join(A), "three").unwrap();
     env.ok(&ws, "alice", &["commit", A, "-m", "edit"]);

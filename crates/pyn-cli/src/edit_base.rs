@@ -722,21 +722,6 @@ pub fn committed_behind(
     Ok(stale_in_commits(backend, ws, &store, &writes, &at)?.pop())
 }
 
-/// The paths of `bases` that are exclusive in the server commit `at` and have a revision there that their base lacks.
-fn behind_at(
-    backend: &dyn Backend,
-    lines: &mut Lines<'_>,
-    at: &str,
-    bases: &BTreeMap<String, u64>,
-) -> Result<Vec<Behind>> {
-    if bases.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (_, snap) = backend.snapshot(Some(at))?;
-    let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
-    behind_in(lines, &snap, bases, (exclusive, |_| Ok(true)))
-}
-
 /// The paths of `bases` among the entries `wanted` picks that are `edited` and have a revision there that their base
 /// does not build on. The server is asked only about those.
 fn behind_in(
@@ -974,11 +959,19 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         {
             continue;
         }
-        let builds_on = match suspect.zip(e.revision) {
-            Some((base, head)) => {
+        let builds_on = match (suspect, e.revision) {
+            (Some(base), Some(head)) => {
                 known.includes(&e.path, base, (head, Some(e.content.as_str())))?
             }
-            None => false,
+            // With no number to order them, the copy is older if what is below has had it.
+            (_, None) => {
+                let mut older = false;
+                for at in &under {
+                    older = older || known.had(&e.path, &at.to_hex(), (&k.hash, k.file_mode))?;
+                }
+                !older
+            }
+            (None, Some(_)) => false,
         };
         if !builds_on && edited(&e.path)? {
             converted.push(e.path.as_str());
@@ -1029,10 +1022,17 @@ pub fn refuse_merge(
     at: &str,
     resolved: impl Fn(&str) -> bool,
 ) -> Result<()> {
-    let bases = staged_bases(ws, resolved)?;
+    let (bases, unnumbered) = staged_bases(ws, resolved)?;
+    if bases.is_empty() && unnumbered.is_empty() {
+        return Ok(());
+    }
     let store = LocalStore::open(ws);
     let mut lines = Lines::new(backend, ws, store.as_ref());
-    refuse(&behind_at(backend, &mut lines, at, &bases)?, "the branch")
+    let (_, snap) = backend.snapshot(Some(at))?;
+    let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
+    let mut behind = behind_in(&mut lines, &snap, &bases, (exclusive, |_| Ok(true)))?;
+    behind.extend(unplaced(&snap, &unnumbered));
+    refuse(&behind, "the branch")
 }
 
 /// [`refuse_merge`] for a local-store merge of `heads`, whose sides may each build on other server commits.
@@ -1045,31 +1045,55 @@ pub fn refuse_local_merge(
     let Some(store) = LocalStore::open(ws) else {
         return Ok(());
     };
-    let bases = staged_bases(ws, resolved)?;
+    let (bases, unnumbered) = staged_bases(ws, resolved)?;
     let under = server_commits_under(&store, branch, heads)?;
-    if bases.is_empty() || under.is_empty() {
+    if (bases.is_empty() && unnumbered.is_empty()) || under.is_empty() {
         return Ok(());
     }
     let snap = files_under(backend, &store, &under, None)?;
     let mut lines = Lines::new(backend, ws, Some(&store));
     let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
-    let behind = behind_in(&mut lines, &snap, &bases, (exclusive, |_| Ok(true)))?;
+    let mut behind = behind_in(&mut lines, &snap, &bases, (exclusive, |_| Ok(true)))?;
+    behind.extend(unplaced(&snap, &unnumbered));
     refuse(&behind, "the branch")
 }
 
-/// The revision each staged exclusive copy was edited on.
-fn staged_bases(ws: &Workspace, resolved: impl Fn(&str) -> bool) -> Result<BTreeMap<String, u64>> {
+/// The revision each staged exclusive copy was edited on, and for one with no number the content it was taken as.
+fn staged_bases(
+    ws: &Workspace,
+    resolved: impl Fn(&str) -> bool,
+) -> Result<(BTreeMap<String, u64>, BTreeMap<String, String>)> {
     let state = ws.load_state()?;
-    Ok(Index::load(ws)?
-        .entries
-        .into_iter()
-        .filter(|(p, _)| !resolved(p))
-        .filter(|(p, _)| state.get(p).is_none_or(|k| k.mode == "exclusive"))
-        .filter_map(|(p, s)| {
-            let base = s.base_revision.or(state.get(&p).and_then(|k| k.revision))?;
-            Some((p, base))
+    let (mut bases, mut unnumbered) = (BTreeMap::new(), BTreeMap::new());
+    for (path, staged) in Index::load(ws)?.entries {
+        let known = state.get(&path);
+        if resolved(&path) || known.is_some_and(|k| k.mode != "exclusive") {
+            continue;
+        }
+        match staged.base_revision.or(known.and_then(|k| k.revision)) {
+            Some(base) => drop(bases.insert(path, base)),
+            None => drop(unnumbered.insert(path, known.map_or(staged.hash, |k| k.hash.clone()))),
+        }
+    }
+    Ok((bases, unnumbered))
+}
+
+/// The exclusive files of `snap` whose unnumbered copy was taken as other content.
+fn unplaced(snap: &[api::SnapshotEntry], unnumbered: &BTreeMap<String, String>) -> Vec<Behind> {
+    snap.iter()
+        .filter(|e| e.mode == api::Mode::Exclusive)
+        .filter(|e| {
+            unnumbered
+                .get(&e.path)
+                .is_some_and(|hash| *hash != e.content)
         })
-        .collect())
+        .map(|e| Behind {
+            path: e.path.clone(),
+            base: None,
+            // Exclusive versions always have a number.
+            head: e.revision.unwrap_or_default(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1107,5 +1131,37 @@ mod tests {
         let bases = Bases::load(&ws).unwrap();
         assert_eq!(bases.get("a.umap", "a"), Some(1));
         assert_eq!(bases.get("b.umap", "b"), Some(2));
+    }
+
+    #[test]
+    fn a_staged_copy_with_no_number_is_judged_by_its_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        let staged = |hash: &str| crate::staging::Entry {
+            hash: hash.into(),
+            file_mode: api::FileMode::Regular,
+            base_revision: None,
+            base_commit: None,
+            deleted: false,
+        };
+        let entries = [("new.umap", "mine"), ("same.umap", "theirs")]
+            .map(|(p, h)| (p.to_string(), staged(h)));
+        Index {
+            entries: entries.into(),
+        }
+        .save(&ws)
+        .unwrap();
+        let (bases, unnumbered) = staged_bases(&ws, |_| false).unwrap();
+        assert!(bases.is_empty());
+        let there = |path: &str| api::SnapshotEntry {
+            path: path.into(),
+            mode: api::Mode::Exclusive,
+            revision: Some(2),
+            content: "theirs".into(),
+            file_mode: api::FileMode::Regular,
+        };
+        let behind = unplaced(&[there("new.umap"), there("same.umap")], &unnumbered);
+        let paths: Vec<_> = behind.iter().map(|b| b.path.as_str()).collect();
+        assert_eq!(paths, ["new.umap"]);
     }
 }

@@ -682,6 +682,8 @@ The CLI follows git where it has an equivalent; the differences are listed below
 - `pyn clone --revision <commit> <source> [dir]` creates a workspace with every file as of that commit.
 - `pyn status --revision <commit>` compares the workspace with that commit instead of the newest: `behind (<commit> has rM)` for a
   file whose revision there is newer, `ahead (<commit> has rM)` or `ahead (not in <commit>)` for one that is newer than, or missing from, it.
+  A shared file has no `rM`: it is `ahead (<commit>)` when the history of the file shows its copy was made on top of the
+  commit's version, and `behind (<commit>)` otherwise.
 - `pyn update --revision <commit>` brings the workspace to that commit, older or newer: files are fetched at the commit's
   revision and files it does not have are removed. Local changes are treated as by a plain `pyn update` ([workspace](workspace.md#working-in-a-workspace)).
 - `pyn commit` takes `-m`, `-F`, `-a`, `-u` (stage untracked files too) and, so scripts written for `git commit` run unchanged, `-q`/`--quiet` (no summary; errors and

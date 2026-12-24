@@ -840,6 +840,16 @@ pub fn status(
                     },
                     None => false,
                 };
+                // With no number only the history says which side of a named commit the copy is on.
+                let newer = match (commit, listed) {
+                    (Some(c), Some(e)) if lacks && e.revision.is_none() => {
+                        match apart.base_of(path, k)? {
+                            Some(base) => apart.lines.older(path, c, &base)?,
+                            None => false,
+                        }
+                    }
+                    _ => false,
+                };
                 let has = theirs.map_or_else(String::new, |r| format!(" has r{r}"));
                 match (commit, theirs) {
                     (None, head) if lacks => {
@@ -849,6 +859,11 @@ pub fn status(
                         ));
                         states.push("behind");
                         behind += 1;
+                    }
+                    (Some(c), _) if newer => {
+                        notes.push(format!("ahead ({})", short(c)));
+                        states.push("ahead");
+                        ahead += 1;
                     }
                     (Some(c), _) if lacks => {
                         notes.push(format!("behind ({}{has})", short(c)));

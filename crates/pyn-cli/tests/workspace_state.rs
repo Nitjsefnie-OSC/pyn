@@ -2,6 +2,7 @@
 //! named when it is damaged.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -307,7 +308,7 @@ fn a_clone_rebuilds_its_record_with_the_revisions_of_the_server() {
 
 #[test]
 fn a_push_keeps_what_was_committed_while_it_waited() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "a.txt", "one\n", None);
     let ws = env.dir("ws");
     let source = env.source(REPO);
@@ -339,7 +340,7 @@ fn a_push_keeps_what_was_committed_while_it_waited() {
     let status: serde_json::Value = serde_json::from_str(&status).unwrap();
     let file = &status["files"][0];
     assert_eq!(file["path"], "a.txt");
-    assert_eq!(file["revision"], 2);
+    assert_eq!(file["revision"], serde_json::Value::Null);
     assert_eq!(file["states"], serde_json::json!(["local_commit"]));
     assert_eq!(status["unpublished_commits"], 1);
 }

@@ -2,6 +2,7 @@
 //! encoding and not published. Real git reads the store as an oracle for semantics only.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -218,13 +219,13 @@ fn an_unlocked_exclusive_path_is_staged_with_a_note_that_the_lock_is_needed() {
 
 #[test]
 fn when_opted_out_commit_publishes_as_before() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "one", None);
     let ws = clone_with(&env, "ws", &["--no-local-store"]);
     std::fs::write(ws.join("Source/a.cpp"), "two").unwrap();
     env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
     let out = env.ok(&ws, "alice", &["commit", "-m", "direct"]);
-    assert!(out.contains("is now at revision 2"), "{out}");
+    assert!(out.contains("is now at commit"), "{out}");
     assert!(!store(&ws).exists());
     let status = env.ok(&ws, "alice", &["status"]);
     assert!(!status.contains("local commit"), "{status}");

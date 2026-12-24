@@ -2,6 +2,7 @@
 //! as git does (#2553), and `pull --abort` refuses to drop edits made after the merge (#2554).
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use std::path::{Path, PathBuf};
 
@@ -46,7 +47,10 @@ fn refused(env: &Env, ws: &Path, args: &[&str]) -> String {
 }
 
 fn seeded(extra: &[&str]) -> (Env, PathBuf) {
-    let env = start();
+    seeded_on(start(), extra)
+}
+
+fn seeded_on(env: Env, extra: &[&str]) -> (Env, PathBuf) {
     env.seed("alice", "Source/a.cpp", "one\n", None);
     env.seed("alice", "Source/b.cpp", "bee\n", None);
     let ws = clone_with(&env, "ws", extra);
@@ -459,10 +463,10 @@ fn a_file_created_or_edited_during_the_download_is_left_alone() {
             ("pull", "new.txt"),
             ("pull", "Source/a.cpp"),
         ] {
-            let (env, ws) = seeded(extra);
+            let (env, ws) = seeded_on(start_without_shared_numbers(), extra);
             let base = (path != "new.txt").then_some(1);
             env.seed("bob", path, &big, base);
-            env.front.hold("/content");
+            env.front.hold("/objects/");
             let child = env.spawn(&ws, "alice", &[cmd]);
             env.front.wait_held();
             write(&ws, path, "mine\n");
@@ -1158,7 +1162,7 @@ fn a_map_of_another_branch_that_is_locked_here_does_not_come_back_after_its_dele
 
 #[test]
 fn a_merge_that_stops_half_written_says_how_to_take_it_back() {
-    let (env, ws) = seeded(&["--no-local-store"]);
+    let (env, ws) = seeded_on(start_without_shared_numbers(), &["--no-local-store"]);
     env.ok(&ws, "alice", &["switch", "-c", "feature"]);
     write(&ws, "Source/a.cpp", "theirs\n");
     write(&ws, "Source/new.txt", "new\n");
@@ -1171,7 +1175,7 @@ fn a_merge_that_stops_half_written_says_how_to_take_it_back() {
     env.ok(&ws, "alice", &["switch", "main"]);
     write(&ws, "Source/b.cpp", "here\n");
     env.ok(&ws, "alice", &["commit", "Source/b.cpp", "-m", "here"]);
-    env.front.hold("/content");
+    env.front.hold("/objects/");
     let child = env.spawn(&ws, "alice", &["merge", "--no-commit", "feature"]);
     env.front.wait_held();
     write(&ws, "z.txt", "mine\n");

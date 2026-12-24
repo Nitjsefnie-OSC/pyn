@@ -1,6 +1,7 @@
 //! Large files: chunked upload that only sends what the server lacks, and verified, resumable downloads.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use common::{REPO, start};
 
@@ -18,7 +19,7 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 
 #[test]
 fn a_large_file_uploads_in_chunks_and_downloads_back_identical() {
-    let env = start();
+    let env = start_without_shared_numbers();
     let home = env.dir("home");
     let data = noise(6_500_000, 5);
     let src = env.dir("src").join("big.bin");
@@ -39,7 +40,7 @@ fn a_large_file_uploads_in_chunks_and_downloads_back_identical() {
             "big",
         ],
     );
-    assert!(out.contains("is now at revision 1"), "{out}");
+    assert!(out.contains("is now at commit"), "{out}");
 
     let dest = env.dir("out").join("big.bin");
     std::fs::create_dir_all(dest.parent().unwrap()).unwrap();

@@ -1,6 +1,7 @@
 //! `--json` output: the versioned shapes in docs/cli-json.md, the server's error codes and the unchanged exit codes.
 
 use crate::common;
+use crate::common::start_without_shared_numbers;
 
 use common::{REPO, start};
 use serde_json::Value;
@@ -11,7 +12,7 @@ fn json(out: &str) -> Value {
 
 #[test]
 fn listings_and_results_are_versioned_json() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a", None);
     let home = env.dir("home");
 
@@ -31,7 +32,9 @@ fn listings_and_results_are_versioned_json() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["path"] == "Source/a.cpp" && f["mode"] == "shared" && f["revision"] == 1)
+            .any(|f| f["path"] == "Source/a.cpp"
+                && f["mode"] == "shared"
+                && f["revision"].is_null())
     );
     let ls = json(&env.ok(&home, "alice", &["ls", "--json"]));
     assert_eq!(ls["path"], "");
@@ -180,7 +183,7 @@ fn branch_lists_heads_and_the_current_branch() {
 
 #[test]
 fn log_lists_commits_and_path_revisions_newest_first() {
-    let env = start();
+    let env = start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "one", None);
     env.seed("alice", "Source/a.cpp", "two", Some(1));
     env.seed("alice", "Source/b.cpp", "bee", None);
@@ -205,7 +208,10 @@ fn log_lists_commits_and_path_revisions_newest_first() {
     );
 
     let doc = json(&env.ok(&ws, "alice", &["log", "--json", "Source/a.cpp"]));
-    assert_eq!(ids(&doc, "revision"), [Value::Null, 2.into(), 1.into()]);
+    assert_eq!(
+        ids(&doc, "revision"),
+        [Value::Null, Value::Null, Value::Null]
+    );
     assert_eq!(ids(&doc, "published"), [false, true, true]);
     assert_eq!(doc["entries"][0]["commit"], first["commit"]);
     assert_eq!(doc["entries"][0]["body"], "body\n");
@@ -216,7 +222,7 @@ fn log_lists_commits_and_path_revisions_newest_first() {
         "alice",
         &["log", "--json", "--limit", "2", "--", "Source/a.cpp"],
     ));
-    assert_eq!(ids(&doc, "revision"), [Value::Null, 2.into()]);
+    assert_eq!(ids(&doc, "revision"), [Value::Null, Value::Null]);
 
     for args in [
         &["log", "--json", "--filter", "*.cpp"][..],

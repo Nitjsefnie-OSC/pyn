@@ -186,7 +186,7 @@ fn lines_dto(l: FileLines) -> api::FileLines {
     api::FileLines {
         path: l.path.to_string(),
         commit: l.commit.to_hex(),
-        revision: Some(l.revision),
+        revision: l.revision,
         total: l.total,
         start: l.start,
         lines: l.lines,

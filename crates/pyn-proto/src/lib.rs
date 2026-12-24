@@ -3290,7 +3290,7 @@ pub enum SecondFactorMethod {
     Recovery,
 }
 
-/// Response header carrying the revision number of returned content.
+/// Response header carrying the revision number of returned content; absent for a file that has none.
 pub const REVISION_HEADER: &str = "x-pyn-revision";
 /// Carries the content's git blob id on `GET .../content`, so a client can verify what it downloaded.
 pub const CONTENT_HASH_HEADER: &str = "x-pyn-content";

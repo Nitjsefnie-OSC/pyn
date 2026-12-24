@@ -2130,7 +2130,7 @@ struct VerifyQuery {
     responses((status = 200, body = api::VerifyReport),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set"),
               (status = 401, body = api::ErrorBody, description = "unauthenticated for a whole-repository check without credentials"),
-              (status = 404, body = api::ErrorBody, description = "path_not_found for a path without revisions")))]
+              (status = 404, body = api::ErrorBody, description = "path_not_found for a path with no revisions that no branch head holds")))]
 async fn verify(
     RepoReader {
         identity: who,
@@ -2415,9 +2415,9 @@ async fn snapshot(
         .map(|e| api::SnapshotEntry {
             path: e.path.to_string(),
             mode: mode_dto(e.mode),
-            revision: Some(e.revision.id.0),
-            content: e.revision.content.to_string(),
-            file_mode: file_mode_dto(e.revision.file_mode),
+            revision: e.revision.map(|r| r.id.0),
+            content: e.content.to_string(),
+            file_mode: file_mode_dto(e.file_mode),
         })
         .collect();
     let next_after = if entries.len() > limit {
@@ -2789,10 +2789,12 @@ async fn get_content(
             content_type::attachment(path.as_str()),
         );
     }
-    h.insert(
-        axum::http::HeaderName::from_static(api::REVISION_HEADER),
-        HeaderValue::from(rev.id.0),
-    );
+    if let Some(number) = rev.number() {
+        h.insert(
+            axum::http::HeaderName::from_static(api::REVISION_HEADER),
+            HeaderValue::from(number.0),
+        );
+    }
     h.insert(
         axum::http::HeaderName::from_static(api::CONTENT_HASH_HEADER),
         content_type::ascii_header(&rev.content.to_hex()),

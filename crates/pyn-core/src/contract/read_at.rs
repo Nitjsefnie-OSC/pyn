@@ -125,7 +125,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
     assert!(matches!(err, PynError::PathNotFound(_)), "{err}");
 
     let (rev, _) = h.svc.read_stream_at(&v1, &a, None, None).await.unwrap();
-    assert_eq!(rev.id, RevisionId(1));
+    assert_eq!(rev.number(), Some(RevisionId(1)));
     let err = h
         .svc
         .read_stream_at(&v1, &b, None, None)

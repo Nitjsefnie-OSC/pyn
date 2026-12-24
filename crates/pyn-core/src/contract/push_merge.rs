@@ -38,7 +38,7 @@ async fn revision_ids(h: &Harness) -> Vec<(String, u64)> {
         .unwrap()
         .entries
         .into_iter()
-        .map(|e| (e.path.to_string(), e.revision.id.0))
+        .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
         .collect()
 }
 
@@ -564,10 +564,7 @@ pub async fn a_policy_file_a_pushed_merge_adopts_applies_on_the_default_branch(s
     let feature_head = h.svc.head_of("feature").await.unwrap().unwrap();
     let mut files = Files::new();
     for e in h.svc.snapshot_on("main").await.unwrap().entries {
-        files.insert(
-            e.path.to_string(),
-            (e.revision.file_mode, e.revision.content),
-        );
+        files.insert(e.path.to_string(), (e.file_mode, e.content));
     }
     files.insert(POLICY.to_string(), (FileMode::Regular, on_feature.content));
     let merge = build_merge(&files, vec![main_head, feature_head], "Merge feature", 9);

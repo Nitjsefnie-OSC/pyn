@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
 use pyn_core::sync::Locked;
-use pyn_core::{ARCHIVE_PAGE, FileMode, ReadAt, RepoPath, RepoService, Revision};
+use pyn_core::{ARCHIVE_PAGE, FileMode, HeadFile, ReadAt, RepoPath, RepoService};
 use pyn_proto as api;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
@@ -144,13 +144,17 @@ pub(crate) fn entry_name(stem: &str, path: &RepoPath) -> Option<String> {
 
 /// Text is deflated; other content is usually compressed already and is stored. Symlinks become plain files that
 /// hold their target, so extracting never follows one.
-fn entry_options(rev: &Revision, len: u64) -> SimpleFileOptions {
-    let method = if content_type::for_path(rev.path.as_str()).starts_with("text/") {
+fn entry_options(
+    file: &HeadFile,
+    len: u64,
+    committed: Option<chrono::DateTime<chrono::Utc>>,
+) -> SimpleFileOptions {
+    let method = if content_type::for_path(file.path.as_str()).starts_with("text/") {
         CompressionMethod::Deflated
     } else {
         CompressionMethod::Stored
     };
-    let mode = match rev.file_mode {
+    let mode = match file.file_mode {
         FileMode::Executable => 0o755,
         _ => 0o644,
     };
@@ -158,7 +162,8 @@ fn entry_options(rev: &Revision, len: u64) -> SimpleFileOptions {
         .compression_method(method)
         .unix_permissions(mode)
         .large_file(len >= ZIP64_FROM);
-    match dos_time(rev.created_at) {
+    let written = file.revision.as_ref().map(|r| r.created_at).or(committed);
+    match written.and_then(dos_time) {
         Some(t) => options.last_modified_time(t),
         None => options,
     }
@@ -230,6 +235,17 @@ async fn build(
     let mut zip = ZipWriter::new_stream(spool.clone());
     let mut buf = vec![0; CHUNK];
     let mut after = None;
+    // The time of a file with no revision, as `git archive` stamps every file.
+    let committed = match at.commit {
+        Some(id) => Some(
+            service
+                .get_commit(&id)
+                .await
+                .map_err(io::Error::other)?
+                .created_at,
+        ),
+        None => None,
+    };
     loop {
         let page = service
             .archive_page(at, after.as_ref(), ARCHIVE_PAGE)
@@ -245,7 +261,7 @@ async fn build(
                 )
             })?;
             let read = service.archive_read(rev).await.map_err(io::Error::other)?;
-            zip.start_file(name, entry_options(rev, read.total))
+            zip.start_file(name, entry_options(rev, read.total, committed))
                 .map_err(io::Error::other)?;
             let mut reader = read.reader;
             loop {

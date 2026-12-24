@@ -6,6 +6,7 @@ mod compare;
 mod diff;
 mod enforce;
 mod fetch;
+mod head;
 mod import;
 mod lfs;
 mod lfs_tus;
@@ -90,8 +91,9 @@ use crate::tree::{
     ACTIVITY_ACTIONS, EntryKind, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
 };
 use crate::types::{
-    AccountId, ChangesetItem, Commit, CommitFilter, ExpectedHead, Lock, MAX_CHANGESET_ITEMS,
-    NewRevision, RepoId, RepoPath, Revision, RevisionId, UserId, validate_message,
+    AccountId, ChangesetItem, Commit, CommitFilter, ExpectedHead, HeadFile, Lock,
+    MAX_CHANGESET_ITEMS, NewRevision, RepoId, RepoPath, Revision, RevisionId, UserId,
+    validate_message,
 };
 use pyn_gitattr::attributes::Attributes;
 use pyn_gitattr::lockable::{self, Disagreement};
@@ -275,12 +277,15 @@ pub struct Deletion {
     pub base: Option<RevisionId>,
 }
 
-/// One path of a snapshot: the revision the commit points at, with the mode `.pyn/pyn.toml` gave it at that commit.
+/// One path of a snapshot: the file the commit holds, with the mode `.pyn/pyn.toml` gave it at that commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotEntry {
     pub path: RepoPath,
     pub mode: Mode,
-    pub revision: Revision,
+    pub content: ObjectId,
+    pub file_mode: FileMode,
+    /// The revision the commit points at, when it has one for what the file holds.
+    pub revision: Option<Revision>,
 }
 
 /// The whole repository as of one commit.
@@ -1810,8 +1815,8 @@ impl RepoService {
         let mut preview = PolicyPreview::default();
         let mut paths: BTreeMap<RepoPath, ()> = BTreeMap::new();
         if let Some(tip) = self.default_head().await? {
-            for rev in self.meta.snapshot(&self.repo, &tip).await? {
-                paths.insert(rev.path, ());
+            for file in self.tree_files(&tip, None, None, usize::MAX).await? {
+                paths.insert(file.path, ());
             }
         }
         let locks = self.meta.list_locks(&self.repo, self.clock.now()).await?;
@@ -2395,7 +2400,7 @@ impl RepoService {
         let Some(tip) = self.default_head().await? else {
             return Ok(Vec::new());
         };
-        let snapshot = self.meta.snapshot(&self.repo, &tip).await?;
+        let snapshot = self.tree_files(&tip, None, None, usize::MAX).await?;
         let mut files: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
         for rev in &snapshot {
             let path = rev.path.to_string();
@@ -3150,19 +3155,20 @@ impl RepoService {
         let now = self.clock.now();
         let rules = self.rules_for(at).await?;
         let mut entries: BTreeMap<RepoPath, FileEntry> = BTreeMap::new();
-        for rev in self
+        for file in self
             .heads_page(at.commit.as_ref(), None, after, limit)
             .await?
         {
-            let mode = rules.mode_for(&rev.path);
+            let mode = rules.mode_for(&file.path);
+            let revision = file.number();
             entries.insert(
-                rev.path.clone(),
+                file.path.clone(),
                 FileEntry {
-                    path: rev.path,
+                    path: file.path,
                     mode,
-                    revision: Some(rev.id),
-                    content: Some(rev.content),
-                    file_mode: rev.file_mode,
+                    revision,
+                    content: Some(file.content),
+                    file_mode: file.file_mode,
                     lock: None,
                 },
             );
@@ -3300,9 +3306,9 @@ impl RepoService {
                 )));
             }
             let full = page.len() == page_size;
-            for rev in page {
-                let lock = locks.remove(&rev.path);
-                fold(&rev.path.clone(), Some(rev), lock)?;
+            for file in page {
+                let lock = locks.remove(&file.path);
+                fold(&file.path, file.revision, lock)?;
             }
             if !full {
                 break;
@@ -3314,8 +3320,11 @@ impl RepoService {
         if children.is_empty()
             && let Some(dir) = dir
         {
-            let is_file = self.pointer_at(tip, dir).await?.is_some_and(|r| !r.deleted)
-                || live.iter().any(|l| &l.path == dir);
+            let held = match tip {
+                Some(tip) => self.head_file(tip, dir).await?.is_some(),
+                None => false,
+            };
+            let is_file = held || live.iter().any(|l| &l.path == dir);
             return Err(if is_file {
                 PynError::InvalidRequest(format!("{dir} is a file, not a folder"))
             } else {
@@ -3389,8 +3398,7 @@ impl RepoService {
         let (mut files, mut after) = (Vec::new(), None);
         while files.len() < LANGUAGE_MAX_PATHS {
             let page = self
-                .meta
-                .snapshot_page(&self.repo, &head, None, after.as_ref(), SUMMARY_PAGE)
+                .tree_files(&head, None, after.as_ref(), SUMMARY_PAGE)
                 .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
@@ -3426,8 +3434,7 @@ impl RepoService {
         let (mut exclusive, mut after) = (0, None);
         loop {
             let page = self
-                .meta
-                .snapshot_page(&self.repo, head, None, after.as_ref(), SUMMARY_PAGE)
+                .tree_files(head, None, after.as_ref(), SUMMARY_PAGE)
                 .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
@@ -3449,7 +3456,7 @@ impl RepoService {
         &self,
         path: &RepoPath,
         revision: Option<RevisionId>,
-    ) -> Result<(Revision, Vec<u8>)> {
+    ) -> Result<(HeadFile, Vec<u8>)> {
         let default = self.default_branch_name().await?;
         self.read_on(&default, path, revision).await
     }
@@ -3460,38 +3467,45 @@ impl RepoService {
         branch: &str,
         path: &RepoPath,
         revision: Option<RevisionId>,
-    ) -> Result<(Revision, Vec<u8>)> {
+    ) -> Result<(HeadFile, Vec<u8>)> {
         let tip = match revision {
             Some(_) => None,
             None => self.head_of(branch).await?,
         };
-        let rev = self.find_revision(tip.as_ref(), path, revision).await?;
-        rev.verify()?;
+        let file = self.find_file(tip.as_ref(), path, revision).await?;
         let bytes = self
             .objects
-            .get(&rev.content)
+            .get(&file.content)
             .await?
-            .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
-        Ok((rev, bytes))
+            .ok_or_else(|| PynError::ObjectMissing(file.content.to_string()))?;
+        Ok((file, bytes))
     }
 
-    /// `revision` of `path`, or its revision at `tip` when `None`.
-    async fn find_revision(
+    /// The file revision `revision` of `path` holds, or the file at `tip` when `None`.
+    async fn find_file(
         &self,
         tip: Option<&ObjectId>,
         path: &RepoPath,
         revision: Option<RevisionId>,
-    ) -> Result<Revision> {
-        let found = match revision {
-            Some(id) => self.meta.get_revision(&self.repo, path, id).await?,
-            None => self.pointer_at(tip, path).await?,
+    ) -> Result<HeadFile> {
+        let found = match (revision, tip) {
+            (Some(id), _) => {
+                let found = self.meta.get_revision(&self.repo, path, id).await?;
+                found.iter().try_for_each(Revision::verify)?;
+                found.filter(|r| !r.deleted).map(|r| HeadFile {
+                    path: path.clone(),
+                    content: r.content,
+                    file_mode: r.file_mode,
+                    revision: Some(r),
+                })
+            }
+            (None, Some(tip)) => self.head_file(tip, path).await?,
+            (None, None) => None,
         };
-        found
-            .filter(|r| !r.deleted)
-            .ok_or_else(|| PynError::RevisionNotFound {
-                path: path.clone(),
-                revision: revision.map_or("(head)".to_string(), |r| r.to_string()),
-            })
+        found.ok_or_else(|| PynError::RevisionNotFound {
+            path: path.clone(),
+            revision: revision.map_or("(head)".to_string(), |r| r.to_string()),
+        })
     }
 
     /// Like `read`, but streams the content, or the byte `range` of it.
@@ -3500,7 +3514,7 @@ impl RepoService {
         path: &RepoPath,
         revision: Option<RevisionId>,
         range: Option<std::ops::Range<u64>>,
-    ) -> Result<(Revision, crate::ObjectRead)> {
+    ) -> Result<(HeadFile, crate::ObjectRead)> {
         let default = self.default_branch_name().await?;
         self.read_stream_on(&default, path, revision, range).await
     }
@@ -3527,7 +3541,7 @@ impl RepoService {
         path: &RepoPath,
         revision: Option<RevisionId>,
         range: Option<std::ops::Range<u64>>,
-    ) -> Result<(Revision, crate::ObjectRead)> {
+    ) -> Result<(HeadFile, crate::ObjectRead)> {
         let at = self.branch_at(branch).await?;
         self.read_stream_at(&at, path, revision, range).await
     }
@@ -3539,17 +3553,14 @@ impl RepoService {
         path: &RepoPath,
         revision: Option<RevisionId>,
         range: Option<std::ops::Range<u64>>,
-    ) -> Result<(Revision, crate::ObjectRead)> {
-        let rev = self
-            .find_revision(at.commit.as_ref(), path, revision)
-            .await?;
-        rev.verify()?;
+    ) -> Result<(HeadFile, crate::ObjectRead)> {
+        let file = self.find_file(at.commit.as_ref(), path, revision).await?;
         let read = self
             .objects
-            .read(&rev.content, range)
+            .read(&file.content, range)
             .await?
-            .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
-        Ok((rev, read))
+            .ok_or_else(|| PynError::ObjectMissing(file.content.to_string()))?;
+        Ok((file, read))
     }
 
     /// The path's revision at the head of `branch`, checked against its hash; `None` once it is deleted there.
@@ -3678,20 +3689,16 @@ impl RepoService {
         Ok(ExpectedHead::Revision(base))
     }
 
-    /// Every path's revision at `tip`, ordered by path.
+    /// Every file at `tip`, ordered by path.
     async fn heads_page(
         &self,
         tip: Option<&ObjectId>,
         prefix: Option<&str>,
         after: Option<&RepoPath>,
         limit: usize,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<Vec<HeadFile>> {
         match tip {
-            Some(tip) => {
-                self.meta
-                    .snapshot_page(&self.repo, tip, prefix, after, limit)
-                    .await
-            }
+            Some(tip) => self.head_files(tip, prefix, after, limit).await,
             None => Ok(Vec::new()),
         }
     }
@@ -4482,18 +4489,16 @@ impl RepoService {
                 entries: Vec::new(),
             });
         };
-        let revisions = self
-            .meta
-            .snapshot_page(&self.repo, &id, None, after, limit)
-            .await?;
-        revisions.iter().try_for_each(Revision::verify)?;
+        let files = self.head_files(&id, None, after, limit).await?;
         let rules = self.rules_at(Some(&id)).await?;
-        let entries = revisions
+        let entries = files
             .into_iter()
-            .map(|revision| SnapshotEntry {
-                path: revision.path.clone(),
-                mode: rules.mode_for(&revision.path),
-                revision,
+            .map(|f| SnapshotEntry {
+                mode: rules.mode_for(&f.path),
+                path: f.path,
+                content: f.content,
+                file_mode: f.file_mode,
+                revision: f.revision,
             })
             .collect();
         Ok(Snapshot {

@@ -23,10 +23,10 @@ pub(super) type Pair = (Option<ObjectId>, Option<ObjectId>);
 
 /// A name whose entry differs between two trees; a file and a directory of one name are two of these.
 pub(super) struct Delta {
-    name: Vec<u8>,
-    tree: bool,
-    old: Version,
-    new: Version,
+    pub name: Vec<u8>,
+    pub tree: bool,
+    pub old: Version,
+    pub new: Version,
 }
 
 /// Lists kept by key, all dropped once they hold more than `KEPT` items.
@@ -210,7 +210,7 @@ fn join(path: &mut String, name: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn compare(old: &[TreeEntry], new: &[TreeEntry]) -> Vec<Delta> {
+pub(super) fn compare(old: &[TreeEntry], new: &[TreeEntry]) -> Vec<Delta> {
     let mut out = Vec::new();
     let (mut old, mut new) = (old.iter().peekable(), new.iter().peekable());
     let version = |e: &TreeEntry| Some((e.id, e.mode));

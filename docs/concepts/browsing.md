@@ -46,7 +46,7 @@ is `400 invalid_request` (list a folder below it, or page through the file list 
 | `name`, `path` | the last segment, and the repo-relative path to pass back as `path` for a folder |
 | `kind` | `file` or `folder` |
 | `mode` | `shared` or `exclusive` from the [rules](pyn-toml.md); a folder is `mixed` unless every file under it has the same mode |
-| `last_change` | the newest revision at or under the entry (its `path` names the file); absent for a file that is locked but has no revision yet |
+| `last_change` | the newest revision at or under the entry (its `path` names the file); absent for a file with no revision, and for a folder holding none |
 | `last_commit` | the id of the commit that last changed the entry, as `git log -1 -- <path>` names it (a folder's is the last one that changed anything under it, a removal included); its subject, author and time are in `commits`. Null for a locked file the commit does not hold, and on an upgraded server until the commit is indexed |
 | `lock` | the live lock and its holder, on files only |
 | `locked_count` | on folders only: how many live locks are held at any depth under the folder, so a client can badge it without reading the lock list; `0` when read at a tag or commit, where no locks are shown. Absent (null) on files, which carry `lock` |

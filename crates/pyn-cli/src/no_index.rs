@@ -74,7 +74,7 @@ impl Backend for Detached {
         snapshot(commit: Option<&str>) -> (Option<String>, Vec<api::SnapshotEntry>);
         content(path: &str, revision: u64, probe: Option<usize>) -> Vec<u8>;
         read(path: &str, revision: Option<u64>, out: &mut dyn std::io::Write) -> ();
-        download(path: &str, revision: Option<u64>, dest: &Path) -> (u64, String);
+        download(path: &str, revision: Option<u64>, dest: &Path) -> (Option<u64>, String);
         upload(file: &Path) -> String;
         upload_bytes(bytes: Vec<u8>) -> String;
         commit_file(request: &api::CheckinRequest) -> api::Revision;

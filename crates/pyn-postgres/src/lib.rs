@@ -4980,6 +4980,32 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)
     }
 
+    async fn get_trees(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+        max_bytes: usize,
+    ) -> Result<Vec<(ObjectId, Vec<u8>)>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        // `octet_length` of a stored value does not read it, so the bodies over the cap are never loaded.
+        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, body FROM (
+                 SELECT t.id, t.body, w.n, sum(octet_length(t.body)) OVER (ORDER BY w.n) AS total
+                 FROM unnest($2::text[]) WITH ORDINALITY AS w(id, n)
+                 JOIN trees t ON t.repo = $1 AND t.id = w.id
+             ) sized WHERE total <= $3 OR total = octet_length(body) ORDER BY n",
+        )
+        .bind(repo.as_str())
+        .bind(ids)
+        .bind(i64::try_from(max_bytes).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, body)| Ok((object_id(&id, "tree id")?, body)))
+            .collect()
+    }
+
     async fn path_events(
         &self,
         repo: &RepoId,

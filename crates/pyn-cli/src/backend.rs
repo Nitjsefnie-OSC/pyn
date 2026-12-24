@@ -165,10 +165,20 @@ pub trait Backend {
     fn read(&self, path: &str, revision: Option<u64>, out: &mut dyn std::io::Write) -> Result<()>;
 
     /// Downloads to `dest`; returns the revision and the content hash.
-    fn download(&self, path: &str, revision: Option<u64>, dest: &Path) -> Result<(u64, String)>;
+    fn download(
+        &self,
+        path: &str,
+        revision: Option<u64>,
+        dest: &Path,
+    ) -> Result<(Option<u64>, String)>;
 
     /// [`Self::download`] of the content `id` of `path`.
-    fn download_object(&self, path: &str, _id: &str, _dest: &Path) -> Result<(u64, String)> {
+    fn download_object(
+        &self,
+        path: &str,
+        _id: &str,
+        _dest: &Path,
+    ) -> Result<(Option<u64>, String)> {
         anyhow::bail!("{path} has no revision to download from here")
     }
 
@@ -225,7 +235,7 @@ mod tests {
         fn read(&self, _: &str, _: Option<u64>, _: &mut dyn std::io::Write) -> Result<()> {
             unimplemented!()
         }
-        fn download(&self, _: &str, _: Option<u64>, _: &Path) -> Result<(u64, String)> {
+        fn download(&self, _: &str, _: Option<u64>, _: &Path) -> Result<(Option<u64>, String)> {
             unimplemented!()
         }
         fn upload(&self, _: &Path) -> Result<String> {

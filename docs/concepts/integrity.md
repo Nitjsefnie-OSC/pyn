@@ -170,10 +170,12 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
 - Every revision the server returns is checked against its own hash first. The full history of a path is also checked for
   its links. A mismatch, or a `hash_version` that disagrees with the stored fields, is a `500 history_corrupt`, never silently served. The
   response carries a generic message; the path and revision are in the server log.
+- A tree read for a listing, a diff, a snapshot or content at a commit is hashed against its id. A mismatch or a missing
+  tree is a `500 history_corrupt`.
 - A commit chains from the stored head hash only after the head has been checked, so a tampered head cannot be extended.
 - Every commit the server returns is checked against its own id: its stored raw bytes must hash to the id and say what
   its tree, parents, author, committer, time and message fields say; a mismatch is a `500 history_corrupt`. Verification also checks each commit's parent links and that each
-  branch head's tree is the tree of the snapshot at that head, and reports `hash_mismatch`, `broken_link` and `tree_mismatch`
+  branch head's trees are whole and hold what its exclusive revisions say, and reports `hash_mismatch`, `broken_link` and `tree_mismatch`
   problems with the `commit` id. A revision whose `hash_version` disagrees with its stored fields is reported as
   `version_mismatch`, as is such an audit event. A revision whose `base` is not an older revision of the same path, or, for an exclusive revision on any
   branch, is not the path's pointer at the first parent of its commit ([branches](branches.md)), is `base_mismatch`. The base is
@@ -239,5 +241,5 @@ A commit's id is its git commit id (see [commits](commits.md)). Commits are name
 `HEAD~N` and `^`. Each commit's `parents` link it to the commit it was made on, so every branch is a hash chain too, and the
 id covers the tree, so it covers every path's content and file mode as of that commit. A merge commit lists both parents, and
 the revisions it writes (a merged text, a resolution) cover its id like any other. Verification checks every commit of
-every branch, that each commit's parents are older commits of the repository, and each branch head's tree against the
-snapshot at that head.
+every branch, that each commit's parents are older commits of the repository, and each branch head's trees against its
+exclusive revisions.

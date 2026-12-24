@@ -749,7 +749,7 @@ impl Backend for GitHome {
         Err(unavailable("`pyn get`"))
     }
 
-    fn download(&self, _: &str, _: Option<u64>, _: &Path) -> Result<(u64, String)> {
+    fn download(&self, _: &str, _: Option<u64>, _: &Path) -> Result<(Option<u64>, String)> {
         Err(unavailable("`pyn get`"))
     }
 

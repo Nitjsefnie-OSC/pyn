@@ -1,10 +1,15 @@
 //! Per-commit counts of what the snapshot holds (migration 0036), kept as each commit is stored.
 
+use std::collections::HashMap;
+
 use pyn_core::{HeadCounts, ObjectId, PynError, RepoId, Result};
+use pyn_object::{FileMode, parse_tree};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::num::stored;
-use crate::{CHAIN, db};
+use crate::{CHAIN, db, object_id};
+
+const TREES_PER_READ: usize = 100;
 
 /// A commit's counts from its first parent's and the pointers it wrote; NULL when the parent is not counted.
 /// Keep identical to the backfill in migrations/0036_commit_counts.sql.
@@ -78,14 +83,50 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<u64> {
     Ok(rows.len() as u64)
 }
 
-/// The counts of `commit`: the stored ones, else counted from its snapshot.
+/// How many files the tree `root` holds, folders entered and submodules left out.
+async fn count_files(pool: &PgPool, repo: &RepoId, root: ObjectId) -> Result<u64> {
+    let mut files = 0;
+    // Each folder of one depth, with how many places hold it.
+    let mut level = HashMap::from([(root, 1_u64)]);
+    while !level.is_empty() {
+        let mut below = HashMap::new();
+        let ids: Vec<ObjectId> = level.keys().copied().collect();
+        for chunk in ids.chunks(TREES_PER_READ) {
+            let hex: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
+            let rows: Vec<(String, Vec<u8>)> =
+                sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1 AND id = ANY($2)")
+                    .bind(repo.as_str())
+                    .bind(hex)
+                    .fetch_all(pool)
+                    .await
+                    .map_err(db)?;
+            for (id, body) in rows {
+                let id = object_id(&id, "tree id")?;
+                let entries = parse_tree(id.algorithm(), &body)
+                    .map_err(|e| PynError::HistoryCorrupt(format!("tree {id}: {e}")))?;
+                let held = level.get(&id).copied().unwrap_or(0);
+                for entry in entries {
+                    match entry.mode {
+                        FileMode::Tree => *below.entry(entry.id).or_insert(0) += held,
+                        FileMode::Gitlink => {}
+                        _ => files += held,
+                    }
+                }
+            }
+        }
+        level = below;
+    }
+    Ok(files)
+}
+
+/// The counts of `commit`: the stored ones, else the files of its tree and what its pointers say about them.
 pub(crate) async fn head_counts(
     pool: &PgPool,
     repo: &RepoId,
     commit: &ObjectId,
 ) -> Result<HeadCounts> {
     let row = sqlx::query(
-        "SELECT file_count, exclusive_count, newest_at FROM commits WHERE repo = $1 AND id = $2",
+        "SELECT tree, file_count, exclusive_count, newest_at FROM commits WHERE repo = $1 AND id = $2",
     )
     .bind(repo.as_str())
     .bind(commit.to_hex())
@@ -103,6 +144,7 @@ pub(crate) async fn head_counts(
             updated_at: row.get("newest_at"),
         });
     }
+    let tree = object_id(row.get("tree"), "tree id")?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{CHAIN}, ptr AS (
              SELECT p.path, p.revision, chain.depth
@@ -111,8 +153,6 @@ pub(crate) async fn head_counts(
              SELECT DISTINCT ON (path COLLATE \"C\") path, revision FROM ptr ORDER BY path COLLATE \"C\", depth
          )
          SELECT (SELECT count(*) FROM latest l JOIN revisions r ON r.repo = $1 AND r.path = l.path AND r.id = l.revision
-                 WHERE NOT r.deleted) AS files,
-                (SELECT count(*) FROM latest l JOIN revisions r ON r.repo = $1 AND r.path = l.path AND r.id = l.revision
                  WHERE NOT r.deleted AND r.mode = 'exclusive') AS exclusive,
                 (SELECT max(COALESCE(r.created_at, c.created_at)) FROM ptr JOIN revisions r
                  ON r.repo = $1 AND r.path = ptr.path AND r.id = ptr.revision
@@ -124,7 +164,7 @@ pub(crate) async fn head_counts(
     .await
     .map_err(db)?;
     Ok(HeadCounts {
-        files: stored(row.get::<i64, _>("files"), "files")?,
+        files: count_files(pool, repo, tree).await?,
         exclusive_files: stored(row.get::<i64, _>("exclusive"), "exclusive")?,
         updated_at: row.get("newest"),
     })

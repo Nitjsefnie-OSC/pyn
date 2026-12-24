@@ -19177,7 +19177,7 @@
             }
           },
           "404": {
-            "description": "path_not_found for a path without revisions",
+            "description": "path_not_found for a path with no revisions that no branch head holds",
             "content": {
               "application/json": {
                 "schema": {

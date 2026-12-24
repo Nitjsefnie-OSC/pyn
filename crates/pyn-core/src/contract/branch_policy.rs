@@ -441,10 +441,9 @@ pub async fn a_merge_cannot_delete_the_policy_file_from_the_default_branch(store
         let svc = h.svc.clone();
         async move { svc.head_of(branch).await.unwrap().unwrap() }
     };
-    let live = |entry: &Revision| (entry.file_mode, entry.content);
     let mut files = Files::new();
     for e in h.svc.snapshot_on("main").await.unwrap().entries {
-        files.insert(e.path.to_string(), live(&e.revision));
+        files.insert(e.path.to_string(), (e.file_mode, e.content));
     }
     files.remove(POLICY);
     let drop = build(&files, Some(head("feature").await), "drop the policy", 1);

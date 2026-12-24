@@ -9,9 +9,10 @@ use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
 use super::compare::{ChangeKind, Changed};
+use super::tree_walk::Version;
 use crate::error::{PynError, Result};
 use crate::rules::Mode;
-use crate::types::{Lock, RepoPath, Revision};
+use crate::types::{Lock, RepoPath};
 
 /// Largest side, in bytes, whose lines are diffed; a bigger file is listed with `too_large` and no hunks.
 pub const DIFF_MAX_FILE_BYTES: u64 = 1 << 20;
@@ -130,7 +131,8 @@ impl Default for DiffOptions {
 pub struct FileLines {
     pub path: RepoPath,
     pub commit: ObjectId,
-    pub revision: u64,
+    /// The path's revision number at that commit, when it has one.
+    pub revision: Option<u64>,
     /// Lines in the whole file.
     pub total: u32,
     /// The first returned line, counting from 1.
@@ -232,22 +234,17 @@ impl RepoService {
             None => self.resolve_ref(&self.default_branch_name().await?).await?,
         };
         let (head_commit, head_name) = self.resolve_ref(head).await?;
-        let ahead = self.commits_between(head_commit, base_commit).await?;
-        let (from, commits) = if options.merge_base {
-            let from = self
-                .meta
+        let from = if options.merge_base {
+            self.meta
                 .merge_bases(&self.repo, &base_commit, &head_commit)
                 .await?
                 .into_iter()
-                .next();
-            (from, ahead)
+                .next()
         } else {
-            let mut commits = ahead;
-            commits.extend(self.commits_between(base_commit, head_commit).await?);
-            (Some(base_commit), commits)
+            Some(base_commit)
         };
         let (files, truncated) = self
-            .file_diffs(&commits, &head_commit, from.as_ref(), options.context)
+            .file_diffs(&head_commit, from.as_ref(), options.context)
             .await?;
         Ok(Diff {
             base: base_name,
@@ -266,13 +263,7 @@ impl RepoService {
         check_context(context)?;
         let found = self.get_commit(commit).await?;
         let parent = found.parents.first().copied();
-        let commits = match parent {
-            Some(p) => self.commits_between(*commit, p).await?,
-            None => vec![found],
-        };
-        let (files, truncated) = self
-            .file_diffs(&commits, commit, parent.as_ref(), context)
-            .await?;
+        let (files, truncated) = self.file_diffs(commit, parent.as_ref(), context).await?;
         Ok(CommitDiff {
             commit: *commit,
             parent,
@@ -281,15 +272,14 @@ impl RepoService {
         })
     }
 
-    /// The file diffs of the paths `commits` touched, `head` against `from` (nothing when `None`), by path.
+    /// The file diffs of `head` against `from` (nothing when `None`), by path.
     async fn file_diffs(
         &self,
-        commits: &[crate::types::Commit],
         head: &ObjectId,
         from: Option<&ObjectId>,
         context: usize,
     ) -> Result<(Vec<FileDiff>, bool)> {
-        let (changed, truncated) = self.changed_paths(commits, head, from).await?;
+        let (changed, truncated) = self.changed_paths(from, head).await?;
         let locks: BTreeMap<RepoPath, Lock> = self
             .locks()
             .await?
@@ -324,16 +314,16 @@ impl RepoService {
             (ChangeKind::Deleted, _) => DiffStatus::Deleted,
             (ChangeKind::Modified, _) => DiffStatus::Modified,
         };
-        let (old, new) = (c.before.as_ref(), c.now.as_ref());
+        let (old, new) = (c.before, c.now);
         let mut file = FileDiff {
             mode: self.mode_for(&path),
-            file_mode: new.or(old).map_or(FileMode::Regular, |r| r.file_mode),
+            file_mode: new.or(old).map_or(FileMode::Regular, |(_, m)| m),
             old_file_mode: match (old, new) {
-                (Some(o), Some(n)) if o.file_mode != n.file_mode => Some(o.file_mode),
+                (Some((_, o)), Some((_, n))) if o != n => Some(o),
                 _ => None,
             },
-            old_content: old.map(|r| r.content),
-            new_content: new.map(|r| r.content),
+            old_content: old.map(|(id, _)| id),
+            new_content: new.map(|(id, _)| id),
             path,
             old_path,
             status,
@@ -344,7 +334,7 @@ impl RepoService {
             lock,
             hunks: Vec::new(),
         };
-        if old.zip(new).is_some_and(|(o, n)| o.content == n.content) {
+        if old.zip(new).is_some_and(|((o, _), (n, _))| o == n) {
             return Ok(file);
         }
         let (old_bytes, new_bytes) =
@@ -383,24 +373,24 @@ impl RepoService {
     }
 
     /// A side's bytes, empty for a missing side; `None` when it is over the per-file limit or the diff's budget.
-    async fn side(&self, rev: Option<&Revision>, budget: &mut u64) -> Result<Option<Vec<u8>>> {
-        let Some(rev) = rev else {
+    async fn side(&self, side: Version, budget: &mut u64) -> Result<Option<Vec<u8>>> {
+        let Some((content, _)) = side else {
             return Ok(Some(Vec::new()));
         };
         let size = self
             .objects
-            .size(&rev.content)
+            .size(&content)
             .await?
-            .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
+            .ok_or_else(|| PynError::ObjectMissing(content.to_string()))?;
         if size > DIFF_MAX_FILE_BYTES || size > *budget {
             return Ok(None);
         }
         *budget -= size;
         let bytes = self
             .objects
-            .get_limited(&rev.content, DIFF_MAX_FILE_BYTES)
+            .get_limited(&content, DIFF_MAX_FILE_BYTES)
             .await?
-            .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
+            .ok_or_else(|| PynError::ObjectMissing(content.to_string()))?;
         Ok(Some(bytes))
     }
 
@@ -418,16 +408,13 @@ impl RepoService {
             ));
         }
         let (commit, _) = self.resolve_ref(rev).await?;
-        let found = self
-            .meta
-            .revision_at(&self.repo, &commit, path)
-            .await?
-            .filter(|r| !r.deleted)
-            .ok_or_else(|| PynError::RevisionNotFound {
-                path: path.clone(),
-                revision: commit.to_hex(),
-            })?;
-        found.verify()?;
+        let found =
+            self.head_file(&commit, path)
+                .await?
+                .ok_or_else(|| PynError::RevisionNotFound {
+                    path: path.clone(),
+                    revision: commit.to_hex(),
+                })?;
         let size = self
             .objects
             .size(&found.content)
@@ -455,7 +442,7 @@ impl RepoService {
         Ok(FileLines {
             path: path.clone(),
             commit,
-            revision: found.id.0,
+            revision: found.number().map(|r| r.0),
             total: count(all.len()),
             start,
             lines: all
@@ -475,12 +462,12 @@ fn pair_renames(changed: Vec<Changed>) -> Vec<(RepoPath, Option<RepoPath>, Chang
     let mut added: HashMap<ObjectId, Vec<usize>> = HashMap::new();
     for (i, c) in changed.iter().enumerate() {
         let (map, rev) = match c.kind {
-            ChangeKind::Deleted => (&mut deleted, &c.before),
-            ChangeKind::Added => (&mut added, &c.now),
+            ChangeKind::Deleted => (&mut deleted, c.before),
+            ChangeKind::Added => (&mut added, c.now),
             ChangeKind::Modified => continue,
         };
-        if let Some(r) = rev {
-            map.entry(r.content).or_default().push(i);
+        if let Some((content, _)) = rev {
+            map.entry(content).or_default().push(i);
         }
     }
     let mut from_of: BTreeMap<usize, usize> = BTreeMap::new();
@@ -490,10 +477,8 @@ fn pair_renames(changed: Vec<Changed>) -> Vec<(RepoPath, Option<RepoPath>, Chang
         }
     }
     let dropped: Vec<usize> = from_of.values().copied().collect();
-    let olds: Vec<(RepoPath, Option<Revision>)> = changed
-        .iter()
-        .map(|c| (c.path.clone(), c.before.clone()))
-        .collect();
+    let olds: Vec<(RepoPath, Version)> =
+        changed.iter().map(|c| (c.path.clone(), c.before)).collect();
     changed
         .into_iter()
         .enumerate()
@@ -503,7 +488,7 @@ fn pair_renames(changed: Vec<Changed>) -> Vec<(RepoPath, Option<RepoPath>, Chang
                 .get(&i)
                 .and_then(|d| olds.get(*d))
                 .map(|(path, before)| {
-                    c.before = before.clone();
+                    c.before = *before;
                     path.clone()
                 });
             (c.path.clone(), old, c)

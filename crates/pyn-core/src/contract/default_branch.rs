@@ -530,10 +530,7 @@ async fn raced(w: &World, hooked: &HookedMeta, racing: Racing, skip: usize) -> b
             for (branch, wanted) in [("trunk", None), ("change", Some(POLICY))] {
                 for e in svc.snapshot_on(branch).await.unwrap().entries {
                     if wanted.is_none_or(|p| e.path.as_str() == p) {
-                        files.insert(
-                            e.path.to_string(),
-                            (e.revision.file_mode, e.revision.content),
-                        );
+                        files.insert(e.path.to_string(), (e.file_mode, e.content));
                     }
                 }
             }

@@ -4321,10 +4321,8 @@ fn run(cli: Cli) -> Result<()> {
                 Some(file) => {
                     let (revision, _) = backend.download(&path, rev, &file)?;
                     let len = std::fs::metadata(&file)?.len();
-                    println!(
-                        "wrote {path} at revision {revision} ({len} bytes) to {}",
-                        file.display()
-                    );
+                    let at = revision.map_or_else(String::new, |r| format!(" at revision {r}"));
+                    println!("wrote {path}{at} ({len} bytes) to {}", file.display());
                 }
                 None => backend.read(&path, rev, &mut closed_pipe::stdout())?,
             }

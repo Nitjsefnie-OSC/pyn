@@ -1,6 +1,6 @@
 //! Verification in bounded steps: each step checks a share of the repository and says where to continue.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use pyn_object::ObjectId;
 
@@ -27,6 +27,8 @@ enum Position {
     Paths(Option<RepoPath>),
     /// This path from this revision.
     InPath(RepoPath, RevisionId),
+    /// A path with no revisions, looked for from the branch at this position on.
+    Holding(RepoPath, usize),
     /// Commits older than this one, or from the newest.
     Commits(Option<ObjectId>),
     /// The branch at this position in the branch list.
@@ -40,6 +42,7 @@ impl Position {
         match self {
             Self::Paths(after) => format!("h:{}", after.as_ref().map_or("", RepoPath::as_str)),
             Self::InPath(path, from) => format!("r:{}:{path}", from.0),
+            Self::Holding(path, index) => format!("b:{index}:{path}"),
             Self::Commits(before) => {
                 format!("c:{}", before.map(|b| b.to_hex()).unwrap_or_default())
             }
@@ -72,6 +75,13 @@ impl Position {
                 Self::InPath(
                     RepoPath::from_stored(path).map_err(|_| bad())?,
                     RevisionId(from.ok_or_else(bad)?),
+                )
+            }
+            "b" => {
+                let (index, path) = rest.split_once(':').ok_or_else(bad)?;
+                Self::Holding(
+                    RepoPath::from_stored(path).map_err(|_| bad())?,
+                    index.parse().map_err(|_| bad())?,
                 )
             }
             "c" => Self::Commits(
@@ -142,6 +152,9 @@ impl RepoService {
             (Some(Position::InPath(p, from)), Some(only)) if &p == only => {
                 Position::InPath(p, from)
             }
+            (Some(Position::Holding(p, index)), Some(only)) if &p == only => {
+                Position::Holding(p, index)
+            }
             (Some(_), Some(_)) => {
                 return Err(PynError::InvalidRequest(
                     "the cursor does not belong to this path".into(),
@@ -159,11 +172,13 @@ impl RepoService {
                 }
                 Position::InPath(p, from) => {
                     let stop = self.verify_path(&p, from, &mut report, &mut budget).await?;
-                    match (stop, path) {
-                        (Some(at), _) => Some(at),
-                        (None, Some(_)) => None,
-                        (None, None) => Some(Position::Paths(Some(p))),
-                    }
+                    stop.or_else(|| path.is_none().then_some(Position::Paths(Some(p))))
+                }
+                Position::Holding(p, index) => {
+                    let stop = self
+                        .find_holder(&p, index, &mut report, &mut budget)
+                        .await?;
+                    stop.or_else(|| path.is_none().then_some(Position::Paths(Some(p))))
                 }
                 Position::Commits(before) => {
                     self.verify_commits(before, &mut report, &mut budget)
@@ -236,7 +251,8 @@ impl RepoService {
                 )
                 .await?;
             if run.is_empty() && from.0 == 1 {
-                return Err(PynError::PathNotFound(path.to_string()));
+                // A file with no revisions has no chain to check.
+                return self.find_holder(path, 0, report, budget).await;
             }
             let more = run.len() > want;
             run.truncate(want);
@@ -383,7 +399,8 @@ impl RepoService {
         Ok(true)
     }
 
-    /// Checks each branch head's tree against the snapshot at that head, starting at branch number `index`.
+    /// Checks that each branch head's trees are whole and hold what its exclusive revisions say, starting at branch
+    /// number `index`.
     async fn verify_trees(
         &self,
         mut index: usize,
@@ -397,28 +414,12 @@ impl RepoService {
             let Some(commit) = self.meta.get_commit(&self.repo, head).await? else {
                 continue;
             };
-            let mut files = Vec::new();
-            let mut after: Option<RepoPath> = None;
-            loop {
-                let page = self
-                    .meta
-                    .snapshot_page(&self.repo, head, None, after.as_ref(), SNAPSHOT_PAGE)
-                    .await?;
-                let Some(last) = page.last() else { break };
-                after = Some(last.path.clone());
-                budget.spend(page.len());
-                let full = page.len() == SNAPSHOT_PAGE;
-                files.extend(page.iter().map(|r| TreeChange {
-                    path: r.path.clone(),
-                    mode: r.file_mode,
-                    id: r.content,
-                    removed: false,
-                }));
-                if !full {
-                    break;
-                }
-            }
-            if tree_of(files)?.root != commit.tree {
+            let whole = match self.expected_tree(head, budget).await {
+                Ok(root) => root == commit.tree,
+                Err(PynError::HistoryCorrupt(_)) => false,
+                Err(e) => return Err(e),
+            };
+            if !whole {
                 report.problems.push(Problem {
                     kind: BreakKind::Tree,
                     path: None,
@@ -433,6 +434,92 @@ impl RepoService {
             }
         }
         Ok(Some(Position::Audit(None)))
+    }
+
+    /// The root `head`'s files give once every exclusive path holds its revision.
+    async fn expected_tree(&self, head: &ObjectId, budget: &mut Budget) -> Result<ObjectId> {
+        let rules = self.rules_at(Some(head)).await?;
+        let exclusive = |r: &Revision| {
+            r.mode == Some(Mode::Exclusive) && rules.mode_for(&r.path) == Mode::Exclusive
+        };
+        let as_change = |path: RepoPath, mode, id| TreeChange {
+            path,
+            mode,
+            id,
+            removed: false,
+        };
+        let mut files: BTreeMap<RepoPath, TreeChange> = BTreeMap::new();
+        let mut after: Option<RepoPath> = None;
+        loop {
+            let page = self
+                .tree_files(head, None, after.as_ref(), SNAPSHOT_PAGE)
+                .await?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.path.clone());
+            budget.spend(page.len());
+            let paths: Vec<RepoPath> = page.iter().map(|f| f.path.clone()).collect();
+            let removed: HashSet<RepoPath> = self
+                .meta
+                .revisions_at(&self.repo, head, &paths)
+                .await?
+                .into_iter()
+                .filter(|r| r.deleted && exclusive(r))
+                .map(|r| r.path)
+                .collect();
+            let full = page.len() == SNAPSHOT_PAGE;
+            for f in page.into_iter().filter(|f| !removed.contains(&f.path)) {
+                files.insert(f.path.clone(), as_change(f.path, f.file_mode, f.content));
+            }
+            if !full {
+                break;
+            }
+        }
+        let mut after: Option<RepoPath> = None;
+        loop {
+            let page = self
+                .meta
+                .snapshot_page(&self.repo, head, None, after.as_ref(), SNAPSHOT_PAGE)
+                .await?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.path.clone());
+            let full = page.len() == SNAPSHOT_PAGE;
+            for r in page.into_iter().filter(exclusive) {
+                files.insert(r.path.clone(), as_change(r.path, r.file_mode, r.content));
+            }
+            if !full {
+                break;
+            }
+        }
+        // Pointers that put a file where the tree has a folder are damage too.
+        let tree = tree_of(files.into_values().collect())
+            .map_err(|e| PynError::HistoryCorrupt(e.to_string()))?;
+        Ok(tree.root)
+    }
+
+    /// Counts `path` once a branch head from number `index` on holds it; `PathNotFound` when none does.
+    async fn find_holder(
+        &self,
+        path: &RepoPath,
+        mut index: usize,
+        report: &mut VerifyReport,
+        budget: &mut Budget,
+    ) -> Result<Option<Position>> {
+        let branches = self.meta.list_branches(&self.repo).await?;
+        let depth = path.as_str().split('/').count();
+        while let Some(branch) = branches.get(index) {
+            index += 1;
+            if let Some(head) = &branch.head
+                && self.head_file(head, path).await?.is_some()
+            {
+                report.paths += 1;
+                return Ok(None);
+            }
+            budget.spend(depth);
+            if budget.spent() && index < branches.len() {
+                return Ok(Some(Position::Holding(path.clone(), index)));
+            }
+        }
+        Err(PynError::PathNotFound(path.to_string()))
     }
 }
 

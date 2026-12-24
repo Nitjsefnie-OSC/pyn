@@ -1,20 +1,17 @@
 //! How far one branch is from another: commits ahead and behind, and the paths the head changes (docs/concepts/branches.md).
 
-use std::collections::BTreeSet;
-
 use pyn_object::ObjectId;
 
 use super::RepoService;
 use super::fetch::FETCH_MAX_EXAMINED;
+use super::tree_walk::Version;
 use crate::error::Result;
-use crate::types::{RepoPath, Revision};
+use crate::types::RepoPath;
 
 /// Most commits each side of a comparison counts; past it the count stops here and `counts_capped` is set.
 pub const COMPARE_MAX_COMMITS: usize = 1_000;
 /// Most changed paths a comparison lists; past it `changes_truncated` is set.
 pub const COMPARE_MAX_PATHS: usize = 1_000;
-/// Most paths examined to find the changed ones; a longer candidate list also sets `changes_truncated`.
-const COMPARE_MAX_CANDIDATES: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -44,16 +41,12 @@ pub struct Comparison {
     pub changes_truncated: bool,
 }
 
-/// A changed path with its live revision on each side.
+/// A changed path with what it holds on each side.
 pub(super) struct Changed {
     pub path: RepoPath,
     pub kind: ChangeKind,
-    pub before: Option<Revision>,
-    pub now: Option<Revision>,
-}
-
-fn live(rev: Option<&Revision>) -> Option<&Revision> {
-    rev.filter(|r| !r.deleted)
+    pub before: Version,
+    pub now: Version,
 }
 
 impl RepoService {
@@ -75,7 +68,7 @@ impl RepoService {
         let behind = self.commits_between(base_commit, head_commit).await?;
         let counts_capped = ahead.len() > COMPARE_MAX_COMMITS || behind.len() > COMPARE_MAX_COMMITS;
         let (changed, changes_truncated) = self
-            .changed_paths(&ahead, &head_commit, merge_base.as_ref())
+            .changed_paths(merge_base.as_ref(), &head_commit)
             .await?;
         let changes = changed
             .into_iter()
@@ -133,46 +126,30 @@ impl RepoService {
             .await
     }
 
-    /// The paths the commits touched whose live state at `head` differs from the one at `merge_base`, by path.
+    /// The paths whose file differs from `from` (nothing when `None`) to `head`, by path.
     pub(super) async fn changed_paths(
         &self,
-        commits: &[crate::types::Commit],
+        from: Option<&ObjectId>,
         head: &ObjectId,
-        merge_base: Option<&ObjectId>,
     ) -> Result<(Vec<Changed>, bool)> {
-        let mut truncated = commits.len() > COMPARE_MAX_COMMITS;
-        let mut candidates = BTreeSet::new();
-        for commit in commits.iter().take(COMPARE_MAX_COMMITS) {
-            for rev in self.meta.commit_pointers(&self.repo, &commit.id).await? {
-                candidates.insert(rev.path);
-            }
-        }
-        let mut changes = Vec::new();
-        for (seen, path) in candidates.into_iter().enumerate() {
-            if seen >= COMPARE_MAX_CANDIDATES || changes.len() >= COMPARE_MAX_PATHS {
-                truncated = true;
-                break;
-            }
-            let now = self.meta.revision_at(&self.repo, head, &path).await?;
-            let before = match merge_base {
-                Some(b) => self.meta.revision_at(&self.repo, b, &path).await?,
-                None => None,
-            };
-            let kind = match (live(before.as_ref()), live(now.as_ref())) {
-                (None, Some(_)) => ChangeKind::Added,
-                (Some(_), None) => ChangeKind::Deleted,
-                (Some(a), Some(b)) if (a.content, a.file_mode) != (b.content, b.file_mode) => {
-                    ChangeKind::Modified
-                }
-                _ => continue,
-            };
-            changes.push(Changed {
-                path,
-                kind,
-                before: live(before.as_ref()).cloned(),
-                now: live(now.as_ref()).cloned(),
-            });
-        }
+        let (found, truncated) = self.tree_diff(from, head, COMPARE_MAX_PATHS).await?;
+        let changes = found
+            .into_iter()
+            .filter_map(|d| {
+                let kind = match (d.old, d.new) {
+                    (None, Some(_)) => ChangeKind::Added,
+                    (Some(_), None) => ChangeKind::Deleted,
+                    (Some(a), Some(b)) if a != b => ChangeKind::Modified,
+                    _ => return None,
+                };
+                Some(Changed {
+                    path: d.path,
+                    kind,
+                    before: d.old,
+                    now: d.new,
+                })
+            })
+            .collect();
         Ok((changes, truncated))
     }
 }

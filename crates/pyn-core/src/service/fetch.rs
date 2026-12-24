@@ -297,6 +297,6 @@ impl RepoService {
         self.meta
             .get_tree(&self.repo, id)
             .await?
-            .ok_or_else(|| PynError::Storage(format!("tree {id} is missing")))
+            .ok_or_else(|| PynError::HistoryCorrupt(format!("tree {id} is missing")))
     }
 }

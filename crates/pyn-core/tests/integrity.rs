@@ -3,8 +3,9 @@ use std::sync::Arc;
 use chrono::{TimeZone, Utc};
 use pyn_core::memory::{MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore};
 use pyn_core::{
-    AuditAction, AuditEvent, AuditQuery, AuditScope, BreakKind, ManualClock, Principal, PynError,
-    RepoId, RepoPath, RepoService, RevisionHash, RevisionId, Rules, ServiceConfig, UserId,
+    AuditAction, AuditEvent, AuditQuery, AuditScope, BreakKind, ManualClock, MetadataStore,
+    ObjectId, Principal, PynError, RepoId, RepoPath, RepoService, RevisionHash, RevisionId, Rules,
+    ServiceConfig, UserId, subtree_ids,
 };
 
 struct World {
@@ -879,4 +880,111 @@ async fn verify_cursors_must_parse_and_belong_to_the_request() {
         .await
         .unwrap();
     assert_eq!((past.paths, past.next), (0, None), "after the last path");
+}
+
+/// The newest commit's tree and, inside it, the tree of `Source`.
+async fn head_trees(w: &World) -> (ObjectId, ObjectId) {
+    let head = w.svc.head_of("main").await.unwrap().unwrap();
+    let root = w
+        .meta
+        .get_commit(&w.repo, &head)
+        .await
+        .unwrap()
+        .unwrap()
+        .tree;
+    let body = w.meta.get_tree(&w.repo, &root).await.unwrap().unwrap();
+    (root, subtree_ids(&root, &body).unwrap()[0])
+}
+
+#[tokio::test]
+async fn an_altered_or_missing_tree_is_corrupt_history_and_a_failed_read_is_not() {
+    let w = world();
+    let a = three_revisions(&w).await;
+    let (root, source) = head_trees(&w).await;
+    let stored = w.meta.get_tree(&w.repo, &source).await.unwrap().unwrap();
+    // A well-formed body with one more entry, a submodule, which gives no file to compare.
+    let mut added = stored.clone();
+    added.extend_from_slice(b"160000 zz\0");
+    added.extend_from_slice(root.as_bytes());
+    let head = w.svc.head_of("main").await.unwrap().unwrap();
+
+    for body in [Some(added), None] {
+        w.meta.tamper_tree(&w.repo, &source, body);
+        let read = w.svc.snapshot(Some(&head)).await.unwrap_err();
+        assert!(is_corrupt(&read), "{read}");
+        let report = w.svc.verify(None, false).await.unwrap();
+        let kinds: Vec<_> = report.problems.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [BreakKind::Tree]);
+    }
+
+    w.meta.tamper_tree(&w.repo, &source, Some(stored));
+    assert!(
+        w.svc
+            .verify(Some(&a), false)
+            .await
+            .unwrap()
+            .problems
+            .is_empty()
+    );
+    w.meta.fail_tree_reads(true);
+    let failed = w.svc.verify(None, false).await.unwrap_err();
+    assert!(matches!(failed, PynError::Storage(_)), "{failed}");
+}
+
+#[tokio::test]
+async fn a_pointer_left_where_the_tree_has_a_folder_is_reported() {
+    let w = world();
+    let file = path("Content/a");
+    w.svc.checkout(&file, &alice(), None).await.unwrap();
+    commit(&w, &file, "one").await;
+    let base = w.svc.head(&file).await.unwrap().map(|r| r.id);
+    w.svc.checkout(&file, &alice(), base).await.unwrap();
+    let deletion = pyn_core::Deletion {
+        path: file.clone(),
+        base,
+    };
+    w.svc
+        .checkin_changes_on("main", &alice(), Vec::new(), vec![deletion], "drop".into())
+        .await
+        .unwrap();
+    let deleted = w.svc.head_of("main").await.unwrap().unwrap();
+    let inside = path("Content/a/b");
+    w.svc.checkout(&inside, &alice(), None).await.unwrap();
+    commit(&w, &inside, "two").await;
+
+    w.meta
+        .tamper_pointers(&w.repo, &deleted, |pointers| pointers.clear());
+    let report = w.svc.verify(None, false).await.unwrap();
+    assert!(
+        report.problems.iter().any(|p| p.kind == BreakKind::Tree),
+        "{report:?}"
+    );
+}
+
+#[tokio::test]
+async fn looking_for_a_path_with_no_revisions_is_budgeted_and_resumes() {
+    let w = world();
+    three_revisions(&w).await;
+    for name in ["b1", "b2", "b3"] {
+        w.svc
+            .create_branch(&alice(), name, Some("main"))
+            .await
+            .unwrap();
+    }
+    let never = path("never.txt");
+    let (mut cursor, mut steps) = (None, 0);
+    let end = loop {
+        steps += 1;
+        match w
+            .svc
+            .verify_step(Some(&never), false, cursor.as_deref(), 1)
+            .await
+        {
+            Ok(step) => cursor = step.next,
+            Err(e) => break e,
+        }
+        assert!(cursor.is_some() && steps < 100);
+    };
+    assert!(matches!(end, PynError::PathNotFound(_)), "{end}");
+    assert_eq!(steps, 4, "one branch a step");
 }

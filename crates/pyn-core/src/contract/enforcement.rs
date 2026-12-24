@@ -301,11 +301,8 @@ async fn prepare(h: &Harness, shape: Shape, target: &RepoPath, text: &str, legac
 async fn files_at(h: &Harness, commit: &ObjectId) -> Files {
     let mut files = Files::new();
     for e in h.svc.snapshot(Some(commit)).await.unwrap().entries {
-        if !e.revision.deleted {
-            files.insert(
-                e.path.to_string(),
-                (e.revision.file_mode, e.revision.content),
-            );
+        if e.revision.as_ref().is_none_or(|r| !r.deleted) {
+            files.insert(e.path.to_string(), (e.file_mode, e.content));
         }
     }
     files

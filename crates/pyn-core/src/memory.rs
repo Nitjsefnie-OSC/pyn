@@ -126,6 +126,8 @@ struct State {
     /// Every commit of each repository in the order written; the records carry no revisions.
     commits: HashMap<RepoId, Vec<Commit>>,
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
+    /// Set by tests: tree reads fail as a store that timed out.
+    trees_unreadable: bool,
     /// Who pushed each commit.
     pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     branches: HashMap<RepoId, Vec<Branch>>,
@@ -380,6 +382,17 @@ impl State {
             at = (entry.mode, entry.id);
         }
         Some(at)
+    }
+
+    /// How many files `tree` holds, folders entered.
+    fn file_count(&self, repo: &RepoId, tree: &ObjectId) -> u64 {
+        let body = self.trees.get(&(repo.clone(), *tree));
+        let entries = body.and_then(|b| pyn_object::parse_tree(tree.algorithm(), b).ok());
+        entries.into_iter().flatten().fold(0, |n, e| match e.mode {
+            FileMode::Tree => n + self.file_count(repo, &e.id),
+            FileMode::Gitlink => n,
+            _ => n + 1,
+        })
     }
 
     /// The file `commit`'s tree holds at `path`.
@@ -1798,6 +1811,34 @@ impl MemoryMetadataStore {
             (!rev.deleted).then(|| (repo.clone(), rev.commit))
         };
         st.applied_policies = st.branches.iter().filter_map(marked).collect();
+    }
+
+    /// Drops every revision of `paths` and the pointers to them, as for files that never had any.
+    pub fn forget_revisions(&self, repo: &RepoId, paths: &[RepoPath]) {
+        let mut st = self.state.locked();
+        for path in paths {
+            st.revisions.remove(&(repo.clone(), path.clone()));
+        }
+        for ((r, _), pointed) in &mut st.pointers {
+            if r == repo {
+                pointed.retain(|(p, _)| !paths.contains(p));
+            }
+        }
+    }
+
+    /// Replaces a stored tree body, or removes it.
+    pub fn tamper_tree(&self, repo: &RepoId, id: &ObjectId, body: Option<Vec<u8>>) {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), *id);
+        match body {
+            Some(body) => st.trees.insert(key, body),
+            None => st.trees.remove(&key),
+        };
+    }
+
+    /// Makes every tree read fail, or work again.
+    pub fn fail_tree_reads(&self, fail: bool) {
+        self.state.locked().trees_unreadable = fail;
     }
 
     /// Takes the applied policy mark of `repo` away.
@@ -3480,6 +3521,9 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>> {
+        if self.state.locked().trees_unreadable {
+            return Err(PynError::Storage("the store timed out".into()));
+        }
         let st = self.state.locked();
         Ok(st.trees.get(&(repo.clone(), *id)).cloned())
     }
@@ -3563,10 +3607,13 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn head_counts(&self, repo: &RepoId, commit: &ObjectId) -> Result<HeadCounts> {
         let st = self.state.locked();
-        if st.commit_record(repo, commit).is_none() {
+        let Some(tree) = st.commit_record(repo, commit).map(|c| c.tree) else {
             return Err(PynError::CommitNotFound(commit.to_hex()));
-        }
-        let mut counts = HeadCounts::default();
+        };
+        let mut counts = HeadCounts {
+            files: st.file_count(repo, &tree),
+            ..HeadCounts::default()
+        };
         let mut next = Some(*commit);
         while let Some(id) = next {
             for (path, rev) in st.pointers.get(&(repo.clone(), id)).into_iter().flatten() {
@@ -3583,7 +3630,6 @@ impl MetadataStore for MemoryMetadataStore {
             .filter_map(|(path, id)| st.revision(repo, &path, id))
             .filter(|r| !r.deleted)
         {
-            counts.files += 1;
             counts.exclusive_files += u64::from(rev.mode == Some(Mode::Exclusive));
         }
         Ok(counts)

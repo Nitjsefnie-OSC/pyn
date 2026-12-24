@@ -371,12 +371,17 @@ pub fn download(
     path: &str,
     revision: Option<u64>,
     dest: &Path,
-) -> Result<(u64, String)> {
+) -> Result<(Option<u64>, String)> {
     fetch_to(api, path, Source::Path(revision), dest)
 }
 
 /// [`download`] of the content `id` of `path`, for a version that no revision number names.
-pub fn download_object(api: &Api, path: &str, id: &str, dest: &Path) -> Result<(u64, String)> {
+pub fn download_object(
+    api: &Api,
+    path: &str,
+    id: &str,
+    dest: &Path,
+) -> Result<(Option<u64>, String)> {
     fetch_to(api, path, Source::Object(id), dest)
 }
 
@@ -385,7 +390,12 @@ enum Source<'a> {
     Object(&'a str),
 }
 
-fn fetch_to(api: &Api, path: &str, source: Source<'_>, dest: &Path) -> Result<(u64, String)> {
+fn fetch_to(
+    api: &Api,
+    path: &str,
+    source: Source<'_>,
+    dest: &Path,
+) -> Result<(Option<u64>, String)> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -416,8 +426,7 @@ fn fetch_to(api: &Api, path: &str, source: Source<'_>, dest: &Path) -> Result<(u
         };
         let found = resp
             .header(api::REVISION_HEADER)
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
+            .and_then(|v| v.parse().ok());
         let expected = match source {
             Source::Object(id) => Some(id.to_string()),
             Source::Path(_) => resp.header(api::CONTENT_HASH_HEADER).map(str::to_string),

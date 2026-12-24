@@ -1473,8 +1473,12 @@ impl Walk {
             .await;
         let snap = snap.unwrap();
         let mut seen = BTreeMap::new();
-        for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
-            seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+        for e in snap
+            .entries
+            .iter()
+            .filter(|e| e.revision.as_ref().is_none_or(|r| !r.deleted))
+        {
+            seen.insert(e.path.to_string(), (e.mode, e.content));
         }
         seen.remove(POLICY);
         let want: BTreeMap<_, _> = self
@@ -1491,8 +1495,12 @@ impl Walk {
         assert_eq!(locks, self.locks, "locks\n{}", ctx());
         if let Some((side, snap)) = self.side.as_ref().zip(side) {
             let mut seen = BTreeMap::new();
-            for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
-                seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+            for e in snap
+                .entries
+                .iter()
+                .filter(|e| e.revision.as_ref().is_none_or(|r| !r.deleted))
+            {
+                seen.insert(e.path.to_string(), (e.mode, e.content));
             }
             seen.remove(POLICY);
             let want: BTreeMap<_, _> = side
@@ -1522,8 +1530,12 @@ impl Walk {
         for ((commit, files, policy), snap) in self.states.iter().zip(snaps) {
             let snap = snap.unwrap();
             let mut seen = BTreeMap::new();
-            for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
-                seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+            for e in snap
+                .entries
+                .iter()
+                .filter(|e| e.revision.as_ref().is_none_or(|r| !r.deleted))
+            {
+                seen.insert(e.path.to_string(), (e.mode, e.content));
             }
             seen.remove(POLICY);
             let want: BTreeMap<_, _> = files
@@ -1965,7 +1977,10 @@ async fn cut_everywhere(store: &Store, cut_to_exclusive: bool, last: &[usize]) -
                 Mode::Shared
             };
             let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
-            let now = (entry.mode, entry.revision.deleted);
+            let now = (
+                entry.mode,
+                entry.revision.as_ref().is_some_and(|r| r.deleted),
+            );
             assert_eq!(now, (want, false), "{ctx}: {p}");
             let text = match edited {
                 Some(_) if i == 2 => "edited".to_string(),
@@ -2383,7 +2398,7 @@ async fn local_commits(h: &Harness, commits: &[Local]) -> PushObjects {
     let mut tip = h.svc.head_of("main").await.unwrap();
     let mut files = Files::new();
     for e in h.svc.snapshot_on("main").await.unwrap().entries {
-        set(&mut files, e.path.as_str(), e.revision.content);
+        set(&mut files, e.path.as_str(), e.content);
     }
     let mut built = Vec::new();
     for (policy, edit, date) in commits {

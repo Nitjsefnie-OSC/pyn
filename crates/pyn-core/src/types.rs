@@ -314,6 +314,24 @@ pub struct FileVersion {
     pub pushed_by: Option<UserId>,
 }
 
+/// A file as a commit's tree holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadFile {
+    pub path: RepoPath,
+    pub content: ObjectId,
+    pub file_mode: FileMode,
+    /// The revision the commit points at, when it has one for what the file holds.
+    pub revision: Option<Revision>,
+}
+
+impl HeadFile {
+    /// The revision number; `None` for a file without one.
+    #[must_use]
+    pub fn number(&self) -> Option<RevisionId> {
+        self.revision.as_ref().map(|r| r.id)
+    }
+}
+
 /// Longest subject a listing of revisions carries per commit, in bytes; longer subjects are cut, as GitHub
 /// shortens long titles in lists. The stored message is never shortened.
 pub const MAX_SUBJECT_BYTES: usize = 1024;

@@ -6,7 +6,7 @@ use super::RepoService;
 use crate::error::{PynError, Result};
 use crate::object::ObjectRead;
 use crate::read_at::ReadAt;
-use crate::types::{RepoPath, Revision};
+use crate::types::{HeadFile, RepoPath};
 
 /// Files read per page while measuring or listing an archive.
 pub const ARCHIVE_PAGE: usize = 1_000;
@@ -49,7 +49,9 @@ impl RepoService {
         }
         let mut after = None;
         loop {
-            let page = self.archive_page(at, after.as_ref(), ARCHIVE_PAGE).await?;
+            let page = self
+                .tree_files(&tip, None, after.as_ref(), ARCHIVE_PAGE)
+                .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
             size.files += page.len() as u64;
@@ -85,20 +87,17 @@ impl RepoService {
         at: &ReadAt,
         after: Option<&RepoPath>,
         limit: usize,
-    ) -> Result<Vec<Revision>> {
-        let page = self
-            .heads_page(at.commit.as_ref(), None, after, limit.max(1))
-            .await?;
-        page.iter().try_for_each(Revision::verify)?;
-        Ok(page)
+    ) -> Result<Vec<HeadFile>> {
+        self.heads_page(at.commit.as_ref(), None, after, limit.max(1))
+            .await
     }
 
-    /// The content of a revision `archive_page` returned, streamed from the object store.
-    pub async fn archive_read(&self, rev: &Revision) -> Result<ObjectRead> {
+    /// The content of a file `archive_page` returned, streamed from the object store.
+    pub async fn archive_read(&self, file: &HeadFile) -> Result<ObjectRead> {
         self.objects
-            .read(&rev.content, None)
+            .read(&file.content, None)
             .await?
-            .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))
+            .ok_or_else(|| PynError::ObjectMissing(file.content.to_string()))
     }
 }
 

@@ -356,11 +356,16 @@ impl Backend for PynServer {
         Ok(())
     }
 
-    fn download(&self, path: &str, revision: Option<u64>, dest: &Path) -> Result<(u64, String)> {
+    fn download(
+        &self,
+        path: &str,
+        revision: Option<u64>,
+        dest: &Path,
+    ) -> Result<(Option<u64>, String)> {
         transfer::download(&self.api, path, revision, dest)
     }
 
-    fn download_object(&self, path: &str, id: &str, dest: &Path) -> Result<(u64, String)> {
+    fn download_object(&self, path: &str, id: &str, dest: &Path) -> Result<(Option<u64>, String)> {
         transfer::download_object(&self.api, path, id, dest)
     }
 

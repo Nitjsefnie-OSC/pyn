@@ -230,7 +230,7 @@ The answer is `{refs, commits, next?}`. `refs` lists each wanted branch with its
 `{id, data, pointers, trees}`. `data` is the base64 of the commit's body and `trees` are `{id, data}` objects, both encoded as in
 a push, so a client stores them under the ids it is given. `pointers` are the revisions the commit's pointer cache records
 ([branches](branches.md#the-revision-of-a-path-at-a-commit)): the revisions the commit wrote and, for a merge commit, the ones it adopted from the other parent. Each carries its `mode`, so a client
-keeps the exclusive pointers it needs for a later push. The trees of a commit are those under its root that its first parent's
+keeps the exclusive pointers it needs for a later push. A file with no revision has no pointer. The trees of a commit are those under its root that its first parent's
 tree does not hold at the same place; a commit without a parent sends its whole tree. A client that has the first parent's trees
 therefore has every tree it needs, and a tree may be sent again by a later commit that restores it. Blobs are not sent: they are
 read on demand with `objects/{id}`.

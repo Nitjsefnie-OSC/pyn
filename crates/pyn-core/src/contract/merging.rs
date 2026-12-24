@@ -34,7 +34,7 @@ async fn revision_numbers(h: &Harness, branch: &str) -> Vec<(String, u64)> {
         .unwrap()
         .entries
         .into_iter()
-        .map(|e| (e.path.to_string(), e.revision.id.0))
+        .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
         .collect()
 }
 
@@ -429,7 +429,10 @@ pub async fn a_binary_file_changed_on_both_sides_is_a_whole_file_conflict(store:
     let done = h.svc.merge(&who("alice"), resolved).await.unwrap();
     assert!(done.commit.is_some());
     let (rev, bytes) = h.svc.read_on("main", &bin, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(4), vec![0, 1, 2, 9]));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(4)), vec![0, 1, 2, 9])
+    );
     verified(&h).await;
 }
 
@@ -465,7 +468,7 @@ pub async fn file_modes_merge_apart_from_content(store: Store) {
         .unwrap();
     assert_eq!(done.outcome, MergeOutcome::Merge);
     let snap = h.svc.snapshot_on("main").await.unwrap();
-    assert_eq!(snap.entries[0].revision.file_mode, FileMode::Executable);
+    assert_eq!(snap.entries[0].file_mode, FileMode::Executable);
     assert_eq!(text_on(&h, "main", "Source/run.sh").await, "echo 2\n");
     verified(&h).await;
 }

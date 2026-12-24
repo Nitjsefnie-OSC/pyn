@@ -322,10 +322,7 @@ async fn run(w: &World, op: Op, who: &Principal, p: &RepoPath) -> crate::Result<
                 .await?
                 .entries
                 .into_iter()
-                .map(|e| {
-                    let r = e.revision;
-                    (r.path.to_string(), (r.file_mode, r.content))
-                })
+                .map(|e| (e.path.to_string(), (e.file_mode, e.content)))
                 .collect();
             files.insert(p.to_string(), (FileMode::Regular, w.blob("pushed").await));
             let commit = build(&files, Some(tip), "push", 9);

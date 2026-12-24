@@ -23,6 +23,13 @@ fn merge_of(source: &str, target: &str) -> MergeRequest {
 
 async fn policy_on(h: &Harness, branch: &str, text: &str, base: Option<u64>) -> crate::Recorded {
     let content = blob(h, text).await;
+    if let Some(base) = base {
+        let (file, holder) = (path(POLICY), user("alice"));
+        let lock = h
+            .svc
+            .checkout_on(branch, &file, &holder, Some(RevisionId(base)));
+        lock.await.unwrap();
+    }
     h.svc
         .checkin_recorded(
             branch,
@@ -424,7 +431,7 @@ pub async fn a_merge_cannot_delete_the_policy_file_from_the_default_branch(store
     let h = harness(store);
     let (a, policy) = (path("Source/a.cpp"), path(POLICY));
     put_on(&h, "main", "alice", &a, "one\n", None).await;
-    let shared = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    let shared = "[meta]\ndefault = \"shared\"\n";
     policy_on(&h, "main", shared, None).await;
     h.svc
         .create_branch(&who("alice"), "feature", Some("main"))
@@ -441,6 +448,12 @@ pub async fn a_merge_cannot_delete_the_policy_file_from_the_default_branch(store
     }
     files.remove(POLICY);
     let drop = build(&files, Some(head("feature").await), "drop the policy", 1);
+    let (file, holder) = (path(POLICY), user("alice"));
+    let base = h.svc.revision_on("feature", &file).await.unwrap();
+    let lock = h
+        .svc
+        .checkout_on("feature", &file, &holder, base.map(|r| r.id));
+    lock.await.unwrap();
     h.svc
         .push_commits_recorded(&who("alice"), "feature", objects(&[&drop]))
         .await

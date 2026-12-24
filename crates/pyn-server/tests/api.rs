@@ -3077,12 +3077,14 @@ async fn the_policy_file_in_the_repository_governs_that_repository() {
             .await
         }
     };
-    let policy = "[exclusive]\npaths = [\"Source/\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    let policy = "[exclusive]\npaths = [\"Source/\"]\n";
 
-    let bad = put_blob(&app, "game", &alice, "[exlusive]\n").await;
-    let r = checkin(alice.clone(), ".pyn/pyn.toml", bad, "game").await;
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json::<api::ErrorBody>(r).await.code, "invalid_rules");
+    for text in ["[exlusive]\n", "[shared]\npaths = [\".pyn/pyn.toml\"]\n"] {
+        let bad = put_blob(&app, "game", &alice, text).await;
+        let r = checkin(alice.clone(), ".pyn/pyn.toml", bad, "game").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json::<api::ErrorBody>(r).await.code, "invalid_rules");
+    }
 
     let good = put_blob(&app, "game", &carol, policy).await;
     let r = checkin(carol.clone(), ".pyn/pyn.toml", good.clone(), "game").await;
@@ -3092,7 +3094,7 @@ async fn the_policy_file_in_the_repository_governs_that_repository() {
     let r = checkin(alice.clone(), ".pyn/pyn.toml", good.clone(), "game").await;
     assert_eq!(r.status(), StatusCode::OK);
     let rev: api::Revision = body_json(r).await;
-    assert_eq!((rev.id.unwrap(), rev.mode), (1, Some(api::Mode::Shared)));
+    assert_eq!((rev.id.unwrap(), rev.mode), (1, Some(api::Mode::Exclusive)));
 
     let src = put_blob(&app, "game", &carol, "int main();").await;
     let r = checkin(carol.clone(), "Source/a.cpp", src.clone(), "game").await;
@@ -3124,7 +3126,7 @@ async fn the_policy_file_in_the_repository_governs_that_repository() {
     assert_eq!(
         modes,
         [
-            (".pyn/pyn.toml", api::Mode::Shared),
+            (".pyn/pyn.toml", api::Mode::Exclusive),
             ("Source/a.cpp", api::Mode::Exclusive)
         ]
     );

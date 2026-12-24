@@ -1311,6 +1311,26 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .find(|(_, server)| **server == default)
         .and_then(|(local, _)| heads.get(local))
         .with_context(|| format!("branch '{default}' has no commit to move"))?;
+    let default_tree = read_commit(&git, default_tip)?.1.tree;
+    let on_default = git
+        .repo
+        .flatten(Some(&default_tree), &Pathspec::default())?;
+    let tracked_policy = on_default.contains_key(POLICY_PATH.as_bytes());
+    let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
+    // refused before planning, which would only tell of the pushes it spoils
+    let in_force = match on_default.get(POLICY_PATH.as_bytes()) {
+        Some(entry) => Some(git.repo.blob(&entry.id)?),
+        None => local_policy.clone(),
+    };
+    if let Some(why) = in_force
+        .and_then(|b| Policy::accepted(&b).ok())
+        .and_then(|p| p.sharing_refusal())
+    {
+        fatal(&format!(
+            "the server would refuse the {POLICY_PATH} of this repository: {why}\n\
+             Change it and run again; nothing was changed"
+        ));
+    }
     let mut ordered = names
         .iter()
         .map(|(local, server)| {
@@ -1398,11 +1418,6 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             report.refusal(&blocked, &default)
         );
     }
-    let default_tree = read_commit(&git, default_tip)?.1.tree;
-    let on_default = git
-        .repo
-        .flatten(Some(&default_tree), &Pathspec::default())?;
-    let tracked_policy = on_default.contains_key(POLICY_PATH.as_bytes());
     let tracked_ignore = on_default.contains_key(IGNORE_PATH.as_bytes());
     let carried = carry_ignore::carried(&git)?;
     let local_ignore = std::fs::read(root.join(IGNORE_PATH)).ok();
@@ -1428,7 +1443,6 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "\nThe exclude rules only this machine has are written to .pyn/local_only/ignore.",
         );
     }
-    let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
     if let Some(bytes) = local_policy.as_ref().filter(|_| !tracked_policy)
         && let Err(why) = Policy::accepted(bytes)
     {

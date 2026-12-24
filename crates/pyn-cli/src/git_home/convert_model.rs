@@ -32,6 +32,10 @@ impl Ruled {
         })
     }
 
+    fn sharing_refusal(&self) -> Option<String> {
+        self.policy.sharing_refusal()
+    }
+
     pub fn locks_something(&self) -> bool {
         self.policy.locks_something()
     }
@@ -65,6 +69,8 @@ pub(super) enum Reason {
     },
     RemovesPolicy,
     BadPolicy(String),
+    /// It puts in force a policy that shares the policy file and is still in force where the push ends.
+    SharedPolicy(String),
     /// It changes the policy file and the default branch gets it after another branch did.
     LatePolicy,
     /// It builds on a commit of the default branch that the server has put its own mode change on.
@@ -345,6 +351,8 @@ impl<'a> Server<'a> {
         let mut side_rules: HashMap<usize, Rules> = HashMap::new();
         let mut judged: Vec<Judged> = Vec::new();
         let (mut policies, mut arrivals) = (Vec::new(), Vec::new());
+        // the policy the push leaves in force and the commit that brings it
+        let mut landed: Option<(usize, Rc<Ruled>)> = None;
         let mut total = 0;
         let mut previous = None;
         // the server looks a restored version up among those it had before the push
@@ -491,6 +499,7 @@ impl<'a> Server<'a> {
             if let Some((rev, read)) = arriving {
                 has_policy = true;
                 rules = Rc::clone(&read);
+                landed = Some((commit, Rc::clone(&read)));
                 arrivals.push((commit, rev, read));
             }
             let unlocked = own_policy.is_some() && !has_policy;
@@ -501,6 +510,7 @@ impl<'a> Server<'a> {
             if let Some(read) = own_policy {
                 has_policy = true;
                 rules = Rc::clone(&read);
+                landed = Some((commit, Rc::clone(&read)));
                 let rev = self.policy_path.and_then(|p| self.made.get(&p)?.last());
                 if let Some(rev) = rev.filter(|_| !known) {
                     policies.push((commit, *rev, read));
@@ -513,6 +523,12 @@ impl<'a> Server<'a> {
                 unlocked,
                 known,
                 side: false,
+            });
+        }
+        if let Some((commit, why)) = landed.and_then(|(c, p)| Some((c, p.sharing_refusal()?))) {
+            out.insert(Refusal {
+                commit,
+                reason: Reason::SharedPolicy(why),
             });
         }
         if !placed {
@@ -553,10 +569,11 @@ impl<'a> Server<'a> {
         let Some(&tip) = commits.last() else {
             return Vec::new();
         };
-        let filed = self.policy_path.and_then(|path| {
-            let changes = |c| h.changes(c).iter().find(|x| x.path == path);
-            h.line(tip).find_map(changes)?.new
+        let set = self.policy_path.and_then(|path| {
+            let changes = |c| Some((c, h.changes(c).iter().find(|x| x.path == path)?.new));
+            h.line(tip).find_map(changes)
         });
+        let filed = set.and_then(|(_, new)| new);
         let rules = match filed.map(|(_, id)| (self.read)(&id)) {
             Some(Ok(read)) => read,
             Some(Err(why)) => {
@@ -568,6 +585,12 @@ impl<'a> Server<'a> {
             None => Rc::clone(&self.applied.0),
         };
         let mut out = BTreeSet::new();
+        if let Some((commit, why)) = set.and_then(|(c, _)| Some((c, rules.sharing_refusal()?))) {
+            out.insert(Refusal {
+                commit,
+                reason: Reason::SharedPolicy(why),
+            });
+        }
         let (mut total, mut merges) = (0, 0);
         for &commit in commits {
             let changes = h.changes(commit);

@@ -555,6 +555,32 @@ pub async fn a_push_reports_the_versions_its_policy_strands(store: Store) {
     );
 }
 
+/// Decision #2702: a push is judged by the policy it leaves in force.
+pub async fn a_push_that_leaves_the_policy_file_shared_is_refused(store: Store) {
+    let h = harness(store);
+    let (mut files, base) = seeded(&h).await;
+    let shares = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    set(&mut files, POLICY, blob(&h, shares).await);
+    let first = build(&files, Some(base.id), "share the policy", 2);
+    let err = push(&h, &who("alice"), "main", &[&first])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_rules", "{err}");
+    assert_eq!(head(&h, "main").await, Some(base.id));
+    assert!(h.svc.head(&path(POLICY)).await.unwrap().is_none());
+
+    set(&mut files, POLICY, blob(&h, A_EXCLUSIVE).await);
+    let fixed = build(&files, Some(first.id), "unshare it", 3);
+    h.svc
+        .checkout(&path(POLICY), &user("alice"), None)
+        .await
+        .unwrap();
+    push(&h, &who("alice"), "main", &[&first, &fixed])
+        .await
+        .unwrap();
+    assert_eq!(h.svc.mode_for(&path("Source/a.cpp")), Mode::Exclusive);
+}
+
 pub async fn a_policy_file_pushed_to_another_branch_is_just_a_file(store: Store) {
     let h = harness(store);
     let (mut files, base) = seeded(&h).await;

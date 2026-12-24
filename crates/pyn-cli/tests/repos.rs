@@ -590,11 +590,7 @@ fn a_new_repository_starts_with_a_policy_file_the_owner_can_replace() {
     assert!(ws.join(".pyn/pyn.toml").is_file());
 
     let custom = env.dir("custom");
-    std::fs::write(
-        custom.join("p.toml"),
-        "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n",
-    )
-    .unwrap();
+    std::fs::write(custom.join("p.toml"), "[meta]\ndefault = \"shared\"\n").unwrap();
     env.ok(
         &custom,
         "alice",

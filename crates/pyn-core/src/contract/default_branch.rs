@@ -8,23 +8,23 @@ use chrono::{TimeZone, Utc};
 use super::push::{Files, build_merge, objects};
 use super::{Access, HookedMeta, Store};
 use crate::branch::Branch;
-use crate::enforce::WritePath;
+use crate::enforce::{WriteGuard, WritePath};
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
-use crate::merge::{FastForward, MergeRequest, Resolution};
+use crate::merge::{FastForward, MergeRequest, MergeWrite, Resolution};
 use crate::service::OpenPull;
 use crate::{
     AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, Credential, FileMode, Identity,
-    ManualClock, MemoryLimitEvents, Mode, Permission, Principal, PynError, RepoAbout, RepoPath,
-    RepoRecord, RepoService, RepoUpdate, Repositories, Revision, RevisionId, Rules, UserId,
-    Visibility,
+    ManualClock, MemoryLimitEvents, Mode, Permission, Person, Principal, PynError, RepoAbout,
+    RepoPath, RepoRecord, RepoService, RepoUpdate, Repositories, Revision, RevisionId, Rules,
+    UserId, Visibility,
 };
 
 const POLICY: &str = ".pyn/pyn.toml";
-// The policy file is shared so that branches can change it without its lock.
-const SHARED: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
-const LOCKED_TXT: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n[exclusive]\npaths = [\"a.txt\"]\n";
+const SHARED: &str = "[meta]\ndefault = \"shared\"\n";
+const LOCKED_TXT: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"a.txt\"]\n";
 
 struct World {
+    meta: Store,
     repos: Arc<Repositories>,
     audit: Arc<MemoryAuditStore>,
 }
@@ -63,14 +63,14 @@ async fn world(meta: Store, access_store: Access) -> World {
     );
     let audit = Arc::new(MemoryAuditStore::new());
     let repos = Arc::new(Repositories::new(
-        meta,
+        meta.clone(),
         Arc::new(MemoryObjectStore::new()),
         audit.clone(),
         access,
         clock,
         Rules::empty(),
     ));
-    World { repos, audit }
+    World { meta, repos, audit }
 }
 
 impl World {
@@ -107,6 +107,24 @@ impl World {
         (record, service)
     }
 
+    /// A merge of `side` into main that keeps main's policy revision, as one made while the file could be shared.
+    async fn merge_keeping_main(&self, record: &RepoRecord, svc: &RepoService, side: &str) {
+        let head = async |branch: &str| svc.head_of(branch).await.unwrap().unwrap();
+        let merge = MergeWrite {
+            expected_head: head("main").await,
+            other: head(side).await,
+            adopted: Vec::new(),
+            items: Vec::new(),
+            author: Person::for_user(&alice().user, None),
+            message: "keep main's policy".into(),
+        };
+        let (now, guard) = (Utc::now(), WriteGuard::unchecked(&alice().user));
+        self.meta
+            .commit_merge_on(&record.id, "main", merge, now, None, &guard, None)
+            .await
+            .unwrap();
+    }
+
     async fn make_default(&self, record: &RepoRecord, to: &str) -> crate::Result<RepoRecord> {
         let update = RepoUpdate {
             default_branch: Some(to.to_string()),
@@ -124,6 +142,11 @@ async fn put(
     base: Option<u64>,
 ) -> crate::Result<Revision> {
     let content = svc.upload_blob(text.as_bytes().to_vec()).await?;
+    if file == POLICY && base.is_some() {
+        let (file, holder) = (path(file), alice().user);
+        let lock = svc.checkout_on(branch, &file, &holder, base.map(RevisionId));
+        lock.await?;
+    }
     svc.checkin_on(
         branch,
         &who(),
@@ -301,9 +324,6 @@ pub async fn changing_the_default_branch_keeps_locks_and_moves_the_policy_source
         .unwrap();
     assert_eq!(svc.head_of("main").await.unwrap(), before);
 
-    svc.checkout_on("trunk", &path(POLICY), &alice().user, Some(RevisionId(1)))
-        .await
-        .unwrap();
     put(&svc, "trunk", POLICY, LOCKED_TXT, Some(1))
         .await
         .unwrap();
@@ -341,7 +361,7 @@ pub async fn a_default_change_that_would_change_policy_is_refused(
         &svc,
         "own",
         POLICY,
-        "[meta]\ndefault = \"exclusive\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n",
+        "[meta]\ndefault = \"exclusive\"\n",
         Some(1),
     )
     .await
@@ -370,17 +390,10 @@ pub async fn a_default_change_that_would_alter_another_branchs_policy_is_refused
     put(&svc, "side", POLICY, LOCKED_TXT, Some(1))
         .await
         .unwrap();
-    let kept = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\", \"b.txt\"]\n";
+    let kept = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\"b.txt\"]\n";
     put(&svc, "main", POLICY, kept, Some(1)).await.unwrap();
     fork_branch(&svc, "next", "main").await;
-    let ours = Resolution {
-        path: path(POLICY),
-        content: svc.upload_blob(kept.as_bytes().to_vec()).await.unwrap(),
-        file_mode: FileMode::Regular,
-    };
-    svc.merge(&who(), merge_of("side", "main", vec![ours]))
-        .await
-        .unwrap();
+    w.merge_keeping_main(&record, &svc, "side").await;
 
     let err = w.make_default(&record, "next").await.unwrap_err();
     assert!(
@@ -624,17 +637,10 @@ pub async fn a_branch_made_while_the_default_changes_is_checked_too(
     put(&svc, "side", POLICY, LOCKED_TXT, Some(1))
         .await
         .unwrap();
-    let kept = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\", \"b.txt\"]\n";
+    let kept = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\"b.txt\"]\n";
     put(&svc, "main", POLICY, kept, Some(1)).await.unwrap();
     fork_branch(&svc, "next", "main").await;
-    let ours = Resolution {
-        path: path(POLICY),
-        content: svc.upload_blob(kept.as_bytes().to_vec()).await.unwrap(),
-        file_mode: FileMode::Regular,
-    };
-    svc.merge(&who(), merge_of("side", "main", vec![ours]))
-        .await
-        .unwrap();
+    w.merge_keeping_main(&record, &svc, "side").await;
     let side = svc.head_of("side").await.unwrap().unwrap().to_hex();
     svc.delete_branch(&who(), "side", true).await.unwrap();
 

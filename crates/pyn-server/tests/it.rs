@@ -44,6 +44,7 @@ mod fine_grained_tokens;
 mod forks;
 mod freeze;
 mod hardening;
+mod history_cost;
 mod host_admin;
 mod invite_scope;
 mod invocation;

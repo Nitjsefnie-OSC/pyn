@@ -360,7 +360,7 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
     );
 
     // policy change through the preview
-    let shared = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    let shared = "[meta]\ndefault = \"shared\"\n";
     write(&ws, "shared.toml", shared);
     let preview = day.ok(
         "preview the policy",
@@ -377,6 +377,16 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
         &ws,
         alice,
         &["lock", ".pyn/pyn.toml"],
+    );
+    let shares = format!("{shared}[shared]\npaths = [\".pyn/pyn.toml\"]\n");
+    write(&ws, ".pyn/pyn.toml", &shares);
+    let args = ["commit", ".pyn/pyn.toml", "-m", "share the policy"];
+    day.refused("commit a policy that shares itself", &ws, alice, &args);
+    day.ok(
+        "unstage it",
+        &ws,
+        alice,
+        &["restore", "--staged", ".pyn/pyn.toml"],
     );
     write(&ws, ".pyn/pyn.toml", shared);
     day.ok(

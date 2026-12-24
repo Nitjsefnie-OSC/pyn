@@ -561,6 +561,10 @@ fn outcome(
     if sent || !said.contains("nothing was changed") || dir.join(".pyn").exists() {
         return (Outcome::StoppedPartWay, said);
     }
+    // the tip's own policy is refused before any push is planned, so there is nothing to force
+    if said.contains("cannot be shared for now") && said.contains("Change it and run again") {
+        return (Outcome::Refused, said);
+    }
     let (moved, forced) = run(repo, &format!("{setting} force"));
     if moved {
         return (Outcome::WronglyRefused, said);
@@ -982,6 +986,56 @@ fn a_move_that_stops_part_way_deletes_its_temporary_branches_and_says_what_is_le
     assert_eq!(names, ["main"], "{err}");
     for needle in ["To start again", "repo delete"] {
         assert!(err.contains(needle), "{needle}: {err}");
+    }
+}
+
+/// A branch shares the policy file and is merged, work follows, then the branch unshares it and is merged again.
+fn shared_for_a_while(env: &Env, name: &str, between: usize) -> PathBuf {
+    let dir = plain(env, name);
+    commit(&dir, "a.txt", b"a", "first");
+    git(&dir, &["checkout", "-q", "-b", "tune"]);
+    let shares = b"[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    commit(&dir, POLICY, shares, "share the policy");
+    on(&dir, "main");
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "merge", "tune"]);
+    for n in 0..between {
+        side_branch(&dir, "work", &format!("w{n}.txt"), b"w");
+        merge_and_drop(&dir, "work");
+    }
+    git(&dir, &["checkout", "-q", "tune"]);
+    let shared = b"[meta]\ndefault = \"shared\"\n";
+    commit(&dir, POLICY, shared, "unshare the policy");
+    on(&dir, "main");
+    merge_and_drop(&dir, "tune");
+    dir
+}
+
+#[test]
+fn a_push_that_would_end_on_a_shared_policy_file_is_never_sent() {
+    let env = common::start_empty();
+    for (name, between, setting) in [("long", 60, ""), ("short", 3, "commits=2")] {
+        let dir = shared_for_a_while(&env, name, between);
+        let vars = [("PYN_TEST_CONVERT", setting)];
+        let run = |repo: &str| {
+            let args = ["--repo", repo, "convert", "--home", "pyn", "--yes"];
+            let args = [&args[..], &MAIN].concat();
+            env.run_with_vars(&dir, "alice", &args, "UTC", &vars)
+        };
+        // a repository that exists takes no push holding both merges
+        let existing = format!("alice/{name}-there");
+        create(&env, &existing);
+        let out = run(&existing);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{name}: {err}");
+        assert!(err.contains("nothing was changed"), "{name}: {err}");
+        assert!(server_heads(&env, &existing).is_empty(), "{name}: {err}");
+        assert!(!dir.join(".pyn/local_only").exists(), "{name}: {err}");
+        // a new one takes the history as one import, which ends unshared
+        let new = format!("alice/{name}");
+        let out = run(&new);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{name}: {err}");
+        assert!(server_heads(&env, &new).contains_key("main"), "{name}");
     }
 }
 

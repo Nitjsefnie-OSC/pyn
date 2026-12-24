@@ -106,9 +106,9 @@ impl RepoService {
     }
 
     /// Keeps the pending removal of a joining upload's folder from being taken, for as long as it is polled.
-    async fn renew_removal(&self, upload: Option<UploadId>) {
+    async fn renew_removal(&self, upload: Option<UploadId>) -> std::convert::Infallible {
         let Some(id) = upload else {
-            return std::future::pending().await;
+            match std::future::pending::<std::convert::Infallible>().await {}
         };
         let hold = Duration::seconds(TUS_REMOVAL_HOLD_SECS);
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(TUS_JOIN_RENEW_SECS));
@@ -328,7 +328,7 @@ impl RepoService {
         let join = self.lfs_store(by, oid, Box::pin(joined), s.size, Some(max), &joined_read);
         let result = tokio::select! {
             r = join => r,
-            () = self.renew_removal(upload) => unreachable!("renewing never ends"),
+            never = self.renew_removal(upload) => match never {},
         };
         if result.is_err() {
             self.note_failed_upload(joined_read.load(std::sync::atomic::Ordering::Relaxed))

@@ -58,6 +58,7 @@ pyn-oidc = { path = "../pyn-oidc", features = ["test-support"] }
 pyn-object = { path = "../pyn-object" }
 pyn-s3 = { path = "../pyn-s3", features = ["test-support"] }
 tokio = { version = "1.53.2", features = ["test-util"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }
 tempfile = "3"
 zstd = "0.14.3"
 sha1 = "0.11.0"

@@ -1216,18 +1216,12 @@ fn a_branch_that_only_merges_the_policy_in_is_moved() {
 }
 
 #[test]
-fn a_policy_that_lists_itself_shared_may_change_anywhere_after_it() {
+fn a_policy_that_lists_itself_shared_is_refused_before_anything_is_sent() {
     let env = start_empty();
-    let shared =
-        |n: u8| format!("[meta]\ndefault = \"shared\"\n[shared]\npaths = [\"{POLICY}\"]\n# {n}\n");
+    let shared = format!("[meta]\ndefault = \"shared\"\n[shared]\npaths = [\"{POLICY}\"]\n");
     let dir = plain(&env, "self-shared");
-    commit(&dir, POLICY, shared(1).as_bytes(), "add");
-    git(&dir, &["checkout", "-q", "-b", "tune"]);
-    commit(&dir, POLICY, shared(2).as_bytes(), "on the branch");
-    git(&dir, &["checkout", "-q", "main"]);
-    commit(&dir, POLICY, shared(3).as_bytes(), "on main");
-    ok(&convert(&env, &dir, &MAIN));
-    assert_eq!(server_heads(&env, NEW).len(), 2);
+    commit(&dir, POLICY, shared.as_bytes(), "add");
+    refused_policy(&env, &dir, &["cannot be shared"]);
 }
 
 pub(crate) const ART_LOCKED: &[u8] =

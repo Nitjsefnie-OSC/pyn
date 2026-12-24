@@ -127,7 +127,7 @@ shared path from then on.
 - **Message**: `Merge branch '<source>' into <target>` unless one is given. The author and committer are the person who
   merged.
 - **Policy**: a merge into the default branch that brings a different `.pyn/pyn.toml` is a policy commit: the file must
-  parse, the merger needs the `edit_policy` permission, and the new policy applies and converts paths exactly as a direct
+  parse and not [share itself](pyn-toml.md#pyntoml-is-a-tracked-file), the merger needs the `edit_policy` permission, and the new policy applies and converts paths exactly as a direct
   policy commit does (decision #38, [policy](pyn-toml.md)), and the report of the merge lists the
   [stranded versions](pyn-toml.md#stranded-versions) it caused (`stranded`). On any other branch the file is just a file.
 

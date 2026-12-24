@@ -43,6 +43,8 @@ pub struct Policy {
     dirs: Vec<(String, api::Mode)>,
     /// Each glob as written and with its extension folded, for a path and its `path_key`.
     globs: Vec<(GlobMatcher, GlobMatcher, api::Mode)>,
+    /// The `[shared]` entries as written.
+    shared_entries: Vec<String>,
 }
 
 impl Policy {
@@ -55,6 +57,7 @@ impl Policy {
             exact_keys: HashMap::new(),
             dirs: Vec::new(),
             globs: Vec::new(),
+            shared_entries: Vec::new(),
         }
     }
 
@@ -184,6 +187,7 @@ impl Policy {
             exact_keys: HashMap::new(),
             dirs: Vec::new(),
             globs: Vec::new(),
+            shared_entries: file.shared.paths.clone(),
         };
         for (mode, section) in [
             (api::Mode::Exclusive, &file.exclusive),
@@ -221,30 +225,60 @@ impl Policy {
         self.exclusive_read_only
     }
 
+    /// The policy file is always exclusive (decision #2702).
     pub fn mode_for(&self, path: &str) -> api::Mode {
+        if path == POLICY_PATH {
+            return api::Mode::Exclusive;
+        }
+        self.listed(path).unwrap_or(self.default)
+    }
+
+    /// Why the server refuses this as a new policy when an entry shares the policy file, in the server's words.
+    pub fn sharing_refusal(&self) -> Option<String> {
+        if self.listed(POLICY_PATH) != Some(api::Mode::Shared) {
+            return None;
+        }
+        // the entry that decides: an exact one, else the first glob, else the deepest folder
+        let covering = self.shared_entries.iter().filter_map(|raw| {
+            let one = Self::build(File {
+                shared: Section {
+                    paths: vec![raw.clone()],
+                },
+                ..File::default()
+            })
+            .ok()?;
+            one.listed(POLICY_PATH)?;
+            let tier = match (one.exact.is_empty(), one.globs.is_empty()) {
+                (false, _) => 0,
+                (_, false) => 1,
+                _ => 2,
+            };
+            let depth = one.dirs.first().map_or(0, |(d, _)| d.len());
+            Some(((tier, std::cmp::Reverse(depth)), raw))
+        });
+        let (_, entry) = covering.min_by_key(|(rank, _)| *rank)?;
+        Some(format!(
+            "{POLICY_PATH} cannot be shared for now, and {entry:?} under [shared] covers it: remove that entry, or \
+             list {POLICY_PATH} under [exclusive]"
+        ))
+    }
+
+    fn listed(&self, path: &str) -> Option<api::Mode> {
         let key = path_key(path);
         if let Some(mode) = self.exact.get(path).or_else(|| self.exact_keys.get(&key)) {
-            return *mode;
+            return Some(*mode);
         }
         let mut hit = None;
         for (matcher, by_key, mode) in &self.globs {
             if matcher.is_match(path) || by_key.is_match(&key) {
                 if *mode == api::Mode::Exclusive {
-                    return *mode;
+                    return Some(*mode);
                 }
                 hit = Some(*mode);
             }
         }
-        if let Some(mode) = hit {
-            return mode;
-        }
-        if let Some((_, mode)) = self.dirs.iter().find(|(d, _)| key.starts_with(d.as_str())) {
-            return *mode;
-        }
-        if path == POLICY_PATH {
-            return api::Mode::Exclusive;
-        }
-        self.default
+        let dir = || self.dirs.iter().find(|(d, _)| key.starts_with(d.as_str()));
+        hit.or_else(|| dir().map(|(_, mode)| *mode))
     }
 }
 
@@ -252,6 +286,20 @@ impl Policy {
 mod tests {
     use super::*;
     use api::Mode::{Exclusive, Shared};
+
+    #[test]
+    fn a_policy_that_shares_itself_names_the_entry_that_covers_it() {
+        for (paths, entry) in [
+            ("\"a.txt\", \"**/*.toml\"", "**/*.toml"),
+            ("\"**/*.toml\", \".pyn/\"", "**/*.toml"),
+            ("\".pyn/\"", ".pyn/"),
+            ("\"**/*.toml\", \".pyn/pyn.toml\"", ".pyn/pyn.toml"),
+        ] {
+            let policy = Policy::check(&format!("[shared]\npaths = [{paths}]\n")).unwrap();
+            let why = policy.sharing_refusal().unwrap();
+            assert!(why.contains(&format!("{entry:?} under [shared]")), "{why}");
+        }
+    }
 
     #[test]
     fn extensions_match_whatever_their_case_as_on_the_server() {

@@ -14,6 +14,7 @@ pub struct CountingStore {
     calls: AtomicUsize,
     scans: AtomicUsize,
     reads: AtomicUsize,
+    policy_lookups: AtomicUsize,
 }
 
 impl CountingStore {
@@ -23,6 +24,7 @@ impl CountingStore {
             calls: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
+            policy_lookups: AtomicUsize::new(0),
         })
     }
 
@@ -38,6 +40,11 @@ impl CountingStore {
     /// The commit prefix lookups and `revisions_at` calls since the last reading.
     pub fn take_base_reads(&self) -> usize {
         self.reads.swap(0, Ordering::Relaxed)
+    }
+
+    /// The `revision_at` calls for the policy file since the last reading: each may search the history for it.
+    pub fn take_policy_lookups(&self) -> usize {
+        self.policy_lookups.swap(0, Ordering::Relaxed)
     }
 
     /// The calls since the last reading.
@@ -540,8 +547,20 @@ impl MetadataStore for CountingStore {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> crate::Result<Option<crate::Revision>> {
+        if path.as_str() == crate::rules::POLICY_PATH {
+            self.policy_lookups.fetch_add(1, Ordering::Relaxed);
+        }
         self.count();
         self.inner.revision_at(repo, commit, path).await
+    }
+
+    async fn policy_pointer(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> crate::Result<Option<ObjectId>> {
+        self.count();
+        self.inner.policy_pointer(repo, commit).await
     }
 
     async fn commit_pointers(

@@ -4615,6 +4615,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fetch_over_a_wide_folder_sends_only_the_changed_subtrees);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_tree_over_the_entry_cap_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_scan_that_spends_its_budget_resumes_from_a_cursor);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_missing_or_applied_policy_file_is_not_searched_for);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; listings_page_in_the_store_and_agree_with_the_whole_listing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_history_pages_by_revision_number_and_ends_exactly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; verification_in_steps_covers_the_same_ground_at_every_budget);
@@ -4636,6 +4637,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_reports_the_versions_its_policy_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_reports_the_locks_its_policy_releases);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_pushed_to_another_branch_is_just_a_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_that_leaves_the_policy_file_shared_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_changing_more_files_than_the_cap_is_refused_and_leaves_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_across_the_cap_is_refused_whole);
     };

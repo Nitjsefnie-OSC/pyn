@@ -1,4 +1,4 @@
-//! The bounded scan behind repository history.
+//! The bounded scan behind repository history, and what a long one must not cost.
 
 use super::push::{Built, Files, build, objects, set};
 use super::{CountingStore, RULES, Store, blob, harness_on};
@@ -336,4 +336,40 @@ pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Sto
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::BranchNotFound(_)), "{err}");
+}
+
+pub async fn a_missing_or_applied_policy_file_is_not_searched_for(store: Store) {
+    let counting = CountingStore::new(store);
+    let h = harness_on(
+        counting.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("nopolicy"),
+        RULES,
+    );
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(&h, "v1").await);
+    let first = build(&files, None, "c1", 1);
+    let alice = super::who("alice");
+    h.svc
+        .push_commits(&alice, "main", objects(&[&first]))
+        .await
+        .unwrap();
+    counting.take_policy_lookups();
+
+    h.svc.load_policy().await.unwrap();
+    assert!(!h.svc.active_policy().await.unwrap().from_file);
+    h.svc.create_branch(&alice, "side", None).await.unwrap();
+    h.svc.files_on("side", None, 10).await.unwrap();
+    assert_eq!(counting.take_policy_lookups(), 0);
+
+    set(&mut files, ".pyn/pyn.toml", blob(&h, RULES).await);
+    let filed = build(&files, Some(first.id), "c2", 2);
+    h.svc
+        .push_commits(&alice, "main", objects(&[&filed]))
+        .await
+        .unwrap();
+    h.svc.load_policy().await.unwrap();
+    counting.take_policy_lookups();
+    h.svc.load_policy().await.unwrap();
+    assert_eq!(counting.take_policy_lookups(), 0);
 }

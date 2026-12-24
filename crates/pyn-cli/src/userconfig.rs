@@ -59,8 +59,8 @@ fn ask(
     })
 }
 
-/// Sets the server and the identity of `answers` in what the file holds by now, and returns what it saved. For after the
-/// prompt: the lock is held only here, never while a person is asked.
+/// Sets the server and the identity of `answers` in what the file holds by now, and returns what it saved. Call it after
+/// the prompt, so that the lock is not held while a person is asked.
 pub fn save_answers(file: &Path, answers: Settings) -> Result<Settings> {
     let _lock = credentials::lock_beside(file)?;
     let settings = Settings {

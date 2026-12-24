@@ -132,7 +132,7 @@ pub struct Lock {
 
 /// The lock around a read and rewrite of the settings file at `path`, whose folder is made if missing.
 pub fn lock_beside(path: &Path) -> Result<Lock> {
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = behind_links(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -141,6 +141,35 @@ pub fn lock_beside(path: &Path) -> Result<Lock> {
     name.push(".lock");
     let lock = path.with_file_name(name);
     Lock::acquire_at((lock, &path), LOCK_WAIT, cfg!(windows), create_lock)
+}
+
+/// The file `path` leads to, or `path` itself when its links lead nowhere. The links are read, not the path of the open
+/// file: for one replaced at that moment, Windows gives the place where it keeps deleted files.
+fn behind_links(path: &Path) -> PathBuf {
+    let in_real_folder = |p: &Path| {
+        let dir = std::fs::canonicalize(p.parent()?).ok()?;
+        Some(dir.join(p.file_name()?))
+    };
+    // The folder of a bare name is empty, and an empty path cannot be resolved.
+    let Some(given) = in_real_folder(&Path::new(".").join(path)) else {
+        return path.to_path_buf();
+    };
+    let mut at = given.clone();
+    // No system follows more than 63 links, so a longer way is a circle.
+    for _ in 0..64 {
+        let target = match std::fs::read_link(&at) {
+            Ok(target) => target,
+            Err(e) => match e.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => return given,
+                _ => return at,
+            },
+        };
+        let Some(next) = in_real_folder(&at.with_file_name(target)) else {
+            return given;
+        };
+        at = next;
+    }
+    given
 }
 
 fn create_lock(path: &Path) -> std::io::Result<()> {
@@ -660,6 +689,45 @@ mod tests {
             assert!(wrong.is_none(), "{wrong:?} after {replaced} replacements");
             assert!(replaced > 0);
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_link_to_a_file_gives_the_lock_beside_that_file() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(root.path()).unwrap();
+        std::fs::create_dir(dir.join("real")).unwrap();
+        std::fs::create_dir(dir.join("links")).unwrap();
+        for (target, link) in [
+            (dir.join("real"), "folder"),
+            (dir.join("real/config.toml"), "links/absolute"),
+            ("../real/config.toml".into(), "links/relative"),
+            ("relative".into(), "links/chain"),
+            ("circle".into(), "links/circle"),
+            ("circle".into(), "links/into"),
+        ] {
+            symlink(target, dir.join(link)).unwrap();
+        }
+        let locked = |name: &str| {
+            let lock = lock_beside(&dir.join(name)).unwrap();
+            std::fs::canonicalize(&lock.path).unwrap()
+        };
+        let beside = dir.join("real/.config.toml.lock");
+        assert_eq!(locked("folder/config.toml"), beside);
+        // A save replaces a link that leads nowhere, so the lock is beside the link.
+        assert_eq!(locked("links/chain"), dir.join("links/.chain.lock"));
+        assert_eq!(locked("links/into"), dir.join("links/.into.lock"));
+        std::fs::write(dir.join("real/config.toml"), "").unwrap();
+        for name in [
+            "real/config.toml",
+            "folder/config.toml",
+            "links/absolute",
+            "links/relative",
+            "links/chain",
+        ] {
+            assert_eq!(locked(name), beside, "{name}");
+        }
     }
 
     /// A directory in the lock's place cannot be removed as a file.

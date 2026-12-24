@@ -1932,7 +1932,9 @@ fn a_many_star_note_rewrite_pattern_against_a_long_ref_name_finishes() {
     p.env
         .ok(&p.pyn, &["notes", &long, "add", "-m", "long", "clean"]);
     let stars = "*a".repeat(40) + "*b";
-    let refs = format!("refs/notes/{stars}:refs/notes/commits");
+    // Named again by a pattern and by its name, `commits` is still rewritten once: twice would double its note.
+    let refs =
+        format!("refs/notes/{stars}:refs/notes/commits:refs/notes/commit?:refs/notes/commits");
     let cmd = p.env.pyn_command(
         &p.pyn,
         &["rebase", "main"],

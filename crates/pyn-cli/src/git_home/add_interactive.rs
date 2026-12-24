@@ -117,7 +117,7 @@ impl Items {
             return order.get(at).copied();
         }
         let starts = |n: Option<&[u8]>| n.is_some_and(|n| n.starts_with(given));
-        if starts(at.checked_sub(1).and_then(&name)) || starts(name(at + 1)) {
+        if starts(at.checked_sub(1).and_then(name)) || starts(name(at + 1)) {
             return None;
         }
         if starts(name(at)) {

@@ -3766,6 +3766,25 @@ pub struct ResourceOwnerUsage {
     pub members: Vec<ResourceOwnerMemberUsage>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevokeAllSessions {
+    /// Also revoke every created token and service credential.
+    #[serde(default)]
+    pub include_tokens: bool,
+}
+
+/// How many of each were ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SessionsRevoked {
+    pub web_sessions: u64,
+    pub sign_in_tokens: u64,
+    pub tokens: u64,
+    pub service_credentials: u64,
+    pub access_sessions: u64,
+    pub invitations: u64,
+    pub verification_links: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3797,23 +3816,4 @@ mod tests {
         assert!(!c.packed_transfer);
         assert!(!c.push_import);
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct RevokeAllSessions {
-    /// Also revoke every created token and service credential.
-    #[serde(default)]
-    pub include_tokens: bool,
-}
-
-/// How many of each were ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct SessionsRevoked {
-    pub web_sessions: u64,
-    pub sign_in_tokens: u64,
-    pub tokens: u64,
-    pub service_credentials: u64,
-    pub access_sessions: u64,
-    pub invitations: u64,
-    pub verification_links: u64,
 }

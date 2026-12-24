@@ -627,6 +627,41 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    #[test]
+    fn the_lock_of_a_file_replaced_at_that_moment_is_beside_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(root.path()).unwrap();
+        let (file, new) = (dir.join("config.toml"), dir.join("new"));
+        let beside = dir.join(".config.toml.lock");
+        std::fs::write(&file, "old").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let replacing = scope.spawn(|| {
+                let mut replaced = 0;
+                while !done.load(Ordering::Relaxed) {
+                    // Windows may refuse one, as for a virus scanner; the old file then stands and the next is tried.
+                    let one = std::fs::write(&new, "new")
+                        .and_then(|()| crate::platform::replace_file(&new, &file));
+                    replaced += usize::from(one.is_ok());
+                }
+                replaced
+            });
+            let started = Instant::now();
+            let wrong = (0..10_000)
+                .take_while(|_| started.elapsed() < Duration::from_secs(3))
+                .find_map(|_| match lock_beside(&file) {
+                    Ok(lock) if lock.path == beside => None,
+                    Ok(lock) => Some(format!("locked {}", lock.path.display())),
+                    Err(e) => Some(format!("{e:#}")),
+                });
+            done.store(true, Ordering::Relaxed);
+            let replaced = replacing.join().unwrap();
+            assert!(wrong.is_none(), "{wrong:?} after {replaced} replacements");
+            assert!(replaced > 0);
+        });
+    }
+
     /// A directory in the lock's place cannot be removed as a file.
     #[cfg(unix)]
     #[test]

@@ -522,9 +522,7 @@ pub async fn a_file_of_a_deleted_folder_needs_the_lock_to_be_added_back(store: S
 /// A file added back while its path was shared, and so without a lock, is not exempt once it is exclusive.
 pub async fn a_file_added_back_while_shared_needs_the_lock_once_exclusive(store: Store) {
     let h = harness(store);
-    let policy = |mode: &str| {
-        format!("[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n{mode}")
-    };
+    let policy = |mode: &str| format!("[meta]\ndefault = \"shared\"\n{mode}");
     checkin(&h, "main", "owner", ".pyn/pyn.toml", &policy("")).await;
     checkin(&h, "main", "alice", MAP, "base").await;
     let base = h.svc.revision_on("main", &path(MAP)).await.unwrap();
@@ -539,7 +537,7 @@ pub async fn a_file_added_back_while_shared_needs_the_lock_once_exclusive(store:
     h.svc
         .checkout(&path(".pyn/pyn.toml"), &user("owner"), Some(base))
         .await
-        .ok();
+        .unwrap();
     let locked = policy("[exclusive]\npaths = [\"Content/\"]\n");
     checkin_on(&h, "main", "owner", ".pyn/pyn.toml", &locked, Some(base)).await;
     let request = merge_of("main", FastForward::Allow);

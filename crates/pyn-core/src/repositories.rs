@@ -942,7 +942,7 @@ impl Repositories {
                     "an import policy needs a repository created without the starter policy".into(),
                 ));
             }
-            Rules::from_toml(text)?;
+            Rules::from_toml(text)?.check_new()?;
         }
         let default_branch = default_branch.unwrap_or(crate::branch::DEFAULT_BRANCH);
         crate::branch::validate_branch_name(default_branch)?;

@@ -234,6 +234,7 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
     );
     assert!(preview.contains("would release alice's lock"), "{preview}");
 
+    server.ok(&ws, "alice", &["lock", ".pyn/pyn.toml"]);
     std::fs::write(ws.join(".pyn/pyn.toml"), &shared).unwrap();
     server.ok(
         &ws,
@@ -263,6 +264,7 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
     );
     server.ok(&ws, "alice", &["push"]);
 
+    server.ok(&ws, "alice", &["lock", ".pyn/pyn.toml"]);
     std::fs::write(ws.join(".pyn/pyn.toml"), POLICY).unwrap();
     server.ok(
         &ws,
@@ -325,6 +327,7 @@ fn a_file_changes_mode_three_times_between_two_people_and_keeps_its_whole_histor
         }
     };
     let change_policy = |ws: &Path, exclusive: bool, message: &str| {
+        server.ok(ws, "alice", &["lock", ".pyn/pyn.toml"]);
         std::fs::write(ws.join(".pyn/pyn.toml"), policy(exclusive)).unwrap();
         server.ok(ws, "alice", &["commit", ".pyn/pyn.toml", "-m", message]);
         server.ok(ws, "alice", &["push"]);

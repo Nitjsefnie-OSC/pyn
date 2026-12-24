@@ -164,13 +164,17 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   files are kept in pieces that versions share), refuses it before anything is sent, naming the limit, what counts against it and
   what the history needs. If the limits cannot be read the command warns that it could not check and goes on.
 - **Times:** a commit whose author or commit time is out of range is refused before anything is sent.
-- **The policy file in history:** it is an exclusive file unless the policy lists it as shared, so the same holds for it: the
+- **The policy file in history:** it is always an exclusive file, so the same holds for it: the
   default branch may add `.pyn/pyn.toml` and change it again within one push, and another branch may add one of its own, which is
   not in force. Deleting it in the default branch's history, a version the server does not take as a policy, and a change on a
   branch that forked after it was added are refused before anything is sent, naming the branches and commits. For a
   branch, leave it out of the move (keep it as a tag in
   `.git`, then delete it) and make its change on the server afterwards. For the default branch's history, rewrite it so that
-  no commit touches the file and keep the file in the folder untracked.
+  no commit touches the file and keep the file in the folder untracked. A default branch tip (or untracked file) whose
+  policy [shares `.pyn/pyn.toml`](../pyn-toml.md#pyntoml-is-a-tracked-file) is refused too, naming the entry; remove it or
+  list the file under `[exclusive]` first. Earlier history may share the file as long as no push ends with that in force:
+  the command cuts the pushes so, or sends a new repository the history as one import, and where neither works (an
+  existing repository, or a history past an import's limits) it refuses before anything is sent.
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
   repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
   the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository

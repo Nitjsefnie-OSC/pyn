@@ -505,6 +505,11 @@ async fn policy_commit(h: &Harness, text: &str) {
     let p = path(POLICY_PATH);
     let base = pointer(h, "main", &p).await;
     let c = blob(h, text).await;
+    if base.is_some() {
+        let holder = user("owner");
+        let lock = h.svc.checkout_on("main", &p, &holder, base);
+        lock.await.unwrap();
+    }
     h.svc
         .checkin_on(
             "main",
@@ -1446,8 +1451,9 @@ pub async fn a_pull_request_merges_the_head_it_was_approved_at(store: Store) {
     }
 }
 
-const ALL_SHARED: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
-const ASSETS_AND_POLICY: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n[exclusive]\npaths = [\"Assets/\"]\n";
+const ALL_SHARED: &str = "[meta]\ndefault = \"shared\"\n";
+const ASSETS_AND_POLICY: &str =
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Assets/\"]\n";
 
 /// A repository where bob holds a lock under `Assets/`, over a store that can run a hook after a branch read.
 async fn held_lock_repo(store: &Store, id: &str) -> (Harness, Arc<HookedMeta>) {
@@ -1471,6 +1477,9 @@ async fn share_everything(
     let p = path(POLICY_PATH);
     let base = pointer(h, "main", &p).await;
     let c = blob(h, ALL_SHARED).await;
+    let holder = user("owner");
+    let lock = h.svc.checkout_on("main", &p, &holder, base);
+    lock.await.unwrap();
     let svc = h.svc.clone();
     async move {
         svc.checkin_on(
@@ -1575,7 +1584,7 @@ pub async fn a_policy_change_a_stopped_process_left_owed_is_applied_by_another(s
     assert!(stopped > 0, "no run stopped after the commit");
 }
 
-const OTHER_EXCLUSIVE: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n[exclusive]\npaths = [\"Other/\"]\n";
+const OTHER_EXCLUSIVE: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Other/\"]\n";
 
 /// The repository of `held_lock_repo` with a shared file under `Other/`, and the policy change that turns `Assets/` shared
 /// and `Other/` exclusive, as a future to run once a hook is armed.
@@ -1592,6 +1601,9 @@ async fn converting_repo(
     let p = path(POLICY_PATH);
     let base = pointer(&h, "main", &p).await;
     let c = blob(&h, OTHER_EXCLUSIVE).await;
+    let holder = user("owner");
+    let lock = h.svc.checkout_on("main", &p, &holder, base);
+    lock.await.unwrap();
     let svc = h.svc.clone();
     let write = async move {
         svc.checkin_on(

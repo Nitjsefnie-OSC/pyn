@@ -467,7 +467,10 @@ impl Judged {
         let order = |r: &&Refusal| {
             matches!(
                 r.reason,
-                Reason::Converted { .. } | Reason::LatePolicy | Reason::Misplaced
+                Reason::Converted { .. }
+                    | Reason::LatePolicy
+                    | Reason::Misplaced
+                    | Reason::SharedPolicy(_)
             )
         };
         (self.guessed, all.iter().any(order), all.len())
@@ -694,7 +697,8 @@ impl Job<'_> {
                             }
                         }
                         // the version it restores has to be there before the push
-                        Reason::Restore { .. } => {
+                        // a push that begins there may reach the commit that unshares the policy
+                        Reason::Restore { .. } | Reason::SharedPolicy(_) => {
                             cut.breaks.insert(refusal.commit);
                         }
                         _ => {}
@@ -729,12 +733,13 @@ impl Job<'_> {
                 break;
             }
         }
-        // a new repository takes the default branch as its first push, which adds files back without a lock
-        let readded_only = best.as_ref().is_none_or(|b| {
+        // a new repository takes the default branch as its first push, which adds files back without a lock and is
+        // judged by the policy at its end
+        let whole_may_do = best.as_ref().is_none_or(|b| {
             let mut all = b.refused.values().flatten();
-            all.all(|r| matches!(r.reason, Reason::Readded { .. }))
+            all.all(|r| matches!(r.reason, Reason::Readded { .. } | Reason::SharedPolicy(_)))
         });
-        if self.target.is_none() && readded_only {
+        if self.target.is_none() && whole_may_do {
             let found = plan(&Cut {
                 limits: Limits::MOST,
                 inline: true,
@@ -879,6 +884,9 @@ impl Report<'_> {
                     continue;
                 }
                 Reason::RemovesPolicy => format!("deletes {POLICY_PATH}"),
+                Reason::SharedPolicy(why) => {
+                    format!("would end a push with a policy the server does not take: {why}")
+                }
                 Reason::BadPolicy(why) => format!(
                     "has a {POLICY_PATH} the server does not take: {}",
                     why.lines().next().unwrap_or_default()

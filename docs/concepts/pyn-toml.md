@@ -232,7 +232,8 @@ commit the branch contains.
 
 A policy change is a check-in of `.pyn/pyn.toml`, made by someone with the `edit_policy` permission. It can arrive through
 a pull request or as a direct commit; which one is the team's choice. The server validates the file before recording it: it
-must be UTF-8 TOML that parses with no unknown table or key, invalid value or contradictory entry. A file that fails is
+must be UTF-8 TOML that parses with no unknown table or key, invalid value or contradictory entry, and must not
+[share itself](#pyntoml-is-a-tracked-file). A file that fails is
 rejected with `invalid_rules`, and nothing changes, including the lock the committer holds. The new policy applies the
 moment the revision is recorded, with no restart, and a server that starts reads the head revision of each repository's
 file. Every write is judged under the policy stored when it is written, even on a server process that has not read the new
@@ -314,21 +315,21 @@ initial policy applies as above, including to branches with no policy commit in 
 
 ## `pyn.toml` is a tracked file
 
-`.pyn/pyn.toml` is an ordinary path in the repository, exclusive or shared as the team prefers. Unless it lists itself, it
-is **exclusive**, even when `meta.default` is `shared`. To share it, list it:
+`.pyn/pyn.toml` is a tracked path, and on a server it is **always exclusive**, whatever the entries and `meta.default`
+say: changing it takes its lock. It cannot be shared for now (decision #2702).
 
-```toml
-[shared]
-paths = [".pyn/pyn.toml"]
-```
-
-A change to the file's own mode is made under its current mode and takes effect once it lands. Any entry that covers the
-file counts as listing it, so a folder entry such as `.pyn/` works too.
+- A new policy that shares it is refused with `invalid_rules`: one where the entry that decides the file's own mode, by
+  [precedence](#precedence), is under `[shared]` (`".pyn/pyn.toml"`, a folder such as `.pyn/`, or a glob such as
+  `**/*.toml` with nothing more specific under `[exclusive]`). Listing it under `[exclusive]` is always fine. A push is
+  judged by the policy it leaves in force, so an earlier commit of the same push may still share it. `pyn commit` on the
+  default branch refuses such a file when the server can be asked which branch that is; offline, the push refuses it.
+- A policy stored before this rule, a `PYN_CONFIG` file or a stored initial policy that shares it still loads; the file
+  is exclusive all the same. The next change to the policy has to drop the entry.
+- A branch version of the file written while it was shared is a [stranded version](#stranded-versions) like any other: a
+  merge reports it as an `exclusive_conversion` conflict.
 
 The very first `pyn.toml` is the owner's initial policy. It is accepted as submitted, without a lock (it still needs
-`edit_policy`), and the mode it declares for itself applies from that revision, so a repository can be created with a
-shared `pyn.toml`. Until it exists, the initial policy applies. The first revision records the mode
-it declares for itself, like any other revision records the mode in force. Only the first revision skips the lock: once any
+`edit_policy`). Until it exists, the initial policy applies. Only the first revision skips the lock: once any
 revision exists, a submission that claims to be the first is rejected as a stale base.
 
 Creating a repository makes the server commit the starter text as its first `.pyn/pyn.toml`, a visible file the owner edits

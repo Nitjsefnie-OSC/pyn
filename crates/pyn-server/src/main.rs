@@ -650,6 +650,14 @@ async fn main() -> anyhow::Result<()> {
         rules,
     )
     .with_initial_policy(&initial_policy)?;
+    if pyn_core::Rules::from_toml(&initial_policy)?
+        .check_new()
+        .is_err()
+    {
+        tracing::warn!(
+            "PYN_CONFIG lists .pyn/pyn.toml as shared; the file is kept exclusive all the same"
+        );
+    }
     if let Some(limit) = max_locks {
         repos = repos.with_default_max_locks(limit)?;
     }

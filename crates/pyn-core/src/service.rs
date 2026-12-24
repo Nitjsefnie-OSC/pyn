@@ -1838,6 +1838,13 @@ impl RepoService {
         self.parse_policy(content).await
     }
 
+    /// `check_policy_edit` for a policy about to take effect.
+    async fn check_new_policy(&self, who: &Principal, content: &ObjectId) -> Result<Rules> {
+        let rules = self.check_policy_edit(who, content).await?;
+        rules.check_new()?;
+        Ok(rules)
+    }
+
     /// Builds lock events for this repository, `None` when it is gone. `by` is who caused the change (`None` when the
     /// clock did); `forced_reason` is the reason of a forced release.
     async fn lock_events(
@@ -2374,6 +2381,7 @@ impl RepoService {
     pub async fn preview_policy(&self, who: &Principal, text: &str) -> Result<PolicyPreview> {
         who.require(Permission::EditPolicy)?;
         let new = Rules::from_toml(text)?;
+        new.check_new()?;
         let mut preview = self.conversions(&self.rules(), &new).await?;
         preview.stranded = self
             .stranded_versions(&preview.to_exclusive, &BTreeMap::new())
@@ -2490,7 +2498,7 @@ impl RepoService {
         } = write;
         let policy = path.as_str() == POLICY_PATH;
         let parsed = if policy {
-            Some(self.check_policy_edit(who, &content).await?)
+            Some(self.check_new_policy(who, &content).await?)
         } else {
             None
         };

@@ -1017,7 +1017,7 @@ impl RepoService {
         content: &ObjectId,
     ) -> Result<()> {
         if target.default {
-            self.check_policy_edit(who, content).await?;
+            self.check_new_policy(who, content).await?;
         }
         Ok(())
     }

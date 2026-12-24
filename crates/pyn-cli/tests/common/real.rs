@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 pub const SETUP_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 pub const PASSWORD: &str = "correct horse battery";
-pub const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n\
-                      [shared]\npaths = [\".pyn/pyn.toml\"]\n";
+pub const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
 
 fn server_binary() -> PathBuf {
     let pyn = Path::new(env!("CARGO_BIN_EXE_pyn"));

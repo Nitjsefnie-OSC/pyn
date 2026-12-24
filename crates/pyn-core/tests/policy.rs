@@ -6,13 +6,14 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessService, AuditAction, AuditQuery, AuditStore, Credential, Identity, ManualClock,
-    MetadataStore, Mode, NewRevision, ObjectId, Permission, Principal, PynError, RepoPath,
-    RepoService, Repositories, RevisionId, Rules, UserId,
+    AccessService, AuditAction, AuditQuery, AuditStore, ChangesetItem, ConflictKind, Credential,
+    FastForward, Identity, ManualClock, MergeRequest, MetadataStore, Mode, NewRevision, ObjectId,
+    Permission, Principal, PynError, RepoPath, RepoService, Repositories, RevisionId, Rules,
+    UserId,
 };
 
 const POLICY: &str = ".pyn/pyn.toml";
-const SHARED_POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+const SHARES_ITSELF: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
 const SHARED_POLICY_ALL: &str = "[meta]\ndefault = \"shared\"\n";
 const EXCLUSIVE_POLICY: &str =
     "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
@@ -110,6 +111,26 @@ async fn blob(svc: &RepoService, text: &str) -> ObjectId {
     svc.upload_blob(text.as_bytes().to_vec()).await.unwrap()
 }
 
+/// A policy revision written straight to the store, as one from before a rule.
+fn stored_policy(content: ObjectId) -> NewRevision {
+    NewRevision {
+        path: path(POLICY),
+        content,
+        file_mode: pyn_core::FileMode::Regular,
+        author: UserId::new("alice"),
+        person: pyn_core::Person::for_user(&UserId::new("alice"), None),
+        message: "stored".into(),
+        created_at: Utc::now(),
+        restored_from: None,
+        mode: Mode::Exclusive,
+        deleted: false,
+        size: 0,
+        changeset: None,
+        from_client: false,
+        pieces: Vec::new(),
+    }
+}
+
 async fn put_policy(
     svc: &RepoService,
     who: &Principal,
@@ -127,18 +148,14 @@ async fn the_first_policy_file_is_accepted_without_a_lock_and_applies_at_once() 
     let svc = make_repo(&w, "game").await;
     assert_eq!(svc.mode_for(&path("Source/a.cpp")), Mode::Exclusive);
 
-    let rev = put_policy(&svc, &admin("alice"), SHARED_POLICY, None)
+    let rev = put_policy(&svc, &admin("alice"), EXCLUSIVE_POLICY, None)
         .await
         .unwrap();
     assert_eq!(rev.id, RevisionId(1));
-    assert_eq!(
-        rev.mode,
-        Some(Mode::Shared),
-        "the mode it declares for itself"
-    );
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
     assert_eq!(svc.mode_for(&path("Source/a.cpp")), Mode::Shared);
     assert_eq!(svc.mode_for(&path("Content/a.umap")), Mode::Exclusive);
-    assert_eq!(svc.mode_for(&path(POLICY)), Mode::Shared);
+    assert_eq!(svc.mode_for(&path(POLICY)), Mode::Exclusive);
 }
 
 #[tokio::test]
@@ -156,7 +173,7 @@ async fn the_first_policy_file_that_leaves_itself_unlisted_is_recorded_exclusive
 async fn changing_policy_needs_the_policy_permission() {
     let w = world();
     let svc = make_repo(&w, "game").await;
-    let err = put_policy(&svc, &writer("bob"), SHARED_POLICY, None)
+    let err = put_policy(&svc, &writer("bob"), EXCLUSIVE_POLICY, None)
         .await
         .unwrap_err();
     assert!(
@@ -171,7 +188,7 @@ async fn changing_policy_needs_the_policy_permission() {
     svc.checkout(&path(POLICY), &UserId::new("bob"), Some(RevisionId(1)))
         .await
         .unwrap();
-    let err = put_policy(&svc, &writer("bob"), SHARED_POLICY, Some(1))
+    let err = put_policy(&svc, &writer("bob"), EXCLUSIVE_POLICY, Some(1))
         .await
         .unwrap_err();
     assert!(
@@ -236,7 +253,7 @@ async fn later_revisions_of_an_exclusive_policy_file_need_the_lock() {
         .await
         .unwrap();
 
-    let err = put_policy(&svc, &alice, SHARED_POLICY, Some(1))
+    let err = put_policy(&svc, &alice, EXCLUSIVE_POLICY, Some(1))
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
@@ -248,30 +265,102 @@ async fn later_revisions_of_an_exclusive_policy_file_need_the_lock() {
     let rev = put_policy(
         &svc,
         &alice,
-        "[exclusive]\npaths = [\"Source/\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n",
+        "[exclusive]\npaths = [\"Source/\"]\n",
         Some(1),
     )
     .await
     .unwrap();
-    assert_eq!(
-        rev.mode,
-        Some(Mode::Exclusive),
-        "made under the mode in force"
-    );
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
     assert_eq!(svc.mode_for(&path("Source/a.cpp")), Mode::Exclusive);
-    assert_eq!(svc.mode_for(&path(POLICY)), Mode::Shared);
+    assert_eq!(svc.mode_for(&path(POLICY)), Mode::Exclusive);
 }
 
 #[tokio::test]
-async fn a_shared_policy_file_needs_no_lock_after_the_bootstrap() {
+async fn a_new_policy_that_shares_itself_is_refused() {
     let w = world();
     let svc = make_repo(&w, "game").await;
     let alice = admin("alice");
-    put_policy(&svc, &alice, SHARED_POLICY, None).await.unwrap();
-    let rev = put_policy(&svc, &alice, &format!("{SHARED_POLICY}\n"), Some(1))
+    for bad in [SHARES_ITSELF, "[shared]\npaths = [\".pyn/\"]\n"] {
+        let err = put_policy(&svc, &alice, bad, None).await.unwrap_err();
+        assert_eq!(err.code(), "invalid_rules", "{bad}: {err}");
+        let err = svc.preview_policy(&alice, bad).await.unwrap_err();
+        assert_eq!(err.code(), "invalid_rules", "{bad}: {err}");
+    }
+    assert!(svc.head(&path(POLICY)).await.unwrap().is_none());
+    // The exact entry decides over the glob.
+    let exact = "[shared]\npaths = [\"**/*.toml\"]\n[exclusive]\npaths = [\".pyn/pyn.toml\"]\n";
+    put_policy(&svc, &alice, exact, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stored_policy_that_shares_itself_opens_with_the_file_exclusive() {
+    let w = world();
+    make_repo(&w, "game").await;
+    let svc = open(&w, "game").await;
+    let rec = w
+        .meta
+        .find_repo(&UserId::new("alice"), "game")
+        .await
+        .unwrap()
+        .unwrap();
+    let shared = |content| NewRevision {
+        mode: Mode::Shared,
+        ..stored_policy(content)
+    };
+    let stored = shared(blob(&svc, SHARES_ITSELF).await);
+    w.meta
+        .commit_revision(&rec.id, stored, None, None, Utc::now())
         .await
         .unwrap();
-    assert_eq!((rev.id, rev.mode), (RevisionId(2), Some(Mode::Shared)));
+    // A branch with its own version, made while the file could still be shared.
+    let alice = admin("alice");
+    svc.create_branch(&alice, "old", None).await.unwrap();
+    let own = format!("# old\n{SHARES_ITSELF}");
+    let item = ChangesetItem {
+        revision: shared(blob(&svc, &own).await),
+        expected_head: Some(RevisionId(1)).into(),
+        lock_holder: None,
+    };
+    w.meta
+        .commit_changeset_on(&rec.id, "old", vec![item], Utc::now(), None)
+        .await
+        .unwrap();
+
+    let copy = build(&w, Rules::empty());
+    let svc = copy.open("alice", "game").await.unwrap().service;
+    let active = svc.active_policy().await.unwrap();
+    assert!(active.from_file && active.warning.is_none());
+    assert_eq!(svc.mode_for(&path("Source/a.cpp")), Mode::Shared);
+    assert_eq!(svc.mode_for(&path(POLICY)), Mode::Exclusive);
+
+    let main = svc.head_of("main").await.unwrap();
+    let merge = MergeRequest {
+        source: "old".to_string(),
+        target: Some("main".to_string()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    let err = svc.merge(&alice, merge.clone()).await.unwrap_err();
+    assert_eq!(err.code(), "invalid_rules", "{err}");
+    assert_eq!(svc.head_of("main").await.unwrap(), main);
+
+    let err = put_policy(&svc, &alice, EXCLUSIVE_POLICY, Some(1))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    svc.checkout(&path(POLICY), &alice.user, Some(RevisionId(1)))
+        .await
+        .unwrap();
+    let rev = put_policy(&svc, &alice, EXCLUSIVE_POLICY, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
+
+    let preview = svc.merge_preview(&merge).await.unwrap();
+    let kinds: Vec<_> = preview.conflicts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [ConflictKind::ExclusiveConversion]);
 }
 
 #[tokio::test]
@@ -281,7 +370,7 @@ async fn the_bootstrap_only_applies_while_no_revision_exists() {
     put_policy(&svc, &admin("alice"), EXCLUSIVE_POLICY, None)
         .await
         .unwrap();
-    let err = put_policy(&svc, &admin("alice"), SHARED_POLICY, None)
+    let err = put_policy(&svc, &admin("alice"), EXCLUSIVE_POLICY, None)
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
@@ -474,30 +563,9 @@ async fn a_stored_policy_that_no_longer_parses_fails_the_repository_closed() {
         .await
         .unwrap()
         .unwrap();
-    let bad = blob(&svc, "[exlusive]\n").await;
+    let bad = stored_policy(blob(&svc, "[exlusive]\n").await);
     w.meta
-        .commit_revision(
-            &rec.id,
-            NewRevision {
-                path: path(POLICY),
-                content: bad,
-                file_mode: pyn_core::FileMode::Regular,
-                author: UserId::new("alice"),
-                person: pyn_core::Person::for_user(&UserId::new("alice"), None),
-                message: "old".into(),
-                created_at: Utc::now(),
-                restored_from: None,
-                mode: Mode::Exclusive,
-                deleted: false,
-                size: 0,
-                changeset: None,
-                from_client: false,
-                pieces: Vec::new(),
-            },
-            None,
-            None,
-            Utc::now(),
-        )
+        .commit_revision(&rec.id, bad, None, None, Utc::now())
         .await
         .unwrap();
     let restarted = build(&w, Rules::empty());
@@ -512,12 +580,12 @@ async fn the_active_policy_is_the_file_the_initial_policy_or_the_initial_policy_
     let none = svc.active_policy().await.unwrap();
     assert!(!none.from_file && none.commit.is_none() && none.warning.is_none());
 
-    put_policy(&svc, &admin("alice"), SHARED_POLICY, None)
+    put_policy(&svc, &admin("alice"), EXCLUSIVE_POLICY, None)
         .await
         .unwrap();
     let file = svc.active_policy().await.unwrap();
     assert!(file.from_file && file.commit.is_some() && file.warning.is_none());
-    assert_eq!(file.rules.entries().len(), 2);
+    assert_eq!(file.rules.entries().len(), 1);
 
     let rec = w
         .meta
@@ -525,30 +593,9 @@ async fn the_active_policy_is_the_file_the_initial_policy_or_the_initial_policy_
         .await
         .unwrap()
         .unwrap();
-    let bad = blob(&svc, "[exlusive]\n").await;
+    let bad = stored_policy(blob(&svc, "[exlusive]\n").await);
     w.meta
-        .commit_revision(
-            &rec.id,
-            NewRevision {
-                path: path(POLICY),
-                content: bad,
-                file_mode: pyn_core::FileMode::Regular,
-                author: UserId::new("alice"),
-                person: pyn_core::Person::for_user(&UserId::new("alice"), None),
-                message: "bad".into(),
-                created_at: Utc::now(),
-                restored_from: None,
-                mode: Mode::Exclusive,
-                deleted: false,
-                size: 0,
-                changeset: None,
-                from_client: false,
-                pieces: Vec::new(),
-            },
-            Some(RevisionId(1)),
-            None,
-            Utc::now(),
-        )
+        .commit_revision(&rec.id, bad, Some(RevisionId(1)), None, Utc::now())
         .await
         .unwrap();
     let invalid = svc.active_policy().await.unwrap();
@@ -775,7 +822,7 @@ async fn another_server_copy_sees_a_policy_change_on_its_next_request() {
     let svc_b = copy_b.open("alice", "game").await.unwrap().service;
     assert_eq!(svc_b.mode_for(&path("Source/a.cpp")), Mode::Exclusive);
 
-    put_policy(&svc_a, &admin("alice"), SHARED_POLICY, None)
+    put_policy(&svc_a, &admin("alice"), EXCLUSIVE_POLICY, None)
         .await
         .unwrap();
     let svc_b = copy_b.open("alice", "game").await.unwrap().service;

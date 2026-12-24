@@ -303,6 +303,8 @@ impl RepoService {
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
+        // The policy the push leaves in force; versions before it are only history.
+        let mut landed: Option<Arc<Rules>> = None;
         for record in records {
             if !line.contains(&record.id) {
                 let parent_rules = match record.parents.first() {
@@ -493,6 +495,7 @@ impl RepoService {
             if let Some(rules_in) = arriving {
                 has_policy = true;
                 rules = Arc::new(rules_in);
+                landed = Some(rules.clone());
             }
             let mut unlocked = Vec::new();
             if let Some(new) = policy {
@@ -501,6 +504,7 @@ impl RepoService {
                 }
                 has_policy = true;
                 rules = Arc::new(new);
+                landed = Some(rules.clone());
             }
             for item in &items {
                 if item.deleted {
@@ -551,6 +555,9 @@ impl RepoService {
                 known,
                 side: false,
             });
+        }
+        if let Some(policy) = landed {
+            policy.check_new()?;
         }
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
         let now = self.clock.now();
@@ -867,7 +874,7 @@ impl RepoService {
             } else if entry.mode.is_tree() {
                 return Ok(None);
             } else {
-                return self.check_policy_edit(who, &entry.id).await.map(Some);
+                return self.check_new_policy(who, &entry.id).await.map(Some);
             }
         }
         Ok(None)

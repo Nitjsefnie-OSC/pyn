@@ -346,21 +346,42 @@ impl Rules {
         &self.entries
     }
 
-    /// The policy file is exclusive unless an entry covers it, whatever `meta.default` says.
+    /// The policy file is always exclusive, whatever the entries say (decision #2702).
     pub fn mode_for(&self, path: &RepoPath) -> Mode {
         self.matching(path).mode
     }
 
     /// The mode of `path` and the entry that decided it.
     pub fn matching(&self, path: &RepoPath) -> PathMatch {
-        self.listed(path).unwrap_or(PathMatch {
-            mode: if path.as_str() == POLICY_PATH {
+        let policy = path.as_str() == POLICY_PATH;
+        let found = self
+            .listed(path)
+            .filter(|m| !policy || m.mode == Mode::Exclusive);
+        found.unwrap_or(PathMatch {
+            mode: if policy {
                 Mode::Exclusive
             } else {
                 self.default
             },
             rule: None,
         })
+    }
+
+    /// Refuses a new policy that shares the policy file; a stored one still loads.
+    pub fn check_new(&self) -> Result<()> {
+        let path = RepoPath::from_stored(POLICY_PATH)?;
+        let shared = self.listed(&path).filter(|m| m.mode == Mode::Shared);
+        match shared
+            .and_then(|m| m.rule)
+            .and_then(|i| self.entries.get(i))
+        {
+            None => Ok(()),
+            Some(entry) => Err(PynError::InvalidRules(format!(
+                "{POLICY_PATH} cannot be shared for now, and {:?} under [shared] covers it: remove that entry, or \
+                 list {POLICY_PATH} under [exclusive]",
+                entry.pattern
+            ))),
+        }
     }
 
     fn listed(&self, path: &RepoPath) -> Option<PathMatch> {
@@ -499,7 +520,7 @@ paths = [
     }
 
     #[test]
-    fn the_policy_file_is_exclusive_unless_an_entry_covers_it() {
+    fn the_policy_file_is_always_exclusive() {
         let policy = p(POLICY_PATH);
         assert_eq!(Rules::empty().mode_for(&policy), Mode::Exclusive);
         let shared_default = rules("[meta]\ndefault = \"shared\"\n");
@@ -507,11 +528,14 @@ paths = [
         assert_eq!(shared_default.mode_for(&p("a.txt")), Mode::Shared);
         for listing in [".pyn/pyn.toml", ".pyn/", "**/pyn.toml"] {
             let r = rules(&format!("[shared]\npaths = [\"{listing}\"]\n"));
-            assert_eq!(r.mode_for(&policy), Mode::Shared, "{listing}");
+            assert_eq!(r.mode_for(&policy), Mode::Exclusive, "{listing}");
+            assert!(r.check_new().is_err(), "{listing}");
         }
         let listed_exclusive =
             rules("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\".pyn/\"]\n");
         assert_eq!(listed_exclusive.mode_for(&policy), Mode::Exclusive);
+        assert!(listed_exclusive.check_new().is_ok());
+        assert!(rules(DEFAULT_INITIAL_POLICY).check_new().is_ok());
     }
 
     #[test]

@@ -425,6 +425,95 @@ fn an_exclusive_path_both_commits_changed_is_a_conflict_even_under_the_lock() {
 }
 
 #[test]
+fn a_new_file_the_published_policy_shares_conflicts_by_content() {
+    let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+    let (env, ws) = with_seeded(&[(".pyn/pyn.toml", policy)]);
+    let path = "Source/new.cpp";
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, path, "topic\n", "topic adds it");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, path, "main\n", "main adds it");
+
+    let err = env.fails(&ws, "alice", &["rebase", "topic"]);
+    assert!(
+        err.contains(&format!("CONFLICT (content): Merge conflict in {path}\n")),
+        "{err}"
+    );
+    assert!(
+        !err.contains("exclusive") && !err.contains("pyn lock"),
+        "{err}"
+    );
+    let marked = read(&ws, path);
+    assert!(marked.contains("<<<<<<< HEAD\ntopic\n"), "{marked}");
+    assert!(marked.contains("=======\nmain\n>>>>>>> "), "{marked}");
+
+    write(&ws, path, "both\n");
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["rebase", "--continue"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(git(&ws, &["show", "origin/main:Source/new.cpp"]), "both\n");
+}
+
+const LISTED: &str = "Source/listed.cpp";
+const UNLISTED: &str = "Source/unlisted.cpp";
+
+fn add_new_files(env: &Env, ws: &Path, text: &str) {
+    write(ws, LISTED, text);
+    write(ws, UNLISTED, text);
+    env.ok(ws, "alice", &["add", LISTED, UNLISTED]);
+    env.ok(ws, "alice", &["commit", "-m", "new files"]);
+}
+
+/// Commits a policy file that makes `LISTED` exclusive and shares the rest, then both files.
+fn add_policy_and_new_files(env: &Env, ws: &Path) {
+    let policy = format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"{LISTED}\"]\n");
+    commit_local(env, ws, ".pyn/pyn.toml", &policy, "policy");
+    add_new_files(env, ws, "base\n");
+}
+
+fn assert_conflicts_by_the_policy_of(env: &Env, ws: &Path, base: &str) {
+    let err = env.fails(ws, "alice", &["rebase", base]);
+    for line in [
+        format!("CONFLICT (exclusive): {LISTED} is exclusive"),
+        format!("CONFLICT (content): Merge conflict in {UNLISTED}\n"),
+    ] {
+        assert!(err.contains(&line), "{err}");
+    }
+}
+
+#[test]
+fn the_policy_file_of_the_new_base_gives_new_files_their_mode() {
+    let (env, ws) = with_local();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    add_policy_and_new_files(&env, &ws);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    add_new_files(&env, &ws, "main\n");
+    assert_conflicts_by_the_policy_of(&env, &ws, "topic");
+}
+
+#[test]
+fn a_policy_file_only_the_server_holds_the_content_of_is_read_from_it() {
+    let (env, ws) = with_local();
+    let other = env.dir("other");
+    let source = env.source(REPO);
+    let clone = [
+        "clone",
+        "--local-store",
+        source.as_str(),
+        other.to_str().unwrap(),
+    ];
+    env.ok(&env.dir("home"), "alice", &clone);
+    let other = pyn_git::canonicalize(&other).unwrap();
+    env.server_branch(&other, "alice", "feature");
+    add_policy_and_new_files(&env, &other);
+    env.ok(&other, "alice", &["push"]);
+
+    env.ok(&ws, "alice", &["fetch"]);
+    add_new_files(&env, &ws, "main\n");
+    assert_conflicts_by_the_policy_of(&env, &ws, "origin/feature");
+}
+
+#[test]
 fn staged_changes_and_an_unfetched_branch_stop_it_before_anything_changes() {
     let (env, ws) = with_local();
     write(&ws, "Source/b.cpp", "staged\n");

@@ -294,6 +294,107 @@ fn an_exclusive_path_only_the_picked_commit_changed_is_taken() {
     assert!(err.contains("lock required"), "{err}");
 }
 
+const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+
+fn policy_requests(env: &Env) -> usize {
+    let asked = env.take_requests();
+    asked.iter().filter(|r| r.ends_with("/policy")).count()
+}
+
+#[test]
+fn a_new_file_the_published_policy_shares_conflicts_by_content() {
+    let (env, ws) = seeded();
+    env.seed("alice", ".pyn/pyn.toml", POLICY, None);
+    env.ok(&ws, "alice", &["pull"]);
+    let path = "Source/new.cpp";
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, path, "theirs\n", "topic adds it");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, path, "ours\n", "main adds it");
+
+    env.take_requests();
+    let err = env.fails(&ws, "alice", &["cherry-pick", "topic"]);
+    assert!(
+        err.contains(&format!("CONFLICT (content): Merge conflict in {path}\n")),
+        "{err}"
+    );
+    assert!(
+        !err.contains("exclusive") && !err.contains("pyn lock"),
+        "{err}"
+    );
+    assert_eq!(policy_requests(&env), 0, "the policy file decides");
+    let marked = read(&ws, path);
+    assert!(marked.contains("<<<<<<< HEAD\nours\n"), "{marked}");
+    assert!(marked.contains("=======\ntheirs\n>>>>>>> "), "{marked}");
+
+    write(&ws, path, "both\n");
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "third", &[]), path), "both\n");
+}
+
+/// Commits the same text in each of `paths`.
+fn commit_all(env: &Env, ws: &Path, paths: &[&str], text: &str, message: &str) {
+    for path in paths {
+        write(ws, path, text);
+    }
+    env.ok(ws, "alice", &[&["add"], paths].concat());
+    env.ok(ws, "alice", &["commit", "-m", message]);
+}
+
+#[test]
+fn with_no_policy_file_the_initial_policy_gives_new_files_their_mode() {
+    let (env, ws) = seeded();
+    let (shared, exclusive) = ("Source/new.cpp", "Content/new.obj");
+    let both = [shared, exclusive];
+    commit_all(&env, &ws, &both, "one\ntwo\nthree\n", "new files");
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_all(&env, &ws, &both, "ONE\ntwo\nthree\n", "first line");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_all(&env, &ws, &both, "one\ntwo\nTHREE\n", "last line");
+
+    env.take_requests();
+    let err = env.fails(&ws, "alice", &["cherry-pick", "topic"]);
+    assert!(
+        err.contains(&format!("CONFLICT (exclusive): {exclusive}")) && err.contains("pyn lock"),
+        "{err}"
+    );
+    assert!(!err.contains(shared), "{err}");
+    assert_eq!(policy_requests(&env), 1, "asked once for both files");
+    assert_eq!(read(&ws, shared), "ONE\ntwo\nTHREE\n");
+    assert_eq!(read(&ws, exclusive), "one\ntwo\nTHREE\n");
+
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", exclusive]);
+    env.ok(&ws, "alice", &["add", exclusive]);
+    let err = env.fails(&ws, "alice", &["cherry-pick", "--continue"]);
+    assert!(err.contains(&format!("pyn lock {exclusive}")), "{err}");
+    env.ok(&ws, "alice", &["lock", exclusive]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    env.ok(&ws, "alice", &["push"]);
+}
+
+#[test]
+fn a_new_file_is_exclusive_when_only_the_picked_commit_has_a_policy_file() {
+    let (env, ws) = seeded();
+    let path = "Source/new.cpp";
+    commit_local(&env, &ws, path, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    // In the picked commit itself, so the policy it brings must not pass for the branch's own.
+    write(&ws, ".pyn/pyn.toml", POLICY);
+    env.ok(&ws, "alice", &["add", ".pyn/pyn.toml"]);
+    commit_local(&env, &ws, path, "ONE\ntwo\nthree\n", "policy and edit");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, path, "one\ntwo\nTHREE\n", "main edit");
+
+    let err = env.fails(&ws, "alice", &["cherry-pick", "topic"]);
+    assert!(
+        err.contains(&format!("CONFLICT (exclusive): {path}")),
+        "{err}"
+    );
+    assert_eq!(read(&ws, path), "one\ntwo\nTHREE\n");
+}
+
 #[test]
 fn local_edits_and_staged_changes_stop_it_before_anything_changes() {
     let (env, ws) = with_feature();

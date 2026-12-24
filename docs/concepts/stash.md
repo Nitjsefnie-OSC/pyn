@@ -72,7 +72,7 @@ An edit to an exclusive file needs its lock, wherever the edit sits. In a worksp
 - `pop`, `apply` and `branch` refuse to put back an exclusive file whose lock you no longer hold, also when it lapsed or
   somebody else has it. Nothing changes and the entry stays; lock the file and run the command again.
 - When somebody published a newer revision in between, an exclusive file is a conflict, never merged or replaced.
-- A new file needs no lock, as [elsewhere](enforcement.md#new-files-need-no-lock).
+- A new file needs no lock (one at a deleted path needs it to be pushed), as [elsewhere](enforcement.md#new-files-need-no-lock).
 
 The server is asked only when an exclusive file is concerned, so stashing shared files works offline. With no server there
 are no locks and none is checked.

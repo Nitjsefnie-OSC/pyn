@@ -317,7 +317,7 @@ repository is readable without credentials). A client that keeps commits and tre
   be in the push or already stored (`push_invalid`).
 - Changing or deleting an exclusive file needs the pusher's live lock at the moment of the push (`lock_required`, or
   `lock_held` when someone else has it); a lapsed lease is refused. The file counts when the branch has it, or an earlier
-  commit of the push or a merged side brought it in. Adding a file needs no lock, though someone else's lock on its path
+  commit of the push or a merged side brought it in, and when anything in its history has had a file there. Adding a file at a new path needs no lock, though someone else's lock on its path
   still refuses it ([new files](enforcement.md#new-files-need-no-lock)). The lock is used up with the path's last revision in the push, so a push may carry several
   commits that edit it. Each revision is based on the branch's pointer for the path as the commits before it leave it
   ([branches](branches.md)), not on the newest revision of another branch.
@@ -439,7 +439,8 @@ second parent:
   way. A version the branch already held before the push is not diverged, even when a policy commit earlier in the same
   push made its path exclusive: the edit came first, so a merge that takes it needs no lock. A file the push adds from
   nothing is not diverged from a deletion of the same path on the other side either: the merge records a new revision that
-  follows both, with no lock.
+  follows both. It needs no lock on a branch that never had the path; one that has deleted it needs the pusher's lock
+  ([new files](enforcement.md#new-files-need-no-lock)).
 - A content the tree gives a path that is neither pointer's is a new revision, so an exclusive file the branch has needs the
   lock then too. A path the tree removes is a deletion revision.
 - A policy file the merge adopts on the default branch is checked and applied like an arriving policy (`edit_policy` permission,

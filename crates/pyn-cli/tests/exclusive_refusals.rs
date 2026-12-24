@@ -745,3 +745,55 @@ fn locking_a_folder_is_refused_with_path_is_folder_and_a_trailing_slash_does_not
     }
     env.ok(&ws, "alice", &["lock", MAP]);
 }
+
+/// Decision #2666: a deleted exclusive path takes content again only under the lock, which a stale copy cannot get.
+#[test]
+fn a_deleted_path_needs_pyn_lock_before_a_file_is_added_there_again() {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    let ws = clone_with(&env, "ws", &["--local-store"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "remove"]);
+    env.ok(&ws, "alice", &["push"]);
+
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]);
+    let (_, err) = refused(&env, &ws, "alice", &["lock", MAP]);
+    assert!(err.contains("stale_base"), "{err}");
+    write(&ws, MAP, "old map, edited");
+    env.ok(&ws, "alice", &["add", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "bring it back"]);
+    let (_, err) = refused(&env, &ws, "alice", &["push"]);
+    assert!(err.contains("pyn lock"), "{err}");
+
+    let other = clone_with(&env, "other", &["--local-store"]);
+    std::fs::create_dir_all(other.join("Content")).unwrap();
+    write(&other, MAP, "unrelated");
+    env.ok(&other, "bob", &["add", MAP]);
+    env.ok(&other, "bob", &["commit", "-m", "new map"]);
+    let (code, err) = refused(&env, &other, "bob", &["push"]);
+    assert_eq!(code, 128);
+    assert!(err.contains("pyn lock"), "{err}");
+    env.ok(&other, "bob", &["lock", MAP]);
+    env.ok(&other, "bob", &["push"]);
+    assert_eq!(env.ok(&other, "bob", &["get", MAP]), "unrelated");
+}
+
+#[test]
+fn a_server_commit_at_a_deleted_path_names_pyn_lock() {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    let ws = clone_with(&env, "ws", &["--no-local-store"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "remove"]);
+
+    std::fs::create_dir_all(ws.join("Content")).unwrap();
+    write(&ws, MAP, "unrelated");
+    env.ok(&ws, "alice", &["add", MAP]);
+    let (_, err) = refused(&env, &ws, "alice", &["commit", "-m", "x"]);
+    assert!(err.contains("pyn lock"), "{err}");
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "x"]);
+    assert_eq!(env.ok(&ws, "alice", &["get", MAP]), "unrelated");
+}

@@ -350,7 +350,8 @@ you are inside the workspace and take paths relative to your current directory.
   `<path> needs its lock before it can be pushed: pyn lock <path>`. Restoring a file and `lockable` files in a git repository
   say the same. A new file needs no lock
   ([new files](enforcement.md#new-files-need-no-lock)). A file a local commit changed that the server has since deleted
-  is not new, and keeping it needs the lock. `pyn status` marks a file that needs one: `STATE` says
+  is not new, and keeping it needs the lock. Neither is a file added at a path the branch deleted earlier: `pyn push` is
+  refused until you run `pyn lock <path>`, although `pyn status` does not mark it beforehand. `pyn status` marks a file that needs one: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
   many files `pyn push` will refuse. A lock held by you shows nothing. See [Local commits](#local-commits).
 - **`pyn update`** downloads new and newer files and removes those the server deleted. `pyn pull` does the same after its

@@ -86,15 +86,21 @@ nothing but errors with `-q`. A failure is `fatal: ...` with exit `128`; an unsu
 (served in process, see [Local paths](transports.md#local-paths-and-file-urls)) are always git; a relative name such as `repo` is a local path only when that folder is a git repository, else it is read as `owner/name`. A bare `owner/name` is a pyn server
 repository on the configured server, and `<server>/owner/name` over `http(s)` is a pyn server when the server says so. For an
 `http(s)` address whose last two path segments could be `owner/name`, pyn asks the part in front of them for
-`/openapi.json`, without credentials and within three seconds, and calls it a pyn server only when the answer is a JSON document
+`/openapi.json`, without credentials, and calls it a pyn server only when the answer is a JSON document
 that lists the `/v1/registration` route. A 404, another status, another document, or a URL with fewer than three path segments
 (`https://host/repo.git`, which has no `owner/name`) means a git host and is cloned as git with no probe. Nothing is printed about
 the probe on success.
 
-The probe can be inconclusive: a refused connection, a timeout, a TLS failure or a `5xx`. pyn then tries git, and when that fails
-the error ends with a `hint:` line saying the address gave no answer as a pyn server and may be one that is down. A pyn
-server that is down therefore shows up as a git failure, plus that hint. There is no flag to force either side; use `owner/name`
-with `--server`, or an `ssh://` URL, to be exact.
+The probe goes through git's `http.proxy` when it is set for that address (the `NO_PROXY` hosts excepted), and is repeated
+without it when the proxy gives no answer. Calls to a pyn server do not read `http.proxy`: a server reachable only through a
+proxy needs `HTTPS_PROXY` or `HTTP_PROXY`.
+
+The probe can be inconclusive: a refused connection, a timeout (15 seconds to connect, 30 in all), a TLS failure or a `5xx`.
+pyn then asks the address as a git remote, so a git host that only fails the probe still clones. When no git repository answers
+either, the failure is `<server> did not answer as a pyn server (<why>), and no git repository answered there: <git's error>`
+(`128`), with a `hint:` to check the address and that the server is running; this applies when the address cannot be connected
+to or names no repository, and a refused credential is reported as git's error alone. git has no probe and reports only its own error.
+There is no flag to force either side; use `owner/name` with `--server`, or an `ssh://` URL, to be exact.
 
 **What it does.** The directory defaults as git names it: the last path part of the URL without a trailing slash, `/.git` or
 `.git` (a scp-like `host:path` and a URL with only a host work too), plus `.git` for `--bare`. A target that exists and is not an

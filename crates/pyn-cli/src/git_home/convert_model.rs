@@ -13,6 +13,10 @@ use crate::policy::{POLICY_PATH, Policy};
 
 /// Most file changes across the commits of one push.
 pub(super) const MAX_PUSH_CHANGES: usize = 50_000;
+/// What the server takes of an import, the first push to a repository with no commits.
+pub(super) const MAX_IMPORT_COMMITS: usize = 20_000;
+pub(super) const MAX_IMPORT_MERGES: usize = 500;
+pub(super) const MAX_IMPORT_CHANGES: usize = 250_000;
 
 /// A policy and the modes it was asked for, as matching a path against every glob is slow.
 pub(super) struct Ruled {
@@ -32,7 +36,7 @@ impl Ruled {
         self.policy.locks_something()
     }
 
-    fn mode(&self, history: &History, path: usize) -> Mode {
+    pub(super) fn mode(&self, history: &History, path: usize) -> Mode {
         let mut modes = self.modes.borrow_mut();
         let mode = || self.policy.mode_for(history.text(path));
         *modes.entry(path).or_insert_with(mode)
@@ -47,6 +51,11 @@ pub(super) type ReadPolicy<'a> = &'a dyn Fn(&ObjectId) -> Result<Rc<Ruled>, Stri
 pub(super) enum Reason {
     /// It changes a file that needs a lock.
     Locked {
+        path: usize,
+        merge: bool,
+    },
+    /// It adds back a file the branch has deleted, which takes a lock.
+    Readded {
         path: usize,
         merge: bool,
     },
@@ -330,6 +339,9 @@ impl<'a> Server<'a> {
                 .collect(),
             ours: HashMap::new(),
         });
+        // The commits whose history the branch has, with what each merge of the push brought in.
+        let mut past: Vec<usize> = tip.into_iter().chain(start).collect();
+        past.retain(|c| self.stored.contains_key(c));
         let mut side_rules: HashMap<usize, Rules> = HashMap::new();
         let mut judged: Vec<Judged> = Vec::new();
         let (mut policies, mut arrivals) = (Vec::new(), Vec::new());
@@ -397,6 +409,9 @@ impl<'a> Server<'a> {
                 out.insert(refuse(Reason::Misplaced));
             }
             previous = Some(commit);
+            if known {
+                past.push(commit);
+            }
             let touches = |p: usize| Some(p) == self.policy_path;
             if known && on_default && changes.iter().any(|c| touches(c.path)) {
                 out.insert(refuse(Reason::LatePolicy));
@@ -411,26 +426,31 @@ impl<'a> Server<'a> {
                         (rules, rules_id) = (self.rules_of(theirs), Some(theirs));
                     }
                     let merged = self.merge(chain, second, changes, &rules);
-                    if on_default {
-                        let unheld = self.unheld_replacements(tip, &merged.adopted, &rules);
-                        let locked = unheld.map(|path| Reason::Locked { path, merge: true });
-                        out.extend(locked.map(refuse));
-                        if let Some((_, rev)) = merged.adopted.iter().find(|(p, _)| touches(*p)) {
-                            match self.version(*rev) {
-                                _ if known => out.insert(refuse(Reason::LatePolicy)),
-                                None => out.insert(refuse(Reason::RemovesPolicy)),
-                                Some(_) if pending(self.commit_of(*rev)) => {
-                                    out.insert(refuse(Reason::Misplaced))
+                    let unheld =
+                        self.unheld_arrivals((tip, &past), &merged.adopted, &rules, on_default);
+                    let locked = unheld.map(|(path, readded)| match readded {
+                        true => Reason::Readded { path, merge: true },
+                        false => Reason::Locked { path, merge: true },
+                    });
+                    out.extend(locked.map(refuse));
+                    past.push(second);
+                    if on_default
+                        && let Some((_, rev)) = merged.adopted.iter().find(|(p, _)| touches(*p))
+                    {
+                        match self.version(*rev) {
+                            _ if known => out.insert(refuse(Reason::LatePolicy)),
+                            None => out.insert(refuse(Reason::RemovesPolicy)),
+                            Some(_) if pending(self.commit_of(*rev)) => {
+                                out.insert(refuse(Reason::Misplaced))
+                            }
+                            Some((_, id)) => match (self.read)(&id) {
+                                Ok(read) => {
+                                    arriving = Some((*rev, read));
+                                    false
                                 }
-                                Some((_, id)) => match (self.read)(&id) {
-                                    Ok(read) => {
-                                        arriving = Some((*rev, read));
-                                        false
-                                    }
-                                    Err(why) => out.insert(refuse(Reason::BadPolicy(why))),
-                                },
-                            };
-                        }
+                                Err(why) => out.insert(refuse(Reason::BadPolicy(why))),
+                            },
+                        };
                     }
                     merged
                 }
@@ -524,6 +544,83 @@ impl<'a> Server<'a> {
             }
         }
         out.into_iter().collect()
+    }
+
+    /// Takes the whole history of `branch` as the first push to the empty repository: the server asks for no lock and
+    /// judges every commit under the policy of the tip.
+    pub fn import(&mut self, branch: &str, commits: &[usize]) -> Vec<Refusal> {
+        let h = self.history;
+        let Some(&tip) = commits.last() else {
+            return Vec::new();
+        };
+        let filed = self.policy_path.and_then(|path| {
+            let changes = |c| h.changes(c).iter().find(|x| x.path == path);
+            h.line(tip).find_map(changes)?.new
+        });
+        let rules = match filed.map(|(_, id)| (self.read)(&id)) {
+            Some(Ok(read)) => read,
+            Some(Err(why)) => {
+                return vec![Refusal {
+                    commit: tip,
+                    reason: Reason::BadPolicy(why),
+                }];
+            }
+            None => Rc::clone(&self.applied.0),
+        };
+        let mut out = BTreeSet::new();
+        let (mut total, mut merges) = (0, 0);
+        for &commit in commits {
+            let changes = h.changes(commit);
+            let merged = match h.first(commit).zip(h.second(commit)) {
+                Some((first, second)) => {
+                    merges += 1;
+                    let mut own = Chain {
+                        start: first,
+                        tips: vec![first],
+                        ours: HashMap::new(),
+                    };
+                    self.merge(&mut own, second, changes, &rules)
+                }
+                None => plain(changes),
+            };
+            let items = self.items(&merged.news, &rules);
+            out.extend(self.restores(commit, &items, self.revs.len()));
+            total += items.len() + merged.adopted.len();
+            self.record(commit, &items, &merged.adopted);
+            out.extend(self.respelled(&Judged {
+                commit,
+                items,
+                adopted: merged.adopted,
+                unlocked: false,
+                known: false,
+                side: false,
+            }));
+        }
+        if commits.len() > MAX_IMPORT_COMMITS
+            || merges > MAX_IMPORT_MERGES
+            || total > MAX_IMPORT_CHANGES
+        {
+            out.insert(Refusal {
+                commit: tip,
+                reason: Reason::TooLarge,
+            });
+        }
+        self.heads.insert(branch.to_string(), tip);
+        let rev = self.policy_path.and_then(|path| self.pointer(tip, path));
+        if let Some(rev) = rev.filter(|_| filed.is_some()) {
+            self.applied = (rules, Some(rev));
+        }
+        out.into_iter().collect()
+    }
+
+    /// The policy the server applies, which says what may be locked.
+    pub fn applied(&self) -> Rc<Ruled> {
+        Rc::clone(&self.applied.0)
+    }
+
+    /// Whether the server has no commit, so that a push to the default branch is an import.
+    pub fn empty(&self) -> bool {
+        self.stored.is_empty()
     }
 
     fn items(&self, news: &[(usize, Version)], rules: &Ruled) -> Vec<(usize, Version, Mode)> {
@@ -752,13 +849,15 @@ impl<'a> Server<'a> {
         out
     }
 
-    /// The adopted exclusive files that replace another content they were not edited from.
-    fn unheld_replacements(
+    /// The adopted exclusive files that bring a deleted path back, or on the default branch replace content they were
+    /// not edited from, with whether each is brought back.
+    fn unheld_arrivals(
         &self,
-        tip: Option<usize>,
+        (tip, past): (Option<usize>, &[usize]),
         adopted: &[(usize, usize)],
         rules: &Ruled,
-    ) -> impl Iterator<Item = usize> {
+        on_default: bool,
+    ) -> impl Iterator<Item = (usize, bool)> {
         let content = |r: usize| self.version(r).map(|(_, id)| id);
         let mut moves = Vec::new();
         if let Some(tip) = tip {
@@ -777,17 +876,65 @@ impl<'a> Server<'a> {
             if content(new).is_none() {
                 continue;
             }
-            let unheld = match old {
-                Some(old) => content(old) != content(new) && !self.edited_from(new, old),
-                None => gone.iter().any(|(p, old)| {
-                    self.history.same_file(path).contains(p) && content(*old) != content(new)
-                }),
-            };
-            if unheld {
-                out.push(path);
+            match old {
+                Some(old) => {
+                    if on_default && content(old) != content(new) && !self.edited_from(new, old) {
+                        out.push((path, false));
+                    }
+                }
+                None if tip.is_some_and(|tip| self.readds(tip, past, path, new)) => {
+                    out.push((path, true));
+                }
+                None => {
+                    let renamed = gone.iter().any(|(p, old)| {
+                        self.history.same_file(path).contains(p) && content(*old) != content(new)
+                    });
+                    if on_default && renamed {
+                        out.push((path, false));
+                    }
+                }
             }
         }
         out.into_iter()
+    }
+
+    /// Whether `commit` has a file at `path` in any spelling.
+    fn present(&self, commit: usize, path: usize) -> bool {
+        let spellings = self.history.same_file(path);
+        spellings.iter().any(|p| self.live(commit, *p).is_some())
+    }
+
+    /// The commits in the history of `roots` that added or removed the file against every parent.
+    fn changes_in(&self, roots: &[usize], path: usize) -> Vec<usize> {
+        let h = self.history;
+        let points = h.same_file(path).iter().filter_map(|p| self.points.get(p));
+        let mut found: Vec<usize> = points.flatten().map(|(at, _)| *at).collect();
+        found.sort_unstable();
+        found.dedup();
+        found.retain(|&at| {
+            let here = self.present(at, path);
+            let changed = match h.parents(at) {
+                [] => here,
+                parents => parents.iter().all(|p| self.present(*p, path) != here),
+            };
+            changed && roots.iter().any(|r| h.is_ancestor(at, *r))
+        });
+        found
+    }
+
+    /// Whether `new` puts a file at a path the history of `past` had and `tip` has not, without being written as
+    /// exclusive on top of every change there.
+    fn readds(&self, tip: usize, past: &[usize], path: usize, new: usize) -> bool {
+        if self.present(tip, path) {
+            return false;
+        }
+        let changes = self.changes_in(past, path);
+        if changes.is_empty() {
+            return false;
+        }
+        let written = self.revs.get(new).filter(|r| !r.shared);
+        let first = written.and_then(|r| self.history.first(r.commit));
+        !first.is_some_and(|f| changes.iter().all(|c| self.history.is_ancestor(*c, f)))
     }
 
     fn edited_from(&self, new: usize, old: usize) -> bool {
@@ -801,7 +948,7 @@ impl<'a> Server<'a> {
         at == old
     }
 
-    /// The exclusive files the push changes rather than adds, under the commits that change them.
+    /// The exclusive files the push changes or brings back, under the commits that change them.
     fn locked(&self, judged: &[Judged], head: Option<usize>, start: Option<usize>) -> Vec<Refusal> {
         let h = self.history;
         let mut exclusive = HashSet::new();
@@ -822,19 +969,23 @@ impl<'a> Server<'a> {
             .filter(|c| !c.known)
             .map(|c| c.commit)
             .collect();
-        let stored = |c: Option<usize>| -> HashSet<String> {
+        // As the server's `PathKeys`: true for a live file, false for one only in the history.
+        let stored = |c: Option<usize>| -> HashMap<String, bool> {
             let Some(c) = c.filter(|c| !made.contains(c)) else {
-                return HashSet::new();
+                return HashMap::new();
             };
-            let held = keys
-                .iter()
-                .filter(|(_, p)| h.same_file(**p).iter().any(|p| self.live(c, *p).is_some()));
-            held.map(|(key, _)| key.clone()).collect()
+            let held = keys.iter().filter_map(|(key, p)| {
+                let live = self.present(c, *p);
+                let held = live || !self.changes_in(&[c], *p).is_empty();
+                held.then(|| (key.clone(), live))
+            });
+            held.collect()
         };
-        let mut line = Presence::new(stored(head).union(&stored(start)).cloned());
-        let mut files: HashMap<usize, HashSet<String>> = HashMap::new();
+        let (at_head, at_start) = (stored(head), stored(start));
+        let mut line = Presence::new(at_head.keys().chain(at_start.keys()).cloned());
+        let mut files: HashMap<usize, HashMap<String, bool>> = HashMap::new();
         let mut sides: HashMap<usize, Presence> = HashMap::new();
-        let mut changed: Vec<(usize, usize, bool)> = Vec::new();
+        let mut changed: Vec<(usize, usize)> = Vec::new();
         // a set is moved to its last child, so a long push does not copy it for every commit
         let mut children: HashMap<usize, usize> = HashMap::new();
         for parent in judged.iter().flat_map(|c| h.parents(c.commit)) {
@@ -852,50 +1003,67 @@ impl<'a> Server<'a> {
                 Some(found) => found.clone(),
                 None => stored(c),
             };
-            let merged = second.map_or_else(HashSet::new, |s| at(Some(s)));
+            let brought = second.map_or_else(HashMap::new, |s| at(Some(s)));
+            let held: Vec<String> = brought.keys().cloned().collect();
+            let merged: HashSet<String> = brought
+                .into_iter()
+                .filter_map(|(key, live)| live.then_some(key))
+                .collect();
             let verdicts = if c.side {
                 let own = match last {
                     Some(p) => sides.remove(&p),
                     None => parent.and_then(|p| sides.get(&p).cloned()),
                 };
-                let mut side = own.unwrap_or_else(|| Presence::new(at(parent)));
+                let mut side = own.unwrap_or_else(|| Presence::new(at(parent).into_keys()));
                 let verdicts = side.commit(&writes, &merged, true);
+                side.hold(held.iter().cloned());
                 sides.insert(c.commit, side);
                 verdicts
             } else {
-                line.commit(&writes, &merged, !c.known)
+                let verdicts = line.commit(&writes, &merged, !c.known);
+                line.hold(held.iter().cloned());
+                verdicts
             };
             if !c.known {
                 let moved = last.and_then(|p| files.remove(&p));
                 let mut after = moved.unwrap_or_else(|| match parent {
                     Some(p) => files.get(&p).cloned().unwrap_or_else(|| stored(parent)),
-                    None => HashSet::new(),
+                    None => HashMap::new(),
                 });
                 let adopted = c
                     .adopted
                     .iter()
                     .map(|(p, r)| (h.text(*p), self.version(*r).is_none()));
-                for (path, removes) in writes.iter().copied().chain(adopted) {
-                    let key = fold_key(path);
-                    if removes {
-                        after.remove(&key);
-                    } else if keys.contains_key(&key) {
-                        after.insert(key);
+                let all: Vec<_> = writes.iter().copied().chain(adopted).collect();
+                for removes in [true, false] {
+                    for (path, _) in all.iter().filter(|(_, r)| *r == removes) {
+                        let key = fold_key(path);
+                        if keys.contains_key(&key) {
+                            after.insert(key, !removes);
+                        }
                     }
+                }
+                for key in held {
+                    after.entry(key).or_default();
                 }
                 files.insert(c.commit, after);
             }
             for ((path, ..), changes) in c.items.iter().zip(verdicts) {
                 if changes && exclusive.contains(path) {
-                    changed.push((c.commit, *path, second.is_some()));
+                    changed.push((c.commit, *path));
                 }
             }
         }
         changed
             .into_iter()
-            .map(|(commit, path, merge)| Refusal {
-                commit,
-                reason: Reason::Locked { path, merge },
+            .map(|(commit, path)| {
+                let merge = h.second(commit).is_some();
+                let before = h.parents(commit).iter().any(|p| self.present(*p, path));
+                let reason = match before {
+                    true => Reason::Locked { path, merge },
+                    false => Reason::Readded { path, merge },
+                };
+                Refusal { commit, reason }
             })
             .collect()
     }

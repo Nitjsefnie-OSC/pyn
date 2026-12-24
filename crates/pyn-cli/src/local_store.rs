@@ -998,7 +998,7 @@ mod tests {
         fake.calls.borrow_mut().clear();
         let updated = [("a.txt", "one"), ("dir/c.txt", "sea"), ("e", "e")].map(|(path, text)| {
             let known = FileState {
-                revision: 1,
+                revision: Some(1),
                 hash: blob_id(text.as_bytes()),
                 legacy: false,
                 mode: "shared".into(),
@@ -1032,7 +1032,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "one").unwrap();
         std::fs::write(dir.path().join("edited"), "changed").unwrap();
         let known = |text: &str| FileState {
-            revision: 1,
+            revision: Some(1),
             hash: blob_id(text.as_bytes()),
             legacy: false,
             mode: "shared".into(),

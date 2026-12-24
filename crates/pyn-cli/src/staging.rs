@@ -192,7 +192,7 @@ impl Index {
                     Entry {
                         hash: String::new(),
                         file_mode: known.file_mode,
-                        base_revision: Some(known.revision),
+                        base_revision: known.revision,
                         base_commit: known.shared_base(),
                         deleted: true,
                     },
@@ -558,7 +558,7 @@ fn apply(
                     Entry {
                         hash,
                         file_mode,
-                        base_revision: state.get(&path).map(|k| k.revision),
+                        base_revision: state.get(&path).and_then(|k| k.revision),
                         base_commit: state.get(&path).and_then(FileState::shared_base),
                         deleted: false,
                     },
@@ -576,7 +576,7 @@ fn apply(
                     Entry {
                         hash: String::new(),
                         file_mode,
-                        base_revision: state.get(&path).map(|k| k.revision),
+                        base_revision: state.get(&path).and_then(|k| k.revision),
                         base_commit: state.get(&path).and_then(FileState::shared_base),
                         deleted: true,
                     },
@@ -670,7 +670,7 @@ pub fn stage_content(
             Entry {
                 hash,
                 file_mode,
-                base_revision: known.as_ref().map(|k| k.revision),
+                base_revision: known.as_ref().and_then(|k| k.revision),
                 base_commit: known.as_ref().and_then(FileState::shared_base),
                 deleted: false,
             },
@@ -930,7 +930,7 @@ fn commit_to_server(
             Some(commit) => Some(commit.clone()),
             None => {
                 // The state speaks for the staged change only while it is at the revision staged from.
-                let same = |k: &&FileState| Some(k.revision) == staged.base_revision;
+                let same = |k: &&FileState| k.revision == staged.base_revision;
                 bases.of(path, state.get(path).filter(same))?
             }
         };
@@ -975,6 +975,17 @@ fn commit_to_server(
         if crate::local_sync::is_code(&e, "lock_required") && server_has(backend, index) {
             return e.context("the server already has these changes; run `pyn update`");
         }
+        // A path the branch deleted is not new (decision #2666).
+        // The server's message begins with the path.
+        let refused = e.downcast_ref::<crate::client::ApiError>();
+        let added = index.entries.iter().find(|(path, staged)| {
+            let message = refused.map_or("", |r| r.message.as_str());
+            let rest = message.strip_prefix(path.as_str());
+            staged.base_revision.is_none() && rest.is_some_and(|r| r.starts_with(" is exclusive"))
+        });
+        if let Some((path, _)) = added.filter(|_| crate::local_sync::is_code(&e, "lock_required")) {
+            return e.context(format!("run `pyn lock {path}`, then commit again"));
+        }
         crate::behind_hint(e, true)
     })?;
     let (made, gone) = response.revisions.split_at(written.len());
@@ -983,25 +994,20 @@ fn commit_to_server(
             backend,
             ws,
             path,
-            rev.id.unwrap_or_default(),
+            rev.id,
             &staged.hash,
             staged.file_mode,
             &rev.commit,
         )?;
-        say!(
-            "{} is now at revision {}",
-            rev.path,
-            rev.id.unwrap_or_default()
-        );
+        say!("{}", crate::now_at(rev));
     }
     let mut state = ws.load_state()?;
     for (rev, path) in gone.iter().zip(&removed) {
         state.remove(path.as_str());
-        say!(
-            "{} was deleted at revision {}",
-            rev.path,
-            rev.id.unwrap_or_default()
-        );
+        match rev.id {
+            Some(id) => say!("{} was deleted at revision {id}", rev.path),
+            None => say!("{} was deleted", rev.path),
+        }
     }
     if !removed.is_empty() {
         ws.save_state(&state)?;
@@ -1220,7 +1226,7 @@ fn record_committed(
         .iter()
         .filter(|(_, s)| !s.deleted)
         .map(|(path, staged)| {
-            let revision = state.get(path).map_or(0, |k| k.revision);
+            let revision = state.get(path).map_or(Some(0), |k| k.revision);
             (
                 path.as_str(),
                 revision,

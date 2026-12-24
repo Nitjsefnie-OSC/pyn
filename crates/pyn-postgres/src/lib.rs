@@ -11,7 +11,7 @@ use std::str::FromStr;
 use futures_util::TryStreamExt;
 use pyn_core::branch::{DEFAULT_BRANCH, conflicts};
 use pyn_core::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
-use pyn_core::enforce::{changed_by_push, push_bases};
+use pyn_core::enforce::{PathHistory, changed_by_push, push_bases};
 use pyn_core::log_order::{after_cursor, log_order};
 use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
@@ -49,6 +49,7 @@ mod branch_migration;
 mod counts;
 mod folds;
 mod hashing;
+mod history;
 mod history_migration;
 mod import;
 mod migrate;
@@ -306,7 +307,7 @@ fn mode_from(s: &str) -> Result<Mode> {
 
 /// The per-repository tables a fork copies, keyed by a `repo` column; locks, upload sessions and pull requests stay behind.
 /// `repo_objects` comes after the revisions and LFS objects whose ids it keeps.
-const FORKED_TABLES: [&str; 10] = [
+const FORKED_TABLES: [&str; 13] = [
     "revisions",
     "repo_commits",
     "commits",
@@ -317,6 +318,9 @@ const FORKED_TABLES: [&str; 10] = [
     "lfs_objects",
     "lfs_chunks",
     "repo_objects",
+    "tree_index",
+    "commit_index",
+    "path_events",
 ];
 
 /// The contents a default-branch fork keeps: those of its revisions and of the blobs its trees name (`$3`).
@@ -3172,13 +3176,9 @@ impl MetadataStore for PgMetadataStore {
             .collect();
         let mut changed = HashSet::new();
         if !unlocked.is_empty() && !import {
-            let mut live = HashMap::new();
-            for base in push_bases(&commits, head) {
-                let keys =
-                    folds::taken_keys(&mut tx, repo, Some(&base), unlocked.iter().copied()).await?;
-                live.insert(base, keys);
-            }
-            changed = changed_by_push(&commits, head, &live);
+            let roots: Vec<ObjectId> = push_bases(&commits, head).into_iter().collect();
+            let bases = folds::taken_keys(&mut tx, repo, &roots, unlocked.iter().copied()).await?;
+            changed = changed_by_push(&commits, head, &bases);
         }
         let covered = folds::spellings_locked(
             &mut tx,
@@ -4272,6 +4272,16 @@ impl MetadataStore for PgMetadataStore {
     async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<ObjectId>> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         policy_at(&mut conn, repo, commit).await
+    }
+
+    async fn path_history(
+        &self,
+        repo: &RepoId,
+        roots: &[ObjectId],
+        paths: &[RepoPath],
+    ) -> Result<PathHistory> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        folds::path_history(&mut conn, repo, roots, paths).await
     }
 
     async fn revision_at(
@@ -5384,6 +5394,7 @@ impl MetadataStore for PgMetadataStore {
                 Some((commits, trees, lfs, _, records, blobs)) => match table {
                     "revisions" => (kept_revisions("$3"), Some(commits)),
                     "commits" => (format!("{all} AND src.id = ANY($3)"), Some(records)),
+                    "commit_index" => (format!("{all} AND src.commit_id = ANY($3)"), Some(records)),
                     "commit_pointers" => (
                         format!(
                             "{all} AND src.commit_id = ANY($3) AND EXISTS (SELECT 1 FROM revisions k

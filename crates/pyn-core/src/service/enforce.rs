@@ -1,7 +1,7 @@
 //! The enforcement point every branch write passes (docs/concepts/enforcement.md): the review rule, the path rule and
 //! the lock rule, and the policy stamp the store checks again inside the write's transaction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pyn_object::{ObjectId, fold_key};
@@ -14,7 +14,7 @@ use crate::access::{Permission, Principal};
 use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
-use crate::rules::{POLICY_PATH, Rules};
+use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::types::{RepoPath, Revision};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
@@ -99,6 +99,96 @@ impl RepoService {
         )
     }
 
+    /// A file arriving where the target's history had its path needs the writer's lock, unless it was written as
+    /// exclusive on top of every change there (decision #2666). `roots` are the stored commits of that history.
+    pub(super) async fn require_readd_locks(
+        &self,
+        who: &Principal,
+        pending: &Pending,
+        (tip, roots): (&ObjectId, &[ObjectId]),
+        moves: &[(Option<Revision>, Option<Revision>)],
+    ) -> Result<()> {
+        let now = self.clock.now();
+        let claimant = who.claimant();
+        let mut arriving = Vec::new();
+        for (replaced, new) in moves {
+            let Some(new) = new.as_ref().filter(|r| !r.deleted) else {
+                continue;
+            };
+            let held = self.meta.get_lock(&self.repo, &new.path, now).await?;
+            if replaced.as_ref().is_none_or(|r| r.deleted)
+                && !held.is_some_and(|l| claimant.holds(&l))
+            {
+                arriving.push(new);
+            }
+        }
+        if arriving.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<RepoPath> = arriving.iter().map(|r| r.path.clone()).collect();
+        let history = self.meta.path_history(&self.repo, roots, &paths).await?;
+        let unindexed = !history.unindexed.is_empty();
+        for new in arriving {
+            let Some(past) = history.paths.get(&fold_key(new.path.as_str())) else {
+                continue;
+            };
+            if past.changes.is_empty() && !unindexed {
+                continue;
+            }
+            // A live spelling is replaced, not added back.
+            let mut live = false;
+            for path in &past.spellings {
+                let at = self.pointer_in(pending, tip, path).await?;
+                live |= at.is_some_and(|r| !r.deleted);
+            }
+            if live || (!unindexed && self.added_over(pending, new, &past.changes).await?) {
+                continue;
+            }
+            self.require_lock_on_any(who, &new.path, &past.spellings)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Whether `new` was written as exclusive on a commit that already holds every one of `changes`.
+    async fn added_over(
+        &self,
+        pending: &Pending,
+        new: &Revision,
+        changes: &[ObjectId],
+    ) -> Result<bool> {
+        if new.mode != Some(Mode::Exclusive) {
+            return Ok(false);
+        }
+        let commit = self.commit_in(pending, &new.commit).await?;
+        let Some(first) = commit.and_then(|c| c.parents.first().copied()) else {
+            return Ok(false);
+        };
+        let wanted: HashSet<ObjectId> = changes.iter().copied().collect();
+        let found = self.ancestors_in(pending, &wanted, &[first]).await?;
+        Ok(found.len() == wanted.len())
+    }
+
+    /// The writer's live lock on `path` or on one of its other `spellings`.
+    async fn require_lock_on_any(
+        &self,
+        who: &Principal,
+        path: &RepoPath,
+        spellings: &[RepoPath],
+    ) -> Result<()> {
+        let now = self.clock.now();
+        for at in std::iter::once(path).chain(spellings) {
+            if let Some(lock) = self.meta.get_lock(&self.repo, at, now).await? {
+                let claimant = who.claimant();
+                return match claimant.holds(&lock) {
+                    true => Ok(()),
+                    false => Err(claimant.refusal(&lock)),
+                };
+            }
+        }
+        Err(PynError::LockRequired(path.clone()))
+    }
+
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
     /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
     /// does a shared version, and a removal made while the path was shared.
@@ -174,17 +264,8 @@ impl RepoService {
         path: &RepoPath,
         other: &RepoPath,
     ) -> Result<()> {
-        let now = self.clock.now();
-        for at in [path, other] {
-            if let Some(lock) = self.meta.get_lock(&self.repo, at, now).await? {
-                let claimant = who.claimant();
-                return match claimant.holds(&lock) {
-                    true => Ok(()),
-                    false => Err(claimant.refusal(&lock)),
-                };
-            }
-        }
-        Err(PynError::LockRequired(path.clone()))
+        self.require_lock_on_any(who, path, std::slice::from_ref(other))
+            .await
     }
 
     /// The policies under which a lock is enforced on a write to `branch`: the default branch's and the branch's own.

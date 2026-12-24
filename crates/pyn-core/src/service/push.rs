@@ -290,6 +290,10 @@ impl RepoService {
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
             .then(|| Chain::new(first_parent, tip, on_default));
+        // The stored commits whose history the branch has, with what each merge of the push brought in.
+        let mut past: Vec<ObjectId> = tip.into_iter().chain(first_parent).collect();
+        // The last commit of the push the server already has, where the branch stands for the ones after it.
+        let mut onto = None;
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
@@ -347,6 +351,9 @@ impl RepoService {
                     .await?
                     .is_some();
             in_known_prefix = known;
+            if known {
+                past.push(record.id);
+            }
             let parent_tree = match (&previous, record.parents.first()) {
                 (Some(prev), Some(parent)) if parent == &prev.id => Some(prev.tree),
                 (Some(_), _) => {
@@ -395,16 +402,37 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
-                if on_default && let Some(tip) = &tip {
+                if let Some(tip) = &tip {
                     let before = self.snapshot_of(&pending, chain, tip).await?;
                     let moves: Vec<_> = adopted
                         .iter()
                         .filter(|rev| rules.mode_for(&rev.path) == Mode::Exclusive)
                         .map(|rev| (before.get(&rev.path).cloned(), Some(rev.clone())))
                         .collect();
-                    self.require_replacement_locks(who, &pending, &moves)
-                        .await?;
+                    match onto.filter(|at| at != tip) {
+                        Some(at) => {
+                            let there = self.snapshot_of(&pending, chain, &at).await?;
+                            let moved: Vec<_> = moves
+                                .iter()
+                                .map(|(_, new)| {
+                                    let path = new.as_ref().map(|r| &r.path);
+                                    (path.and_then(|p| there.get(p).cloned()), new.clone())
+                                })
+                                .collect();
+                            self.require_readd_locks(who, &pending, (&at, &past), &moved)
+                                .await?;
+                        }
+                        None => {
+                            self.require_readd_locks(who, &pending, (tip, &past), &moves)
+                                .await?;
+                        }
+                    }
+                    if on_default {
+                        self.require_replacement_locks(who, &pending, &moves)
+                            .await?;
+                    }
                 }
+                past.extend(pending.stored_roots(&second));
                 for rev in &adopted {
                     if rev.deleted {
                         removed.push(rev.path.clone());
@@ -500,6 +528,10 @@ impl RepoService {
                 })
                 .collect();
             previous = Some(record.clone());
+            // Moved only here: a stored merge is judged against what comes before it.
+            if known {
+                onto = Some(record.id);
+            }
             taken.extend(
                 adopted
                     .iter()

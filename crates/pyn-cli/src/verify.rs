@@ -283,7 +283,7 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
 
 /// Recomputes every hash and checks each path's links, whatever order the revisions arrive in. Numbers are allocated
 /// across branches and the history served is the default branch's, so a skipped number links to a record on another
-/// branch; the server's verify reads every branch and checks that link.
+/// branch; the server's verify reads every branch and checks that link. A shared version has no number and is in no chain.
 fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     let mut by_path: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
     for r in revs {
@@ -291,6 +291,16 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for (path, mut chain) in by_path {
+        for r in chain.iter().filter(|r| r.id.is_none()) {
+            let commit = format!("commit {}", crate::snapshot::short(&r.commit));
+            if version_problem(r) {
+                out.push(("version_mismatch".into(), commit, path.to_string()));
+            } else if expected(r) != r.hash {
+                out.push(("hash_mismatch".into(), commit, path.to_string()));
+            }
+        }
+        // A revision may be based on one whose number is hidden.
+        let hidden = chain.iter().any(|r| r.id.is_none());
         chain.retain(|r| r.id.is_some());
         chain.sort_by_key(|r| r.id);
         let ids: std::collections::HashSet<u64> = chain.iter().filter_map(|r| r.id).collect();
@@ -321,7 +331,7 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
                 out.push(at("broken_link"));
             }
             if r.base
-                .is_some_and(|b| b >= r.id.unwrap_or_default() || !ids.contains(&b))
+                .is_some_and(|b| Some(b) >= r.id || (!hidden && !ids.contains(&b)))
             {
                 out.push(at("base_mismatch"));
             }
@@ -438,6 +448,26 @@ mod tests {
         assert_eq!(links(&[rev(1, None), rev(3, Some("h1"))]), 1);
         assert_eq!(links(&[rev(1, None), rev(3, None)]), 1);
         assert_eq!(links(&[rev(2, None)]), 1);
+    }
+
+    #[test]
+    fn a_version_without_a_number_is_hashed_and_left_out_of_the_chain() {
+        let mut shared = rev(2, Some("h1"));
+        shared.id = None;
+        let mut next = rev(3, Some("h2"));
+        next.base = Some(2);
+        let found = check_chains(&[rev(1, None), shared, next]);
+        let kinds: Vec<_> = found
+            .iter()
+            .map(|(k, w, _)| (k.as_str(), w.as_str()))
+            .collect();
+        assert!(kinds.contains(&("hash_mismatch", "commit k")), "{kinds:?}");
+        assert!(
+            !kinds
+                .iter()
+                .any(|(k, _)| matches!(*k, "broken_link" | "base_mismatch")),
+            "{kinds:?}"
+        );
     }
 
     #[test]

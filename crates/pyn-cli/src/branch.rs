@@ -994,7 +994,7 @@ pub(crate) enum Step {
 
 pub(crate) fn state_of(entry: &api::SnapshotEntry) -> FileState {
     FileState {
-        revision: entry.revision.unwrap_or_default(),
+        revision: entry.revision,
         hash: entry.content.clone(),
         legacy: false,
         mode: mode_name(entry.mode).to_string(),
@@ -1173,8 +1173,12 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     carry_staged(&mut index, &steps);
-    let mut staged = stage(ws, &steps, &|path, revision, to| {
-        backend.download(path, Some(revision), to)
+    let mut staged = stage(ws, &steps, &|w, to| {
+        let (_, hash) = match w.revision {
+            Some(_) => backend.download(&w.path, w.revision, to)?,
+            None => backend.download_object(&w.path, &w.content, to)?,
+        };
+        Ok((w.revision, hash))
     })?;
     respell_folders(ws, (&state, &index), &steps)?;
     let failed = apply_all(ws, &mut state, steps, &mut |path, w| {
@@ -1204,7 +1208,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
 pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
     index.entries.retain(|path, entry| match steps.get(path) {
         Some(Step::Adopt(w)) => {
-            entry.base_revision = Some(w.revision.unwrap_or_default());
+            entry.base_revision = w.revision;
             entry.base_commit = None;
             true
         }
@@ -1262,7 +1266,7 @@ pub(crate) fn apply_step(
 }
 
 /// The revision and content hash of a download.
-type Found = (u64, String);
+type Found = (Option<u64>, String);
 
 /// Downloads kept on disk until every one is in hand, removed with the value.
 pub(crate) struct Staged {
@@ -1288,7 +1292,7 @@ impl Drop for Staged {
 pub(crate) fn stage(
     ws: &Workspace,
     steps: &BTreeMap<String, Step>,
-    download: &dyn Fn(&str, u64, &Path) -> Result<Found>,
+    download: &dyn Fn(&api::SnapshotEntry, &Path) -> Result<Found>,
 ) -> Result<Staged> {
     let dir = ws.state_dir().join("switch-stage");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1301,7 +1305,7 @@ pub(crate) fn stage(
             std::fs::create_dir_all(&staged.dir)
                 .with_context(|| format!("creating {}", staged.dir.display()))?;
             let file = staged.dir.join(n.to_string());
-            let found = download(path, w.revision.unwrap_or_default(), &file)
+            let found = download(w, &file)
                 .with_context(|| format!("reading the content of {path}; no file was changed"))?;
             staged.files.insert(path.clone(), (file, found));
         }
@@ -1313,7 +1317,7 @@ pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::Fi
     api::FileEntry {
         path: w.path.clone(),
         mode: w.mode,
-        revision: Some(w.revision.unwrap_or_default()),
+        revision: w.revision,
         content: Some(w.content.clone()),
         file_mode: w.file_mode,
         lock: locks.iter().find(|l| l.path == w.path).cloned(),
@@ -1343,7 +1347,7 @@ pub(crate) fn restore_paths(
             continue;
         }
         let known = state.entry(path.clone()).or_insert_with(|| FileState {
-            revision: 0,
+            revision: Some(0),
             hash: String::new(),
             legacy: false,
             mode: mode_name(api::Mode::Shared).to_string(),
@@ -1412,7 +1416,7 @@ pub(crate) fn restore_paths(
                     .with_context(|| format!("{path} is not in the snapshot"))?;
                 (
                     file_entry(w, &locks),
-                    w.revision.unwrap_or_default(),
+                    w.revision,
                     Some((w.content.as_str(), w.file_mode)),
                 )
             }
@@ -1428,8 +1432,8 @@ pub(crate) fn restore_paths(
                 let entry = api::FileEntry {
                     path: path.clone(),
                     mode,
-                    revision: Some(k.revision),
-                    content: None,
+                    revision: k.revision,
+                    content: Some(k.hash.clone()),
                     file_mode: k.file_mode,
                     lock: locks.iter().find(|l| &l.path == path).cloned(),
                 };
@@ -1472,7 +1476,7 @@ pub(crate) fn restore_paths(
             sync::place_bytes(ws, entry, &bytes, &me)?;
             continue;
         }
-        if *revision == 0 {
+        if *revision == Some(0) {
             sync::place_blob(backend, ws, entry, content, &me)?;
             continue;
         }
@@ -1537,7 +1541,7 @@ pub fn restore_revision(
         }
         // The record keeps the revision the copy builds on, so the content reads as a change.
         let seen = Seen::at(ws, path)?;
-        sync::fetch(backend, ws, &entry, (revision, &seen), &me)?;
+        sync::fetch(backend, ws, &entry, (Some(revision), &seen), &me)?;
     }
     if staged {
         let bytes = backend.content(path, revision, None)?;
@@ -1568,7 +1572,11 @@ fn loses_content(
 }
 
 /// A file to put back, the revision it goes to and, when restoring from a commit, that version's content id and mode.
-type Target<'a> = (api::FileEntry, u64, Option<(&'a str, api::FileMode)>);
+type Target<'a> = (
+    api::FileEntry,
+    Option<u64>,
+    Option<(&'a str, api::FileMode)>,
+);
 
 /// The paths among `targets` whose working content a restore would lose. Without a source version, only tracked
 /// exclusive files count: putting a shared file back to what the workspace has is a plain discard.
@@ -1638,12 +1646,12 @@ mod tests {
         let ws = Workspace::create(dir.path()).unwrap();
         std::fs::write(dir.path().join("a.txt"), "old").unwrap();
         let steps: BTreeMap<_, _> = [fetch("a.txt"), fetch("b.txt")].into();
-        let result = stage(&ws, &steps, &|path, _, to| {
-            if path == "b.txt" {
+        let result = stage(&ws, &steps, &|entry, to| {
+            if entry.path == "b.txt" {
                 bail!("connection lost");
             }
             std::fs::write(to, "new")?;
-            Ok((1, "h".into()))
+            Ok((Some(1), "h".into()))
         });
         let err = result.err().expect("the download fails");
         assert!(err.to_string().contains("no file was changed"), "{err:#}");

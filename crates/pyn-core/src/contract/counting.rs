@@ -524,6 +524,16 @@ impl MetadataStore for CountingStore {
         self.inner.revisions_at(repo, commit, paths).await
     }
 
+    async fn path_history(
+        &self,
+        repo: &RepoId,
+        roots: &[ObjectId],
+        paths: &[RepoPath],
+    ) -> crate::Result<crate::enforce::PathHistory> {
+        self.count();
+        self.inner.path_history(repo, roots, paths).await
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,

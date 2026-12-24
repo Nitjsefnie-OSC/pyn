@@ -807,7 +807,7 @@ impl Stashes<'_> {
                 None => {
                     let known = local.state.get(&key);
                     (
-                        known.map(|k| k.revision),
+                        known.and_then(|k| k.revision),
                         known.and_then(FileState::shared_base),
                     )
                 }

@@ -36,7 +36,7 @@ lock) is taken on trust. What clients do on their own side is a convenience:
   route without a declaration, or one a credential reaches against its declaration, fails the build
   ([route reach](concepts/access/route-reach.md#route-reach)).
 - **Exclusive paths**: changing or deleting one needs a live lock held by the account that publishes, and a change based on
-  the path's current revision; adding a file the branch does not have needs no lock
+  the path's current revision; adding a file at a path the branch never had needs no lock
   ([new files](concepts/enforcement.md#new-files-need-no-lock)). The lock holder is the authenticated caller; a refusal is `lock_held`, `lock_required` or
   `stale_base`, and a refused operation leaves nothing behind ([what the server enforces](concepts/shared-and-exclusive.md#what-the-server-enforces)).
 - **Repository restrictions**: a server administrator can make a repository read-only or disable it, with a recorded reason

@@ -52,7 +52,7 @@ role_changed`; one that changes nothing writes nothing.
 ## Exclusive paths and the lock
 
 A change to an exclusive file is published only by an account that holds a live lock on it (the `lock` permission takes one).
-Another holder always blocks a push, and for an existing file so does no lock at all, even when the push would be a clean
+Another holder always blocks a push, and for an existing or deleted file so does no lock at all, even when the push would be a clean
 fast-forward; the refusal is `lock_held` or `lock_required`. Adding a new file needs no lock
 ([new files](../enforcement.md#new-files-need-no-lock)). The CLI is a convenience on top of that rule: `pyn add`, `pyn commit` and `pyn edit` work
 on an exclusive file without the lock, so work can start before the lock is taken (`pyn edit` names a holder and asks first), `pyn status` marks what will be refused, and `pyn push`

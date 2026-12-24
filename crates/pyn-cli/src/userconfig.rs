@@ -59,6 +59,19 @@ fn ask(
     })
 }
 
+/// Sets the server and the identity of `answers` in what the file holds by now, and returns what it saved. Call it after
+/// the prompt, so that the lock is not held while a person is asked.
+pub fn save_answers(file: &Path, answers: Settings) -> Result<Settings> {
+    let _lock = credentials::lock_beside(file)?;
+    let settings = Settings {
+        server: answers.server,
+        user: answers.user,
+        ..Settings::load(file)?
+    };
+    settings.save(file)?;
+    Ok(settings)
+}
+
 /// Creates the file through the prompt on first run, or explains how to set the missing server.
 pub fn first_run(
     file: &Path,
@@ -82,13 +95,15 @@ pub fn first_run(
         "No pyn configuration found; creating {}.",
         file.display()
     )?;
-    let settings = prompt(&Settings::default(), input, out)?;
-    settings.save(file).context("saving the configuration")?;
-    Ok(settings)
+    let answers = prompt(&Settings::default(), input, out)?;
+    save_answers(file, answers).context("saving the configuration")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufReader, Read};
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -122,6 +137,74 @@ mod tests {
         let file = dir.path().join("sub/config.toml");
         let s = first_run(&file, true, &mut "\n\n".as_bytes(), &mut Vec::new()).unwrap();
         assert_eq!(Settings::load(&file).unwrap(), s);
+    }
+
+    /// The answers to the prompt; `meanwhile` runs once, while the prompt waits for the first of them.
+    struct Answers<F> {
+        text: &'static [u8],
+        meanwhile: Option<F>,
+    }
+
+    impl<F: FnOnce()> Read for Answers<F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(meanwhile) = self.meanwhile.take() {
+                meanwhile();
+            }
+            self.text.read(buf)
+        }
+    }
+
+    fn first_run_while(file: &Path, meanwhile: impl FnOnce()) -> Settings {
+        let mut input = BufReader::new(Answers {
+            text: b"http://h:1\nalice\n",
+            meanwhile: Some(meanwhile),
+        });
+        first_run(file, true, &mut input, &mut Vec::new()).unwrap()
+    }
+
+    /// The answers of [`first_run_while`] and the editor another command set.
+    fn answers_and_editor() -> Settings {
+        Settings {
+            server: Some("http://h:1".into()),
+            user: Some("alice".into()),
+            editor: Some("vi".into()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn first_run_keeps_a_setting_saved_while_it_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let returned = first_run_while(&file, || {
+            let _lock = credentials::lock_beside(&file).unwrap();
+            let mut theirs = Settings::load(&file).unwrap();
+            theirs.set("editor", "vi".into()).unwrap();
+            theirs.save(&file).unwrap();
+        });
+        assert_eq!(Settings::load(&file).unwrap(), answers_and_editor());
+        assert_eq!(returned, answers_and_editor());
+    }
+
+    #[test]
+    fn first_run_waits_for_a_command_that_is_changing_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let file = path.as_path();
+        let returned = std::thread::scope(|scope| {
+            first_run_while(file, || {
+                let lock = credentials::lock_beside(file).unwrap();
+                let mut theirs = Settings::load(file).unwrap();
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    theirs.set("editor", "vi".into()).unwrap();
+                    theirs.save(file).unwrap();
+                    drop(lock);
+                });
+            })
+        });
+        assert_eq!(Settings::load(file).unwrap(), answers_and_editor());
+        assert_eq!(returned, answers_and_editor());
     }
 
     #[test]

@@ -80,7 +80,7 @@ compared and diffed; see [commits](commits.md).
 
 The server is the only enforcer. A change to an exclusive file is rejected unless the caller holds a live lock *and*
 the base revision equals the current head, so bypassing the CLI (uploading directly) cannot skip the lock. Adding a file
-the branch does not have needs no lock ([new files](enforcement.md#new-files-need-no-lock)). The
+the branch never had needs no lock ([new files](enforcement.md#new-files-need-no-lock)). The
 read-only bit on disk is a convenience that stops editors from silently making unshippable edits.
 
 Locks expire so abandoned work cannot block a file forever. One user, [agents](#agents-and-locks) included, may hold only a limited number of locks in a repository (5

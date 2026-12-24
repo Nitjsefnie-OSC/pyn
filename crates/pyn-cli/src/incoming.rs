@@ -90,7 +90,7 @@ enum Act {
         unstage: bool,
     },
     /// A local commit changed the path and has the wanted revision merged in.
-    Merged(u64),
+    Merged(Option<u64>),
     Write(api::FileEntry, Seen),
     Remove(Seen),
     /// The path is gone from the server, and its deletion is staged here.
@@ -135,11 +135,11 @@ struct Contents<'a> {
     backend: &'a dyn Backend,
     commit: Option<&'a str>,
     stored: Option<&'a Stored<'a>>,
-    snapshot: Option<BTreeMap<String, (u64, String)>>,
+    snapshot: Option<BTreeMap<String, (Option<u64>, String)>>,
 }
 
 impl Contents<'_> {
-    fn of(&mut self, path: &str, revision: u64) -> Result<Option<String>> {
+    fn of(&mut self, path: &str, revision: Option<u64>) -> Result<Option<String>> {
         if let Some(stored) = self.stored {
             return Ok(stored.content(path));
         }
@@ -148,7 +148,7 @@ impl Contents<'_> {
             self.snapshot = Some(
                 entries
                     .into_iter()
-                    .map(|e| (e.path, (e.revision.unwrap_or_default(), e.content)))
+                    .map(|e| (e.path, (e.revision, e.content)))
                     .collect(),
             );
         }
@@ -225,31 +225,54 @@ impl Plan {
                 continue;
             }
             if held.contains_key(path) {
-                let merged = merged_in.get(path).copied().unwrap_or(0);
+                let merged = merged_in.get(path);
                 let mut has = |revision, head| {
                     let same = revision == head && lines.knows(path, revision);
                     let content = match revision > head || same {
-                        true => contents.of(path, head)?,
+                        true => contents.of(path, Some(head))?,
                         false => None,
                     };
                     lines.includes(path, revision, (head, content.as_deref()))
                 };
-                let act = match (entry.revision, known) {
-                    (Some(head), Some(k)) if has(k.revision, head)? => Act::Merged(k.revision),
-                    (Some(head), Some(_)) if merged > 0 && has(merged, head)? => Act::Merged(head),
-                    _ => Act::Skip {
+                let kept = match (entry.revision, known) {
+                    // With no number the local commit builds on it when a merged or a server
+                    // commit under it has the same content.
+                    (Some(head), Some(k)) if k.revision.is_some() => match k.revision {
+                        Some(mine) if has(mine, head)? => Some(Some(mine)),
+                        _ => match merged.and_then(|(r, _)| *r).filter(|r| *r > 0) {
+                            Some(merged) if has(merged, head)? => Some(Some(head)),
+                            _ => None,
+                        },
+                    },
+                    (_, Some(_)) if sync::live(entry) => {
+                        let theirs = entry.content.as_deref();
+                        let built = merged.map(|(_, c)| c.as_str()) == theirs
+                            || match &store {
+                                Some(store) => {
+                                    sync::under_head(store, &branch, want.tip, path)?.as_deref()
+                                        == theirs
+                                }
+                                None => false,
+                            };
+                        built.then_some(None)
+                    }
+                    _ => None,
+                };
+                let act = kept.map_or_else(
+                    || Act::Skip {
                         why: "committed locally and not yet published".into(),
                         exclusive: false,
                     },
-                };
+                    Act::Merged,
+                );
                 plan.acts.insert(path.to_string(), act);
                 continue;
             }
-            match (entry.revision, known) {
-                (Some(head), _) => {
-                    plan.bring(ws, (entry, head), (known, staged), &mut contents)?;
+            match known {
+                _ if sync::live(entry) => {
+                    plan.bring(ws, entry, (known, staged), &mut contents)?;
                 }
-                (None, Some(known)) if want.commit.is_some() || want.keep_newer => {
+                Some(known) if want.commit.is_some() || want.keep_newer => {
                     plan.drop(ws, path, (known, staged))?;
                     let clean = matches!(plan.acts.get(path), Some(Act::Remove(_)));
                     let locked = entry.lock.is_some() && !locked_by_other(backend, entry)?;
@@ -257,7 +280,7 @@ impl Plan {
                         plan.keep_locked(path);
                     }
                 }
-                (None, _) => {}
+                _ => {}
             }
         }
         let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
@@ -271,7 +294,7 @@ impl Plan {
             let Some(entry) = entries.iter().find(|e| e.path == *new) else {
                 continue;
             };
-            let content = contents.of(new, entry.revision.unwrap_or_default())?;
+            let content = contents.of(new, entry.revision)?;
             plan.carry(ws, (old, new), (entry, content))?;
         }
         // With no tip the local commits are not merged in yet, so the names they use stay.
@@ -284,18 +307,20 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Plans one file the server has, at the revision `head`.
+    /// Plans one file the server has.
     fn bring(
         &mut self,
         ws: &Workspace,
-        (entry, head): (&api::FileEntry, u64),
+        entry: &api::FileEntry,
         (known, staged): (Option<&FileState>, Option<&staging::Entry>),
         contents: &mut Contents<'_>,
     ) -> Result<()> {
-        let path = entry.path.as_str();
+        let (path, head) = (entry.path.as_str(), entry.revision);
         // With the store at hand, a record that claims the revision but holds other content is behind it.
         let current = |k: &FileState, content: Option<&str>| {
-            k.revision == head && (k.legacy || content.is_none_or(|c| c == k.hash))
+            let listed = entry.content.as_deref();
+            sync::holds(k, head, listed, entry.file_mode)
+                && (k.legacy || content.is_none_or(|c| c == k.hash))
         };
         let at_hand = contents.stored.and_then(|s| s.content(path));
         if known.is_some_and(|k| current(k, at_hand.as_deref())) {
@@ -339,7 +364,10 @@ impl Plan {
         let why = if staged.is_some() {
             "staged; commit it or `pyn restore --staged` it first".to_string()
         } else if edited {
-            format!("local changes; r{head} is available")
+            head.map_or_else(
+                || "local changes; a newer version is available".to_string(),
+                |r| format!("local changes; r{r} is available"),
+            )
         } else if !exclusive && ws.is_ignored(path)? {
             self.act(path, Act::Write(entry.clone(), seen));
             return Ok(());
@@ -451,9 +479,7 @@ impl Plan {
         let mut kept = Vec::new();
         for path in self.acts.keys() {
             if let Some(old) = self.names.other(ws, path) {
-                let listed = entries
-                    .iter()
-                    .any(|e| e.path == old && e.revision.is_some());
+                let listed = entries.iter().any(|e| e.path == old && sync::live(e));
                 let stays = matches!(self.acts.get(old), Some(Act::Skip { .. })) || committed(old);
                 let held = matches!(self.acts.get(path), Some(Act::Skip { .. }));
                 if !listed && (stays || held) {
@@ -562,6 +588,11 @@ impl Plan {
                         }
                         if let Some(k) = state.get_mut(&path) {
                             k.mode = mode_name(entry.mode).to_string();
+                            if (entry.mode == api::Mode::Shared || k.revision.is_none())
+                                && entry.content.as_deref() == Some(&k.hash)
+                            {
+                                k.revision = entry.revision;
+                            }
                         }
                     }
                     Act::Adopt {
@@ -583,7 +614,7 @@ impl Plan {
                         state.insert(
                             path,
                             FileState {
-                                revision: entry.revision.unwrap_or_default(),
+                                revision: entry.revision,
                                 hash: content,
                                 legacy: false,
                                 mode: mode_name(entry.mode).to_string(),
@@ -598,7 +629,7 @@ impl Plan {
                         }
                     }
                     Act::Write(entry, seen) => {
-                        let revision = entry.revision.unwrap_or_default();
+                        let revision = entry.revision;
                         let placed = match &stored {
                             Some(s) => s.place(ws, &entry, (revision, &seen), &me)?,
                             None => None,
@@ -634,7 +665,11 @@ impl Plan {
             Ok(())
         };
         let result = run();
-        if !self.stored {
+        // With local commits the last one names the base, unless a file came from beyond it.
+        let beyond = store
+            .as_ref()
+            .is_none_or(|store| !all_at_tip(ws, store, &state).unwrap_or(true));
+        if beyond {
             sync::learn_bases(backend, &mut state, self.commit.as_deref());
         }
         ws.save_state(&state)?;
@@ -643,6 +678,19 @@ impl Plan {
         let _ = crate::lines::drop_replaced(ws);
         result.map(|()| done)
     }
+}
+
+/// Whether every record is of the version the branch's last commit has.
+fn all_at_tip(
+    ws: &Workspace,
+    store: &LocalStore,
+    state: &BTreeMap<String, FileState>,
+) -> Result<bool> {
+    let tip = store.tip(&crate::branch::name(Some(ws)))?;
+    let files = crate::local_merge::flat(store, tip)?;
+    Ok(state
+        .iter()
+        .all(|(path, k)| taken::is_at(k, files.get(path.as_bytes()))))
 }
 
 /// Whether an exclusive file is at a version that the last commit `tip` does not have.
@@ -671,25 +719,26 @@ fn newer_here(
         .map(|e| (e.path.as_str(), e.revision))
         .collect();
     let there = |path: &str| there.get(path).copied().flatten();
-    let files = state
-        .iter()
-        .filter(|(_, k)| !k.legacy && k.revision != 0 && taken::is_exclusive(k));
-    let files: Vec<(&String, &FileState)> = files.collect();
-    let gone = files.iter().filter(|(path, _)| there(path).is_none());
-    let gone: Vec<&str> = gone.map(|(path, _)| path.as_str()).collect();
+    let files = state.iter().filter_map(|(path, k)| {
+        let mine = k.revision.filter(|r| *r != 0)?;
+        (!k.legacy && taken::is_exclusive(k)).then_some((path, k, mine))
+    });
+    let files: Vec<(&String, &FileState, u64)> = files.collect();
+    let gone = files.iter().filter(|(path, ..)| there(path).is_none());
+    let gone: Vec<&str> = gone.map(|(path, ..)| path.as_str()).collect();
     lines.read_gone(store, at, &gone)?;
     let unsure = files
         .iter()
-        .filter(|(path, k)| there(path).is_none_or(|r| r < k.revision));
-    let unsure: Vec<_> = unsure.map(|(p, k)| (p.to_string(), k.revision)).collect();
+        .filter(|(path, _, mine)| there(path).is_none_or(|r| r < *mine));
+    let unsure: Vec<_> = unsure.map(|(p, _, mine)| (p.to_string(), *mine)).collect();
     lines.find(&unsure, &[at])?;
     let mut newer = BTreeSet::new();
-    for (path, known) in files {
+    for (path, known, mine) in files {
         let is_newer = match there(path) {
             Some(revision) => {
-                known.revision > revision && {
+                mine > revision && {
                     let content = content_at(store, &at, path);
-                    lines.includes(path, known.revision, (revision, content.as_deref()))?
+                    lines.includes(path, mine, (revision, content.as_deref()))?
                 }
             }
             None => lines.order(store, (at, path, None), known)? == Some(Ordering::Less),

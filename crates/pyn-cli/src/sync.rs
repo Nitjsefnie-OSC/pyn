@@ -10,7 +10,7 @@ use crate::backend::Backend;
 use crate::client::Api;
 use crate::git_home::Exits;
 use crate::incoming::{Plan, Request, Seen};
-use crate::lines::Lines;
+use crate::lines::{Lines, content_at};
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
@@ -62,20 +62,45 @@ pub(crate) fn refresh_read_only(backend: &dyn Backend, ws: &Workspace) -> Result
     Ok(())
 }
 
+/// Whether `known` records the listed version: by revision, or by content and file mode when either has no number.
+pub(crate) fn holds(
+    known: &FileState,
+    revision: Option<u64>,
+    content: Option<&str>,
+    file_mode: api::FileMode,
+) -> bool {
+    match (known.revision, revision) {
+        (Some(mine), Some(there)) => mine == there,
+        _ => {
+            content == Some(known.hash.as_str())
+                && !localfile::mode_differs(file_mode, known.file_mode)
+        }
+    }
+}
+
 /// Downloads `revision` beside the file of `entry` and puts it in place, unless the path no longer holds what was `seen`.
 pub(crate) fn fetch(
     backend: &dyn Backend,
     ws: &Workspace,
     entry: &api::FileEntry,
-    (revision, seen): (u64, &Seen),
+    (revision, seen): (Option<u64>, &Seen),
     me: &str,
 ) -> Result<FileState> {
     let cache = ws.dir.join("local_only").join("cache");
     std::fs::create_dir_all(&cache)?;
     // The same name on every try, so that an interrupted download goes on where it stopped.
-    let id = workspace::hash_of(format!("{revision} {}", entry.path).as_bytes());
+    let version = revision.map_or_else(
+        || entry.content.clone().unwrap_or_default(),
+        |r| r.to_string(),
+    );
+    let id = workspace::hash_of(format!("{version} {}", entry.path).as_bytes());
     let incoming = cache.join(format!("incoming-{id}"));
-    let (_, hash) = backend.download(&entry.path, Some(revision), &incoming)?;
+    let (_, hash) = match &entry.content {
+        Some(content) if revision.is_none() => {
+            backend.download_object(&entry.path, content, &incoming)?
+        }
+        _ => backend.download(&entry.path, revision, &incoming)?,
+    };
     let put: Result<_> = (|| {
         let target = ws.dest_with_parents(&entry.path)?;
         seen.check(ws, &entry.path)?;
@@ -95,7 +120,7 @@ pub fn place_file(
     ws: &Workspace,
     entry: &api::FileEntry,
     staged: &Path,
-    found: (u64, String),
+    found: (Option<u64>, String),
     me: &str,
 ) -> Result<FileState> {
     let target = ws.dest_with_parents(&entry.path)?;
@@ -120,7 +145,7 @@ pub fn place_bytes(ws: &Workspace, entry: &api::FileEntry, bytes: &[u8], me: &st
     let target = ws.dest_with_parents(&entry.path)?;
     set_read_only(&target, false)?;
     ws.write_file(&entry.path, bytes)?;
-    placed(ws, entry, &target, (0, String::new()), me).map(drop)
+    placed(ws, entry, &target, (Some(0), String::new()), me).map(drop)
 }
 
 /// The state of a file just written to `target`, once its mode and read-only bit are applied.
@@ -128,7 +153,7 @@ fn placed(
     ws: &Workspace,
     entry: &api::FileEntry,
     target: &Path,
-    (revision, hash): (u64, String),
+    (revision, hash): (Option<u64>, String),
     me: &str,
 ) -> Result<FileState> {
     localfile::apply(target, &entry.path, entry.file_mode)?;
@@ -199,11 +224,15 @@ fn overlay(
     for entry in &mut entries {
         match snap.get(entry.path.as_str()) {
             Some(s) => {
-                entry.revision = Some(s.revision.unwrap_or_default());
+                entry.revision = s.revision;
+                entry.content = Some(s.content.clone());
                 entry.mode = s.mode;
                 entry.file_mode = s.file_mode;
             }
-            None => entry.revision = None,
+            None => {
+                entry.revision = None;
+                entry.content = None;
+            }
         }
     }
     let listed: BTreeSet<String> = entries.iter().map(|e| e.path.clone()).collect();
@@ -213,7 +242,7 @@ fn overlay(
             .map(|s| api::FileEntry {
                 path: s.path.clone(),
                 mode: s.mode,
-                revision: Some(s.revision.unwrap_or_default()),
+                revision: s.revision,
                 content: Some(s.content.clone()),
                 file_mode: s.file_mode,
                 lock: None,
@@ -222,11 +251,13 @@ fn overlay(
     Ok(entries)
 }
 
+/// Whether the listing has a file at the path, not just a lock on it; a shared file has content but no number.
+pub(crate) fn live(entry: &api::FileEntry) -> bool {
+    entry.content.is_some() || entry.revision.is_some()
+}
+
 fn live_paths(entries: &[api::FileEntry]) -> impl Iterator<Item = &str> {
-    entries
-        .iter()
-        .filter(|e| e.revision.is_some())
-        .map(|e| e.path.as_str())
+    entries.iter().filter(|e| live(e)).map(|e| e.path.as_str())
 }
 
 /// Creates a workspace in `root` and downloads every file as of `commit` (the head if `None`).
@@ -325,12 +356,12 @@ fn fill_clone(
         None => {
             let mut state = BTreeMap::new();
             for entry in entries.unwrap_or_default() {
-                let Some(revision) = entry.revision else {
+                if !live(&entry) {
                     continue;
-                };
+                }
                 state.insert(
                     entry.path.clone(),
-                    fetch(backend, &ws, &entry, (revision, &Seen::NOTHING), &me)?,
+                    fetch(backend, &ws, &entry, (entry.revision, &Seen::NOTHING), &me)?,
                 );
             }
             state
@@ -387,9 +418,10 @@ fn clone_packed(
     let mut state = BTreeMap::new();
     let mut large = Vec::new();
     for entry in &pinned.files {
-        let Some(revision) = entry.revision else {
+        if !live(entry) {
             continue;
-        };
+        }
+        let revision = entry.revision;
         match stored.place(ws, entry, (revision, &Seen::NOTHING), me)? {
             Some(file) => {
                 state.insert(entry.path.clone(), file);
@@ -401,7 +433,12 @@ fn clone_packed(
     packed::in_parallel(&large, |(entry, revision)| {
         let target = ws.dest_with_parents(&entry.path)?;
         set_read_only(&target, false)?;
-        let (_, hash) = transfer::download(api, &entry.path, Some(*revision), &target)?;
+        let (_, hash) = match &entry.content {
+            Some(content) if revision.is_none() => {
+                transfer::download_object(api, &entry.path, content, &target)?
+            }
+            _ => transfer::download(api, &entry.path, *revision, &target)?,
+        };
         let file = placed(ws, entry, &target, (*revision, hash), me)?;
         done.lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -437,7 +474,7 @@ impl<'a> Stored<'a> {
         &self,
         ws: &Workspace,
         entry: &api::FileEntry,
-        (revision, seen): (u64, &Seen),
+        (revision, seen): (Option<u64>, &Seen),
         me: &str,
     ) -> Result<Option<FileState>> {
         let found = match self.files.get(entry.path.as_bytes()) {
@@ -631,9 +668,9 @@ pub fn status(
     }
     let mut entries: BTreeMap<String, api::FileEntry> =
         listed.into_iter().map(|e| (e.path.clone(), e)).collect();
-    let live = entries.values().filter(|e| e.revision.is_some());
-    let on_branch = crate::lockcheck::fold_keys(live.clone().map(|e| e.path.as_str()));
-    let mut colliding = pyn_object::fold_groups(live.map(|e| e.path.as_str()));
+    let listed_files = entries.values().filter(|e| live(e));
+    let on_branch = crate::lockcheck::fold_keys(listed_files.clone().map(|e| e.path.as_str()));
+    let mut colliding = pyn_object::fold_groups(listed_files.map(|e| e.path.as_str()));
     colliding.retain(|g| {
         let mut paths = g.names.iter().flatten();
         paths.any(|p| view.only.matches(p.as_bytes()))
@@ -648,7 +685,7 @@ pub fn status(
     let mut state = ws.load_state()?;
     if state
         .iter()
-        .any(|(p, k)| k.revision == 0 && entries.get(p).is_some_and(|e| e.revision.is_some()))
+        .any(|(p, k)| k.revision == Some(0) && entries.get(p).is_some_and(live))
     {
         find_revisions(backend, ws, &mut state)?;
     }
@@ -688,14 +725,17 @@ pub fn status(
     // Another branch's files say nothing about this one's revisions.
     if gone.is_some() {
         entries.retain(|p, e| {
-            e.revision.is_none()
+            !live(e)
                 || state.contains_key(p)
                 || local.contains(p)
                 || index.entries.contains_key(p)
                 || unpublished.paths.contains_key(p)
         });
         if commit.is_none() {
-            entries.values_mut().for_each(|e| e.revision = None);
+            entries.values_mut().for_each(|e| {
+                e.revision = None;
+                e.content = None;
+            });
         }
     }
     let policy = match LocalStore::open(ws) {
@@ -772,29 +812,39 @@ pub fn status(
                     work = 'M';
                     modified += 1;
                 }
-                let theirs = entry.and_then(|e| e.revision);
-                let lacks = match theirs {
-                    Some(rev) if rev < k.revision => apart.lacks(path, k, rev)?,
-                    Some(rev) => rev > k.revision,
-                    None => false,
+                let theirs = entry.filter(|e| live(e)).map(|e| e.revision);
+                let lacks = match (theirs, entry) {
+                    (Some(Some(rev)), _) if k.revision.is_some_and(|mine| rev < mine) => {
+                        apart.lacks(path, k, rev)?
+                    }
+                    (Some(Some(rev)), _) if k.revision.is_some() => Some(rev) > k.revision,
+                    (Some(_), Some(e)) => {
+                        apart.differs(path, k, e, unpublished.paths.contains_key(path))?
+                    }
+                    _ => false,
                 };
+                let theirs = theirs.flatten();
+                let has = theirs.map_or_else(String::new, |r| format!(" has r{r}"));
                 match (commit, theirs) {
-                    (None, Some(head)) if lacks => {
-                        notes.push(format!("behind (head r{head})"));
+                    (None, head) if lacks => {
+                        notes.push(head.map_or_else(
+                            || "behind".to_string(),
+                            |r| format!("behind (head r{r})"),
+                        ));
                         states.push("behind");
                         behind += 1;
                     }
-                    (Some(c), Some(rev)) if lacks => {
-                        notes.push(format!("behind ({} has r{rev})", short(c)));
+                    (Some(c), _) if lacks => {
+                        notes.push(format!("behind ({}{has})", short(c)));
                         states.push("behind");
                         behind += 1;
                     }
-                    (Some(c), Some(rev)) if rev < k.revision => {
-                        notes.push(format!("ahead ({} has r{rev})", short(c)));
+                    (Some(c), Some(rev)) if k.revision.is_some_and(|mine| rev < mine) => {
+                        notes.push(format!("ahead ({}{has})", short(c)));
                         states.push("ahead");
                         ahead += 1;
                     }
-                    (Some(c), None) if entry.is_some() => {
+                    (Some(c), None) if entry.is_some_and(|e| !live(e)) => {
                         notes.push(format!("ahead (not in {})", short(c)));
                         states.push("ahead");
                         ahead += 1;
@@ -819,7 +869,7 @@ pub fn status(
                 }
             }
             (None, true) if local.contains(path) => {
-                let on_server = entry.is_some_and(|e| e.revision.is_some());
+                let on_server = entry.is_some_and(live);
                 states.push("untracked");
                 notes.push(if on_server {
                     "untracked (on the server: run `pyn update`)".into()
@@ -832,7 +882,7 @@ pub fn status(
             (None, false) if unpublished.paths.get(path) == Some(&Change::Deleted) => {}
             (None, false) if merge_removed.contains(path) => notes.push("removed".into()),
             (None, false) if entry.is_some() => {
-                if entry.is_some_and(|e| e.revision.is_some()) {
+                if entry.is_some_and(live) {
                     notes.push("new".into());
                     states.push("new");
                     new += 1;
@@ -919,7 +969,7 @@ pub fn status(
                 Some(Change::Added | Change::Modified)
             );
         let local_mode = match &policy {
-            Some(p) if alone || (local_only && entry.is_none_or(|e| e.revision.is_none())) => {
+            Some(p) if alone || (local_only && !entry.is_some_and(live)) => {
                 Some(mode_name(p.mode_for(path)))
             }
             _ => None,
@@ -963,17 +1013,24 @@ pub fn status(
         json_files.push(serde_json::json!({
             "path": path,
             "mode": mode,
-            "revision": known.map(|k| k.revision).filter(|r| *r != 0),
+            "revision": known.and_then(|k| k.revision).filter(|r| *r != 0),
+            "base_commit": known
+                .filter(|_| crate::json_out::on())
+                .map(|k| apart.base_of(path, k))
+                .transpose()?
+                .flatten(),
             "staged": stage,
             "states": states,
             "lock": lock_json,
         }));
         rows.push(vec![
             mode.to_string(),
-            known.map_or("-".to_string(), |k| match k.revision {
-                0 => "local".to_string(),
-                r => format!("r{r}"),
-            }),
+            known
+                .and_then(|k| k.revision)
+                .map_or("-".to_string(), |r| match r {
+                    0 => "local".to_string(),
+                    r => format!("r{r}"),
+                }),
             stage.to_string(),
             if notes.is_empty() {
                 "clean".to_string()
@@ -1114,39 +1171,106 @@ pub fn status(
     Ok(())
 }
 
+/// The content `path` has in the newest server commit that `tip` (the branch's last commit if none) builds on.
+pub(crate) fn under_head(
+    store: &LocalStore,
+    branch: &str,
+    tip: Option<ObjectId>,
+    path: &str,
+) -> Result<Option<String>> {
+    let tip = match tip {
+        Some(tip) => Some(tip),
+        None => store.tip(branch)?,
+    };
+    let Some(tip) = tip else {
+        return Ok(None);
+    };
+    let bases = crate::local_switch::newest_known(store, &tip, &store.on_server()?)?;
+    Ok(bases.iter().find_map(|base| content_at(store, base, path)))
+}
+
 /// Tells an exclusive file that is at a revision of another line than the server's branch from one that is ahead of it.
 struct Apart<'a> {
     ws: &'a Workspace,
     store: Option<&'a LocalStore>,
     lines: Lines<'a>,
-    /// The files of the last commit, read when the first is asked for.
-    committed: Option<crate::local_store::Files>,
+    /// The last commit and its files, read when first asked for.
+    committed: Option<(Option<ObjectId>, crate::local_store::Files)>,
     /// Where the files compared with are listed.
     listed: (&'a dyn Backend, Option<&'a str>),
     /// Their revisions and content ids, asked for when a file may be ahead of them.
-    contents: Option<BTreeMap<String, (u64, String)>>,
+    contents: Option<BTreeMap<String, (Option<u64>, String)>>,
 }
 
 impl Apart<'_> {
+    /// Whether a listed version without a number is other content, and not only under a local commit of it.
+    fn differs(
+        &self,
+        path: &str,
+        known: &FileState,
+        theirs: &api::FileEntry,
+        committed_here: bool,
+    ) -> Result<bool> {
+        if holds(known, None, theirs.content.as_deref(), theirs.file_mode) {
+            return Ok(false);
+        }
+        if committed_here && let Some(store) = self.store {
+            let branch = crate::branch::name(Some(self.ws));
+            let under = under_head(store, &branch, None, path)?;
+            return Ok(under != theirs.content);
+        }
+        Ok(true)
+    }
+
+    /// The commit whose version of `path` the copy builds on: the recorded one, else the last commit if it has it.
+    fn base_of(&mut self, path: &str, known: &FileState) -> Result<Option<String>> {
+        if let Some(commit) = known.base_commit() {
+            return Ok(Some(commit));
+        }
+        let (tip, files) = self.committed()?;
+        let has = files.get(path.as_bytes());
+        Ok(tip
+            .filter(|_| has.is_some_and(|e| e.id.to_hex() == known.hash))
+            .map(|tip| tip.to_hex()))
+    }
+
+    /// The last commit and its files, read once.
+    fn committed(&mut self) -> Result<(Option<ObjectId>, &crate::local_store::Files)> {
+        if self.committed.is_none() {
+            let read = match self.store {
+                Some(store) => {
+                    let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
+                    (tip, crate::local_merge::flat(store, tip)?)
+                }
+                None => Default::default(),
+            };
+            self.committed = Some(read);
+        }
+        let (tip, files) = self.committed.get_or_insert_with(Default::default);
+        Ok((*tip, files))
+    }
+
     /// Whether `known` does not build on `revision`, which has a lower number; the last commit's own version counts as
     /// doing so.
     fn lacks(&mut self, path: &str, known: &FileState, revision: u64) -> Result<bool> {
+        let Some(mine) = known.revision else {
+            return Ok(false);
+        };
         if !self.unsure(path, known)? {
             return Ok(false);
         }
-        if self.lines.of(path, known.revision)?.is_none() {
+        if self.lines.of(path, mine)?.is_none() {
             return Ok(true);
         }
         let (backend, commit) = self.listed;
         let contents = self.contents.get_or_insert_with(|| {
             let listed = backend.snapshot(commit).map(|(_, all)| all);
             let all = listed.unwrap_or_default().into_iter();
-            all.map(|e| (e.path, (e.revision.unwrap_or_default(), e.content)))
-                .collect()
+            all.map(|e| (e.path, (e.revision, e.content))).collect()
         });
-        let content = contents.get(path).filter(|(r, _)| *r == revision);
+        let content = contents.get(path).filter(|(r, _)| *r == Some(revision));
         let there = (revision, content.map(|(_, c)| c.as_str()));
-        Ok(!self.lines.includes(path, known.revision, there)?)
+        Ok(!self.lines.includes(path, mine, there)?)
     }
 
     /// Finds out about all the files [`Self::lacks`] has to know of, at once.
@@ -1158,8 +1282,11 @@ impl Apart<'_> {
         let mut wanted = Vec::new();
         for (path, known) in state {
             let there = entries.get(path).and_then(|e| e.revision);
-            if there.is_some_and(|r| r < known.revision) && self.unsure(path, known)? {
-                wanted.push((path.clone(), known.revision));
+            if let Some((there, mine)) = there.zip(known.revision)
+                && there < mine
+                && self.unsure(path, known)?
+            {
+                wanted.push((path.clone(), mine));
             }
         }
         self.lines.find(&wanted, &[])
@@ -1170,14 +1297,7 @@ impl Apart<'_> {
         if !taken::is_exclusive(known) || known.legacy {
             return Ok(false);
         }
-        let committed = match (&mut self.committed, self.store) {
-            (Some(files), _) => files,
-            (none, Some(store)) => {
-                let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
-                none.insert(crate::local_merge::flat(store, tip)?)
-            }
-            (none, None) => none.insert(Default::default()),
-        };
+        let (_, committed) = self.committed()?;
         Ok(!taken::is_at(known, committed.get(path.as_bytes())))
     }
 }
@@ -1196,10 +1316,10 @@ fn find_revisions(
     };
     for entry in crate::local_switch::entries_at(backend, &store, &tip)? {
         if let Some(known) = state.get_mut(&entry.path)
-            && known.revision == 0
+            && known.revision == Some(0)
             && known.hash == entry.content
         {
-            known.revision = entry.revision.unwrap_or_default();
+            known.revision = entry.revision;
         }
     }
     Ok(())
@@ -1446,7 +1566,7 @@ pub(crate) fn merged_revisions(
     store: &LocalStore,
     branch: &str,
     tip: Option<ObjectId>,
-) -> Result<BTreeMap<String, u64>> {
+) -> Result<BTreeMap<String, (Option<u64>, String)>> {
     let tip = match tip {
         Some(tip) => Some(tip),
         None => store.tip(branch)?,
@@ -1460,7 +1580,7 @@ pub(crate) fn merged_revisions(
     let (_, snap) = backend.snapshot(Some(&published.to_hex()))?;
     Ok(snap
         .into_iter()
-        .map(|e| (e.path, e.revision.unwrap_or_default()))
+        .map(|e| (e.path, (e.revision, e.content)))
         .collect())
 }
 
@@ -1491,7 +1611,7 @@ pub fn fast_forward(
     let entry = api::FileEntry {
         path: head.path.clone(),
         mode: api::Mode::Exclusive,
-        revision: Some(head.id.unwrap_or_default()),
+        revision: head.id,
         content: Some(head.content.clone()),
         file_mode: head.file_mode,
         lock: Some(lock.clone()),
@@ -1504,7 +1624,7 @@ pub fn fast_forward(
             backend,
             ws,
             &entry,
-            (head.id.unwrap_or_default(), &Seen::at(ws, &head.path)?),
+            (head.id, &Seen::at(ws, &head.path)?),
             lock.holder(),
         )?,
     );
@@ -1528,15 +1648,14 @@ pub fn fast_forward_unmodified(
     std::fs::create_dir_all(&cache)?;
     let incoming = cache.join(format!("locked-{}", std::process::id()));
     let placed = (|| {
-        let (_, hash) =
-            backend.download(&head.path, Some(head.id.unwrap_or_default()), &incoming)?;
+        let (_, hash) = backend.download(&head.path, head.id, &incoming)?;
         if !unmodified(ws, &head.path)? {
             return Ok(false);
         }
         let entry = api::FileEntry {
             path: head.path.clone(),
             mode: api::Mode::Exclusive,
-            revision: Some(head.id.unwrap_or_default()),
+            revision: head.id,
             content: Some(head.content.clone()),
             file_mode: head.file_mode,
             lock: Some(lock.clone()),
@@ -1545,13 +1664,7 @@ pub fn fast_forward_unmodified(
         set_read_only(&target, false)?;
         crate::platform::replace_file(&incoming, &target)
             .with_context(|| format!("writing {}", target.display()))?;
-        let file = self::placed(
-            ws,
-            &entry,
-            &target,
-            (head.id.unwrap_or_default(), hash),
-            lock.holder(),
-        )?;
+        let file = self::placed(ws, &entry, &target, (head.id, hash), lock.holder())?;
         let mut state = ws.load_state()?;
         state.insert(head.path.clone(), file);
         ws.save_state(&state)?;
@@ -1624,7 +1737,7 @@ pub fn after_commit(
     backend: &dyn Backend,
     ws: &Workspace,
     path: &str,
-    revision: u64,
+    revision: Option<u64>,
     hash: &str,
     file_mode: api::FileMode,
     commit: &str,
@@ -1679,7 +1792,7 @@ pub fn after_shared_push<'a>(ws: &Workspace, pushed: impl Iterator<Item = &'a st
 pub fn after_commits(
     backend: &dyn Backend,
     ws: &Workspace,
-    revisions: &[(&str, u64, &str, api::FileMode)],
+    revisions: &[(&str, Option<u64>, &str, api::FileMode)],
 ) -> Result<()> {
     after_commits_listed(backend, ws, revisions, None)
 }
@@ -1688,7 +1801,7 @@ pub fn after_commits(
 pub fn after_commits_listed(
     backend: &dyn Backend,
     ws: &Workspace,
-    revisions: &[(&str, u64, &str, api::FileMode)],
+    revisions: &[(&str, Option<u64>, &str, api::FileMode)],
     mut listed: Option<BTreeMap<String, api::Mode>>,
 ) -> Result<()> {
     let mut state = ws.load_state()?;

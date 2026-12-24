@@ -178,7 +178,7 @@ impl<'a> Lines<'a> {
             wanted.iter().any(|(path, revision)| {
                 state
                     .get(path)
-                    .filter(|k| k.revision == *revision)
+                    .filter(|k| k.revision == Some(*revision))
                     .is_some_and(|k| content_at(store, tip, path).as_deref() == Some(&k.hash))
             })
         };
@@ -299,20 +299,23 @@ impl<'a> Lines<'a> {
                 None => return Ok(None),
             },
         };
-        let Some(line) = self.of(path, taken.revision)? else {
+        let Some(mine) = taken.revision else {
+            return Ok(None);
+        };
+        let Some(line) = self.of(path, mine)? else {
             return Ok(None);
         };
         let (before, revision) = match (there, &last) {
             _ if line.content != taken.hash => return Ok(None),
             // Content of a commit the server lacks is an edit of the revision it is listed with.
             (Some(there), _) => (
-                there.revision != Some(taken.revision)
+                there.revision != Some(mine)
                     && line.upto.get(&there.revision.unwrap_or_default()) == Some(&there.content),
                 there.revision.unwrap_or_default(),
             ),
             (None, Some(last)) => (
                 last.deleted
-                    && last.id != Some(taken.revision)
+                    && last.id != Some(mine)
                     && line.upto.get(&last.id.unwrap_or_default()) == Some(&last.content),
                 last.id.unwrap_or_default(),
             ),
@@ -321,26 +324,25 @@ impl<'a> Lines<'a> {
         if before {
             return Ok(Some(Ordering::Less));
         }
-        let after =
-            revision > 0 && self.includes(path, revision, (taken.revision, Some(&taken.hash)))?;
+        let after = revision > 0 && self.includes(path, revision, (mine, Some(&taken.hash)))?;
         Ok(after.then_some(Ordering::Greater))
     }
 }
 
 fn contents(all: &[api::Revision]) -> BTreeMap<u64, String> {
     all.iter()
-        .map(|r| (r.id.unwrap_or_default(), r.content.clone()))
+        .filter_map(|r| Some((r.id?, r.content.clone())))
         .collect()
 }
 
 /// What `own` builds on, when each revision up to it in `all`, a history that has it, is based on the one before.
 fn before(all: &[api::Revision], own: &api::Revision) -> Option<BTreeMap<u64, String>> {
     let mut last = None;
-    for r in all.iter().filter(|r| r.id <= own.id) {
+    for r in all.iter().filter(|r| r.id.is_some() && r.id <= own.id) {
         if r.base != last {
             return None;
         }
-        last = Some(r.id.unwrap_or_default());
+        last = r.id;
     }
     let mut upto = contents(all);
     upto.retain(|id, _| *id <= own.id.unwrap_or_default());
@@ -359,9 +361,9 @@ fn stored(
     };
     let below = store.reach(vec![here(own)?]).ok()?;
     let mut upto = BTreeMap::new();
-    for r in all.iter().filter(|r| r.id <= own.id) {
-        if below.contains(&here(r)?) {
-            upto.insert(r.id.unwrap_or_default(), r.content.clone());
+    for (r, id) in all.iter().filter_map(|r| Some((r, r.id?))) {
+        if Some(id) <= own.id && below.contains(&here(r)?) {
+            upto.insert(id, r.content.clone());
         }
     }
     Some(upto)
@@ -412,7 +414,7 @@ fn keep(backend: &dyn Backend, ws: &Workspace, found: Files) -> Result<()> {
     }
     let made_on = crate::edit_base::all_made_on(ws)?;
     cache.files.retain(|path, lines| {
-        let recorded = state.get(path).map(|k| k.revision);
+        let recorded = state.get(path).and_then(|k| k.revision);
         lines.retain(|id, _| {
             recorded == Some(*id) || made_on.get(path).is_some_and(|ids| ids.contains(id))
         });
@@ -438,9 +440,12 @@ pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
         let Some(known) = state.get(path).filter(|k| !k.legacy) else {
             continue;
         };
-        let other = (lines.get(&known.revision)).is_some_and(|l| l.content != known.hash);
+        let Some(mine) = known.revision else {
+            continue;
+        };
+        let other = (lines.get(&mine)).is_some_and(|l| l.content != known.hash);
         if other && crate::edit_base::made_on(ws, path, &parse_id(&known.hash)?)?.is_none() {
-            lines.remove(&known.revision);
+            lines.remove(&mine);
             dropped = true;
         }
     }
@@ -467,7 +472,7 @@ pub(crate) fn learn(
     let wanted: Vec<(String, u64)> = (ws.load_state()?.into_iter())
         .filter(|(_, k)| !k.legacy && crate::taken::is_exclusive(k))
         .filter(|(path, k)| !crate::taken::is_at(k, committed.get(path.as_bytes())))
-        .map(|(path, k)| (path, k.revision))
+        .filter_map(|(path, k)| Some((path, k.revision?)))
         .collect();
     let mut lines = Lines::new(backend, ws, Some(&store));
     if let Some((path, all)) = received {

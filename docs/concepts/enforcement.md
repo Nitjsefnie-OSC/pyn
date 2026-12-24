@@ -36,7 +36,7 @@ list beyond administrators.
 
 **Locks.** No write moves an [exclusive](shared-and-exclusive.md) path while another account holds a live lock on it. A
 check-in, changeset, restore, merge resolution or pushed commit needs the writer's own lock for each exclusive file it
-changes or deletes, though not for one it adds ([new files](#new-files-need-no-lock)); a
+changes, deletes or adds back after a deletion, though not for one at a new path ([new files](#new-files-need-no-lock)); a
 merge, a fast-forward, a pushed merge commit and a push that moves a branch onto existing commits are refused with
 `409 lock_held` too, although they need no lock of their own when nobody else holds one (but see
 [a file not edited from the one it replaces](#new-files-need-no-lock)). A pull request merge refuses the
@@ -49,22 +49,32 @@ needs the lock on the old path.
 #### New files need no lock
 
 Adding an exclusive file takes no lock and does not count towards the [lock limit](pyn-toml.md#lock-limit): nobody can be
-waiting to edit a file that does not exist yet. A file is new when it is not there at the point of the commit that writes
-it: the branch being written has no file at its path, no earlier commit of the same push brought one in, and a merge's
-second parent has none.
+waiting to edit a file that does not exist yet. A file is new when the branch being written has never had one at its
+path: nothing in its history, followed through every parent, has had a file there, in any spelling, and no earlier
+commit of the same push brought one in or merged one.
 
 - Your lock on one spelling of a path covers the others, so a rename that changes only letter case needs one lock, and
   publishing it releases that lock.
 - A spelling that differs only in letter case or Unicode form is the same path. Beside `Content/a.umap`,
   `Content/A.umap` is not a new file and needs a lock.
-- A file the branch has deleted is new again. So is one that only another branch has. A branch the push creates starts
-  with the files of the commit it starts from.
+- A file the branch has deleted is not new, whichever commit of its history deleted it: a merge followed by a
+  fast-forward forgets no deletion. Adding its path again needs your lock, also for an unrelated file that
+  reuses the name, so that an old copy cannot bring the file back unnoticed: run `pyn lock <path>`, which works on a
+  deleted path, then commit and push. A commit that takes the lock is refused while your copy is of the deleted file
+  (`stale_base`). Merges, fast-forwards and restores are held to this too, on every branch: a file arriving where the
+  target has deleted it needs your lock, unless it was written as exclusive by a commit whose first parent already has
+  every addition and deletion of the path in the target's history. A version added while the path was shared needs it.
+- A path only another branch has had is new. A branch the push creates starts with the files and deletions of the commit
+  it starts from. The [first push](commits.md#the-first-push-is-an-import) into an empty repository needs no lock.
 - Deleting a file and adding it again in one push, or renaming it, changes a file the branch has: the lock is needed.
 - A push is judged commit by commit. A file that one of its commits adds from nothing stays new in its later commits. A file
   that arrives any other way, by a commit already on the server or by a merge, is a file from then on: a branch cut before
   the file existed that merges it in needs the lock to change or delete it.
-- A file the push adds from nothing may be merged with a commit that deleted the same path without a lock. A file the
+- A file the push adds from nothing, on a branch that never had it, may be merged with a commit that deleted the same
+  path without a lock. A file the
   branch had and a commit of the push changed still needs the lock when the merge keeps it over the deletion.
+- On a server that has just been upgraded, the history of older commits is indexed in the background after it starts.
+  Until then, adding a path that any branch of the repository has had may need the lock on a branch that never had it.
 - A merge that takes a file as one of its parents has it needs no lock. One that writes other content, or drops a file its
   second parent has, needs it, as does a resolution in a server-side merge.
 - Someone else's live lock on the path, in any spelling, still refuses the write.

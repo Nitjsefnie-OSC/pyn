@@ -2450,7 +2450,7 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
     else {
         return Ok(None);
     };
-    let hint = match address::kind(source)? {
+    let unanswered = match address::kind(source)? {
         address::Kind::Git => None,
         address::Kind::Pyn(_) => return Ok(None),
         address::Kind::Http(src) => {
@@ -2458,13 +2458,14 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
                 .server
                 .as_deref()
                 .context("an http address names a server")?;
-            match probe::decide(probe::run(server)) {
+            // A configuration that cannot be read is reported by the git clone.
+            let proxy = git_home::http_proxy(source, git).ok().flatten();
+            match probe::decide(probe::run(server, proxy.as_deref())) {
                 probe::Host::Pyn => return Ok(None),
                 probe::Host::Git { inconclusive } => inconclusive.map(|why| {
-                    format!(
-                        "{server} gave no answer as a pyn server ({why}); it was tried as a git remote. \
-                         Check the address; if it is a pyn server, check that it is running"
-                    )
+                    pyn_gittransport::redact_text(&format!(
+                        "{server} did not answer as a pyn server ({why})"
+                    ))
                 }),
             }
         }
@@ -2477,7 +2478,7 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
             "`--local-store` and `--no-local-store` apply to a pyn server, not a git remote",
         );
     }
-    git_home::clone(source, dir.as_deref(), cwd, git, hint.as_deref())?;
+    git_home::clone(source, dir.as_deref(), cwd, git, unanswered.as_deref())?;
     Ok(Some(()))
 }
 
@@ -3858,6 +3859,14 @@ fn run(cli: Cli) -> Result<()> {
                     .as_ref()
                     .and_then(|w| w.load_state().ok())
                     .and_then(|s| s.get(&path).map(|k| k.revision));
+                // Whether pyn tracks the path, and the number it has there, which a shared version lacks.
+                let tracked = known.is_some();
+                let known = known.flatten();
+                // A copy of a shared version has no number to base the lock on, only its commit.
+                let recorded = ws
+                    .as_ref()
+                    .and_then(|w| w.load_state().ok())
+                    .and_then(|s| s.get(&path).and_then(|k| k.base_commit()));
                 let explicit = base.is_some();
                 let (base, committed) = match (base, &ws) {
                     (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
@@ -3869,11 +3878,14 @@ fn run(cli: Cli) -> Result<()> {
                 let untracked = ws.as_ref().is_some_and(|w| w.has(&path))
                     && !explicit
                     && !committed
-                    && known.is_none();
+                    && !tracked;
                 let mut base = match untracked {
                     true => server_head(&backend, &path)?,
                     false => base,
                 };
+                if tracked && !explicit && known.is_none() && base.commit.is_none() {
+                    base.commit = recorded;
+                }
                 let history = base.history.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
@@ -3900,8 +3912,7 @@ fn run(cli: Cli) -> Result<()> {
                     Some(w) if !explicit && !committed => sync::unmodified(w, &path)?,
                     _ => false,
                 };
-                let edited =
-                    ws.is_some() && !explicit && !committed && known.is_some() && !unmodified;
+                let edited = ws.is_some() && !explicit && !committed && tracked && !unmodified;
                 let (taken, forwarded) = match take(base) {
                     Err(e) if (unmodified || edited) && is_stale_base(&e) => {
                         match server_head_revision(&backend, &path)?
@@ -3978,7 +3989,7 @@ fn run(cli: Cli) -> Result<()> {
                     let updated =
                         unmodified && sync::fast_forward_unmodified(&backend, w, head, &l)?;
                     sync::after_lock(w, &path)?;
-                    let known = w.load_state()?.get(&path).map(|k| k.revision);
+                    let known = w.load_state()?.get(&path).and_then(|k| k.revision);
                     if updated {
                         if !json_out::on() {
                             println!(
@@ -3987,7 +3998,7 @@ fn run(cli: Cli) -> Result<()> {
                                 head.id.unwrap_or_default()
                             );
                         }
-                    } else if known != Some(head.id.unwrap_or_default()) {
+                    } else if known != head.id {
                         let pending = stale_edit::Pending {
                             base: known.unwrap_or_default(),
                             head: head.id.unwrap_or_default(),
@@ -4183,7 +4194,7 @@ fn run(cli: Cli) -> Result<()> {
                     path: path.clone(),
                     content: hash.clone(),
                     file_mode: Some(file_mode),
-                    base_revision: known.get(&path).map(|k| k.revision),
+                    base_revision: known.get(&path).and_then(|k| k.revision),
                 });
                 hashes.push((path, hash, file_mode));
             }
@@ -4198,20 +4209,8 @@ fn run(cli: Cli) -> Result<()> {
                 .map_err(|e| behind_hint(e, true))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
-                sync::after_commit(
-                    &backend,
-                    w,
-                    path,
-                    rev.id.unwrap_or_default(),
-                    hash,
-                    *file_mode,
-                    &rev.commit,
-                )?;
-                quiet::say!(
-                    "{} is now at revision {}",
-                    rev.path,
-                    rev.id.unwrap_or_default()
-                );
+                sync::after_commit(&backend, w, path, rev.id, hash, *file_mode, &rev.commit)?;
+                quiet::say!("{}", now_at(rev));
                 done.push(path.clone());
             }
             staging::Index::forget(w, &done)?;
@@ -4240,7 +4239,7 @@ fn run(cli: Cli) -> Result<()> {
             let state = ws.as_ref().map(Workspace::load_state).transpose()?;
             let known = state
                 .as_ref()
-                .and_then(|s| s.get(&path).map(|k| k.revision));
+                .and_then(|s| s.get(&path).and_then(|k| k.revision));
             if let Some(k) = state.as_ref().and_then(|s| s.get(&path))
                 && !explicit_file
                 && base.is_none()
@@ -4248,10 +4247,10 @@ fn run(cli: Cli) -> Result<()> {
             {
                 let (mode, bytes) = localfile::read(&file)?;
                 if !k.changed(mode, &bytes) {
-                    eprintln!(
-                        "nothing to commit; {path} has not changed since revision {}",
-                        k.revision
-                    );
+                    let since = k
+                        .revision
+                        .map_or_else(|| "it was fetched".to_string(), |r| format!("revision {r}"));
+                    eprintln!("nothing to commit; {path} has not changed since {since}");
                     crate::workspace_lock::exit(1);
                 }
             }
@@ -4274,18 +4273,10 @@ fn run(cli: Cli) -> Result<()> {
                 .commit_file(&body)
                 .map_err(|e| behind_hint(e, ws.is_some()))?;
             if let Some(w) = &ws {
-                sync::after_commit(
-                    &backend,
-                    w,
-                    &path,
-                    r.id.unwrap_or_default(),
-                    &hash,
-                    file_mode,
-                    &r.commit,
-                )?;
+                sync::after_commit(&backend, w, &path, r.id, &hash, file_mode, &r.commit)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
             }
-            quiet::say!("{} is now at revision {}", r.path, r.id.unwrap_or_default());
+            quiet::say!("{}", now_at(&r));
             stranded::print(
                 "The policy change left shared versions on other branches that can no longer merge:",
                 &r.stranded,
@@ -4905,10 +4896,10 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
                 format!("{}{slash}", e.name),
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(
-                        "{} ({}, r{})",
+                        "{} ({}{})",
                         commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
                         commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                        r.id.unwrap_or_default()
+                        r.id.map_or_else(String::new, |id| format!(", r{id}"))
                     )
                 }),
             ]
@@ -5304,6 +5295,14 @@ pub(crate) fn no_server_exit(feature: &str, message: &str, json: bool, code: i32
     crate::workspace_lock::exit(code);
 }
 
+/// What a write says of the path: its new number, or for a shared file the commit that holds it.
+pub(crate) fn now_at(r: &api::Revision) -> String {
+    match r.id {
+        Some(id) => format!("{} is now at revision {id}", r.path),
+        None => format!("{} is now at commit {}", r.path, snapshot::short(&r.commit)),
+    }
+}
+
 /// A usage error, reported and exited as the argument parser does.
 fn usage_error(message: &str) -> ! {
     let e = Cli::command().error(clap::error::ErrorKind::InvalidValue, message);
@@ -5325,13 +5324,11 @@ fn exclusive_paths(rows: &[log_list::Row]) -> std::collections::HashSet<String> 
     let mut newest: std::collections::HashMap<&str, &api::Revision> =
         std::collections::HashMap::new();
     for row in rows {
-        let log_list::Row::Server(r) = row else {
+        let log_list::Row::Server(r, _) = row else {
             continue;
         };
-        let slot = newest.entry(r.path.as_str()).or_insert(r);
-        if r.id > slot.id {
-            *slot = r;
-        }
+        // Newest first; a shared version has no number to compare.
+        newest.entry(r.path.as_str()).or_insert(r);
     }
     newest
         .into_iter()
@@ -5357,11 +5354,11 @@ fn revision_row(
             if r.deleted { " (deleted)" } else { "" }.to_string(),
             &r.path,
         ),
-        log_list::Row::Server(r) => (
+        log_list::Row::Server(r, _) => (
             &r.commit,
-            match exclusive.contains(&r.path) {
-                true => format!("r{}", r.id.unwrap_or_default()),
-                false => "-".to_string(),
+            match r.id.filter(|_| exclusive.contains(&r.path)) {
+                Some(id) => format!("r{id}"),
+                None => "-".to_string(),
             },
             commit_format::shown_name(&r.author, r.author_current.as_deref()),
             r.created_at,
@@ -6922,13 +6919,7 @@ fn config_command(
             }
             let answers =
                 userconfig::prompt(yours, &mut std::io::stdin().lock(), &mut std::io::stderr())?;
-            let _lock = credentials::lock_beside(user_config)?;
-            let settings = Settings {
-                server: answers.server,
-                user: answers.user,
-                ..Settings::load(user_config)?
-            };
-            settings.save(user_config)?;
+            let settings = userconfig::save_answers(user_config, answers)?;
             warn_stored_server("server", &settings);
             println!("wrote {}", user_config.display());
         }

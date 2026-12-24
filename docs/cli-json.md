@@ -79,6 +79,7 @@ and `lock` null when unlocked. With no server, `files` lists the last commit's f
       "path": "Content/m.umap",
       "mode": "exclusive",
       "revision": 3,
+      "base_commit": "5c1a...",
       "staged": "-",
       "states": ["modified", "behind"],
       "lock": {"owner": "alice", "mine": true, "acquired_at": "...", "expires_at": "..."}
@@ -94,8 +95,9 @@ and `lock` null when unlocked. With no server, `files` lists the last commit's f
 
 `branch` is the workspace's current branch, null when its HEAD is detached. `head` is the full id of the commit HEAD is at (null
 without a [local store](concepts/workspace.md#the-local-store) or before the first commit) and `detached` is true when HEAD is on a commit rather than a branch. `exclusive_read_only` says whether exclusive files are kept
-read-only until locked ([read-only default](concepts/pyn-toml.md#read-only-default)). Like the table, `files` lists only paths that differ, are staged or are locked. `mode` is `-` for an untracked file, and `revision` is null for a file the
-workspace has not synced. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
+read-only until locked ([read-only default](concepts/pyn-toml.md#read-only-default)). Like the table, `files` lists only paths that differ, are staged or are locked. `mode` is `-` for an untracked file, and `revision` is null for a shared file the server gives no number, and for a file the workspace has not synced.
+`base_commit` is the full id of a commit holding the version the copy builds on, null when none is known.
+A shared file the server gives no number is compared by content: other content is `behind`, never `ahead`. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
 `behind`, `ahead`, `deleted_locally`, `untracked`, `new`, `locked_unpublished`, `local_commit`, `unmerged`, `merged`,
 `needs_lock`, `blocked_by_lock` and `needs_resolve`. `needs_lock` and `blocked_by_lock` are for an exclusive file that is modified, deleted, staged or in a local
 commit while the signed-in user holds no lock on it: `needs_lock` when nobody holds it, `blocked_by_lock` when someone else
@@ -164,18 +166,20 @@ server pages follow.
 Without a path the entries are the branch's commits, not the per-path revisions of the table (like `log --commits`):
 
 ```json
-{"version": 1, "entries": [{"commit": "9a1e...", "author": "alice", "at": "2030-01-01T12:00:00Z", "summary": "Fix the door", "body": "", "published": false}]}
+{"version": 1, "entries": [{"commit": "9a1e...", "author": "alice", "at": "2030-01-01T12:00:00Z", "summary": "Fix the door", "body": "", "published": false, "in_head": true}]}
 ```
 
 With a path they are its revisions, newest first like the table:
 
 ```json
 {"version": 1, "entries": [{"revision": 2, "commit": "3f9c...", "author": "alice", "at": "2030-01-01T12:00:00Z",
- "summary": "Fix the door", "body": "", "published": true, "deleted": false, "restored_from": null, "mode": "exclusive"}]}
+ "summary": "Fix the door", "body": "", "published": true, "in_head": true, "deleted": false, "restored_from": null, "mode": "exclusive"}]}
 ```
 
 `commit` is the full commit id. `published` is false for an unpublished local commit (a workspace with a local store),
-listed where [git's order](concepts/workspace.md#local-commits) puts it; such a path entry has `revision` null, as its revision number is given on push. `author` is the
+listed where [git's order](concepts/workspace.md#local-commits) puts it; such a path entry has `revision` null, as its revision number is given on push,
+as does a version of a shared path. `in_head` is false for a published commit the upstream has and HEAD lacks (so `published`
+true and `in_head` false is a commit to pull); it is absent with `--ref` and without a local store. `author` is the
 author's account name now (after a rename, not the name as written). `at` is the commit's time. `summary` is the
 message's subject, its first paragraph on one line, and `body` the rest of the message in full (as git's `%b`, ending in a newline), paragraphs and line
 breaks kept, an empty string when there is none. `deleted` marks a revision that removes the path, and

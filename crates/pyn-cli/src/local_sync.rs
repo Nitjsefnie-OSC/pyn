@@ -1315,15 +1315,15 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// The policy file's revision at a commit of the server, `0` without one, and per path whether it is shared there.
-pub(crate) type Listing = (u64, HashMap<String, bool>);
+/// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.
+pub(crate) type Listing = (Option<u64>, HashMap<String, bool>);
 
 pub(crate) fn listing(remote: &dyn Backend, commit: &ObjectId) -> Result<Listing> {
     let (_, listed) = remote.snapshot(Some(&commit.to_hex()))?;
     let policy = listed
         .iter()
         .find(|e| e.path == POLICY_PATH)
-        .map_or(0, |e| e.revision.unwrap_or_default());
+        .and_then(|e| e.revision);
     let modes = listed.into_iter();
     let modes = modes.map(|e| (e.path, e.mode == api::Mode::Shared));
     Ok((policy, modes.collect()))
@@ -1725,7 +1725,8 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "lock_required" => (
             format!(" ! [rejected]        {branch} -> {branch} (lock required)"),
-            "An exclusive path needs your live lock when you push; a lease can lapse while you work.\n\
+            "An exclusive path needs your live lock when you push, also a file added where one was deleted; a lease \
+             can lapse while you work.\n\
              hint: Run `pyn lock <path>` for the path named above, then push again.",
         ),
         "lock_held" if let Some(lock) = e.lock.as_ref().filter(|l| l.agent.is_some()) => {
@@ -2253,13 +2254,11 @@ fn fast_forward_remote(
     let mut paths: Vec<api::PushedPath> = report
         .changes
         .iter()
-        .filter_map(|c| {
-            Some(api::PushedPath {
-                path: c.path.clone(),
-                revision: Some(c.revision?),
-                mode: c.mode,
-                deleted: false,
-            })
+        .map(|c| api::PushedPath {
+            path: c.path.clone(),
+            revision: c.revision,
+            mode: c.mode,
+            deleted: false,
         })
         .collect();
     paths.extend(
@@ -2324,10 +2323,7 @@ fn adopt_pushed(
         .collect::<Result<Vec<_>>>()?;
     let made: Vec<_> = contents
         .iter()
-        .map(|(p, hash, file_mode)| {
-            let revision = p.revision.unwrap_or_default();
-            (p.path.as_str(), revision, hash.as_str(), *file_mode)
-        })
+        .map(|(p, hash, file_mode)| (p.path.as_str(), p.revision, hash.as_str(), *file_mode))
         .collect();
     if store.tip(local)?.as_ref() == Some(tip) && !merging::in_progress(ws) {
         sync::after_commits(backend, ws, &made)?;

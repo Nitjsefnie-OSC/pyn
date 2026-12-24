@@ -34,7 +34,9 @@ use crate::collision;
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::deletion::{QueuedRemoval, Removal};
-use crate::enforce::{PolicyStamp, WriteGuard, changed_by_push, push_bases};
+use crate::enforce::{
+    PathHistory, PathKeys, PolicyStamp, WriteGuard, changed_by_push, changes_presence, push_bases,
+};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::holder::{Claimant, Holder};
@@ -830,19 +832,93 @@ impl State {
             .collect()
     }
 
-    /// The fold keys among `wanted` that `pointers` leaves a live file at.
-    fn live_keys(
+    /// Those of the `wanted` fold keys that `commit`'s history holds, `true` where it still has the file.
+    fn keys_of(
         &self,
         repo: &RepoId,
+        commit: Option<&ObjectId>,
         pointers: &BTreeMap<RepoPath, RevisionId>,
+        history: &PathHistory,
         wanted: &HashSet<String>,
-    ) -> HashSet<String> {
-        pointers
-            .iter()
-            .filter(|(path, id)| self.revision(repo, path, **id).is_some_and(|r| !r.deleted))
-            .map(|(path, _)| fold_key(path.as_str()))
-            .filter(|key| wanted.contains(key))
-            .collect()
+    ) -> PathKeys {
+        let held = commit.map(|c| history.held_by(c)).unwrap_or_default();
+        let mut out: PathKeys = held.into_iter().map(|key| (key, false)).collect();
+        for (path, id) in pointers {
+            let key = fold_key(path.as_str());
+            if wanted.contains(&key) && self.revision(repo, path, *id).is_some_and(|r| !r.deleted) {
+                out.insert(key, true);
+            }
+        }
+        out
+    }
+
+    /// `MetadataStore::path_history`, read from every commit's tree.
+    fn path_history(&self, repo: &RepoId, roots: &[ObjectId], paths: &[RepoPath]) -> PathHistory {
+        let wanted: HashSet<String> = paths.iter().map(|p| fold_key(p.as_str())).collect();
+        let mut out = PathHistory::default();
+        for (r, path) in self.revisions.keys() {
+            let key = fold_key(path.as_str());
+            if r == repo && wanted.contains(&key) {
+                out.paths
+                    .entry(key)
+                    .or_default()
+                    .spellings
+                    .push(path.clone());
+            }
+        }
+        if out.paths.is_empty() {
+            return out;
+        }
+        let records: HashMap<ObjectId, &Commit> = self
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .map(|c| (c.id, c))
+            .collect();
+        let mut stack = roots.to_vec();
+        while let Some(id) = stack.pop() {
+            if let Some(c) = records.get(&id)
+                && !out.parents.contains_key(&id)
+            {
+                out.parents.insert(id, c.parents.clone());
+                stack.extend(c.parents.iter().copied());
+            }
+        }
+        for past in out.paths.values_mut() {
+            let holds = |id: &ObjectId| {
+                let tree = records.get(id).map(|c| c.tree);
+                tree.is_some_and(|t| past.spellings.iter().any(|p| self.holds_file(repo, t, p)))
+            };
+            let has: HashMap<ObjectId, bool> =
+                out.parents.keys().map(|id| (*id, holds(id))).collect();
+            let at = |id: &ObjectId| has.get(id).copied().unwrap_or(false);
+            let changes = out
+                .parents
+                .iter()
+                .filter(|(id, parents)| changes_presence(id, parents, at));
+            past.changes = changes.map(|(id, _)| *id).collect();
+        }
+        out
+    }
+
+    fn holds_file(&self, repo: &RepoId, tree: ObjectId, path: &RepoPath) -> bool {
+        let mut at = tree;
+        let mut names = path.as_str().split('/').peekable();
+        while let Some(name) = names.next() {
+            let body = self.trees.get(&(repo.clone(), at));
+            let entries = body.and_then(|b| pyn_object::parse_tree(at.algorithm(), b).ok());
+            let entry = entries
+                .into_iter()
+                .flatten()
+                .find(|e| e.name.as_slice() == name.as_bytes());
+            match entry {
+                Some(e) if names.peek().is_some() && e.mode.is_tree() => at = e.id,
+                Some(e) => return names.peek().is_none() && !e.mode.is_tree(),
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The fold keys of those of `paths` that `writer` holds a live lock on under any spelling.
@@ -879,13 +955,13 @@ impl State {
     }
 
     /// The paths of `items` that may land without a lock on their own spelling: files neither the branch at
-    /// `at_branch` nor a `merged_in` commit has, and those `covered` by the writer's lock on another spelling.
+    /// `head` nor a `merged_in` commit has or had, and those `covered` by the writer's lock on another spelling.
     fn may_land_unlocked(
         &self,
         repo: &RepoId,
         items: &[ChangesetItem],
         now: DateTime<Utc>,
-        at_branch: &BTreeMap<RepoPath, RevisionId>,
+        (head, at_branch): (Option<&ObjectId>, &BTreeMap<RepoPath, RevisionId>),
         merged_in: Option<&ObjectId>,
     ) -> (HashSet<RepoPath>, HashSet<String>) {
         let unlocked: Vec<&RepoPath> = items
@@ -906,15 +982,19 @@ impl State {
         }
         let covered = self.spellings_locked(repo, writer, unlocked.iter().copied(), now);
         let wanted = unlocked.iter().map(|p| fold_key(p.as_str())).collect();
-        let mut taken = self.live_keys(repo, at_branch, &wanted);
+        let roots: Vec<ObjectId> = head.into_iter().chain(merged_in).copied().collect();
+        let named: Vec<RepoPath> = unlocked.iter().map(|p| (*p).clone()).collect();
+        let history = self.path_history(repo, &roots, &named);
+        let mut taken = self.keys_of(repo, head, at_branch, &history, &wanted);
         if let Some(commit) = merged_in {
-            taken.extend(self.live_keys(repo, &self.pointers_at(repo, commit), &wanted));
+            let at = self.pointers_at(repo, commit);
+            taken.extend(self.keys_of(repo, merged_in, &at, &history, &wanted));
         }
         let paths = unlocked
             .into_iter()
             .filter(|p| {
                 let key = fold_key(p.as_str());
-                covered.contains(&key) || !taken.contains(&key)
+                covered.contains(&key) || !taken.contains_key(&key)
             })
             .cloned()
             .collect();
@@ -1023,9 +1103,14 @@ impl State {
         items: Vec<ChangesetItem>,
         now: DateTime<Utc>,
         commit: &ObjectId,
-        (at_branch, merged_in): (&BTreeMap<RepoPath, RevisionId>, Option<&ObjectId>),
+        (head, at_branch, merged_in): (
+            Option<&ObjectId>,
+            &BTreeMap<RepoPath, RevisionId>,
+            Option<&ObjectId>,
+        ),
     ) -> Result<Vec<Revision>> {
-        let (fresh, covered) = self.may_land_unlocked(repo, &items, now, at_branch, merged_in);
+        let (fresh, covered) =
+            self.may_land_unlocked(repo, &items, now, (head, at_branch), merged_in);
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
         let mut out = Vec::with_capacity(items.len());
         for item in items {
@@ -1153,16 +1238,21 @@ impl State {
         let changed = if wanted.is_empty() {
             HashSet::new()
         } else {
-            let live: HashMap<_, _> = push_bases(&commits, head)
+            let roots: Vec<ObjectId> = push_bases(&commits, head).into_iter().collect();
+            let named: Vec<RepoPath> = last_use
+                .keys()
+                .filter(|path| wanted.contains(&fold_key(path.as_str())))
+                .cloned()
+                .collect();
+            let history = self.path_history(repo, &roots, &named);
+            let bases: HashMap<_, _> = roots
                 .into_iter()
                 .map(|c| {
-                    (
-                        c,
-                        self.live_keys(repo, &self.pointers_at(repo, &c), &wanted),
-                    )
+                    let at = self.pointers_at(repo, &c);
+                    (c, self.keys_of(repo, Some(&c), &at, &history, &wanted))
                 })
                 .collect();
-            changed_by_push(&commits, head, &live)
+            changed_by_push(&commits, head, &bases)
         };
         let unheld = last_use.keys().filter(|path| !held.contains(*path));
         let covered = self.spellings_locked(repo, pusher, unheld, now);
@@ -1228,7 +1318,13 @@ impl State {
                     lock_holder: None,
                 })
                 .collect();
-            let revs = self.apply_items(repo, items, now, &c.record.id, (&*at, None))?;
+            let revs = self.apply_items(
+                repo,
+                items,
+                now,
+                &c.record.id,
+                (parents.first(), &*at, None),
+            )?;
             for r in &revs {
                 at.insert(r.path.clone(), r.id);
                 made.insert((c.record.id, r.path.clone()), r.clone());
@@ -1973,7 +2069,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.check_names(repo, &names)?;
         let before = st.storage_of(repo).named;
         let mut work = st.clone();
-        let out = work.apply_items(repo, items, now, commit, (&at_branch, None))?;
+        let out = work.apply_items(repo, items, now, commit, (head.as_ref(), &at_branch, None))?;
         work.name_objects(repo, &names)?;
         if let Some(cap) = &cap {
             let added = work.storage_of(repo).named.saturating_sub(before);
@@ -2134,7 +2230,7 @@ impl MetadataStore for MemoryMetadataStore {
             merge.items,
             now,
             &draft.record.id,
-            (&at_branch, Some(&merge.other)),
+            (Some(&merge.expected_head), &at_branch, Some(&merge.other)),
         )?;
         work.name_objects(repo, &names)?;
         if let Some(cap) = &cap {
@@ -2602,6 +2698,15 @@ impl MetadataStore for MemoryMetadataStore {
             .filter(|c| found.contains(*c))
             .copied()
             .collect())
+    }
+
+    async fn path_history(
+        &self,
+        repo: &RepoId,
+        roots: &[ObjectId],
+        paths: &[RepoPath],
+    ) -> Result<PathHistory> {
+        Ok(self.state.locked().path_history(repo, roots, paths))
     }
 
     async fn revision_at(

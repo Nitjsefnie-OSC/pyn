@@ -1,6 +1,6 @@
 //! `pyn rebase` on a git repository, compared with the real `git rebase` on a copy of the same repository: the exit
 //! status, the commits made (same ids), the refs, the index, the work tree, the stash and the `rebase-merge` state
-//! (never the messages, except the warnings about notes refs; the reflog subjects of `HEAD` only where a test sets
+//! (never the messages, except those about notes refs; the reflog subjects of `HEAD` only where a test sets
 //! `Pair::reflog`). Needs `git` on the PATH (tests only), except for the tests on [`noted`], which start no git.
 
 use crate::common;
@@ -1929,7 +1929,8 @@ fn noted(format: &str, notes: [(&str, &str); 2]) -> (tempfile::TempDir, Env, Pat
 }
 
 /// The tables are what git ended with on the same steps (recorded by hand with git 2.56.0, with the names and dates of
-/// [`IDENTITY`], for each format and case) and the refs it warned about; its exit status was always 0.
+/// [`IDENTITY`], for each format and case) and what it said about notes refs; it always finished the rebase with exit
+/// status 0.
 #[test]
 fn note_rewriting_matches_ref_patterns_like_git() {
     type Names = &'static [&'static str];
@@ -2038,9 +2039,61 @@ fn note_rewriting_matches_ref_patterns_like_git() {
             &[],
         ),
     ];
+    // With one more file, `refs/notes/broken`: the texts it holds in turn (`<id>` is the id of a missing object), the
+    // values of the setting, the notes refs in which git copied the note, and the lines printed.
+    let ignored = "warning: ignoring broken ref refs/notes/broken";
+    let invalid = "warning: notes ref refs/notes/broken is invalid";
+    // git starts this line with `fatal:` and ends it after the parenthesis.
+    let unread = "error: Failed to read notes tree referenced by refs/notes/broken (<id>): object <id> not found";
+    let broken_cases: [(Names, Names, Names, &[&str]); 7] = [
+        (&["", "junk\n"], &["refs/notes/commits"], &["commits"], &[]),
+        (
+            &["", "junk\n"],
+            &["refs/notes/*"],
+            &["commits", "x/deep"],
+            &[ignored],
+        ),
+        // Warned about once, however many patterns match it, and after the names that are no ref.
+        (
+            &["", "junk\n"],
+            &["refs/notes/*", "refs/notes/b*", "refs/notes/my notes"],
+            &["commits", "x/deep"],
+            &["warning: notes ref refs/notes/my notes is invalid", ignored],
+        ),
+        (&["", "junk\n"], &["refs/notes/c*"], &["commits"], &[]),
+        (
+            &["", "junk\n"],
+            &["refs/notes/broken", "refs/notes/commits"],
+            &["commits"],
+            &[ignored, invalid, ignored],
+        ),
+        // A missing object ends the copying, whether a pattern or a name leads to it.
+        (&["<id>\n"], &["refs/notes/*"], &[], &[unread]),
+        (
+            &["<id>\n"],
+            &["refs/notes/broken", "refs/notes/commits"],
+            &[],
+            &[unread],
+        ),
+    ];
+    let mut all = Vec::new();
+    for (source, refs, copied, warned) in cases {
+        let said: Vec<String> = warned
+            .iter()
+            .map(|name| format!("warning: notes ref {name} is invalid"))
+            .collect();
+        all.push((None, source, refs, copied, said));
+    }
+    for (texts, refs, copied, lines) in broken_cases {
+        for &text in texts {
+            let said = lines.iter().map(|&line| line.to_string()).collect();
+            all.push((Some(text), setting, refs, copied, said));
+        }
+    }
     for (format, clean, commits, deep) in recorded {
-        for (source, refs, copied, warned) in cases {
-            let label = format!("{format} {source} {refs:?}");
+        let missing = "1".repeat(clean[0].len());
+        for (broken, source, refs, copied, said) in all.clone() {
+            let label = format!("{format} {broken:?} {source} {refs:?}");
             let (_tmp, env, dir) = noted(format, [("commits", "note\n"), ("x/deep", "deep\n")]);
             let id = |rev: &str| env.pyn_ok(&dir, &["rev-parse", rev]).trim().to_string();
             for (rev, [before, _]) in [
@@ -2049,6 +2102,10 @@ fn note_rewriting_matches_ref_patterns_like_git() {
                 ("refs/notes/x/deep", deep),
             ] {
                 assert_eq!(id(rev), before, "{label}: the setup's {rev} is not git's");
+            }
+            if let Some(text) = broken {
+                let text = text.replace("<id>", &missing);
+                write(&dir, ".git/refs/notes/broken", &text);
             }
             let joined = refs.join(":");
             let mut envs = Vec::new();
@@ -2062,6 +2119,12 @@ fn note_rewriting_matches_ref_patterns_like_git() {
             let out = env.pyn_env(&dir, &["rebase", "main"], &envs);
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert_eq!(out.status.code(), Some(0), "{label}: {stderr}");
+            assert!(
+                stderr.contains("Successfully rebased and updated refs/heads/clean.\n"),
+                "{label}: {stderr}"
+            );
+            let state = dir.join(".git/rebase-merge");
+            assert!(!state.exists(), "{label}: the state is left");
             let [_, rebased] = clean;
             assert_eq!(id("clean"), rebased, "{label}: the rebased clean");
             for (name, text, [before, after]) in
@@ -2079,16 +2142,17 @@ fn note_rewriting_matches_ref_patterns_like_git() {
                     "{label}: the note in {name}"
                 );
             }
-            // The progress line before a warning ends in `\r`.
-            let warnings: Vec<&str> = stderr
+            // The progress line before a message ends in `\r`.
+            let messages: Vec<&str> = stderr
                 .split(['\r', '\n'])
-                .filter(|l| l.starts_with("warning:"))
+                .filter(|l| {
+                    ["warning:", "error:", "fatal:"]
+                        .iter()
+                        .any(|p| l.starts_with(p))
+                })
                 .collect();
-            let want: Vec<String> = warned
-                .iter()
-                .map(|name| format!("warning: notes ref {name} is invalid"))
-                .collect();
-            assert_eq!(warnings, want, "{label}: the warnings");
+            let want: Vec<String> = said.iter().map(|l| l.replace("<id>", &missing)).collect();
+            assert_eq!(messages, want, "{label}: the messages");
         }
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use pyn_git::Expect;
 use pyn_gitwork::wildmatch;
 use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, encode_tree};
@@ -86,8 +86,21 @@ fn mode_of(git: &GitHome) -> Mode {
     }
 }
 
+/// The commit a notes ref is at. As in git, one that cannot be read has none, and is warned about at each reading.
+fn tip_of(git: &GitHome, name: &str) -> Option<ObjectId> {
+    match git.repo.refs().resolve(name) {
+        Ok(tip) => tip,
+        // The name is no ref name, so there is no broken ref.
+        Err(pyn_git::Error::Invalid { .. }) => None,
+        Err(_) => {
+            eprintln!("warning: ignoring broken ref {name}");
+            None
+        }
+    }
+}
+
 /// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF` or `notes.rewriteRef` (globs allowed), under `refs/notes/`. A name
-/// that is no ref is warned about and left out, as in git.
+/// that is no ref is warned about and kept, as in git: it has no notes to copy.
 fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
     let given: Vec<String> = match std::env::var("GIT_NOTES_REWRITE_REF") {
         Ok(v) if !v.is_empty() => v.split(':').map(str::to_string).collect(),
@@ -99,7 +112,7 @@ fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
             .map(str::to_string)
             .collect(),
     };
-    let existing = git.repo.refs().list("refs/notes/")?;
+    let existing = git.repo.refs().names("refs/notes/")?;
     let mut out: Vec<String> = Vec::new();
     for pattern in given {
         if !pattern.starts_with("refs/notes/") {
@@ -107,15 +120,18 @@ fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
         }
         // As in git, a backslash alone does not make a name a glob.
         if pattern.contains(['*', '?', '[']) {
-            for (name, _) in &existing {
+            for name in &existing {
                 if wildmatch(pattern.as_bytes(), name.as_bytes(), false) && !out.contains(name) {
                     out.push(name.clone());
                 }
             }
-        } else if !matches!(git.repo.refs().resolve(&pattern), Ok(Some(_))) {
-            eprintln!("warning: notes ref {pattern} is invalid");
-        } else if !out.contains(&pattern) {
-            out.push(pattern);
+        } else {
+            if tip_of(git, &pattern).is_none() {
+                eprintln!("warning: notes ref {pattern} is invalid");
+            }
+            if !out.contains(&pattern) {
+                out.push(pattern);
+            }
         }
     }
     Ok(out)
@@ -206,10 +222,12 @@ fn combine(git: &GitHome, mode: Mode, current: &ObjectId, incoming: &ObjectId) -
 }
 
 fn copy_into(git: &GitHome, name: &str, list: &[(ObjectId, ObjectId)], mode: Mode) -> Result<()> {
-    let tip = git.repo.refs().resolve(name)?;
+    let tip = tip_of(git, name);
     let mut notes = Notes::new();
     if let Some(tip) = &tip {
-        read_notes(git, &git.repo.commit(tip)?.tree, "", &mut notes)?;
+        let reading = || format!("Failed to read notes tree referenced by {name} ({tip})");
+        let tree = git.repo.commit(tip).with_context(reading)?.tree;
+        read_notes(git, &tree, "", &mut notes).with_context(reading)?;
     }
     let mut changed = false;
     for (old, new) in list {

@@ -234,17 +234,30 @@ impl RefStore {
                 found.insert(p.name, p.id);
             }
         }
-        let mut loose = Vec::new();
-        walk(&self.common_dir.join("refs"), "refs", &mut loose)?;
-        for name in loose {
-            if !name.starts_with(prefix) || check_name(&name).is_err() {
-                continue;
-            }
+        for name in self.loose_names(prefix)? {
             if let Some(id) = self.resolve(&name)? {
                 found.insert(name, id);
             }
         }
         Ok(found.into_iter().collect())
+    }
+
+    /// The names of the refs under `prefix`, sorted, without reading what the loose ones hold: one that is corrupt, on
+    /// which [`RefStore::list`] fails, or dangling is among them.
+    pub fn names(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut names = self.loose_names(prefix)?;
+        let packed = self.packed()?.into_iter().map(|p| p.name);
+        names.extend(packed.filter(|n| n.starts_with(prefix)));
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    fn loose_names(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        walk(&self.common_dir.join("refs"), "refs", &mut names)?;
+        names.retain(|n| n.starts_with(prefix) && check_name(n).is_ok());
+        Ok(names)
     }
 
     /// The loose refs under `prefix` that [`RefStore::list`] leaves out because their names are not UTF-8 or not valid
@@ -741,6 +754,26 @@ mod tests {
         assert!(refs.unlisted("refs/tags/").unwrap().is_empty());
         fs::write(heads.join(".DS_Store"), "x").unwrap();
         assert_eq!(refs.unlisted("refs/heads/").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_corrupt_loose_ref_is_named_but_fails_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let refs = RefStore::new(path.clone(), path.clone(), Algorithm::Sha1);
+        let id = "a".repeat(40);
+        fs::write(
+            path.join("packed-refs"),
+            format!("{id} refs/heads/packed\n{id} refs/heads/torn\n{id} refs/tags/t\n"),
+        )
+        .unwrap();
+        for text in ["", "junk\n"] {
+            fs::write(path.join("refs/heads/torn"), text).unwrap();
+            assert!(refs.list("refs/heads/").is_err());
+            let names = refs.names("refs/heads/").unwrap();
+            assert_eq!(names, ["refs/heads/packed", "refs/heads/torn"]);
+        }
     }
 
     #[test]

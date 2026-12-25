@@ -2427,7 +2427,9 @@ fn finish(git: &GitHome, state: &State) -> Result<()> {
         git.post_rewrite("rebase", &rewritten, &[])?;
     }
     let ref_report = merges::update_refs(git, &dir_of(git), state.quiet);
-    let _ = rewrite::copy_notes(git, &dir_of(git));
+    if let Err(e) = rewrite::copy_notes(git, &dir_of(git)) {
+        eprintln!("error: {e:#}");
+    }
     clear_state(git);
     if !state.quiet {
         let what = if state.head_name.starts_with("refs/") {

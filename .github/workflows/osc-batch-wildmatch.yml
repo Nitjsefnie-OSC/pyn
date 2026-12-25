@@ -3,7 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step; job-level concurrency is dropped):
-#   - wildmatch [test-run steps: Matcher tests / cargo test --locked --no-fail-fast -p pyn-gitattr --lib -- wildmatch] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
+#   - wildmatch [test-run steps: Matcher tests / cargo test --locked --no-fail-fast -p pyn-gitattr --lib -- wildmatch; Ignore rule tests / cargo test --locked --no-fail-fast -p pyn-gitwork --lib -- ignore; Ref pattern probe / cargo test --locked --no-fail-fast -p pyn-cli --test it -- probe_ref_patterns] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -44,7 +44,7 @@ jobs:
   wildmatch:
     name: ${{ matrix.mutant }} wildmatch
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -57,29 +57,43 @@ jobs:
     - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       with:
         toolchain: stable
+    - name: Pinned git
+      uses: ./.github/actions/setup-git
     - name: Rust cache
       uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: test
         save-if: false
     - name: Build the test targets
-      run: cargo test --locked -p pyn-gitattr --lib --no-run
+      run: |
+        cargo test --locked -p pyn-gitattr -p pyn-gitwork --lib --no-run
+        cargo test --locked -p pyn-cli --test it --no-run
     - name: Matcher tests
       run: cargo test --locked --no-fail-fast -p pyn-gitattr --lib -- wildmatch
       id: osc_test_run
+    - name: Ignore rule tests
+      run: cargo test --locked --no-fail-fast -p pyn-gitwork --lib -- ignore
+      id: osc_test_run_2
+    - name: Ref pattern probe
+      run: cargo test --locked --no-fail-fast -p pyn-cli --test it -- probe_ref_patterns
+      id: osc_test_run_3
     - name: Mutant verdict (killed)
-      if: always() && steps.osc_test_run.outcome == 'failure'
+      if: always() && (steps.osc_test_run.outcome == 'failure' || steps.osc_test_run_2.outcome
+        == 'failure' || steps.osc_test_run_3.outcome == 'failure')
       shell: bash
       run: |
         printf 'MUTANT %s: killed\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
     - name: Mutant verdict (survived)
-      if: success() && steps.osc_test_run.outcome == 'success'
+      if: success() && steps.osc_test_run.outcome == 'success' && steps.osc_test_run_2.outcome
+        == 'success' && steps.osc_test_run_3.outcome == 'success'
       shell: bash
       run: |
         printf 'MUTANT %s: survived\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
     - name: Mutant verdict (error)
-      if: always() && steps.osc_test_run.outcome != 'failure' && !(success() && steps.osc_test_run.outcome
-        == 'success')
+      if: always() && steps.osc_test_run.outcome != 'failure' && steps.osc_test_run_2.outcome
+        != 'failure' && steps.osc_test_run_3.outcome != 'failure' && !(success() &&
+        steps.osc_test_run.outcome == 'success' && steps.osc_test_run_2.outcome ==
+        'success' && steps.osc_test_run_3.outcome == 'success')
       shell: bash
       run: |
         printf 'MUTANT %s: error\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"

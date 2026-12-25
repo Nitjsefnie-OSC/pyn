@@ -199,7 +199,8 @@ pub struct CommitMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Revision {
-    /// The revision number; null for a version of a shared path, which `commit` names.
+    /// The revision number; null for a version of a shared path, which `commit` names. `id`, `hash` and
+    /// `hash_version` are all set (an exclusive revision) or all null.
     #[schema(required = true)]
     pub id: Option<u64>,
     pub path: String,
@@ -222,7 +223,9 @@ pub struct Revision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_identity: Option<Person>,
     /// The encoding `hash` uses, 1 to 5 (docs/concepts/integrity.md). Versions 2 and 3 require `author_identity`.
-    pub hash_version: u32,
+    /// Null with `hash`; the message is then on the commit.
+    #[schema(required = true)]
+    pub hash_version: Option<u32>,
     /// The message a version 1 to 3 hash covers, which those revisions carry. From version 4 it is absent: the
     /// commit's subject is listed once in the `commits` of a listing, its whole message by `GET /commits/{commit}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,8 +250,10 @@ pub struct Revision {
     pub deleted: bool,
     /// The id of the commit this revision belongs to; see `Commit`.
     pub commit: String,
-    /// SHA-256 hex over the revision's canonical encoding, by `hash_version` (docs/concepts/integrity.md).
-    pub hash: String,
+    /// SHA-256 hex over the revision's canonical encoding, by `hash_version` (docs/concepts/integrity.md). Null for a
+    /// shared version that only its commit's id covers.
+    #[schema(required = true)]
+    pub hash: Option<String>,
     /// The hash of the path's previous revision by number; absent for the first.
     pub previous: Option<String>,
     /// The revision this one was based on, the committing branch's revision of the path; absent when the branch had

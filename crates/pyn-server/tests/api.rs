@@ -4230,7 +4230,7 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
     assert_eq!(done.revisions.len(), 1);
     let gone = &done.revisions[0];
     assert!(
-        (gone.deleted, gone.id, gone.hash_version) == (true, Some(2), 5),
+        (gone.deleted, gone.id, gone.hash_version) == (true, Some(2), Some(5)),
         "{gone:?}"
     );
 

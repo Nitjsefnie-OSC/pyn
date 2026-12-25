@@ -92,8 +92,7 @@ and [tags](branches.md#tags).
 `GET /v1/repos/{owner}/{name}/history` needs `read` and always answers `{ revisions, next_cursor }`. It has two modes.
 
 - **One path** (`path=<file>`): that path's revisions, **oldest first**, paged like the other mode with `limit` and `before`.
-  This is the order clients already rely on, so it is the default; `order=newest` gives them newest first, the first page
-  holding the latest. `order` is `oldest` or `newest` and needs `path`, and `path` cannot be combined with `filter`
+  It is the default; `order=newest` gives them newest first, the first page holding the latest, which is what `pyn` asks for. `order` is `oldest` or `newest` and needs `path`, and `path` cannot be combined with `filter`
   (`400 invalid_request`). Its `next_cursor` is opaque, belongs to the order it was given in, and continues from there through
   `before`; keep following it until it is absent, because
   a path with more than `limit` revisions no longer arrives in one response. Each revision on a page is checked against its hash,

@@ -208,23 +208,41 @@ fn git_commit(c: &api::Commit) -> Result<Commit> {
             .collect::<Result<_>>()?,
         author: signature(&c.author, authored),
         committer: signature(&c.committer, committed),
-        // The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
-        extra_headers: c
-            .revisions
-            .iter()
-            .filter(|r| !r.deleted)
-            .filter_map(|r| Some((&r.path, r.restored_from?)))
-            .collect::<BTreeMap<_, _>>()
-            .into_iter()
-            .map(|(path, from)| pyn_object::restored_header(path, from))
-            .chain(
-                c.signature
-                    .iter()
-                    .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
-            )
-            .collect(),
+        extra_headers: commit_headers(c),
         message: message.into_bytes(),
     })
+}
+
+/// The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
+pub(crate) fn commit_headers(c: &api::Commit) -> Vec<(Vec<u8>, Vec<u8>)> {
+    c.revisions
+        .iter()
+        .filter(|r| !r.deleted)
+        .filter_map(|r| Some((&r.path, r.restored_from?)))
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .map(|(path, from)| pyn_object::restored_header(path, from))
+        .chain(
+            c.signature
+                .iter()
+                .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
+        )
+        .collect()
+}
+
+/// The files of a served snapshot, as tree entries.
+pub(crate) fn snapshot_files(entries: Vec<api::SnapshotEntry>) -> Result<Files> {
+    let mut files = Files::new();
+    for e in entries {
+        files.insert(
+            e.path.into_bytes(),
+            Entry {
+                mode: file_mode(e.file_mode),
+                id: parse_id(&e.content)?,
+            },
+        );
+    }
+    Ok(files)
 }
 
 impl LocalStore {
@@ -429,9 +447,18 @@ impl LocalStore {
     }
 
     fn store_commit<R: Remote + ?Sized>(&self, remote: &R, c: &api::Commit) -> Result<()> {
-        let git = git_commit(c)?;
-        let body = git.encode(ALGORITHM)?;
-        if hash_object(ALGORITHM, Kind::Commit, &body)?.to_hex() != c.id {
+        let mut git = git_commit(c)?;
+        let mut body = git.encode(ALGORITHM)?;
+        let matches = |body: &[u8]| -> Result<bool> {
+            Ok(hash_object(ALGORITHM, Kind::Commit, body)?.to_hex() == c.id)
+        };
+        // A restore made on the server records `restored_from`, but its commit has no header for it.
+        if !matches(&body)? {
+            git.extra_headers
+                .retain(|(name, _)| name.as_slice() != pyn_object::RESTORED_FROM);
+            body = git.encode(ALGORITHM)?;
+        }
+        if !matches(&body)? {
             bail!(
                 "commit {} cannot be rebuilt from what the server returns, so it is not stored",
                 c.id
@@ -481,17 +508,7 @@ impl LocalStore {
         if root == git.tree {
             return Ok(trees);
         }
-        let mut files = Files::new();
-        for e in remote.fetch_snapshot(&c.id)? {
-            files.insert(
-                e.path.into_bytes(),
-                Entry {
-                    mode: file_mode(e.file_mode),
-                    id: parse_id(&e.content)?,
-                },
-            );
-        }
-        let (root, trees) = rebuild_trees(&files)?;
+        let (root, trees) = rebuild_trees(&snapshot_files(remote.fetch_snapshot(&c.id)?)?)?;
         if root != git.tree {
             bail!(
                 "the tree of commit {} cannot be rebuilt from what the server returns, so it is not stored",
@@ -720,7 +737,7 @@ mod tests {
             author_current: None,
             author_public: None,
             author_identity: None,
-            hash_version: 3,
+            hash_version: Some(3),
             message: Some("m".into()),
             created_at: Some(Utc.timestamp_opt(1_700_000_000, 0).unwrap()),
             written_at: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
@@ -730,7 +747,7 @@ mod tests {
             file_mode: api::FileMode::Regular,
             deleted,
             commit: commit.into(),
-            hash: String::new(),
+            hash: Some(String::new()),
             previous: None,
             base: None,
             stranded: Vec::new(),
@@ -1127,6 +1144,68 @@ mod tests {
         refresh(&fake, &ws).unwrap();
         let store = LocalStore::open(&ws).unwrap();
         assert_eq!(store.repo.head_commit().unwrap().unwrap().to_hex(), c.id);
+    }
+
+    #[test]
+    fn a_restore_made_on_the_server_is_rebuilt_without_the_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let mut fake = chain();
+        let mut c = commit(
+            fake.commits.first(),
+            &[("a.txt", "one"), ("dir/c.txt", "sea")],
+            &[("a.txt", "one", false)],
+            1_700_000_900,
+        );
+        c.revisions[0].restored_from = Some(1);
+        fake.commits.insert(0, c.clone());
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        assert_eq!(store.repo.head_commit().unwrap().unwrap().to_hex(), c.id);
+    }
+
+    /// The entries as a server gives them for shared versions: no number, hash or restore source.
+    fn unnumbered(c: &mut api::Commit) {
+        for r in &mut c.revisions {
+            (r.id, r.hash, r.hash_version, r.restored_from) = (None, None, None, None);
+        }
+    }
+
+    #[test]
+    fn a_held_commit_is_not_rebuilt_from_unnumbered_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let mut fake = chain();
+        let files = [("a.txt", "one"), ("dir/c.txt", "sea")];
+        let mut restore = commit(
+            fake.commits.first(),
+            &files,
+            &[("a.txt", "one", false)],
+            1_700_000_900,
+        );
+        restore.revisions[0].restored_from = Some(1);
+        let mut raw = git_commit(&restore).unwrap();
+        raw.extra_headers = vec![pyn_object::restored_header("a.txt", 1)];
+        restore.id = hash_object(ALGORITHM, Kind::Commit, &raw.encode(ALGORITHM).unwrap())
+            .unwrap()
+            .to_hex();
+        fake.commits.insert(0, restore.clone());
+        refresh(&fake, &ws).unwrap();
+
+        unnumbered(&mut fake.commits[0]);
+        let mut next = commit(
+            Some(&restore),
+            &[("a.txt", "one"), ("dir/c.txt", "sea"), ("e", "e")],
+            &[("e", "e", false)],
+            1_700_001_000,
+        );
+        unnumbered(&mut next);
+        fake.commits.insert(0, next.clone());
+        let store = LocalStore::open(&ws).unwrap();
+        store
+            .sync_history(&fake, ("main", "main"), &|_| Ok(true))
+            .unwrap();
+        assert_eq!(store.repo.head_commit().unwrap().unwrap().to_hex(), next.id);
     }
 
     #[test]

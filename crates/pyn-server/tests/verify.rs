@@ -115,11 +115,8 @@ async fn revisions_and_audit_entries_carry_their_hashes() {
     let (_, body) = get(&w.app, "/v1/repos/owner/game/history?path=a.txt").await;
     let page: api::HistoryPage = serde_json::from_slice(&body).unwrap();
     assert_eq!(page.revisions[0].previous, None);
-    assert_eq!(
-        page.revisions[1].previous.as_deref(),
-        Some(page.revisions[0].hash.as_str())
-    );
-    assert_eq!(page.revisions[0].hash.len(), 64);
+    assert_eq!(page.revisions[1].previous, page.revisions[0].hash);
+    assert_eq!(page.revisions[0].hash.as_deref().map(str::len), Some(64));
 
     let (_, body) = get(&w.app, "/v1/repos/owner/game/audit").await;
     let audit: api::AuditPage = serde_json::from_slice(&body).unwrap();

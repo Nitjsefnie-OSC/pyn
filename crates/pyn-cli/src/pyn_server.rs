@@ -60,8 +60,8 @@ impl PynServer {
         Some((store, store.repo().resolve(id).ok()?))
     }
 
-    /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it. With it what
-    /// was read, when that is the whole history.
+    /// Revision `id` of `path` on the branch, paging the newest-first history only until a page reaches it. With it the
+    /// history oldest first, when all of it was read.
     pub fn path_revision(
         &self,
         path: &str,
@@ -71,17 +71,18 @@ impl PynServer {
         let mut read = Vec::new();
         let mut pager = Pager::new("history");
         loop {
-            let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
-            query.extend(pager.cursor().map(|b| ("before", b.to_string())));
+            let query = path_query(path, pager.cursor());
             let mut page: api::HistoryPage = api
                 .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
                 .json()?;
             from_commits(&mut page.revisions, &page.commits);
-            let reached = page.revisions.last().is_some_and(|r| r.id >= Some(id));
+            let oldest = page.revisions.iter().rev().find_map(|r| r.id);
+            let reached = oldest.is_some_and(|oldest| oldest <= id);
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             read.extend(page.revisions);
             if reached || !more {
                 let found = read.iter().find(|r| r.id == Some(id)).cloned();
+                read.reverse();
                 return Ok((found, (!more).then_some(read)));
             }
         }
@@ -455,14 +456,19 @@ fn from_commits<'a>(
     }
 }
 
+/// Whether the revision's message is its commit's: version 4 on, or no hash of its own.
+fn on_commit(r: &api::Revision) -> bool {
+    r.hash_version.is_none_or(|v| v >= 4)
+}
+
 /// Most ids `GET /commits/messages` takes in one request.
 const MESSAGES_PER_REQUEST: usize = 100;
 
-/// Gives each revision whose commit carries its message (hash version 4 on) the whole message of that commit, read
+/// Gives each revision whose commit carries its message the whole message of that commit, read
 /// in one request per 100 commits.
 pub fn whole_messages(api: &Api, revisions: &mut [api::Revision]) -> Result<()> {
     let mut ids: Vec<&str> = Vec::new();
-    for r in revisions.iter().filter(|r| r.hash_version >= 4) {
+    for r in revisions.iter().filter(|r| on_commit(r)) {
         if !ids.contains(&r.commit.as_str()) {
             ids.push(&r.commit);
         }
@@ -475,7 +481,7 @@ pub fn whole_messages(api: &Api, revisions: &mut [api::Revision]) -> Result<()> 
         let found: Vec<api::CommitMessage> = api.send(req)?.json()?;
         read.extend(found.into_iter().map(|m| (m.id, m.message)));
     }
-    for r in revisions.iter_mut().filter(|r| r.hash_version >= 4) {
+    for r in revisions.iter_mut().filter(|r| on_commit(r)) {
         if let Some(message) = read.get(&r.commit) {
             r.message = Some(message.clone());
         }
@@ -506,13 +512,23 @@ pub fn read_at(
     Ok(())
 }
 
+/// The query for one page of a path's history, newest first.
+fn path_query(path: &str, before: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut query = vec![
+        ("path", path.to_string()),
+        ("order", "newest".to_string()),
+        ("limit", "200".to_string()),
+    ];
+    query.extend(before.map(|b| ("before", b.to_string())));
+    query
+}
+
 /// A path's revisions, oldest first, in the history `at` contains.
 pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<api::Revision>> {
     let mut revs: Vec<api::Revision> = Vec::new();
     let mut pager = Pager::new("history");
     loop {
-        let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
-        query.extend(pager.cursor().map(|b| ("before", b.to_string())));
+        let query = path_query(path, pager.cursor());
         let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
@@ -520,6 +536,7 @@ pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<ap
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {
+            revs.reverse();
             return Ok(revs);
         }
     }
@@ -683,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_paths_history_follows_the_cursor_in_pages_of_200() {
-        let (api, canned) = api_with(vec![page(&[1, 2], Some("2")), page(&[3], None)]);
+        let (api, canned) = api_with(vec![page(&[3, 2], Some("2")), page(&[1], None)]);
         let revs = PynServer::new(api).path_history("a").unwrap();
         assert_eq!(
             revs.iter().map(|r| r.id.unwrap()).collect::<Vec<_>>(),
@@ -692,6 +709,7 @@ mod tests {
         let seen = canned.seen.lock().unwrap();
         let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
         assert!(seen[0].contains(&pair("limit", "200")) && seen[0].contains(&pair("path", "a")));
+        assert!(seen.iter().all(|q| q.contains(&pair("order", "newest"))));
         assert!(!seen[0].iter().any(|(k, _)| k == "before"));
         assert!(seen[1].contains(&pair("before", "2")));
     }
@@ -790,10 +808,64 @@ mod tests {
         assert!(last.created_at.is_some());
     }
 
+    /// A shared version built from its commit: no number and no hash.
+    fn unnumbered(commit: &str) -> serde_json::Value {
+        let mut r = v4(0, commit);
+        for field in ["id", "hash", "hash_version"] {
+            r[field] = serde_json::Value::Null;
+        }
+        r
+    }
+
+    fn newest_first(revs: Vec<serde_json::Value>, next: Option<&str>) -> String {
+        serde_json::json!({
+            "revisions": revs, "next_cursor": next,
+            "ref": {"kind": "branch", "name": "main", "commit": "c"},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_history_with_unnumbered_versions_is_given_oldest_first() {
+        let pages = || {
+            vec![
+                newest_first(vec![unnumbered("c4"), v4(2, "c3")], Some("x")),
+                newest_first(vec![unnumbered("c2"), v4(1, "c1")], None),
+            ]
+        };
+        let commits = |revs: &[api::Revision]| -> Vec<String> {
+            revs.iter().map(|r| r.commit.clone()).collect()
+        };
+        let (api, _) = api_with(pages());
+        let revs = path_history_at(&api, "a", None).unwrap();
+        assert_eq!(commits(&revs), ["c1", "c2", "c3", "c4"]);
+
+        let (api, _) = api_with(pages());
+        let (found, all) = PynServer::new(api).path_revision("a", 1).unwrap();
+        assert_eq!(found.unwrap().commit, "c1");
+        assert_eq!(commits(&all.unwrap()), ["c1", "c2", "c3", "c4"]);
+
+        // a page that reaches the number ends the read
+        let (api, canned) = api_with(pages());
+        let (found, all) = PynServer::new(api).path_revision("a", 2).unwrap();
+        assert_eq!(found.unwrap().commit, "c3");
+        assert!(all.is_none());
+        assert_eq!(canned.seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_version_without_a_hash_takes_its_commits_message() {
+        let mut revs = vec![serde_json::from_value::<api::Revision>(unnumbered("c1")).unwrap()];
+        let found = serde_json::json!([{"id": "c1", "message": "subject\n\nbody"}]);
+        let (api, _) = api_with(vec![found.to_string()]);
+        whole_messages(&api, &mut revs).unwrap();
+        assert_eq!(revs[0].message.as_deref(), Some("subject\n\nbody"));
+    }
+
     #[test]
     fn a_revision_lookup_reads_no_message() {
         let page = serde_json::json!({
-            "revisions": [v4(1, "c1"), v4(2, "c2")], "commits": [subject("c1"), subject("c2")],
+            "revisions": [v4(2, "c2"), v4(1, "c1")], "commits": [subject("c1"), subject("c2")],
             "next_cursor": null, "ref": {"kind": "branch", "name": "main", "commit": "c2"},
         });
         let (api, canned) = api_with(vec![page.to_string()]);
@@ -812,7 +884,7 @@ mod tests {
             .map(|n| serde_json::from_value(v4(n, &format!("c{}", n % 120))).unwrap())
             .collect();
         let mut old: api::Revision = serde_json::from_value(v4(200, "old")).unwrap();
-        old.hash_version = 2;
+        old.hash_version = Some(2);
         old.message = Some("as written".into());
         revs.push(old);
         let answer = |range: std::ops::Range<u32>| {

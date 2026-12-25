@@ -30488,13 +30488,19 @@
             "description": "The git file mode of the content."
           },
           "hash": {
-            "type": "string",
-            "description": "SHA-256 hex over the revision's canonical encoding, by `hash_version` (docs/concepts/integrity.md)."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 hex over the revision's canonical encoding, by `hash_version` (docs/concepts/integrity.md). Null for a\nshared version that only its commit's id covers."
           },
           "hash_version": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "The encoding `hash` uses, 1 to 5 (docs/concepts/integrity.md). Versions 2 and 3 require `author_identity`.",
+            "description": "The encoding `hash` uses, 1 to 5 (docs/concepts/integrity.md). Versions 2 and 3 require `author_identity`.\nNull with `hash`; the message is then on the commit.",
             "minimum": 0
           },
           "id": {
@@ -30503,7 +30509,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The revision number; null for a version of a shared path, which `commit` names.",
+            "description": "The revision number; null for a version of a shared path, which `commit` names. `id`, `hash` and\n`hash_version` are all set (an exclusive revision) or all null.",
             "minimum": 0
           },
           "legacy_content": {

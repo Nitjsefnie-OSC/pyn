@@ -351,6 +351,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_class_name_matches_nothing() {
+        assert!(
+            !path("t[[:foo:]]", "t:]") && !path("t[[:foo:]]", "tf") && !path("t[[:foo:]]", "t")
+        );
+        assert!(!path("[[:digit:][:spaci:]]", "1") && !path("[[:digit:][:spaci:]]", "1]"));
+        assert!(!path("[[::]ab]", "[ab]"), "an empty name is unknown too");
+        assert!(!path("[![:foo:]]", "x") && !path("[![:foo:]]", "x]"));
+    }
+
+    #[test]
+    fn a_class_opening_not_closed_at_the_first_bracket_is_an_ordinary_set() {
+        assert!(path("[[:]ab]", "[ab]") && path("[[:]ab]", ":ab]"));
+        assert!(path("[[:digit]ab]", "[ab]") && !path("[[:digit]ab]", "1ab]"));
+        assert!(path("[[:x]y:]", "xy:]"), "a later `:]` closes no class");
+    }
+
+    #[test]
     fn backslash_makes_the_next_character_literal() {
         assert!(path(r"\*.txt", "*.txt") && !path(r"\*.txt", "a.txt"));
         assert!(path(r"\#file", "#file") && path(r"a\ b", "a b"));

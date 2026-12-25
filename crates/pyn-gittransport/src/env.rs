@@ -31,8 +31,15 @@ impl Env {
         self
     }
 
+    /// The value of `key`; on Windows, where names ignore case, one that differs only in case serves too.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.vars.get(key).map(String::as_str)
+        self.vars
+            .get(key)
+            .or_else(|| {
+                let same = |k: &str| cfg!(windows) && k.eq_ignore_ascii_case(key);
+                self.vars.iter().find(|(k, _)| same(k)).map(|(_, v)| v)
+            })
+            .map(String::as_str)
     }
 
     /// The value when it is set and not empty.
@@ -49,6 +56,11 @@ impl Env {
                 None
             }
         })
+    }
+
+    /// The hosts to reach without a proxy. As in git, a set `no_proxy` wins over `NO_PROXY`, even when it is empty.
+    pub fn no_proxy(&self) -> Option<&str> {
+        self.get("no_proxy").or_else(|| self.get("NO_PROXY"))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {

@@ -125,17 +125,19 @@ pub(crate) fn build_client(
         .redirect(redirects)
         .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(None);
-    if let Some(p) = scoped_value(config, "http", "proxy", url) {
-        b = if p.is_empty() {
-            b.no_proxy()
-        } else {
-            // As in git, a set no_proxy wins over NO_PROXY, even when it is empty.
-            let excepted = env.get("no_proxy").or_else(|| env.get("NO_PROXY"));
-            let proxy =
-                reqwest::Proxy::all(p).map_err(|_| Error::Url("invalid http.proxy".into()))?;
-            b.proxy(proxy.no_proxy(excepted.and_then(reqwest::NoProxy::from_string)))
-        };
+        .timeout(None)
+        // Without this, reqwest looks the proxy variables up itself, in another order than git.
+        .no_proxy();
+    let proxies = match scoped_value(config, "http", "proxy", url) {
+        Some("") => Vec::new(),
+        Some(p) => {
+            vec![reqwest::Proxy::all(p).map_err(|_| Error::Url("invalid http.proxy".into()))?]
+        }
+        None => environment_proxies(env),
+    };
+    let excepted = env.no_proxy().and_then(reqwest::NoProxy::from_string);
+    for proxy in proxies {
+        b = b.proxy(proxy.no_proxy(excepted.clone()));
     }
     let verify = env.get("GIT_SSL_NO_VERIFY").is_none()
         && scoped_value(config, "http", "sslverify", url).is_none_or(|v| !crate::url::is_false(v));
@@ -164,6 +166,28 @@ pub(crate) fn build_client(
     }
     b.build()
         .map_err(|e| Error::Url(redact_text(&e.without_url().to_string())))
+}
+
+/// The proxies the variables name, for both schemes since a redirect may change it; the first that takes a URL is used.
+/// Unlike git, pyn also reads `HTTP_PROXY`.
+fn environment_proxies(env: &Env) -> Vec<reqwest::Proxy> {
+    // In a CGI program `HTTP_PROXY` is the `Proxy` header of whoever sent the request.
+    if env.get("REQUEST_METHOD").is_some() {
+        return Vec::new();
+    }
+    let all = env.get("all_proxy").or_else(|| env.get("ALL_PROXY"));
+    let http = env.get("http_proxy").or_else(|| env.get("HTTP_PROXY"));
+    let https = env.get("https_proxy").or_else(|| env.get("HTTPS_PROXY"));
+    // An empty value means no proxy; one that names no usable proxy gives way to the next.
+    let named = |value| {
+        [value, all]
+            .into_iter()
+            .flatten()
+            .take_while(|v: &&str| !v.is_empty())
+    };
+    let http = named(http).filter_map(|v| reqwest::Proxy::http(v).ok());
+    let https = named(https).filter_map(|v| reqwest::Proxy::https(v).ok());
+    http.chain(https).collect()
 }
 
 /// An accepted credential and the host it is for; it is attached to no other host.

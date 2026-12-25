@@ -71,7 +71,11 @@ fn ask(server: &str, proxy: Option<&str>) -> Probe {
         None => {}
         Some("") => builder = builder.no_proxy(),
         Some(p) => match reqwest::Proxy::all(p) {
-            Ok(p) => builder = builder.proxy(p.no_proxy(reqwest::NoProxy::from_env())),
+            Ok(p) => {
+                let env = pyn_gittransport::Env::process();
+                let excepted = env.no_proxy().and_then(reqwest::NoProxy::from_string);
+                builder = builder.proxy(p.no_proxy(excepted));
+            }
             Err(_) => return Probe::Failed("invalid http.proxy".into()),
         },
     }

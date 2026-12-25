@@ -95,12 +95,13 @@ types. The `# service=` line is checked. Dumb HTTP (an `info/refs` that is not a
 - Request bodies up to 1 MiB are sent whole (fetch requests above 1 KiB are gzipped, as git does); a larger push streams as a
   chunked upload and cannot be retried after a `401`, so the credentials must already be accepted (the `info/refs` request of a push
   normally settles that).
-- Settings read: `http.extraHeader`, `http.proxy` (and the usual proxy environment variables; an empty value turns proxies off),
-  `http.sslVerify` and `GIT_SSL_NO_VERIFY`, `http.sslCAInfo` and `GIT_SSL_CAINFO`, `http.followRedirects`, each also scoped as
-  `http.<url>.<key>`, and `http.lowSpeedTime` (see below). Not read: client certificates, `http.cookieFile`, `http.lowSpeedLimit`,
-  `http.version`.
-- The `NO_PROXY` hosts are excepted from a proxy set by `http.proxy`. For that proxy `no_proxy` takes precedence over `NO_PROXY`,
-  even when it is empty, as in git.
+- Settings read: `http.extraHeader`, `http.proxy` (and the proxy environment variables, see below), `http.sslVerify` and
+  `GIT_SSL_NO_VERIFY`, `http.sslCAInfo` and `GIT_SSL_CAINFO`, `http.followRedirects`, each also scoped as `http.<url>.<key>`, and
+  `http.lowSpeedTime` (see below). Not read: client certificates, `http.cookieFile`, `http.lowSpeedLimit`, `http.version`.
+- An empty `http.proxy` turns proxies off. When it is not set, the proxy is the one `https_proxy` or `http_proxy` names, by the
+  scheme of the URL, else `all_proxy`. The `no_proxy` hosts are excepted from any proxy. As in git, each lowercase name takes
+  precedence over its uppercase one (`NO_PROXY`), even when it is empty, and an empty proxy variable means no proxy. Unlike git,
+  pyn also reads `HTTP_PROXY`, and it ignores a variable whose value names no usable proxy.
 - Timeouts: connecting waits 30 seconds. There is no total time limit, so large transfers keep working, but a request or a body
   read that receives nothing for 300 seconds fails. `http.lowSpeedTime` sets that wait in seconds (`0` disables it).
 - Only HTTP Basic authentication is supported; a server that asks for Digest, Negotiate or NTLM gets a message naming it.

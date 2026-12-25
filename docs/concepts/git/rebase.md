@@ -182,11 +182,15 @@ for a pull, and `rebase: fast-forward` for a fast-forward in either).
    - `rewritten-pending` and `rewritten-list` hold `<old> <new>` lines as in git: written after each `pick`, `reword`,
      `squash` and `fixup` once the commands that melt into it are done, and after `edit`, a conflict or `--skip` when the
      rebase goes on; leading picks that already sit on the new base are not recorded. When the rebase ends the list is used
-     to copy notes (`notes.rewrite.rebase`, default on; `notes.rewriteRef` or `GIT_NOTES_REWRITE_REF`, globs allowed;
-     `notes.rewriteMode` `concatenate`, `overwrite`, `ignore` or `cat_sort_uniq`) in one commit per notes ref, `Notes added by
-     'git notes copy'`. A name that is no ref and a ref whose file is empty or holds junk are warned about and skipped; a ref
-     whose notes tree cannot be read ends the copying with an `error:` line, and the rebase still succeeds. A notes tree gets
-     0, 1 or 2 levels of two-digit directories by size. The `post-rewrite` hook gets the same list (see
+     to copy notes (`notes.rewrite.rebase`, default on) in one commit per notes ref, `Notes added by 'git notes copy'`.
+     `notes.rewriteRef` names the refs, globs allowed; a value outside `refs/notes/` is warned about and skipped.
+     `GIT_NOTES_REWRITE_REF`, a list separated by colons, takes its place when set, even when empty (nothing is copied); it
+     may name any ref, and a glob gets the `refs/` it lacks. `notes.rewriteMode`, or `GIT_NOTES_REWRITE_MODE` in its place
+     when set, says what becomes of a note the new commit already has: `concatenate` (the default), `overwrite`, `ignore` or
+     `cat_sort_uniq`, in any case; any other value prints an `error:` line and means `ignore`. A name that is no
+     ref and a ref whose file is empty or holds junk are warned about and skipped; a ref whose notes tree cannot be read
+     ends the copying with an `error:` line, and the rebase still succeeds. A notes tree gets 0, 1 or 2 levels of two-digit
+     directories by size. The `post-rewrite` hook gets the same list (see
      [Client hooks](patches-and-hooks.md#client-hooks)).
    - `rebase-merge/` is git's: `git-rebase-todo`, `git-rebase-todo.backup`, `done`, `msgnum`, `end`, `stopped-sha`, `amend`,
      `message`, `author-script`, `interactive`, `patch`, `rewritten-pending`, `rewritten-list`, `refs-to-delete`, `update-refs`,

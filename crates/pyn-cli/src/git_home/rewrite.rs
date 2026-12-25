@@ -71,19 +71,37 @@ enum Mode {
     CatSortUniq,
 }
 
-fn mode_of(git: &GitHome) -> Mode {
-    match git
-        .repo
-        .config()
-        .get("notes.rewritemode")
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("overwrite") => Mode::Overwrite,
-        Some("ignore") => Mode::Ignore,
-        Some("cat_sort_uniq") => Mode::CatSortUniq,
-        _ => Mode::Concatenate,
+fn env_value(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// The mode that `source` names with `value`. As in git, a bad one is printed and means `ignore`.
+fn parse_mode(source: &str, value: &str) -> Mode {
+    match value.to_ascii_lowercase().as_str() {
+        "concatenate" => Mode::Concatenate,
+        "overwrite" => Mode::Overwrite,
+        "ignore" => Mode::Ignore,
+        "cat_sort_uniq" => Mode::CatSortUniq,
+        _ => {
+            eprintln!("error: Bad {source} value: '{value}'");
+            Mode::Ignore
+        }
     }
+}
+
+/// `GIT_NOTES_REWRITE_MODE`, else the last `notes.rewriteMode`.
+fn mode_of(git: &GitHome) -> Mode {
+    const VARIABLE: &str = "GIT_NOTES_REWRITE_MODE";
+    if let Some(value) = env_value(VARIABLE) {
+        return parse_mode(VARIABLE, &value);
+    }
+    git.repo
+        .config()
+        .get_all("notes.rewritemode")
+        .into_iter()
+        .fold(Mode::Concatenate, |_, value| {
+            parse_mode("notes.rewriteMode", value)
+        })
 }
 
 /// The commit a notes ref is at. As in git, one that cannot be read has none, and is warned about at each reading.
@@ -99,38 +117,40 @@ fn tip_of(git: &GitHome, name: &str) -> Option<ObjectId> {
     }
 }
 
-/// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF` or `notes.rewriteRef` (globs allowed), under `refs/notes/`. A name
-/// that is no ref is warned about and kept, as in git: it has no notes to copy.
+/// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF`, or else `notes.rewriteRef`, which is limited to `refs/notes/`
+/// (globs allowed in both). A name that is no ref is warned about and kept, as in git: it has no notes to copy.
 fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
-    let given: Vec<String> = match std::env::var("GIT_NOTES_REWRITE_REF") {
-        Ok(v) if !v.is_empty() => v.split(':').map(str::to_string).collect(),
-        _ => git
-            .repo
-            .config()
-            .get_all("notes.rewriteref")
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
+    let variable = env_value("GIT_NOTES_REWRITE_REF");
+    let given: Vec<&str> = match &variable {
+        Some(v) => v.split(':').filter(|part| !part.is_empty()).collect(),
+        None => git.repo.config().get_all("notes.rewriteref"),
     };
-    let existing = git.repo.refs().names("refs/notes/")?;
+    let existing = git.repo.refs().names("refs/")?;
     let mut out: Vec<String> = Vec::new();
     for pattern in given {
-        if !pattern.starts_with("refs/notes/") {
+        if variable.is_none() && !pattern.starts_with("refs/notes/") {
+            eprintln!("warning: Refusing to rewrite notes in {pattern} (outside of refs/notes/)");
             continue;
         }
         // As in git, a backslash alone does not make a name a glob.
         if pattern.contains(['*', '?', '[']) {
+            let prefix = if pattern.starts_with("refs/") {
+                ""
+            } else {
+                "refs/"
+            };
+            let pattern = format!("{prefix}{pattern}");
             for name in &existing {
                 if wildmatch(pattern.as_bytes(), name.as_bytes(), false) && !out.contains(name) {
                     out.push(name.clone());
                 }
             }
         } else {
-            if tip_of(git, &pattern).is_none() {
+            if tip_of(git, pattern).is_none() {
                 eprintln!("warning: notes ref {pattern} is invalid");
             }
-            if !out.contains(&pattern) {
-                out.push(pattern);
+            if !out.iter().any(|name| name == pattern) {
+                out.push(pattern.to_string());
             }
         }
     }

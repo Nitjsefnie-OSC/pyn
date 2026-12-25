@@ -2,6 +2,7 @@
 //! Real git is the oracle for what the server holds and what `git ls-remote` prints.
 
 use crate::gitsrv;
+use crate::lfssrv::LfsServer;
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -289,4 +290,43 @@ fn local_paths_and_bad_remotes_fail_clearly() {
         "{}",
         got.stderr()
     );
+}
+
+// `no_proxy` wins over `NO_PROXY`, and an empty `http_proxy` over `all_proxy`, as in git.
+#[test]
+fn the_process_environment_names_the_proxy_and_its_exceptions() {
+    let (dead, host, other) = ("http://127.0.0.1:1", "127.0.0.1", "other.example");
+    for (envs, reached) in [
+        (
+            [
+                ("http_proxy", dead),
+                ("no_proxy", host),
+                ("NO_PROXY", other),
+            ],
+            true,
+        ),
+        (
+            [
+                ("http_proxy", dead),
+                ("no_proxy", other),
+                ("NO_PROXY", host),
+            ],
+            false,
+        ),
+        (
+            [("http_proxy", ""), ("all_proxy", dead), ("ALL_PROXY", dead)],
+            true,
+        ),
+    ] {
+        let server = LfsServer::start();
+        let dir = tempdir().unwrap();
+        let url = server.url("/r.git");
+        let got = pyn(dir.path(), dir.path(), &envs, &["ls-remote", &url]);
+        assert_eq!(
+            !server.log().is_empty(),
+            reached,
+            "{envs:?}: {}",
+            got.stderr()
+        );
+    }
 }

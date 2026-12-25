@@ -876,6 +876,10 @@ fn fake_host(
 }
 
 fn pyn_clone_in(dir: &Path, url: &str) -> Out {
+    pyn_clone_with(dir, url, &[])
+}
+
+fn pyn_clone_with(dir: &Path, url: &str, envs: &[(&str, &str)]) -> Out {
     out_of(
         Command::new(env!("CARGO_BIN_EXE_pyn"))
             .current_dir(dir)
@@ -884,6 +888,7 @@ fn pyn_clone_in(dir: &Path, url: &str) -> Out {
             .env("HOME", dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(envs.iter().copied())
             .output()
             .unwrap(),
     )
@@ -986,6 +991,33 @@ fn the_probe_goes_through_the_git_proxy() {
         targets.iter().all(|s| !s.contains("info/refs")),
         "{targets:?}"
     );
+}
+
+#[test]
+fn the_probe_excepts_the_no_proxy_hosts_from_the_git_proxy() {
+    let (host, other) = ("127.0.0.1", "other.example");
+    for (lists, proxied) in [
+        (vec![("NO_PROXY", host)], false),
+        (vec![("no_proxy", host), ("NO_PROXY", other)], false),
+        (vec![("no_proxy", other), ("NO_PROXY", host)], true),
+        (vec![("no_proxy", ""), ("NO_PROXY", host)], true),
+    ] {
+        let (proxy, at_proxy) = fake_host(pyn_document);
+        let (url, at_server) = fake_host(pyn_document);
+        let dir = tempdir().unwrap();
+        proxy_in(dir.path(), &proxy);
+        let o = pyn_clone_with(dir.path(), &format!("{url}/team/r"), &lists);
+        let probed = |targets: &Mutex<Vec<String>>| {
+            let targets = targets.lock().unwrap();
+            targets.iter().any(|s| s.ends_with("/openapi.json"))
+        };
+        assert_eq!(
+            (probed(&at_proxy), probed(&at_server)),
+            (proxied, !proxied),
+            "{lists:?}, probes at (proxy, server): {}",
+            o.stderr
+        );
+    }
 }
 
 #[test]

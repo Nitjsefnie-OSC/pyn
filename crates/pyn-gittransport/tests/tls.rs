@@ -25,7 +25,7 @@ fn a_tls_1_2_remote_is_refused_unless_git_config_allows_it() {
     let home = tempfile::tempdir().unwrap();
     let base = format!("https://127.0.0.1:{}/", remote.port);
     let url = format!("{base}repo.git");
-    let trust = format!("\tsslCAInfo = {}\n", remote.ca().display()).replace('\\', "/");
+    let trust = format!("[http]\n\tsslCAInfo = {}\n", remote.ca().display()).replace('\\', "/");
     let list = |config: &str| {
         connector(config, env(home.path()))
             .connect(&url, false)

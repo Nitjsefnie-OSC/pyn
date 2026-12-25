@@ -391,9 +391,9 @@ fn proxies_and_tls_settings_are_read_from_config() {
 }
 
 #[test]
-fn no_proxy_hosts_are_excepted_from_the_configured_proxy() {
+fn no_proxy_hosts_are_excepted_from_any_proxy() {
     let tmp = tempdir().unwrap();
-    let config = "[http]\n\tproxy = http://127.0.0.1:1\n";
+    let configured = "[http]\n\tproxy = http://127.0.0.1:1\n";
     let (host, other) = (Some("127.0.0.1"), Some("other.example"));
     for (lower, upper, reached) in [
         (None, None, false),
@@ -404,21 +404,146 @@ fn no_proxy_hosts_are_excepted_from_the_configured_proxy() {
         (other, host, false),
         (Some(""), host, false),
     ] {
-        let server = lfssrv::LfsServer::start();
-        let mut env = env(tmp.path());
-        for (name, value) in [("no_proxy", lower), ("NO_PROXY", upper)] {
-            if let Some(value) = value {
-                env = env.with(name, value);
+        for (source, config) in [("http.proxy", configured), ("http_proxy", "")] {
+            let server = lfssrv::LfsServer::start();
+            let mut env = env(tmp.path());
+            if source == "http_proxy" {
+                env = env.with(source, "http://127.0.0.1:1");
             }
+            for (name, value) in [("no_proxy", lower), ("NO_PROXY", upper)] {
+                if let Some(value) = value {
+                    env = env.with(name, value);
+                }
+            }
+            // The server has no refs to list, so its log tells whether the request arrived.
+            let e = list(&server.url("/r.git"), config, env, None).unwrap_err();
+            assert_eq!(
+                !server.log().is_empty(),
+                reached,
+                "{source}, no_proxy {lower:?}, NO_PROXY {upper:?}: {e}"
+            );
         }
-        // The server has no refs to list, so its log tells whether the request arrived.
-        let e = list(&server.url("/r.git"), config, env, None).unwrap_err();
+    }
+}
+
+/// A server that answers every request with a 401, so it starts no git; its log tells what arrived.
+fn refusing_server(root: &std::path::Path) -> Server {
+    Server::start(
+        root,
+        Opts {
+            auth: Some(("alice".into(), "s3cret".into())),
+            ..Opts::default()
+        },
+    )
+}
+
+#[test]
+fn the_proxy_variables_are_read_in_git_order() {
+    let tmp = tempdir().unwrap();
+    let [target, wanted, other] = [(); 3].map(|()| refusing_server(tmp.path()));
+    // The request goes to the proxy WANTED, or straight to the target in a row that does not name it.
+    for (scheme, vars) in [
+        ("http", "http_proxy=WANTED HTTP_PROXY=OTHER"),
+        ("http", "http_proxy= HTTP_PROXY=OTHER"),
+        ("http", "https_proxy=OTHER"),
+        ("https", "https_proxy=WANTED HTTPS_PROXY=OTHER"),
+        ("https", "https_proxy= HTTPS_PROXY=OTHER"),
+        ("https", "http_proxy=OTHER"),
+        ("https", "ALL_PROXY=WANTED"),
+        ("http", "all_proxy=WANTED ALL_PROXY=OTHER"),
+        ("http", "all_proxy= ALL_PROXY=OTHER"),
+        ("http", "HTTP_PROXY=WANTED all_proxy=OTHER"),
+        ("https", "HTTPS_PROXY=WANTED all_proxy=OTHER"),
+        ("http", "http_proxy= all_proxy=OTHER"),
+        ("https", "https_proxy= all_proxy=OTHER"),
+        ("http", "http_proxy=http://["),
+        ("http", "http_proxy=ftp://127.0.0.1:1"),
+        ("http", "http_proxy=http://[ all_proxy=WANTED"),
+        ("https", "https_proxy=ftp://127.0.0.1:1 all_proxy=WANTED"),
+        (
+            "http",
+            "REQUEST_METHOD=GET http_proxy=OTHER all_proxy=OTHER",
+        ),
+    ] {
+        for server in [&target, &wanted, &other] {
+            server.clear_log();
+        }
+        let mut env = env(tmp.path());
+        for var in vars.split_whitespace() {
+            let (name, value) = var.split_once('=').unwrap();
+            let value = value
+                .replace("WANTED", &wanted.url)
+                .replace("OTHER", &other.url);
+            env = env.with(name, &value);
+        }
+        let url = format!("{scheme}://{}/r.git", &target.url[7..]);
+        let e = list(&url, "", env, None).unwrap_err();
+        let proxied = vars.contains("WANTED");
         assert_eq!(
-            !server.log().is_empty(),
-            reached,
-            "no_proxy {lower:?}, NO_PROXY {upper:?}: {e}"
+            (!wanted.log().is_empty(), !other.log().is_empty()),
+            (proxied, false),
+            "{scheme}, {vars:?}, requests at (WANTED, OTHER): {e}"
+        );
+        // The target speaks no TLS, so it logs nothing of an https request that comes straight to it.
+        assert_eq!(
+            !target.log().is_empty(),
+            !proxied && scheme == "http",
+            "{scheme}, {vars:?}, requests at the target: {e}"
         );
     }
+}
+
+#[test]
+fn a_configured_proxy_wins_over_the_proxy_variables() {
+    let tmp = tempdir().unwrap();
+    let [target, proxy] = [(); 2].map(|()| refusing_server(tmp.path()));
+    for (configured, proxied) in [("", false), (proxy.url.as_str(), true)] {
+        target.clear_log();
+        let env = env(tmp.path()).with("http_proxy", "http://127.0.0.1:1");
+        let config = format!("[http]\n\tproxy = {configured}\n");
+        let e = list(&format!("{}/r.git", target.url), &config, env, None).unwrap_err();
+        assert_eq!(
+            (!proxy.log().is_empty(), !target.log().is_empty()),
+            (proxied, !proxied),
+            "http.proxy {configured:?}, requests at (proxy, target): {e}"
+        );
+    }
+}
+
+#[test]
+fn a_proxy_variable_may_name_credentials_and_no_scheme() {
+    let tmp = tempdir().unwrap();
+    let proxy = refusing_server(tmp.path());
+    for scheme in ["http", "https"] {
+        proxy.clear_log();
+        let value = format!("user:password@{}", &proxy.url[7..]);
+        let env = env(tmp.path()).with(&format!("{scheme}_proxy"), &value);
+        let url = format!("{scheme}://127.0.0.1:1/r.git");
+        let e = list(&url, "", env, None).unwrap_err();
+        let sent = proxy
+            .log()
+            .first()
+            .and_then(|s| s.headers.get("proxy-authorization").cloned());
+        assert_eq!(sent, Some(basic("user", "password")), "{scheme}: {e}");
+    }
+}
+
+#[test]
+fn a_redirect_from_http_to_https_takes_the_https_proxy() {
+    let tmp = tempdir().unwrap();
+    let proxy = refusing_server(tmp.path());
+    let front = Server::start(
+        tmp.path(),
+        Opts {
+            redirect_to: Some("https://127.0.0.1:1".into()),
+            ..Opts::default()
+        },
+    );
+    let env = env(tmp.path()).with("https_proxy", &proxy.url);
+    let url = format!("{}/moved/r.git", front.url);
+    let e = list(&url, "", env, None).unwrap_err();
+    let methods: Vec<_> = proxy.log().into_iter().map(|s| s.method).collect();
+    assert_eq!(methods.first().map(String::as_str), Some("CONNECT"), "{e}");
 }
 
 /// Accepts connections, optionally answers with `reply` (headers and part of a body), then goes quiet.

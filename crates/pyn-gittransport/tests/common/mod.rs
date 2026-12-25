@@ -50,8 +50,6 @@ pub fn env(home: &Path) -> Env {
         .with("GIT_TERMINAL_PROMPT", "0")
 }
 
-/// `config` on top of settings that keep a test away from any proxy in the environment.
 pub fn connector(config: &str, env: Env) -> Connector {
-    let text = format!("[http]\n\tproxy =\n{config}");
-    Connector::new(Config::parse(text.as_bytes()).unwrap(), env)
+    Connector::new(Config::parse(config.as_bytes()).unwrap(), env)
 }

@@ -32,6 +32,13 @@ impl RepoService {
         branch: &str,
         path: &RepoPath,
     ) -> Result<Vec<UnmergedChange>> {
+        // Branches at the same head hold nothing this one lacks, so no history has to be read.
+        let all = self.meta.list_branches(&self.repo).await?;
+        if let Some(mine) = all.iter().find(|b| b.name == branch)
+            && all.iter().all(|b| b.head == mine.head)
+        {
+            return Ok(Vec::new());
+        }
         let contained: HashSet<RevisionId> = self
             .history_on(branch, path)
             .await?

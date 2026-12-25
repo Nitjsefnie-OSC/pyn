@@ -407,14 +407,8 @@ struct Case {
 }
 
 // Why a marked case grows (#1863).
-const LISTING: &str = "walks the first-parent chain for the pointers of the listed paths";
-const FILE: &str = "walks the first-parent chain for the path's pointer";
 const ORDER: &str = "reads the branch's whole ancestor set to order the page";
 const CURSOR: &str = "reads the whole ancestor set, and scans every commit id for the cursor";
-const PUSH: &str = "walks the first-parent chain three times for the pushed paths' pointers";
-const LOCK: &str =
-    "walks the first-parent chain three times, reads the ancestor set and scans commit ids";
-const SNAPSHOT: &str = "walks the first-parent chain and reads the whole ancestor set";
 
 /// A case with a reason drops it when fixed and is then held to the allowance.
 fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> Case {
@@ -428,22 +422,22 @@ fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> C
 fn cases() -> Vec<Case> {
     use Op::{Get, Lock, Push, Upload};
     vec![
-        case("open the root folder", Get("/tree"), LISTING),
-        case("open a folder", Get("/tree?path=Source/m00"), LISTING),
+        case("open the root folder", Get("/tree"), None),
+        case("open a folder", Get("/tree?path=Source/m00"), None),
         case(
             "open a folder unchanged since the start",
             Get("/tree?path=Archive"),
-            LISTING,
+            None,
         ),
         case(
             "open a recent file",
             Get("/content?path=Source/m00/f00.txt"),
-            FILE,
+            None,
         ),
         case(
             "open a file unchanged since the start",
             Get("/content?path=Archive/old00.txt"),
-            FILE,
+            None,
         ),
         case("history, first page", Get("/history?limit=20"), ORDER),
         case(
@@ -462,11 +456,11 @@ fn cases() -> Vec<Case> {
             Get("/history?limit=5&path=Source/m00/f00.txt"),
             ORDER,
         ),
-        case("push a change to three files", Push, PUSH),
-        case("lock a file", Lock, LOCK),
+        case("push a change to three files", Push, None),
+        case("lock a file", Lock, None),
         case("upload under a storage cap", Upload, None),
-        case("list files", Get("/files?limit=200"), LISTING),
-        case("snapshot page", Get("/snapshot?limit=200"), SNAPSHOT),
+        case("list files", Get("/files?limit=200"), None),
+        case("snapshot page", Get("/snapshot?limit=200"), None),
         case("repository summary", Get("/summary"), None),
     ]
 }

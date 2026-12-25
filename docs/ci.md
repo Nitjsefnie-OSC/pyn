@@ -163,10 +163,10 @@ PYN_MEASURE=1 cargo test -p pyn-postgres --test it -- --ignored --nocapture obje
 
 `crates/pyn-server/tests/history_cost.rs` seeds 1,000 and 100,000 commits of the same files and fails when a read or a small
 push takes more than twice as long plus 20 ms on the long history. It is gated the same way and runs weekly, in
-[`history-cost.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/history-cost.yml). The upload
-check and the repository summary are held to that. The other operations still grow
-([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), so each is marked in the test with its cause: it is
-reported and not held to the allowance. A fixed one loses its mark.
+[`history-cost.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/history-cost.yml). Opening
+folders and files, listing, the snapshot, a push, a lock, an upload and the repository summary are held to that. The
+history and commit pages still grow ([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), so each is marked in
+the test with its cause: it is reported and not held to the allowance. A fixed one loses its mark.
 `PYN_MEASURE_SMALL` and `PYN_MEASURE_LARGE` change the sizes:
 
 ```

@@ -932,7 +932,8 @@ impl RepoService {
         let Some(top) = self.policy_entry_at(commit).await? else {
             return Ok(None);
         };
-        if self.meta.is_ancestor(&self.repo, &top.commit, tip).await? {
+        // The entry is in `commit`'s ancestry, so at the tip itself nothing has to be walked.
+        if commit == tip || self.meta.is_ancestor(&self.repo, &top.commit, tip).await? {
             return Ok(Some(top));
         }
         for rev in self

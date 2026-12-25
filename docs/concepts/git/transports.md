@@ -99,6 +99,8 @@ types. The `# service=` line is checked. Dumb HTTP (an `info/refs` that is not a
   `http.sslVerify` and `GIT_SSL_NO_VERIFY`, `http.sslCAInfo` and `GIT_SSL_CAINFO`, `http.followRedirects`, each also scoped as
   `http.<url>.<key>`, and `http.lowSpeedTime` (see below). Not read: client certificates, `http.cookieFile`, `http.lowSpeedLimit`,
   `http.version`.
+- The `NO_PROXY` hosts are excepted from a proxy set by `http.proxy`. For that proxy `no_proxy` takes precedence over `NO_PROXY`,
+  even when it is empty, as in git.
 - Timeouts: connecting waits 30 seconds. There is no total time limit, so large transfers keep working, but a request or a body
   read that receives nothing for 300 seconds fails. `http.lowSpeedTime` sets that wait in seconds (`0` disables it).
 - Only HTTP Basic authentication is supported; a server that asks for Digest, Negotiate or NTLM gets a message naming it.

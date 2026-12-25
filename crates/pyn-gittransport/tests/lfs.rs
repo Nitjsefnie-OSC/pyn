@@ -846,3 +846,25 @@ fn the_concurrency_setting_must_be_a_positive_integer() {
         assert!(err.contains("lfs.concurrenttransfers"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn no_proxy_hosts_are_excepted_from_the_configured_proxy() {
+    let content = b"direct";
+    for (no_proxy, reached) in [("127.0.0.1", true), ("other.example", false)] {
+        let srv = LfsServer::start();
+        srv.put(content);
+        let tmp = tempdir().unwrap();
+        let mut c = Client::new(
+            Url::parse(&srv.url("/lfs")).unwrap(),
+            &Config::parse(b"[http]\n\tproxy = http://127.0.0.1:1\n").unwrap(),
+            &env(tmp.path()).with("NO_PROXY", no_proxy),
+            Box::new(Answers(vec![])),
+        )
+        .unwrap();
+        let result = c.download(&[object(content)], &tmp.path().join("tmp"), &mut |_, _| {
+            Ok(())
+        });
+        assert_eq!(result.is_ok(), reached, "{no_proxy}: {result:?}");
+        assert_eq!(!srv.log().is_empty(), reached, "{no_proxy}");
+    }
+}

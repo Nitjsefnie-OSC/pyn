@@ -130,7 +130,11 @@ pub(crate) fn build_client(
         b = if p.is_empty() {
             b.no_proxy()
         } else {
-            b.proxy(reqwest::Proxy::all(p).map_err(|_| Error::Url("invalid http.proxy".into()))?)
+            // As in git, a set no_proxy wins over NO_PROXY, even when it is empty.
+            let excepted = env.get("no_proxy").or_else(|| env.get("NO_PROXY"));
+            let proxy =
+                reqwest::Proxy::all(p).map_err(|_| Error::Url("invalid http.proxy".into()))?;
+            b.proxy(proxy.no_proxy(excepted.and_then(reqwest::NoProxy::from_string)))
         };
     }
     let verify = env.get("GIT_SSL_NO_VERIFY").is_none()

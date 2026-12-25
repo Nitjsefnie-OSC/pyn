@@ -390,6 +390,37 @@ fn proxies_and_tls_settings_are_read_from_config() {
     assert!(server.log().is_empty(), "the proxy setting was honoured");
 }
 
+#[test]
+fn no_proxy_hosts_are_excepted_from_the_configured_proxy() {
+    let tmp = tempdir().unwrap();
+    let config = "[http]\n\tproxy = http://127.0.0.1:1\n";
+    let (host, other) = (Some("127.0.0.1"), Some("other.example"));
+    for (lower, upper, reached) in [
+        (None, None, false),
+        (None, host, true),
+        (None, other, false),
+        (host, None, true),
+        (host, other, true),
+        (other, host, false),
+        (Some(""), host, false),
+    ] {
+        let server = lfssrv::LfsServer::start();
+        let mut env = env(tmp.path());
+        for (name, value) in [("no_proxy", lower), ("NO_PROXY", upper)] {
+            if let Some(value) = value {
+                env = env.with(name, value);
+            }
+        }
+        // The server has no refs to list, so its log tells whether the request arrived.
+        let e = list(&server.url("/r.git"), config, env, None).unwrap_err();
+        assert_eq!(
+            !server.log().is_empty(),
+            reached,
+            "no_proxy {lower:?}, NO_PROXY {upper:?}: {e}"
+        );
+    }
+}
+
 /// Accepts connections, optionally answers with `reply` (headers and part of a body), then goes quiet.
 fn stalling_server(reply: Option<&'static str>) -> String {
     use std::io::{Read, Write};

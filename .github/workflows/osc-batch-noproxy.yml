@@ -3,7 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step; job-level concurrency is dropped):
-#   - noproxy [test-run steps: Transport tests / timeout 300 cargo test --locked --no-fail-fast -p pyn-gittransport --test it -- http:: lfs::] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
+#   - noproxy [test-run steps: Proxy tests / rc=0] [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -45,6 +45,8 @@ jobs:
     name: ${{ matrix.mutant }} noproxy
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      E2E_SERVER_PREBUILT: 1
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -64,11 +66,16 @@ jobs:
       with:
         shared-key: test
         save-if: false
-    - name: Build the it test target
-      run: cargo test --locked -p pyn-gittransport --test it --no-run
-    - name: Transport tests
+    - name: Build the test server
+      run: cargo build --locked -p pyn-server
+    - name: Build the it test targets
+      run: cargo test --locked -p pyn-cli -p pyn-gittransport --test it --no-run
+    - name: Proxy tests
       run: |
-        timeout 300 cargo test --locked --no-fail-fast -p pyn-gittransport --test it -- http:: lfs::
+        rc=0
+        timeout 300 cargo test --locked --no-fail-fast -p pyn-gittransport --test it -- http:: lfs:: || rc=1
+        timeout 300 cargo test --locked --no-fail-fast -p pyn-cli --test it -- git_ls_remote:: git_clone:: || rc=1
+        exit $rc
       id: osc_test_run
     - name: Mutant verdict (killed)
       if: always() && steps.osc_test_run.outcome == 'failure'

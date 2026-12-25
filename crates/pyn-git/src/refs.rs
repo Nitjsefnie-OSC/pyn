@@ -765,14 +765,14 @@ mod tests {
         let id = "a".repeat(40);
         fs::write(
             path.join("packed-refs"),
-            format!("{id} refs/heads/a\n{id} refs/heads/packed\n{id} refs/tags/t\n"),
+            format!("{id} refs/heads/packed\n{id} refs/heads/torn\n{id} refs/tags/t\n"),
         )
         .unwrap();
         for text in ["", "junk\n"] {
-            fs::write(path.join("refs/heads/a"), text).unwrap();
+            fs::write(path.join("refs/heads/torn"), text).unwrap();
             assert!(refs.list("refs/heads/").is_err());
             let names = refs.names("refs/heads/").unwrap();
-            assert_eq!(names, ["refs/heads/a", "refs/heads/packed"]);
+            assert_eq!(names, ["refs/heads/packed", "refs/heads/torn"]);
         }
     }
 

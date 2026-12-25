@@ -182,9 +182,10 @@ for a pull, and `rebase: fast-forward` for a fast-forward in either).
    - `rewritten-pending` and `rewritten-list` hold `<old> <new>` lines as in git: written after each `pick`, `reword`,
      `squash` and `fixup` once the commands that melt into it are done, and after `edit`, a conflict or `--skip` when the
      rebase goes on; leading picks that already sit on the new base are not recorded. When the rebase ends the list is used
-     to copy notes (`notes.rewrite.rebase`, default on; `notes.rewriteRef` or `GIT_NOTES_REWRITE_REF`, globs allowed;
-     `notes.rewriteMode` `concatenate`, `overwrite`, `ignore` or `cat_sort_uniq`) in one commit per notes ref, `Notes added by
-     'git notes copy'`. A notes tree gets 0, 1 or 2 levels of two-digit directories by size. The `post-rewrite` hook gets the same list (see [Client hooks](patches-and-hooks.md#client-hooks)).
+     to copy notes (`notes.rewrite.rebase`, default on; `notes.rewriteRef` or `GIT_NOTES_REWRITE_REF`, globs allowed, a name
+     that is no ref is warned about and skipped; `notes.rewriteMode` `concatenate`, `overwrite`, `ignore` or `cat_sort_uniq`)
+     in one commit per notes ref, `Notes added by 'git notes copy'`. A notes tree gets 0, 1 or 2 levels of two-digit
+     directories by size. The `post-rewrite` hook gets the same list (see [Client hooks](patches-and-hooks.md#client-hooks)).
    - `rebase-merge/` is git's: `git-rebase-todo`, `git-rebase-todo.backup`, `done`, `msgnum`, `end`, `stopped-sha`, `amend`,
      `message`, `author-script`, `interactive`, `patch`, `rewritten-pending`, `rewritten-list`, `refs-to-delete`, `update-refs`,
      `squash-onto`; git continues what pyn stopped and the reverse (the tests do both).

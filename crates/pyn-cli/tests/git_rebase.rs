@@ -1,7 +1,7 @@
 //! `pyn rebase` on a git repository, compared with the real `git rebase` on a copy of the same repository: the exit
 //! status, the commits made (same ids), the refs, the index, the work tree, the stash and the `rebase-merge` state
-//! (never the messages; the reflog subjects of `HEAD` only where a test sets `Pair::reflog`). Needs `git` on the PATH
-//! (tests only), except for the tests on [`noted`], which start no git.
+//! (never the messages, except the warnings about notes refs; the reflog subjects of `HEAD` only where a test sets
+//! `Pair::reflog`). Needs `git` on the PATH (tests only), except for the tests on [`noted`], which start no git.
 
 use crate::common;
 use crate::script;
@@ -1929,9 +1929,10 @@ fn noted(format: &str, notes: [(&str, &str); 2]) -> (tempfile::TempDir, Env, Pat
 }
 
 /// The tables are what git ended with on the same steps (recorded by hand with git 2.56.0, with the names and dates of
-/// [`IDENTITY`], for each format and pattern); its exit status was always 0.
+/// [`IDENTITY`], for each format and case) and the refs it warned about; its exit status was always 0.
 #[test]
 fn note_rewriting_matches_ref_patterns_like_git() {
+    type Names = &'static [&'static str];
     // The ids of `clean`, `refs/notes/commits` and `refs/notes/x/deep`, each before the rebase and after it; a notes
     // ref whose note is not copied keeps the first.
     let recorded = [
@@ -1966,18 +1967,80 @@ fn note_rewriting_matches_ref_patterns_like_git() {
             ],
         ),
     ];
-    // The notes refs in which git copied the note.
-    let cases: [(&str, &[&str]); 5] = [
-        ("refs/notes/[c]ommits", &["commits"]),
-        ("refs/notes/[!x]*", &["commits"]),
-        ("refs/notes/[[:lower:]]*", &["commits", "x/deep"]),
-        (r"refs/notes/\commit?", &["commits"]),
-        // Without a wildcard the name is literal, backslash included.
-        (r"refs/notes/\commits", &[]),
+    let (setting, variable) = ("notes.rewriteRef", "GIT_NOTES_REWRITE_REF");
+    // Where the values are given, the values, the notes refs in which git copied the note, and the values git warned
+    // about, each `warning: notes ref <value> is invalid`.
+    let cases: [(&str, Names, Names, Names); 11] = [
+        (setting, &["refs/notes/[c]ommits"], &["commits"], &[]),
+        (setting, &["refs/notes/[!x]*"], &["commits"], &[]),
+        (
+            setting,
+            &["refs/notes/[[:lower:]]*"],
+            &["commits", "x/deep"],
+            &[],
+        ),
+        (setting, &[r"refs/notes/\commit?"], &["commits"], &[]),
+        // Without a wildcard a name that is no ref is warned about each time, and the refs after it still count.
+        (
+            setting,
+            &[
+                "refs/notes/my notes",
+                "refs/notes/commits",
+                "refs/notes/x/deep",
+            ],
+            &["commits", "x/deep"],
+            &["refs/notes/my notes"],
+        ),
+        (
+            setting,
+            &[
+                "refs/notes/commits",
+                "refs/notes/my notes",
+                "refs/notes/x/deep",
+            ],
+            &["commits", "x/deep"],
+            &["refs/notes/my notes"],
+        ),
+        (
+            setting,
+            &[
+                "refs/notes/my notes",
+                "refs/notes/my notes",
+                "refs/notes/commits",
+            ],
+            &["commits"],
+            &["refs/notes/my notes", "refs/notes/my notes"],
+        ),
+        (
+            variable,
+            &["refs/notes/my notes", "refs/notes/commits"],
+            &["commits"],
+            &["refs/notes/my notes"],
+        ),
+        (
+            setting,
+            &["refs/notes/none", "refs/notes/commits"],
+            &["commits"],
+            &["refs/notes/none"],
+        ),
+        // The name is literal, backslash included.
+        (
+            setting,
+            &[r"refs/notes/\commits"],
+            &[],
+            &[r"refs/notes/\commits"],
+        ),
+        // A pattern that matches nothing is not warned about.
+        (
+            setting,
+            &["refs/notes/my [n]otes", "refs/notes/commits"],
+            &["commits"],
+            &[],
+        ),
     ];
     for (format, clean, commits, deep) in recorded {
-        for (pattern, copied) in cases {
-            let label = format!("{format} {pattern}");
+        for (source, refs, copied, warned) in cases {
+            let label = format!("{format} {source} {refs:?}");
             let (_tmp, env, dir) = noted(format, [("commits", "note\n"), ("x/deep", "deep\n")]);
             let id = |rev: &str| env.pyn_ok(&dir, &["rev-parse", rev]).trim().to_string();
             for (rev, [before, _]) in [
@@ -1987,14 +2050,18 @@ fn note_rewriting_matches_ref_patterns_like_git() {
             ] {
                 assert_eq!(id(rev), before, "{label}: the setup's {rev} is not git's");
             }
-            env.pyn_ok(&dir, &["config", "notes.rewriteRef", pattern]);
-            let out = env.pyn(&dir, &["rebase", "main"]);
-            assert_eq!(
-                out.status.code(),
-                Some(0),
-                "{label}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let joined = refs.join(":");
+            let mut envs = Vec::new();
+            if source == variable {
+                envs.push((variable, joined.as_str()));
+            } else {
+                for &name in refs {
+                    env.pyn_ok(&dir, &["config", "--add", setting, name]);
+                }
+            }
+            let out = env.pyn_env(&dir, &["rebase", "main"], &envs);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{label}: {stderr}");
             let [_, rebased] = clean;
             assert_eq!(id("clean"), rebased, "{label}: the rebased clean");
             for (name, text, [before, after]) in
@@ -2012,6 +2079,16 @@ fn note_rewriting_matches_ref_patterns_like_git() {
                     "{label}: the note in {name}"
                 );
             }
+            // The progress line before a warning ends in `\r`.
+            let warnings: Vec<&str> = stderr
+                .split(['\r', '\n'])
+                .filter(|l| l.starts_with("warning:"))
+                .collect();
+            let want: Vec<String> = warned
+                .iter()
+                .map(|name| format!("warning: notes ref {name} is invalid"))
+                .collect();
+            assert_eq!(warnings, want, "{label}: the warnings");
         }
     }
 }

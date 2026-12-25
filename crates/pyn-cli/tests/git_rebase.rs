@@ -1,6 +1,6 @@
 //! `pyn rebase` on a git repository, compared with the real `git rebase` on a copy of the same repository: the exit
 //! status, the commits made (same ids), the refs, the index, the work tree, the stash and the `rebase-merge` state
-//! (never the messages, except those about notes refs; the reflog subjects of `HEAD` only where a test sets
+//! (never the messages, except those about notes; the reflog subjects of `HEAD` only where a test sets
 //! `Pair::reflog`). Needs `git` on the PATH (tests only), except for the tests on [`noted`], which start no git.
 
 use crate::common;
@@ -1928,14 +1928,58 @@ fn noted(format: &str, notes: [(&str, &str); 2]) -> (tempfile::TempDir, Env, Pat
     (tmp, env, dir)
 }
 
-/// The tables are what git ended with on the same steps (recorded by hand with git 2.56.0, with the names and dates of
-/// [`IDENTITY`], for each format and case) and what it said about notes refs; it always finished the rebase with exit
-/// status 0.
-#[test]
-fn note_rewriting_matches_ref_patterns_like_git() {
-    type Names = &'static [&'static str];
-    // The ids of `clean`, `refs/notes/commits` and `refs/notes/x/deep`, each before the rebase and after it; a notes
-    // ref whose note is not copied keeps the first.
+/// Rebases the checked-out `clean` of [`noted`] onto `main` with `settings` added and `envs` set, which git always
+/// finishes with exit status 0, and returns the warnings and errors printed.
+fn rebase_noted(
+    env: &Env,
+    dir: &Path,
+    label: &str,
+    settings: &[(&str, &str)],
+    envs: &[(&str, &str)],
+) -> Vec<String> {
+    for &(key, value) in settings {
+        env.pyn_ok(dir, &["config", "--add", key, value]);
+    }
+    let out = env.pyn_env(dir, &["rebase", "main"], envs);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{label}: {stderr}");
+    assert!(
+        stderr.contains("Successfully rebased and updated refs/heads/clean.\n"),
+        "{label}: {stderr}"
+    );
+    let state = dir.join(".git/rebase-merge");
+    assert!(!state.exists(), "{label}: the state is left");
+    // The progress line before a message ends in `\r`.
+    stderr
+        .split(['\r', '\n'])
+        .filter(|l| {
+            ["warning:", "error:", "fatal:"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+type Names = &'static [&'static str];
+
+/// What git did in one rebase of [`noted`].
+struct NoteCase {
+    /// The text of one more file, `refs/notes/broken`, in which `<id>` is the id of a missing object.
+    broken: Option<&'static str>,
+    /// The values of `notes.rewriteRef`.
+    setting: Names,
+    /// The value of `GIT_NOTES_REWRITE_REF`.
+    variable: Option<String>,
+    /// The refs in which git copied the note, without `refs/notes/` where they start with it.
+    copied: Names,
+    said: Vec<String>,
+}
+
+/// Runs the cases in each format, with one more ref: `refs/other/n`, at the commit of `refs/notes/commits`.
+fn check_note_cases(cases: &[NoteCase]) {
+    // Recorded with git 2.56.0: the ids of `clean`, `refs/notes/commits` and `refs/notes/x/deep`, each before the
+    // rebase and after it; a notes ref whose note is not copied keeps the first.
     let recorded = [
         (
             "sha1",
@@ -1968,6 +2012,71 @@ fn note_rewriting_matches_ref_patterns_like_git() {
             ],
         ),
     ];
+    for (format, clean, commits, deep) in recorded {
+        let missing = "1".repeat(clean[0].len());
+        for case in cases {
+            let label = format!(
+                "{format} {:?} {:?} {:?}",
+                case.broken, case.setting, case.variable
+            );
+            let (_tmp, env, dir) = noted(format, [("commits", "note\n"), ("x/deep", "deep\n")]);
+            let id = |rev: &str| env.pyn_ok(&dir, &["rev-parse", rev]).trim().to_string();
+            for (rev, [before, _]) in [
+                ("clean", clean),
+                ("refs/notes/commits", commits),
+                ("refs/notes/x/deep", deep),
+            ] {
+                assert_eq!(id(rev), before, "{label}: the setup's {rev} is not git's");
+            }
+            write(&dir, ".git/refs/other/n", &format!("{}\n", commits[0]));
+            if let Some(text) = case.broken {
+                let text = text.replace("<id>", &missing);
+                write(&dir, ".git/refs/notes/broken", &text);
+            }
+            let settings: Vec<(&str, &str)> = case
+                .setting
+                .iter()
+                .map(|&name| ("notes.rewriteRef", name))
+                .collect();
+            let envs: Vec<(&str, &str)> = case
+                .variable
+                .iter()
+                .map(|value| ("GIT_NOTES_REWRITE_REF", value.as_str()))
+                .collect();
+            let messages = rebase_noted(&env, &dir, &label, &settings, &envs);
+            let [_, rebased] = clean;
+            assert_eq!(id("clean"), rebased, "{label}: the rebased clean");
+            for (notes_ref, text, [before, after]) in [
+                ("refs/notes/commits", "note\n", commits),
+                ("refs/notes/x/deep", "deep\n", deep),
+                ("refs/other/n", "note\n", commits),
+            ] {
+                let name = notes_ref.strip_prefix("refs/notes/").unwrap_or(notes_ref);
+                let copied = case.copied.contains(&name);
+                let want = if copied { after } else { before };
+                assert_eq!(id(notes_ref), want, "{label}: {notes_ref}");
+                let shown = env.pyn(&dir, &["cat-file", "-p", &format!("{notes_ref}:{rebased}")]);
+                let note = String::from_utf8_lossy(&shown.stdout);
+                assert_eq!(
+                    (shown.status.success(), &*note),
+                    (copied, if copied { text } else { "" }),
+                    "{label}: the note in {notes_ref}"
+                );
+            }
+            let want: Vec<String> = case
+                .said
+                .iter()
+                .map(|l| l.replace("<id>", &missing))
+                .collect();
+            assert_eq!(messages, want, "{label}: the messages");
+        }
+    }
+}
+
+/// The tables are what git ended with on the same steps (recorded by hand with git 2.56.0, with the names and dates of
+/// [`IDENTITY`], for each format and case) and what it said about notes refs.
+#[test]
+fn note_rewriting_matches_ref_patterns_like_git() {
     let (setting, variable) = ("notes.rewriteRef", "GIT_NOTES_REWRITE_REF");
     // Where the values are given, the values, the notes refs in which git copied the note, and the values git warned
     // about, each `warning: notes ref <value> is invalid`.
@@ -2078,82 +2187,161 @@ fn note_rewriting_matches_ref_patterns_like_git() {
     ];
     let mut all = Vec::new();
     for (source, refs, copied, warned) in cases {
-        let said: Vec<String> = warned
-            .iter()
-            .map(|name| format!("warning: notes ref {name} is invalid"))
-            .collect();
-        all.push((None, source, refs, copied, said));
+        let given = source == variable;
+        all.push(NoteCase {
+            broken: None,
+            setting: if given { &[] } else { refs },
+            variable: given.then(|| refs.join(":")),
+            copied,
+            said: warned
+                .iter()
+                .map(|name| format!("warning: notes ref {name} is invalid"))
+                .collect(),
+        });
     }
     for (texts, refs, copied, lines) in broken_cases {
         for &text in texts {
-            let said = lines.iter().map(|&line| line.to_string()).collect();
-            all.push((Some(text), setting, refs, copied, said));
+            all.push(NoteCase {
+                broken: Some(text),
+                setting: refs,
+                variable: None,
+                copied,
+                said: lines.iter().map(|&line| line.to_string()).collect(),
+            });
         }
     }
-    for (format, clean, commits, deep) in recorded {
-        let missing = "1".repeat(clean[0].len());
-        for (broken, source, refs, copied, said) in all.clone() {
-            let label = format!("{format} {broken:?} {source} {refs:?}");
-            let (_tmp, env, dir) = noted(format, [("commits", "note\n"), ("x/deep", "deep\n")]);
-            let id = |rev: &str| env.pyn_ok(&dir, &["rev-parse", rev]).trim().to_string();
-            for (rev, [before, _]) in [
-                ("clean", clean),
-                ("refs/notes/commits", commits),
-                ("refs/notes/x/deep", deep),
-            ] {
-                assert_eq!(id(rev), before, "{label}: the setup's {rev} is not git's");
-            }
-            if let Some(text) = broken {
-                let text = text.replace("<id>", &missing);
-                write(&dir, ".git/refs/notes/broken", &text);
-            }
-            let joined = refs.join(":");
-            let mut envs = Vec::new();
-            if source == variable {
-                envs.push((variable, joined.as_str()));
-            } else {
-                for &name in refs {
-                    env.pyn_ok(&dir, &["config", "--add", setting, name]);
-                }
-            }
-            let out = env.pyn_env(&dir, &["rebase", "main"], &envs);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(out.status.code(), Some(0), "{label}: {stderr}");
-            assert!(
-                stderr.contains("Successfully rebased and updated refs/heads/clean.\n"),
-                "{label}: {stderr}"
-            );
-            let state = dir.join(".git/rebase-merge");
-            assert!(!state.exists(), "{label}: the state is left");
-            let [_, rebased] = clean;
-            assert_eq!(id("clean"), rebased, "{label}: the rebased clean");
-            for (name, text, [before, after]) in
-                [("commits", "note\n", commits), ("x/deep", "deep\n", deep)]
-            {
-                let copied = copied.contains(&name);
-                let notes_ref = format!("refs/notes/{name}");
-                let want = if copied { after } else { before };
-                assert_eq!(id(&notes_ref), want, "{label}: {notes_ref}");
-                let shown = env.pyn(&dir, &["cat-file", "-p", &format!("{notes_ref}:{rebased}")]);
-                let note = String::from_utf8_lossy(&shown.stdout);
-                assert_eq!(
-                    (shown.status.success(), &*note),
-                    (copied, if copied { text } else { "" }),
-                    "{label}: the note in {name}"
-                );
-            }
-            // The progress line before a message ends in `\r`.
-            let messages: Vec<&str> = stderr
-                .split(['\r', '\n'])
-                .filter(|l| {
-                    ["warning:", "error:", "fatal:"]
-                        .iter()
-                        .any(|p| l.starts_with(p))
-                })
-                .collect();
-            let want: Vec<String> = said.iter().map(|l| l.replace("<id>", &missing)).collect();
-            assert_eq!(messages, want, "{label}: the messages");
-        }
+    check_note_cases(&all);
+}
+
+/// Recorded with git 2.56.0 as above: `notes.rewriteRef` is limited to `refs/notes/`, `GIT_NOTES_REWRITE_REF` is not.
+#[test]
+fn note_rewriting_outside_refs_notes_is_for_the_variable_only_like_git() {
+    let refused = "warning: Refusing to rewrite notes in commits (outside of refs/notes/)";
+    let refused_other =
+        "warning: Refusing to rewrite notes in refs/other/n (outside of refs/notes/)";
+    // The values of the setting, the value of the variable, the refs in which git copied the note, and what it printed.
+    let cases: [(Names, Option<&str>, Names, &[&str]); 13] = [
+        (&["commits"], None, &[], &[refused]),
+        (
+            &["commits", "refs/notes/commits"],
+            None,
+            &["commits"],
+            &[refused],
+        ),
+        (
+            &["refs/notes/commits", "commits"],
+            None,
+            &["commits"],
+            &[refused],
+        ),
+        (&["commits", "commits"], None, &[], &[refused, refused]),
+        (&["refs/other/n"], None, &[], &[refused_other]),
+        (&[], Some("refs/other/n"), &["refs/other/n"], &[]),
+        (&[], Some("refs/other/*"), &["refs/other/n"], &[]),
+        // A pattern gets the `refs/` it lacks, a name does not.
+        (&[], Some("other/*"), &["refs/other/n"], &[]),
+        (&[], Some("notes/*"), &["commits", "x/deep"], &[]),
+        (
+            &[],
+            Some("nosuch:refs/notes/commits"),
+            &["commits"],
+            &["warning: notes ref nosuch is invalid"],
+        ),
+        // An empty part is no name.
+        (
+            &[],
+            Some("refs/other/n::refs/notes/commits"),
+            &["commits", "refs/other/n"],
+            &[],
+        ),
+        // Branches are read too.
+        (
+            &[],
+            Some("refs/*"),
+            &["commits", "x/deep", "refs/other/n"],
+            &[],
+        ),
+        // The setting is not looked at under the variable.
+        (&["commits"], Some("refs/other/n"), &["refs/other/n"], &[]),
+    ];
+    check_note_cases(&cases.map(|(setting, variable, copied, lines)| NoteCase {
+        broken: None,
+        setting,
+        variable: variable.map(str::to_string),
+        copied,
+        said: lines.iter().map(|&line| line.to_string()).collect(),
+    }));
+}
+
+/// Recorded with git 2.56.0 as above.
+#[test]
+fn note_rewriting_is_off_with_an_empty_variable_like_git() {
+    check_note_cases(&["", ":"].map(|value| NoteCase {
+        broken: None,
+        setting: &["refs/notes/commits"],
+        variable: Some(value.to_string()),
+        copied: &[],
+        said: Vec::new(),
+    }));
+}
+
+/// The table is what git 2.56.0 made of the note `new` of `clean` and the note `old` that the rebased commit already
+/// has, recorded by hand on the same steps.
+#[test]
+fn note_rewriting_takes_its_mode_from_the_variable_or_the_setting_like_git() {
+    let rebased = "bd2fbe17d3ddfdf99924b53eef879fbc63828e93";
+    let bad_setting = "error: Bad notes.rewriteMode value: 'bogus'";
+    let bad_variable = "error: Bad GIT_NOTES_REWRITE_MODE value: 'bogus'";
+    let empty_variable = "error: Bad GIT_NOTES_REWRITE_MODE value: ''";
+    // The values of `notes.rewriteMode`, the value of `GIT_NOTES_REWRITE_MODE`, the note, and the lines printed.
+    let cases: [(Names, Option<&str>, &str, &[&str]); 17] = [
+        (&[], None, "old\n\nnew\n", &[]),
+        (&[], Some("overwrite"), "new\n", &[]),
+        (&[], Some("OverWrite"), "new\n", &[]),
+        (&[], Some("ignore"), "old\n", &[]),
+        (&[], Some("concatenate"), "old\n\nnew\n", &[]),
+        (&[], Some("cat_sort_uniq"), "new\nold\n", &[]),
+        (&[], Some("bogus"), "old\n", &[bad_variable]),
+        (&[], Some(""), "old\n", &[empty_variable]),
+        (&["overwrite"], Some("ignore"), "old\n", &[]),
+        (&["ignore"], Some("overwrite"), "new\n", &[]),
+        (&["overwrite"], Some("bogus"), "old\n", &[bad_variable]),
+        (&["overwrite"], Some(""), "old\n", &[empty_variable]),
+        (&["overwrite"], None, "new\n", &[]),
+        (&["bogus"], None, "old\n", &[bad_setting]),
+        // The setting is not looked at under the variable.
+        (&["bogus"], Some("overwrite"), "new\n", &[]),
+        // Each bad value is printed, and the last value decides.
+        (&["bogus", "overwrite"], None, "new\n", &[bad_setting]),
+        (&["overwrite", "bogus"], None, "old\n", &[bad_setting]),
+    ];
+    for (modes, variable, note, said) in cases {
+        let label = format!("{modes:?} {variable:?}");
+        let (_tmp, env, dir) = noted("sha1", [("commits", "new\n"), ("x/deep", "deep\n")]);
+        let ok = |args: &[&str]| env.pyn_ok(&dir, args);
+        ok(&["switch", "-q", "commits"]);
+        write(&dir, rebased, "old\n");
+        ok(&["add", rebased]);
+        ok(&["commit", "-q", "-m", "Notes added by 'git notes add'"]);
+        let tip = ok(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            tip.trim(),
+            "701410d11b6b4be68b7e2b8d6b64fb7b603a1308",
+            "{label}: the setup's notes are not git's"
+        );
+        write(&dir, ".git/refs/notes/commits", &tip);
+        ok(&["switch", "-q", "clean"]);
+        let mut settings = vec![("notes.rewriteRef", "refs/notes/commits")];
+        settings.extend(modes.iter().map(|&mode| ("notes.rewriteMode", mode)));
+        let envs: Vec<(&str, &str)> = variable
+            .iter()
+            .map(|&value| ("GIT_NOTES_REWRITE_MODE", value))
+            .collect();
+        let messages = rebase_noted(&env, &dir, &label, &settings, &envs);
+        assert_eq!(ok(&["rev-parse", "clean"]).trim(), rebased, "{label}");
+        let shown = ok(&["cat-file", "-p", &format!("refs/notes/commits:{rebased}")]);
+        assert_eq!(shown, note, "{label}: the note");
+        assert_eq!(messages, said, "{label}: the messages");
     }
 }
 

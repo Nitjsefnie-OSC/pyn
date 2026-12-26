@@ -622,8 +622,20 @@ impl Repositories {
         action: AuditAction,
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
+        let entry = self.audit_entry(actor, action, detail);
+        self.audit
+            .record(&AuditScope::Repo(record.id.clone()), entry)
+            .await
+    }
+
+    fn audit_entry(
+        &self,
+        actor: Actor<'_>,
+        action: AuditAction,
+        detail: impl Into<AuditDetail>,
+    ) -> NewAuditEvent {
         let detail = detail.into();
-        let event = NewAuditEvent {
+        NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
             acting_admin: actor.acting_admin.cloned(),
@@ -631,10 +643,7 @@ impl Repositories {
             path: None,
             detail: detail.text,
             times: detail.times,
-        };
-        self.audit
-            .record(&AuditScope::Repo(record.id.clone()), event)
-            .await
+        }
     }
 
     fn cached(&self, record: &RepoRecord) -> Option<Arc<RepoService>> {
@@ -1554,12 +1563,12 @@ impl Repositories {
         self.access.ensure_owner_writable(&record.owner).await
     }
 
-    /// Removes the repository, its locks, revisions, access and stored content. Its audit log stays.
+    /// Removes the repository, its locks, revisions, access and stored content. Its audit log stays and ends with the
+    /// deletion; one refused as `ServerBusy` changes nothing and may be tried again.
     pub async fn delete(&self, actor: &Identity, record: &RepoRecord) -> Result<()> {
         self.require_deletable(actor, record).await?;
         let detail = format!("deleted {}", record.address());
-        self.record(record, actor.into(), AuditAction::RepoDeleted, detail)
-            .await?;
+        let entry = self.audit_entry(actor.into(), AuditAction::RepoDeleted, detail);
         let owner_id = self.access.account_id(&record.owner).await?;
         let scope = RepoScope::new(owner_id.clone(), record.id.clone());
         let deleted = self.access.draft(DomainEvent::RepositoryDeleted {
@@ -1570,23 +1579,40 @@ impl Repositories {
             actor: actor.user.clone(),
         })?;
         let (meta, objects, id) = (self.meta.clone(), self.objects.clone(), record.id.clone());
+        let audit = self.audit.clone();
+        let in_store = crate::audit::kept_by(audit.as_ref(), &meta);
         self.access
             .queue_removal(&Removal::Repo(scope.clone()))
             .await?;
-        // Spawned so that a dropped request cannot leave the objects behind.
-        tokio::spawn(async move {
-            meta.delete_repo_with_events(&id, &[deleted]).await?;
+        // Spawned so that a dropped request cannot leave the objects behind or the deletion out of the log.
+        let logged = tokio::spawn(async move {
+            let removed = meta
+                .delete_repo_with_events(&id, &[deleted], in_store.then_some(&entry))
+                .await?;
+            let log = AuditScope::Repo(id.clone());
+            let logged = match (removed, in_store) {
+                (false, _) => Ok(()),
+                (true, true) => {
+                    audit.appended(&log, &[entry]);
+                    Ok(())
+                }
+                (true, false) => audit.record(&log, entry).await,
+            };
             if let Err(e) = objects.delete_repo(&scope).await {
                 tracing::warn!(repo = %id, error = %e, "the deleted repository's objects could not be removed; it will be retried");
             }
-            Ok::<(), PynError>(())
+            Ok::<_, PynError>(logged)
         })
         .await
         .map_err(|e| PynError::Storage(e.to_string()))??;
         self.services.locked().remove(&record.id);
-        self.access.forget_repo(&record.id).await
+        self.access.forget_repo(&record.id).await?;
+        logged
     }
 }
+
+/// How often a creation that failed asks for its repository's deletion while the store is busy; each time has waited.
+const UNDO_ATTEMPTS: usize = 10;
 
 /// `undo_create` on shared handles, so a spawned task can run it.
 pub(crate) async fn undo_create(
@@ -1595,9 +1621,23 @@ pub(crate) async fn undo_create(
     record: &RepoRecord,
     actor: &UserId,
 ) {
-    let Ok(owner_id) = access.account_id(&record.owner).await else {
-        return;
-    };
+    if let Err(e) = delete_created(meta, access, record, actor).await {
+        tracing::error!(
+            repository = record.address(),
+            id = %record.id,
+            error = %e,
+            "a repository whose creation failed could not be removed"
+        );
+    }
+}
+
+async fn delete_created(
+    meta: &Arc<dyn MetadataStore>,
+    access: &AccessService,
+    record: &RepoRecord,
+    actor: &UserId,
+) -> Result<()> {
+    let owner_id = access.account_id(&record.owner).await?;
     let events: Vec<_> = access
         .draft(DomainEvent::RepositoryDeleted {
             repo_id: record.id.clone(),
@@ -1608,5 +1648,14 @@ pub(crate) async fn undo_create(
         })
         .into_iter()
         .collect();
-    let _ = meta.delete_repo_with_events(&record.id, &events).await;
+    let mut attempt = 1;
+    loop {
+        let deleted = meta
+            .delete_repo_with_events(&record.id, &events, None)
+            .await;
+        match deleted {
+            Err(PynError::ServerBusy) if attempt < UNDO_ATTEMPTS => attempt += 1,
+            other => return other.map(|_| ()),
+        }
+    }
 }

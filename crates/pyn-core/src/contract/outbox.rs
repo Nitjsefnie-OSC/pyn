@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
-use super::{Access, Fault, HookedMeta, Store, Webhooks, path};
+use super::{Access, Audit, Fault, HookedMeta, Store, Webhooks, path};
 use crate::clock::Clock;
 use crate::is_repository_event;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
-    AccessConfig, AccessService, Credential, DeliveryQuery, EventDraft, Holder, Identity,
-    LimitsChange, Lock, ManualClock, MemoryLimitEvents, NewSubscription, PynError, Registration,
-    RegistrationMode, RepoId, RepoUpdate, Repositories, Role, Rules, TotpAlgorithm, UserId,
-    WatchLevel, WebhookSettings,
+    AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, Credential, DeliveryQuery,
+    EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock, MemoryLimitEvents,
+    NewSubscription, PynError, Registration, RegistrationMode, RepoId, RepoUpdate, Repositories,
+    Role, Rules, TotpAlgorithm, UserId, WatchLevel, WebhookSettings,
 };
 
 fn t0() -> DateTime<Utc> {
@@ -31,6 +31,7 @@ struct World {
     access: Arc<AccessService>,
     repos: Repositories,
     hooks: Webhooks,
+    audit: Audit,
 }
 
 async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
@@ -38,8 +39,24 @@ async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
 }
 
 async fn world_with(meta: Store, access_store: Access, hooks: Webhooks, rules: Rules) -> World {
+    world_logged(
+        meta,
+        access_store,
+        hooks,
+        rules,
+        Arc::new(MemoryAuditStore::new()),
+    )
+    .await
+}
+
+async fn world_logged(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+    rules: Rules,
+    audit: Audit,
+) -> World {
     let clock = Arc::new(ManualClock::new(t0()));
-    let audit = Arc::new(MemoryAuditStore::new());
     let access = Arc::new(
         AccessService::new(
             access_store,
@@ -59,7 +76,7 @@ async fn world_with(meta: Store, access_store: Access, hooks: Webhooks, rules: R
     let repos = Repositories::new(
         meta,
         Arc::new(MemoryObjectStore::new()),
-        audit,
+        audit.clone(),
         access.clone(),
         clock.clone(),
         rules,
@@ -83,7 +100,21 @@ async fn world_with(meta: Store, access_store: Access, hooks: Webhooks, rules: R
         access,
         repos,
         hooks,
+        audit,
     }
+}
+
+/// The actions of the repository's audit log, newest first.
+async fn logged(w: &World, repo: &RepoId) -> Vec<AuditAction> {
+    let query = AuditQuery {
+        limit: 100,
+        ..Default::default()
+    };
+    let log = w.audit.list(&AuditScope::Repo(repo.clone()), &query).await;
+    log.unwrap()
+        .iter()
+        .map(|e| e.action.known().unwrap())
+        .collect()
 }
 
 async fn queued(hooks: &Webhooks) -> Vec<String> {
@@ -1509,6 +1540,106 @@ pub async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event(
     }
     let held = meta.get_lock(never, &path("held.bin"), now).await.unwrap();
     assert!(held.is_some(), "only a lapsed lock is removed");
+}
+
+/// A deletion refused as busy leaves nothing behind it, and a creation that failed asks for its deletion again, ten times.
+pub async fn a_busy_store_puts_a_deletion_off_without_a_trace(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let hooked = HookedMeta::over(meta.clone());
+    let w = world(hooked.clone(), access_store.clone(), hooks).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let game = w
+        .repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await;
+    let game = game.unwrap();
+    let before = logged(&w, &game.id).await;
+    hooked.busy_deletes.store(1, SeqCst);
+    let refused = w.repos.delete(&alice, &game).await;
+    assert!(matches!(refused, Err(PynError::ServerBusy)), "{refused:?}");
+    assert_eq!(logged(&w, &game.id).await, before);
+    w.repos.open("alice", "game").await.unwrap();
+    w.repos.delete(&alice, &game).await.unwrap();
+    let mut after = logged(&w, &game.id).await;
+    assert_eq!(after.remove(0), AuditAction::RepoDeleted);
+    assert_eq!(after, before);
+
+    for (busy, left) in [(3, 0), (11, 1)] {
+        // The owner is frozen after the creation has checked it and before it checks again.
+        let (store, owner) = (access_store.clone(), alice.user.clone());
+        hooked.on_create(Box::new(move || {
+            Box::pin(async move {
+                let frozen = Some((t0(), "late".to_string()));
+                let done = store.set_frozen_with_events(&owner, frozen, &[]).await;
+                assert!(done.unwrap());
+            })
+        }));
+        hooked.busy_deletes.store(busy, SeqCst);
+        let made = w
+            .repos
+            .create(&alice, &alice.user, "late", None, None)
+            .await;
+        assert!(
+            matches!(made, Err(PynError::OwnerFrozen { .. })),
+            "{made:?}"
+        );
+        assert_eq!(hooked.busy_deletes.load(SeqCst), left);
+        let kept = meta.list_repos(None).await.unwrap().len();
+        assert_eq!(kept, left, "after {busy} busy answers");
+        let thawed = access_store.set_frozen_with_events(&alice.user, None, &[]);
+        assert!(thawed.await.unwrap());
+    }
+    assert_eq!(
+        queued(&w.hooks).await,
+        [
+            "repository.created",
+            "repository.deleted",
+            "repository.created",
+            "repository.deleted",
+            "repository.created",
+        ]
+    );
+}
+
+/// `audit` is the log `meta` keeps. `refuse` makes it refuse the entry of a deletion and `mend` undoes that: the
+/// repository must then stay, and once mended go with its entry.
+pub async fn a_deletion_lands_with_its_audit_entry_or_not_at_all(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+    audit: Audit,
+    refuse: impl AsyncFn(),
+    mend: impl AsyncFn(),
+) {
+    let rules = Rules::empty();
+    let w = world_logged(meta.clone(), access_store.clone(), hooks, rules, audit).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let game = w
+        .repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await;
+    let game = game.unwrap();
+    let before = logged(&w, &game.id).await;
+
+    refuse().await;
+    w.repos.delete(&alice, &game).await.unwrap_err();
+    assert!(meta.get_repo(&game.id).await.unwrap().is_some());
+    assert_eq!(logged(&w, &game.id).await, before);
+    mend().await;
+
+    w.repos.delete(&alice, &game).await.unwrap();
+    assert!(meta.get_repo(&game.id).await.unwrap().is_none());
+    let mut after = logged(&w, &game.id).await;
+    assert_eq!(after.remove(0), AuditAction::RepoDeleted);
+    assert_eq!(after, before);
+    let events = queued(&w.hooks).await;
+    assert_eq!(events, ["repository.created", "repository.deleted"]);
 }
 
 pub async fn changes_queue_their_events_in_order(

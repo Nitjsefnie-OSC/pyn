@@ -214,6 +214,17 @@ impl Harness {
     }
 }
 
+/// `MetadataStore::delete_repo`, again while it is refused as busy: tests in one database lock repositories by their ids,
+/// and many of them use the same.
+pub async fn delete_repo(store: &Store, repo: &RepoId) -> bool {
+    loop {
+        match store.delete_repo(repo).await {
+            Err(PynError::ServerBusy) => {}
+            other => return other.unwrap(),
+        }
+    }
+}
+
 fn harness(store: Store) -> Harness {
     harness_with(store, RULES)
 }
@@ -2442,8 +2453,8 @@ pub async fn deleting_a_repository_removes_only_its_own_data(store: Store) {
             .unwrap();
     }
 
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
-    assert!(!store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(delete_repo(&store, &RepoId::new("game")).await);
+    assert!(!delete_repo(&store, &RepoId::new("game")).await);
     assert_eq!(store.find_repo(&user("alice"), "game").await.unwrap(), None);
     assert!(h.svc.head(&map).await.unwrap().is_none());
     assert!(h.svc.locks().await.unwrap().is_empty());
@@ -2508,7 +2519,7 @@ pub async fn repository_creation_stops_at_the_owners_cap(store: Store) {
         "{err}"
     );
 
-    assert!(store.delete_repo(&RepoId::new("a1")).await.unwrap());
+    assert!(delete_repo(&store, &RepoId::new("a1")).await);
     create("a4", "alice", Some(3)).await.unwrap();
     let err = create("a5", "alice", Some(3)).await.unwrap_err();
     assert!(
@@ -2619,7 +2630,7 @@ pub async fn usage_counts_distinct_content_once_per_repository(store: Store) {
         );
     }
 
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(delete_repo(&store, &RepoId::new("game")).await);
     let after = store.owner_usage(&user("alice")).await.unwrap();
     assert_eq!((after.repositories, after.stored_bytes), (1, 5));
     assert_eq!(
@@ -5495,6 +5506,8 @@ struct HookedMeta {
     sizes_fail: std::sync::atomic::AtomicBool,
     /// Every listing of lapsed locks fails.
     lapsed_fail: std::sync::atomic::AtomicBool,
+    /// How many deletions of a repository are refused as busy from now on.
+    busy_deletes: std::sync::atomic::AtomicUsize,
     failing: Mutex<Option<(RepoId, Fault)>>,
 }
 
@@ -5526,6 +5539,7 @@ impl HookedMeta {
             after_push: Mutex::new(None),
             sizes_fail: Default::default(),
             lapsed_fail: Default::default(),
+            busy_deletes: Default::default(),
             failing: Mutex::new(None),
         })
     }
@@ -6715,8 +6729,15 @@ impl MetadataStore for HookedMeta {
         &self,
         id: &RepoId,
         events: &[crate::EventDraft],
+        audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
-        self.inner.delete_repo_with_events(id, events).await
+        use std::sync::atomic::Ordering::SeqCst;
+        let busy = self.busy_deletes.load(SeqCst);
+        if busy > 0 {
+            self.busy_deletes.store(busy - 1, SeqCst);
+            return Err(PynError::ServerBusy);
+        }
+        self.inner.delete_repo_with_events(id, events, audit).await
     }
 
     async fn owner_usage(&self, owner: &UserId) -> crate::Result<crate::Usage> {

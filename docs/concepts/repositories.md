@@ -402,6 +402,9 @@ stays, since it is append-only (the deletion is its last event). Removing the st
 [`check-objects`](../deployment/backups.md#the-commands) does not list (it checks what the database names) and garbage collection (#207) will remove. Tokens that were limited to the repository simply stop
 matching anything.
 
+A deletion waits up to 2 seconds for a write to the repository (a long push or import) to end. Past that it is refused with `503 server_busy` and `Retry-After`: nothing has changed, the audit log has no entry of
+it, and it can be tried again.
+
 ## The policy
 
 Each repository enforces the `.pyn/pyn.toml` at its own head, read when the server first opens the repository and replaced

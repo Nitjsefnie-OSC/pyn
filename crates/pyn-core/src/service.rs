@@ -686,11 +686,7 @@ impl RepoService {
 
     /// Whether the audit log is kept by the metadata store itself, so a change can write its entry in its own transaction.
     pub(crate) fn log_in_store(&self) -> bool {
-        let mut log: &dyn AuditStore = self.audit.as_ref();
-        while let Some(inner) = log.inner() {
-            log = inner;
-        }
-        std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(&self.meta))
+        crate::audit::kept_by(self.audit.as_ref(), &self.meta)
     }
 
     /// The entries of lock changes by `actor`; `forced` words the detail of a lock removed by force.

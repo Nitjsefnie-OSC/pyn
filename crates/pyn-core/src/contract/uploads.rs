@@ -553,7 +553,7 @@ impl tokio::io::AsyncRead for DeleteAtEof {
         if self.delete.is_none() {
             let (store, repo) = (self.store.clone(), self.repo.clone());
             self.delete = Some(tokio::spawn(async move {
-                assert!(store.delete_repo(&repo).await.unwrap());
+                assert!(super::delete_repo(&store, &repo).await);
             }));
         }
         let delete = self.delete.as_mut().expect("spawned above");
@@ -608,7 +608,7 @@ pub async fn a_deleted_repository_takes_no_new_records(store: Store) {
         .record_upload(&repo, &id, 1, 100, crate::UploadReservation(0))
         .await
         .unwrap();
-    assert!(store.delete_repo(&repo).await.unwrap());
+    assert!(super::delete_repo(&store, &repo).await);
 
     let now = Utc::now();
     let lfs = crate::LfsObject {
@@ -668,7 +668,7 @@ pub async fn a_deleted_repository_takes_no_lock_or_policy_record(store: Store) {
         .create_repo(super::repo_record("game", "alice", "game"))
         .await
         .unwrap();
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(super::delete_repo(&store, &RepoId::new("game")).await);
     let lock = h
         .svc
         .lock_path(&path("Content/a"), &who("alice"))
@@ -710,12 +710,12 @@ pub async fn writes_racing_a_delete_leave_nothing_behind(store: Store) {
     }
     let deleter = {
         let (store, repo) = (store.clone(), repo.clone());
-        tokio::spawn(async move { store.delete_repo(&repo).await })
+        tokio::spawn(async move { super::delete_repo(&store, &repo).await })
     };
     for task in tasks {
         let _ = task.await.unwrap();
     }
-    assert!(deleter.await.unwrap().unwrap());
+    assert!(deleter.await.unwrap());
     assert!(store.get_repo(&repo).await.unwrap().is_none());
     assert!(
         store
@@ -1947,8 +1947,9 @@ impl MetadataStore for BudgetGateStore {
         &self,
         id: &RepoId,
         events: &[crate::EventDraft],
+        audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
-        self.inner.delete_repo_with_events(id, events).await
+        self.inner.delete_repo_with_events(id, events, audit).await
     }
 
     async fn owner_usage(&self, owner: &UserId) -> crate::Result<crate::Usage> {

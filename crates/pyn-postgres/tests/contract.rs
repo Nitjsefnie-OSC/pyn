@@ -247,6 +247,47 @@ async fn a_lock_change_lands_with_its_audit_entry_or_not_at_all() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_deletion_lands_with_its_audit_entry_or_not_at_all() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    for wrapped in [false, true] {
+        let store = Arc::new(
+            PgMetadataStore::connect_in_scratch_schema(&url)
+                .await
+                .unwrap(),
+        );
+        let copied = Arc::new(Copied {
+            log: store.clone(),
+            seen: Default::default(),
+        });
+        let audit: Arc<dyn AuditStore> = match wrapped {
+            true => copied.clone(),
+            false => store.clone(),
+        };
+        let alter = async |change: &'static str| {
+            sqlx::query(change).execute(store.pool()).await.unwrap();
+        };
+        pyn_core::contract::a_deletion_lands_with_its_audit_entry_or_not_at_all(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            audit,
+            async || {
+                alter("ALTER TABLE audit_events ADD CONSTRAINT refused CHECK (action <> 'repo_deleted')").await
+            },
+            async || alter("ALTER TABLE audit_events DROP CONSTRAINT refused").await,
+        )
+        .await;
+        let seen = copied.seen.lock().unwrap().clone();
+        let wanted: &[&str] = match wrapped {
+            true => &["repo_deleted"],
+            false => &[],
+        };
+        assert_eq!(seen, wanted);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn writes_racing_a_delete_leave_no_row_of_the_repository() {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
     for _ in 0..8 {

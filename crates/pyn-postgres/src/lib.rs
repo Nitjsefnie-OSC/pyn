@@ -17,16 +17,17 @@ use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
-    Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FileVersion,
-    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryCommit, Holder, LeaseRenewal, LfsObject,
-    Lock, LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant,
-    MetadataStore, Mode, ObjectFormat, ObjectId, PathSeek, PathUsage, Person, PolicyMove,
-    PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies,
-    RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
-    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    Agent, AuditScope, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove,
+    ChangesetItem, Claimant, Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead,
+    FileMode, FileVersion, FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryCommit, Holder,
+    LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase, LockChange,
+    LockEventBuilder, LockGrant, MetadataStore, Mode, NewAuditEvent, ObjectFormat, ObjectId,
+    PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit,
+    PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId,
+    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
+    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
+    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
+    Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -37,6 +38,10 @@ use sqlx::{AssertSqlSafe, Connection, PgPool, Postgres, Row};
 static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const UNIQUE_VIOLATION: &str = "23505";
+/// A statement ran past `statement_timeout`.
+const QUERY_CANCELED: &str = "57014";
+/// A lock was not free within `lock_timeout`.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 // Arbitrary constant: concurrent starts take turns instead of applying the same change of policy twice.
 const REMOVED_POLICIES_LOCK: i64 = 0x0070_796e_7270_6f6c;
@@ -112,11 +117,21 @@ fn pool_options(settings: &PoolSettings, connections: u32) -> PgPoolOptions {
         })
 }
 
-/// A pool with no free connection in time is `ServerBusy`, not an internal error.
+/// A connection, a lock or the end of a statement waited for past its bound is `ServerBusy`, not an internal error.
 fn db(e: sqlx::Error) -> PynError {
-    match e {
-        sqlx::Error::PoolTimedOut => PynError::ServerBusy,
-        e => PynError::Storage(e.to_string()),
+    let timed_out = match &e {
+        sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Database(d) => {
+            matches!(
+                d.code().as_deref(),
+                Some(QUERY_CANCELED | LOCK_NOT_AVAILABLE)
+            )
+        }
+        _ => false,
+    };
+    match timed_out {
+        true => PynError::ServerBusy,
+        false => PynError::Storage(e.to_string()),
     }
 }
 
@@ -1015,6 +1030,9 @@ pub(crate) async fn try_hold_repo(
     .map_err(db)?;
     Ok(got)
 }
+
+/// How long a deletion waits for one lock before it is refused as busy: the repository's later writers wait behind it.
+const DELETE_LOCK_TIMEOUT: &str = "2s";
 
 /// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
 /// Lock order of every write: this hold, the `repo_commits` row (`next_commit`), the owner's storage lock
@@ -6141,8 +6159,18 @@ impl MetadataStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
-    async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_repo_with_events(
+        &self,
+        id: &RepoId,
+        events: &[EventDraft],
+        audit: Option<&NewAuditEvent>,
+    ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(DELETE_LOCK_TIMEOUT)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         // Waits out recorders holding the repository, so none records after the rows below are gone.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("repo-live:{id}"))
@@ -6203,6 +6231,10 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
             self.queue_events(&mut tx, events).await?;
+            if let Some(entry) = audit {
+                let log = AuditScope::Repo(id.clone());
+                audit::append(&mut tx, &log, vec![entry.clone()]).await?;
+            }
         }
         tx.commit().await.map_err(db)?;
         Ok(removed)

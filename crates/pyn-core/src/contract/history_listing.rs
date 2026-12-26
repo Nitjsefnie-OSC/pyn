@@ -508,7 +508,7 @@ pub async fn a_deleted_repository_takes_no_authors_record(store: Store) {
         .create_repo(repo_record("gone", "alice", "gone"))
         .await
         .unwrap();
-    assert!(store.delete_repo(&repo).await.unwrap());
+    assert!(super::delete_repo(&store, &repo).await);
     let id = ObjectId::sha256([1; 32]);
     store
         .put_author_record(&repo, "main", &id, &["alice".to_string()])

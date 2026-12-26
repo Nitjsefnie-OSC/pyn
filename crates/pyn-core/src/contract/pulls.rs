@@ -737,10 +737,7 @@ pub async fn deleting_a_repository_removes_its_pull_requests(store: Store) {
         .unwrap();
     h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
     h.svc.comment_pull(&writer("alice"), 1, "x").await.unwrap();
-    store
-        .delete_repo(&crate::RepoId::new("game"))
-        .await
-        .unwrap();
+    super::delete_repo(&store, &crate::RepoId::new("game")).await;
     assert!(
         store
             .pulls()

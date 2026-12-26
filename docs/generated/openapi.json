@@ -10584,6 +10584,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: a long write to the repository holds the deletion up; nothing changed; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:administration:write"

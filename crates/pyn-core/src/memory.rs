@@ -4401,7 +4401,12 @@ impl MetadataStore for MemoryMetadataStore {
         self.outbox.queue(events)
     }
 
-    async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_repo_with_events(
+        &self,
+        id: &RepoId,
+        events: &[EventDraft],
+        _audit: Option<&NewAuditEvent>,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         if !st.repos.contains_key(id) {
             return Ok(false);

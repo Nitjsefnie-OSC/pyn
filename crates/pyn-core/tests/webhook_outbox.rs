@@ -137,6 +137,12 @@ async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event() {
 }
 
 #[tokio::test]
+async fn a_busy_store_puts_a_deletion_off_without_a_trace() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_busy_store_puts_a_deletion_off_without_a_trace(meta, access, hooks).await;
+}
+
+#[tokio::test]
 async fn an_expiring_lease_raises_one_event_across_servers() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::an_expiring_lease_raises_one_event_across_servers(meta, access, hooks)

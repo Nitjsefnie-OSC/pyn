@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 
-use crate::audit::LockAudit;
+use crate::audit::{LockAudit, NewAuditEvent};
 use crate::branch::Branch;
 #[cfg(any(feature = "test-support", feature = "contract"))]
 use crate::branch::DEFAULT_BRANCH;
@@ -1237,11 +1237,18 @@ pub trait MetadataStore: Send + Sync {
 
     /// Removes the repository with its locks and revisions; false if it is not registered.
     async fn delete_repo(&self, id: &RepoId) -> Result<bool> {
-        self.delete_repo_with_events(id, &[]).await
+        self.delete_repo_with_events(id, &[], None).await
     }
 
-    /// Like `delete_repo`, queueing `events` in the same transaction when a repository was removed.
-    async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool>;
+    /// Like `delete_repo`, queueing `events` in the same transaction when a repository was removed. A store that keeps the
+    /// audit log appends `audit` to the repository's in it too; another ignores it. `ServerBusy`, with nothing changed, when
+    /// a write to the repository holds the deletion up for long.
+    async fn delete_repo_with_events(
+        &self,
+        id: &RepoId,
+        events: &[EventDraft],
+        audit: Option<&NewAuditEvent>,
+    ) -> Result<bool>;
 
     /// Queues events of a change that is already committed, such as an applied policy or a membership change. They
     /// are not in that change's transaction: a crash between the two loses them.

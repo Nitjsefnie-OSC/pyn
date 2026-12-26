@@ -175,8 +175,8 @@ async fn renew_all(store: Arc<PgMetadataStore>, repo: RepoId, who: UserId) -> Re
         .map(|_| ())
 }
 
-/// Waits until `n` backends wait for `pid`, directly or behind one another.
-pub(crate) async fn behind(pool: &PgPool, pid: i32, n: i64) {
+/// Waits until `n` backends wait for `pid`, directly or behind one another, or `ended` says that one no longer does.
+pub(crate) async fn behind(pool: &PgPool, pid: i32, n: i64, ended: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let found: i64 = sqlx::query_scalar(
@@ -191,7 +191,7 @@ pub(crate) async fn behind(pool: &PgPool, pid: i32, n: i64) {
         .fetch_one(pool)
         .await
         .unwrap();
-        if found >= n {
+        if found >= n || ended() {
             return;
         }
         assert!(Instant::now() < deadline, "{found} of {n} backends wait");
@@ -221,9 +221,9 @@ async fn crossed<A: Send + 'static, B: Send + 'static>(
             .await
             .unwrap();
     let first = tokio::spawn(first);
-    behind(store.pool(), pid, 1).await;
+    behind(store.pool(), pid, 1, || first.is_finished()).await;
     let second = tokio::spawn(second);
-    behind(store.pool(), pid, 2).await;
+    behind(store.pool(), pid, 2, || second.is_finished()).await;
     holder.rollback().await.unwrap();
     (finished(first).await, finished(second).await)
 }

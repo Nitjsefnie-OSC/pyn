@@ -492,7 +492,7 @@ async fn capped_writers_an_import_deletes_and_the_backfill_neither_deadlock_nor_
         })
         .collect();
     let deletes = {
-        let (store, doomed) = (store.clone(), doomed.clone());
+        let (store, doomed): (pyn_core::contract::Store, _) = (store.clone(), doomed.clone());
         tokio::spawn(async move {
             for repo in &doomed {
                 tokio::time::sleep(Duration::from_millis(400)).await;
@@ -500,7 +500,7 @@ async fn capped_writers_an_import_deletes_and_the_backfill_neither_deadlock_nor_
                 for _ in 0..5 {
                     store.record_failed_upload(repo, 1).await.unwrap();
                 }
-                assert!(store.delete_repo(repo).await.unwrap());
+                assert!(pyn_core::contract::delete_repo(&store, repo).await);
             }
         })
     };

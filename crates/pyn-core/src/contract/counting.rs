@@ -1265,9 +1265,10 @@ impl MetadataStore for CountingStore {
         &self,
         id: &RepoId,
         events: &[crate::EventDraft],
+        audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
         self.count();
-        self.inner.delete_repo_with_events(id, events).await
+        self.inner.delete_repo_with_events(id, events, audit).await
     }
 
     async fn owner_usage(&self, owner: &UserId) -> crate::Result<crate::Usage> {

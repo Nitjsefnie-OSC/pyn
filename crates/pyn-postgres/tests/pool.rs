@@ -63,6 +63,29 @@ async fn the_serving_pool_bounds_statements_and_refuses_when_no_connection_frees
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_statement_past_its_timeout_is_busy_and_not_an_internal_error() {
+    let settings = PoolSettings {
+        statement_timeout: Some(Duration::from_millis(200)),
+        tls: lenient(),
+        ..PoolSettings::default()
+    };
+    let store = PgMetadataStore::connect_with(&url(), false, settings)
+        .await
+        .unwrap();
+    // As a deletion holds the repository, which every write of it waits for.
+    let other = sqlx::PgPool::connect(&url()).await.unwrap();
+    let mut holder = other.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('repo-live:pool-timeout', 0))")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let late = store.delete_tag(&RepoId::new("pool-timeout"), "none").await;
+    assert!(matches!(late, Err(PynError::ServerBusy)), "{late:?}");
+    holder.rollback().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn no_statement_timeout_leaves_statements_unbounded() {
     let store = PgMetadataStore::connect_with(
         &url(),

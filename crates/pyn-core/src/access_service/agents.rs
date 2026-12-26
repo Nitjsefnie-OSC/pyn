@@ -150,14 +150,9 @@ impl AccessService {
 
     /// Whether the audit log is kept by the access store itself, which then wrote the entries with the release.
     fn log_in_store(&self) -> bool {
-        let Some(audit) = &self.audit else {
-            return false;
-        };
-        let mut log: &dyn AuditStore = audit.as_ref();
-        while let Some(inner) = log.inner() {
-            log = inner;
-        }
-        std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(&self.store))
+        self.audit
+            .as_ref()
+            .is_some_and(|audit| crate::audit::kept_by(audit.as_ref(), &self.store))
     }
 
     /// The audit entry of each lock `by` released by hand, unless the store wrote it with the release.

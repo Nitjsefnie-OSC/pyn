@@ -319,7 +319,7 @@ async fn a_failed_event_append_rolls_the_change_back() {
     );
     assert!(s.find_repo(&alice, "game").await.unwrap().is_some());
     failed(
-        s.delete_repo_with_events(&RepoId::new("r1"), &[bad()])
+        s.delete_repo_with_events(&RepoId::new("r1"), &[bad()], None)
             .await
             .map(|_| ()),
     );
@@ -412,6 +412,15 @@ async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event() {
         meta, access, hooks, leave,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_busy_store_puts_a_deletion_off_without_a_trace() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_busy_store_puts_a_deletion_off_without_a_trace(meta, access, hooks).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

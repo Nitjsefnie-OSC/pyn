@@ -425,7 +425,7 @@ pub async fn a_rename_moves_repositories_and_locks_and_leaves_redirects(store: S
             .is_none()
     );
 
-    assert!(store.delete_repo(&RepoId::new("r2")).await.unwrap());
+    assert!(super::delete_repo(&store, &RepoId::new("r2")).await);
     assert!(
         store
             .find_repo_redirect(&user("alice"), "tools")

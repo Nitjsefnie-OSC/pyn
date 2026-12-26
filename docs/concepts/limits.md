@@ -251,7 +251,8 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 | files one folder listing reads | 1,000,000 | fixed |
 | files a summary re-counts against the live rules (larger repositories report the stored count) | 100,000 | fixed |
 
-A late answer is `503 request_timeout` and a request that cannot get a slot in time is `503 server_busy`; both carry
+A late answer is `503 request_timeout` and a request that cannot get a slot in time is `503 server_busy`, as is one with
+a database statement past `PYN_DB_STATEMENT_TIMEOUT_SECS` ([configuration](../configuration.md)); all carry
 `Retry-After`. Writes (a push, merge or pull-request merge takes its slot only after the caller is authenticated and the body is read, so an upload that is slow or stalled never holds one; it waits for a slot like a read but, once running, has no overall time limit), the streamed object routes and an archive once it starts sending have no overall time limit; a streamed archive keeps its slot until the last byte, and a client that takes nothing for the body idle time (`PYN_BODY_IDLE_TIMEOUT_SECS`) is cut off so it cannot hold the slot. A value that is not a whole number, or a
 concurrency of 0, stops the server at start. They are read at start. The line comparison of a diff stops within a step once its request has ended (a timeout or a closed connection), so abandoned work does not keep a thread busy.
 

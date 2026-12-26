@@ -224,7 +224,7 @@ pub async fn lfs_pieces_count_once_for_the_repository_and_leftovers_apart(store:
         .await
         .unwrap();
     assert_eq!(store.repo_storage(&repo).await.unwrap().leftover, 0);
-    assert!(store.delete_repo(&repo).await.unwrap());
+    assert!(super::delete_repo(&store, &repo).await);
     assert_eq!(
         store.repo_storage(&repo).await.unwrap(),
         RepoStorage::default()

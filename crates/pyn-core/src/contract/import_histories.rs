@@ -1582,24 +1582,25 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
         .ensure_user(&alice.user, chrono::DateTime::UNIX_EPOCH)
         .await
         .unwrap();
-    let copy = || {
+    let copy_on = |meta: Store| {
         let events = Arc::new(crate::MemoryLimitEvents::new());
         let access = crate::AccessService::new(access_store.clone(), clock.clone(), events);
         crate::Repositories::new(
             meta.clone(),
             contents.clone(),
             audit.clone(),
-            Arc::new(access.with_registry(meta.clone())),
+            Arc::new(access.with_registry(meta)),
             clock.clone(),
             crate::Rules::from_toml(RULES).unwrap(),
         )
     };
+    let copy = || copy_on(meta.clone());
     let repos = copy();
     let h = harness_on(meta.clone(), contents.clone(), RepoId::new("unused"), RULES);
     let content = blob(&h, "content").await;
     let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
     let mut ids = Vec::new();
-    for (name, removed) in [("owed", false), ("gone", true)] {
+    for (name, removed) in [("owed", false), ("gone", true), ("other", false)] {
         let record = repos
             .create(&alice, &alice.user, name, None, None)
             .await
@@ -1626,7 +1627,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
             .await
             .unwrap();
     }
-    let (owed, gone) = (ids[0].clone(), ids[1].clone());
+    let (owed, gone, other) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
     let head = path(POLICY);
     let owed_svc = repos.open("alice", "owed").await.unwrap().service;
     let policy_rev = owed_svc.head(&head).await.unwrap().unwrap().commit;
@@ -1639,11 +1640,11 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
     assert_eq!(meta.applied_policy(&gone).await.unwrap(), None);
     assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
-    assert!(meta.pending_policies(10).await.unwrap().is_empty());
+    assert!(meta.pending_policies(10, &[]).await.unwrap().is_empty());
 
     unmark(&owed).await;
     assert_eq!(
-        meta.pending_policies(10).await.unwrap(),
+        meta.pending_policies(10, &[]).await.unwrap(),
         std::slice::from_ref(&owed)
     );
     let art = path("Art/x");
@@ -1654,7 +1655,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
         assert!(swept <= 1);
     }
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
-    assert!(meta.pending_policies(10).await.unwrap().is_empty());
+    assert!(meta.pending_policies(10, &[]).await.unwrap().is_empty());
     let after = trail(&owed_svc).await;
     let count = |what: &str| after.iter().filter(|(_, _, d)| d.contains(what)).count();
     assert_eq!(count(&format!("{r1} applied;")), 1, "{after:?}");
@@ -1669,4 +1670,24 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     let applied = owed_svc.audit(&query).await.unwrap().remove(0);
     assert_eq!(applied.actor, super::user("alice"), "{applied:?}");
     assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+
+    // A repository whose record or policy cannot be read leaves the others to the same pass.
+    let hooked = super::HookedMeta::over(meta.clone());
+    let faulty: Store = hooked.clone();
+    for fault in [super::Fault::Record, super::Fault::Policy] {
+        unmark(&owed).await;
+        unmark(&other).await;
+        let except = std::slice::from_ref(&owed);
+        assert_eq!(
+            meta.pending_policies(10, except).await.unwrap(),
+            std::slice::from_ref(&other)
+        );
+        hooked.fail(Some((owed.clone(), fault.clone())));
+        let swept = copy_on(faulty.clone()).settle_pending_policies().await;
+        assert!(matches!(swept, Ok(1)), "{fault:?}: {swept:?}");
+        assert_eq!(meta.pending_policies(10, &[]).await.unwrap(), except);
+        hooked.fail(None);
+        let swept = copy_on(faulty.clone()).settle_pending_policies().await;
+        assert!(matches!(swept, Ok(1)), "{fault:?} over: {swept:?}");
+    }
 }

@@ -1872,7 +1872,7 @@ async fn stop_at(
 }
 
 async fn owes(store: &Store, repo: &RepoId) -> bool {
-    let owing = store.pending_policies(100).await.unwrap();
+    let owing = store.pending_policies(100, &[]).await.unwrap();
     owing.contains(repo)
 }
 

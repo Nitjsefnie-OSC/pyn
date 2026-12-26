@@ -229,10 +229,24 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Option<Lock>>;
 
-    /// Up to `limit` leases that ran out and are still stored, oldest expiry first. Empty for a store that does not sweep.
-    async fn lapsed_locks(&self, _now: DateTime<Utc>, _limit: u32) -> Result<Vec<(RepoId, Lock)>> {
+    /// Up to `limit` leases that ran out and are still stored, oldest expiry first, leaving out the repositories in
+    /// `except`. Empty for a store that does not sweep.
+    async fn lapsed_locks(
+        &self,
+        _now: DateTime<Utc>,
+        _limit: u32,
+        _except: &[RepoId],
+    ) -> Result<Vec<(RepoId, Lock)>> {
         Ok(Vec::new())
     }
+
+    /// Removes the leases that ran out under a repository id that is not registered, checked in the same step, and
+    /// queues nothing; returns how many. A registered repository keeps its locks.
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: DateTime<Utc>,
+    ) -> Result<u64>;
 
     /// Removes the path's lease if it has run out, queueing `Expired` in the same transaction, and returns it. `None` when
     /// the path has no lapsed lease (already swept, or taken again): exactly one caller sees each lapse.
@@ -246,12 +260,14 @@ pub trait MetadataStore: Send + Sync {
         Ok(None)
     }
 
-    /// Up to `limit` live leases ending within `lead` of `now` that no caller has claimed a warning for, soonest first.
+    /// Up to `limit` live leases ending within `lead` of `now` that no caller has claimed a warning for, soonest first,
+    /// leaving out the repositories in `except`.
     async fn expiring_locks(
         &self,
         _now: DateTime<Utc>,
         _lead: Duration,
         _limit: u32,
+        _except: &[RepoId],
     ) -> Result<Vec<(RepoId, Lock)>> {
         Ok(Vec::new())
     }
@@ -307,7 +323,7 @@ pub trait MetadataStore: Send + Sync {
     /// override this with a query.
     async fn list_lapsed_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
         let mut out: Vec<Lock> = self
-            .lapsed_locks(now, u32::MAX)
+            .lapsed_locks(now, u32::MAX, &[])
             .await?
             .into_iter()
             .filter(|(r, _)| r == repo)
@@ -730,8 +746,8 @@ pub trait MetadataStore: Send + Sync {
     /// Records the policy made by `commit` as applied; one stored earlier never replaces it.
     async fn set_applied_policy(&self, repo: &RepoId, commit: &ObjectId) -> Result<()>;
 
-    /// Up to `limit` repositories whose default branch holds a policy file newer than the applied one.
-    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>>;
+    /// Up to `limit` repositories, none of `except`, whose default branch holds a policy file newer than the applied one.
+    async fn pending_policies(&self, limit: usize, except: &[RepoId]) -> Result<Vec<RepoId>>;
 
     /// The revisions the commit's pointer cache records, ordered by path: the paths whose revision differs from its
     /// first parent's, including those a merge adopted from the other parent.

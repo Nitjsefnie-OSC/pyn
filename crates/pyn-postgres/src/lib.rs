@@ -2510,17 +2510,20 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         lead: chrono::Duration,
         limit: u32,
+        except: &[RepoId],
     ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
             "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE expires_at > COALESCE($1::timestamptz, now())
                AND expires_at <= COALESCE($1::timestamptz, now()) + make_interval(secs => $2)
                AND expiry_warned_for IS DISTINCT FROM expires_at
+               AND repo <> ALL($4)
              ORDER BY expires_at LIMIT $3",
         )
         .bind(self.bound_now(now))
         .bind(seconds(lead))
         .bind(i64::from(limit))
+        .bind(except.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2647,19 +2650,47 @@ impl MetadataStore for PgMetadataStore {
         row.as_ref().map(lock_from).transpose()
     }
 
-    async fn lapsed_locks(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<(RepoId, Lock)>> {
+    async fn lapsed_locks(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
             "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-             WHERE expires_at <= COALESCE($1, now()) ORDER BY expires_at LIMIT $2",
+             WHERE expires_at <= COALESCE($1, now()) AND repo <> ALL($3) ORDER BY expires_at LIMIT $2",
         )
         .bind(self.bound_now(now))
         .bind(i64::from(limit))
+        .bind(except.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         rows.iter()
             .map(|r| Ok((RepoId::new(r.get::<String, _>("repo")), lock_from(r)?)))
             .collect()
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: DateTime<Utc>,
+    ) -> Result<u64> {
+        // Locked by path bytewise, the order in which statements that take several locks of a repository cannot deadlock.
+        let done = sqlx::query(
+            "WITH gone AS MATERIALIZED (
+                 SELECT path FROM locks
+                 WHERE repo = $1 AND expires_at <= COALESCE($2, now())
+                   AND NOT EXISTS (SELECT 1 FROM repositories WHERE id = $1)
+                 ORDER BY path COLLATE \"C\" FOR UPDATE)
+             DELETE FROM locks l USING gone g WHERE l.repo = $1 AND l.path = g.path",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected())
     }
 
     async fn expire_lock_with_events(
@@ -4471,7 +4502,7 @@ impl MetadataStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
-    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>> {
+    async fn pending_policies(&self, limit: usize, except: &[RepoId]) -> Result<Vec<RepoId>> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT b.repo FROM branches b
              JOIN commits c ON c.repo = b.repo AND c.id = b.head
@@ -4479,10 +4510,11 @@ impl MetadataStore for PgMetadataStore {
              JOIN revisions r ON r.repo = p.repo AND r.commit_id = p.id AND r.path = '.pyn/pyn.toml'
              LEFT JOIN applied_policies a ON a.repo = b.repo
              LEFT JOIN commits q ON q.repo = a.repo AND q.id = a.commit_id
-             WHERE b.is_default AND NOT r.deleted AND (q.seq IS NULL OR q.seq < p.seq)
+             WHERE b.is_default AND NOT r.deleted AND (q.seq IS NULL OR q.seq < p.seq) AND b.repo <> ALL($2)
              ORDER BY b.repo LIMIT $1",
         )
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(except.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;

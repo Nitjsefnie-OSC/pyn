@@ -994,6 +994,58 @@ impl MetadataStore for BudgetGateStore {
         self.inner.list_locks(repo, now).await
     }
 
+    async fn lapsed_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.inner.lapsed_locks(now, limit, except).await
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<u64> {
+        self.inner.remove_unregistered_lapsed_locks(repo, now).await
+    }
+
+    async fn expire_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.inner
+            .expire_lock_with_events(repo, path, now, events)
+            .await
+    }
+
+    async fn expiring_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.inner.expiring_locks(now, lead, limit, except).await
+    }
+
+    async fn warn_expiring_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.inner
+            .warn_expiring_lock_with_events(repo, path, now, lead, events)
+            .await
+    }
+
     async fn count_expiring_locks_of(
         &self,
         holder: &crate::Holder,
@@ -1366,8 +1418,12 @@ impl MetadataStore for BudgetGateStore {
         self.inner.set_applied_policy(repo, commit).await
     }
 
-    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
-        self.inner.pending_policies(limit).await
+    async fn pending_policies(
+        &self,
+        limit: usize,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<RepoId>> {
+        self.inner.pending_policies(limit, except).await
     }
 
     async fn uploaded_sizes(

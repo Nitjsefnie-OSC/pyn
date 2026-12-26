@@ -725,7 +725,7 @@ pub async fn a_fork_starts_with_its_sources_policy_applied(store: Store) {
             .await
             .unwrap();
         assert_eq!(store.applied_policy(&fork.id).await.unwrap(), mark, "{id}");
-        let pending = store.pending_policies(100).await.unwrap();
+        let pending = store.pending_policies(100, &[]).await.unwrap();
         assert!(!pending.contains(&fork.id), "{id}");
     }
 }

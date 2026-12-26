@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
-use super::{Access, Store, Webhooks};
+use super::{Access, Fault, HookedMeta, Store, Webhooks, path};
+use crate::clock::Clock;
 use crate::is_repository_event;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
-    AccessConfig, AccessService, Credential, DeliveryQuery, EventDraft, Identity, LimitsChange,
-    ManualClock, MemoryLimitEvents, NewSubscription, PynError, Registration, RegistrationMode,
-    RepoUpdate, Repositories, Role, Rules, TotpAlgorithm, UserId, WatchLevel, WebhookSettings,
+    AccessConfig, AccessService, Credential, DeliveryQuery, EventDraft, Holder, Identity,
+    LimitsChange, Lock, ManualClock, MemoryLimitEvents, NewSubscription, PynError, Registration,
+    RegistrationMode, RepoId, RepoUpdate, Repositories, Role, Rules, TotpAlgorithm, UserId,
+    WatchLevel, WebhookSettings,
 };
 
 fn t0() -> DateTime<Utc> {
@@ -1364,6 +1366,149 @@ pub async fn an_expiring_lease_raises_one_event_across_servers(
             "lock.expired"
         ]
     );
+}
+
+/// How many events of type `kind` the repository's locks have queued.
+async fn lock_events(hooks: &Webhooks, repo: &RepoId, kind: &str) -> usize {
+    let events = hooks
+        .lock_events_after(repo.as_str(), 0, 5000)
+        .await
+        .unwrap();
+    events.iter().filter(|e| e.event_type == kind).count()
+}
+
+/// A repository whose record, policy or one lock fails keeps its own locks for a later pass, more than one page of them
+/// too, and no other repository's. `end_agent` leaves the live lock `agent.bin` of an ended agent token in a repository,
+/// where the store can hold one, and returns how many it left.
+pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+    end_agent: impl AsyncFn(&RepoId, DateTime<Utc>) -> usize,
+) {
+    let hooked = HookedMeta::over(meta.clone());
+    let w = world(hooked.clone(), access_store.clone(), hooks.clone()).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let mut ids = Vec::new();
+    for name in ["bad", "good", "agents"] {
+        let made = w.repos.create(&alice, &alice.user, name, None, None).await;
+        ids.push(made.unwrap().id);
+    }
+    let (bad, good, agents) = (&ids[0], &ids[1], &ids[2]);
+    let first = path("0.bin");
+    // What fails, the failing repository's locks, and those of them the failure does not touch.
+    let cases = [
+        (Fault::Record, 501_i64, 0_usize),
+        (Fault::Policy, 1, 0),
+        (Fault::Lock(first.clone()), 2, 1),
+    ];
+    let (mut rounds, mut bad_total) = (0, 0);
+    for (fault, held, free) in cases {
+        rounds += 1;
+        let now = w.clock.now();
+        for n in 0..held {
+            let lock = path(&format!("{n}.bin"));
+            let until = now + Duration::minutes(10) + Duration::milliseconds(n);
+            meta.acquire_lock(bad, &lock, &alice.user, now, until, 1000)
+                .await
+                .unwrap();
+        }
+        let until = now + Duration::minutes(20);
+        meta.acquire_lock(good, &first, &alice.user, now, until, 1000)
+            .await
+            .unwrap();
+        let ended = end_agent(agents, now).await;
+        hooked.fail(Some((bad.clone(), fault.clone())));
+
+        for expected in [1 + free, 0] {
+            let warned = w.repos.warn_expiring_locks().await;
+            assert!(
+                matches!(warned, Ok(n) if n == expected),
+                "{fault:?}: {warned:?}, not {expected}"
+            );
+        }
+        assert_eq!(lock_events(&hooks, good, "lock.expiring").await, rounds);
+
+        w.clock.advance(Duration::hours(1));
+        for expected in [1 + free + ended, 0] {
+            let swept = w.repos.sweep_expired_locks().await;
+            assert!(
+                matches!(swept, Ok(n) if n == expected),
+                "{fault:?}: {swept:?}, not {expected}"
+            );
+        }
+        assert_eq!(lock_events(&hooks, good, "lock.expired").await, rounds);
+
+        hooked.fail(None);
+        let held = usize::try_from(held).unwrap();
+        let left = held - free;
+        for expected in [left.min(500), left.saturating_sub(500)] {
+            assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), expected);
+        }
+        bad_total += held;
+        assert_eq!(lock_events(&hooks, bad, "lock.expired").await, bad_total);
+    }
+
+    let now = w.clock.now();
+    end_agent(agents, now).await;
+    hooked
+        .lapsed_fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let swept = w.repos.sweep_expired_locks().await;
+    assert!(matches!(swept, Err(PynError::Storage(_))), "{swept:?}");
+    let left = meta.get_lock(agents, &path("agent.bin"), now).await;
+    assert_eq!(left.unwrap(), None, "released although the listing failed");
+}
+
+/// `leave` stores a lock under a repository that need not be registered and may be deleted.
+pub async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+    leave: impl AsyncFn(&RepoId, Lock),
+) {
+    let w = world(meta.clone(), access_store.clone(), hooks.clone()).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let mut made = Vec::new();
+    for name in ["game", "gone"] {
+        let repo = w.repos.create(&alice, &alice.user, name, None, None).await;
+        made.push(repo.unwrap());
+    }
+    w.repos.delete(&alice, &made[1]).await.unwrap();
+    let never = RepoId::new("never");
+    let (game, gone, never) = (&made[0].id, &made[1].id, &never);
+    let lock = |name: &str, minutes: i64| Lock {
+        path: path(name),
+        holder: Holder::person(alice.user.clone()),
+        acquired_at: t0(),
+        expires_at: t0() + Duration::minutes(minutes),
+    };
+    for n in 0..500 {
+        leave(gone, lock(&format!("{n}.bin"), 60)).await;
+    }
+    leave(never, lock("a.bin", 65)).await;
+    leave(never, lock("held.bin", 600)).await;
+    leave(game, lock("a.bin", 70)).await;
+
+    w.clock.advance(Duration::minutes(45));
+    let warned = w.repos.warn_expiring_locks().await;
+    assert!(matches!(warned, Ok(1)), "{warned:?}");
+
+    w.clock.advance(Duration::hours(1));
+    let now = w.clock.now();
+    let kept = meta.remove_unregistered_lapsed_locks(game, now).await;
+    assert_eq!(kept.unwrap(), 0, "a registered repository keeps its locks");
+    for expected in [500, 2, 0] {
+        assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), expected);
+    }
+    for (repo, expected) in [(game, 1), (gone, 0), (never, 0)] {
+        let expired = lock_events(&hooks, repo, "lock.expired").await;
+        assert_eq!(expired, expected, "{repo}");
+    }
+    let held = meta.get_lock(never, &path("held.bin"), now).await.unwrap();
+    assert!(held.is_some(), "only a lapsed lock is removed");
 }
 
 pub async fn changes_queue_their_events_in_order(

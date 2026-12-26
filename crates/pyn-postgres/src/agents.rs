@@ -77,6 +77,25 @@ pub(crate) async fn agent_works(
     }
 }
 
+/// Locks every row of `locks` of the account by repository and path bytewise, ahead of a change of the account that
+/// reaches them through their key in no order. Its tokens come first, as whatever ends one locks it before its locks.
+pub(crate) async fn hold_account_locks(
+    tx: &mut Transaction<'_, Postgres>,
+    user: &UserId,
+) -> Result<()> {
+    for sql in [
+        "SELECT 1 FROM tokens WHERE user_id = $1 ORDER BY id COLLATE \"C\" FOR UPDATE",
+        "SELECT 1 FROM locks WHERE owner = $1 ORDER BY repo COLLATE \"C\", path COLLATE \"C\" FOR UPDATE",
+    ] {
+        sqlx::query(sql)
+            .bind(user.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
 impl PgMetadataStore {
     /// Releases the live locks of the agent tokens `ended` names, queueing the event of each that `agents` builds, and
     /// returns how many. `tx` holds the row lock of what ends (token or account), so no write of theirs is in flight.
@@ -108,7 +127,7 @@ impl PgMetadataStore {
                              WHERE t.id = l.agent AND t.revoked_at IS NULL AND u.disabled_at IS NULL
                                AND (t.expires_at IS NULL OR t.expires_at > COALESCE($3, clock_timestamp())))
                        END
-                 ORDER BY repo, path FOR UPDATE OF l)
+                 ORDER BY repo COLLATE \"C\", path COLLATE \"C\" FOR UPDATE OF l)
              DELETE FROM locks l USING ended e WHERE l.repo = e.repo AND l.path = e.path
              RETURNING l.repo, l.path, l.owner, l.acquired_at, l.expires_at, l.agent, l.agent_name,
                  (SELECT name FROM repositories r WHERE r.id = l.repo) AS repo_name,

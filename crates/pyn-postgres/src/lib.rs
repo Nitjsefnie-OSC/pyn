@@ -574,10 +574,13 @@ async fn release_spellings(
         return Ok(Vec::new());
     }
     let rows = sqlx::query(
-        "DELETE FROM locks
-         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
-           AND expires_at > COALESCE($4, clock_timestamp())
-         RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
+        "WITH gone AS MATERIALIZED (
+             SELECT path FROM locks
+             WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
+               AND expires_at > COALESCE($4, clock_timestamp())
+             ORDER BY path COLLATE \"C\" FOR UPDATE)
+         DELETE FROM locks l USING gone g WHERE l.repo = $1 AND l.path = g.path
+         RETURNING l.path, l.owner, l.acquired_at, l.expires_at, l.agent, l.agent_name",
     )
     .bind(repo.as_str())
     .bind(keys.iter().cloned().collect::<Vec<_>>())
@@ -1016,6 +1019,7 @@ pub(crate) async fn try_hold_repo(
 /// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
 /// Lock order of every write: this hold, the `repo_commits` row (`next_commit`), the owner's storage lock
 /// (`lock_storage`), the repository's totals row (`lock_totals`), then object, upload and leftover rows.
+/// A statement that takes several rows of `locks` takes them by path bytewise.
 pub(crate) async fn hold_repo(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
@@ -2439,7 +2443,7 @@ impl MetadataStore for PgMetadataStore {
                 sqlx::query(
                     "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
                             (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
-                     FROM locks WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
+                     FROM locks WHERE repo = $1 AND path = ANY($2) ORDER BY path COLLATE \"C\" FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(named)
@@ -2451,7 +2455,7 @@ impl MetadataStore for PgMetadataStore {
                     "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
                             (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
                      FROM locks WHERE repo = $1 AND owner = $2 AND ($4 = '*' OR agent IS NOT DISTINCT FROM $4) AND expires_at > $3
-                     ORDER BY path FOR UPDATE",
+                     ORDER BY path COLLATE \"C\" FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(who.account().as_str())
@@ -3144,6 +3148,11 @@ impl MetadataStore for PgMetadataStore {
             {
                 last_use.insert(item.path.clone(), i);
             }
+        }
+        // An import takes every live lock below.
+        if !import {
+            let named: Vec<&RepoPath> = last_use.keys().collect();
+            folds::hold_locks(&mut tx, repo, pusher, &named).await?;
         }
         let wanted: Vec<&str> = match import {
             true => Vec::new(),
@@ -6142,6 +6151,7 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)?;
         object_record::lock_totals(&mut tx, id).await?;
         for stmt in [
+            "SELECT 1 FROM locks WHERE repo = $1 ORDER BY path COLLATE \"C\" FOR UPDATE",
             "DELETE FROM locks WHERE repo = $1",
             "DELETE FROM revisions WHERE repo = $1",
             "DELETE FROM path_keys WHERE repo = $1",

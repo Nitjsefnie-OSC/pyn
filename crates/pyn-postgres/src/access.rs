@@ -32,7 +32,7 @@ use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, Re
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
-use crate::agents::Ended;
+use crate::agents::{Ended, hold_account_locks};
 use crate::newer_values::known;
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::schemes;
@@ -4704,6 +4704,7 @@ impl AccessStore for PgMetadataStore {
             return Ok(AccountPurge::NotDisabled);
         }
         self.queue_events(&mut tx, events).await?;
+        hold_account_locks(&mut tx, user).await?;
         // Before the tokens go: the locks are found through them.
         self.release_agent_locks(&mut tx, Ended::Account(user), now, agents)
             .await?;

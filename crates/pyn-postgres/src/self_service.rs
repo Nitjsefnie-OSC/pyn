@@ -11,6 +11,7 @@ use sqlx::postgres::PgPoolOptions;
 use crate::tls::{self, DatabaseTls};
 use sqlx::{PgPool, Row};
 
+use crate::agents::hold_account_locks;
 use crate::{PgMetadataStore, db};
 
 /// The migration that added the deletion records pruning reads.
@@ -491,6 +492,7 @@ impl PgMetadataStore {
         };
         let account: String = found.get("account_id");
         let created: DateTime<Utc> = found.get("created_at");
+        hold_account_locks(&mut tx, user).await?;
         let last: Option<DateTime<Utc>> =
             sqlx::query_scalar("SELECT max(at) FROM account_renames WHERE account_id = $1")
                 .bind(&account)
@@ -597,6 +599,7 @@ impl PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_account_locks(&mut tx, old).await?;
         let moved = rename_owner_in(&mut tx, old, new, now).await?;
         tx.commit().await.map_err(db)?;
         Ok(moved)

@@ -9,10 +9,11 @@ use crate::clock::Clock;
 use crate::is_repository_event;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
-    AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, Credential, DeliveryQuery,
-    EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock, MemoryLimitEvents,
-    NewSubscription, PynError, Registration, RegistrationMode, RepoId, RepoUpdate, Repositories,
-    Role, Rules, TotpAlgorithm, UserId, WatchLevel, WebhookSettings,
+    AccessConfig, AccessService, Area, AuditAction, AuditQuery, AuditScope, Credential,
+    DeliveryQuery, EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock,
+    MemoryLimitEvents, NewSubscription, ObjectBackend, Principal, PynError, Registration,
+    RegistrationMode, RepoId, RepoUpdate, Repositories, Role, Rules, Space, TotpAlgorithm, UserId,
+    WatchLevel, WebhookSettings,
 };
 
 fn t0() -> DateTime<Utc> {
@@ -32,6 +33,7 @@ struct World {
     repos: Repositories,
     hooks: Webhooks,
     audit: Audit,
+    objects: Arc<MemoryObjectStore>,
 }
 
 async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
@@ -73,9 +75,10 @@ async fn world_logged(
         .with_audit(audit.clone())
         .with_webhooks(hooks.clone(), WebhookSettings::default()),
     );
+    let objects = Arc::new(MemoryObjectStore::new());
     let repos = Repositories::new(
         meta,
-        Arc::new(MemoryObjectStore::new()),
+        objects.clone(),
         audit.clone(),
         access.clone(),
         clock.clone(),
@@ -101,6 +104,7 @@ async fn world_logged(
         repos,
         hooks,
         audit,
+        objects,
     }
 }
 
@@ -1604,6 +1608,53 @@ pub async fn a_busy_store_puts_a_deletion_off_without_a_trace(
             "repository.created",
         ]
     );
+}
+
+/// A fork whose copy fails goes with its objects; one a busy store does not remove stays registered and keeps them.
+pub async fn a_fork_that_cannot_be_undone_keeps_its_objects(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let hooked = HookedMeta::over(meta.clone());
+    let w = world(hooked.clone(), access_store.clone(), hooks).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let public = Some(crate::Visibility::Public);
+    let game = w
+        .repos
+        .create(&alice, &alice.user, "game", public, None)
+        .await;
+    let game = game.unwrap();
+    let source = w.repos.open("alice", "game").await.unwrap().service;
+    let content = source.upload_blob(b"one".to_vec()).await.unwrap();
+    let writer = Principal::unrestricted(alice.user.clone());
+    source
+        .checkin(&writer, &path("a.txt"), content, None, "one".into())
+        .await
+        .unwrap();
+    // The copy fails on the content the source lost.
+    let scope = w.repos.scope_of(&game).await.unwrap();
+    let store = w.objects.store(&Space::repo(&scope, Area::Content));
+    assert!(store.delete(&content).await.unwrap());
+
+    for (busy, left) in [(3, 0), (11, 1)] {
+        hooked.busy_deletes.store(busy, SeqCst);
+        let made = w
+            .repos
+            .fork(&alice, "alice", "game", &alice.user, Some("copy"), false)
+            .await;
+        assert!(matches!(made, Err(PynError::ObjectMissing(_))), "{made:?}");
+        let copy = meta.find_repo(&alice.user, "copy").await.unwrap();
+        assert_eq!(
+            usize::from(copy.is_some()),
+            left,
+            "after {busy} busy answers"
+        );
+        let removals = access_store.pending_removals(10).await.unwrap();
+        assert_eq!(removals.len(), 1, "only the removed fork's objects go");
+    }
 }
 
 /// `audit` is the log `meta` keeps. `refuse` makes it refuse the entry of a deletion and `mend` undoes that: the

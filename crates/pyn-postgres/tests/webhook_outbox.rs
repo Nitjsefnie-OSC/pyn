@@ -425,6 +425,15 @@ async fn a_busy_store_puts_a_deletion_off_without_a_trace() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_fork_that_cannot_be_undone_keeps_its_objects() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_fork_that_cannot_be_undone_keeps_its_objects(meta, access, hooks).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn an_expiring_lease_raises_one_event_across_servers() {
     let store = pg().await;
     let (meta, access, hooks): (Store, Access, Webhooks) =

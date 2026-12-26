@@ -143,6 +143,12 @@ async fn a_busy_store_puts_a_deletion_off_without_a_trace() {
 }
 
 #[tokio::test]
+async fn a_fork_that_cannot_be_undone_keeps_its_objects() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_fork_that_cannot_be_undone_keeps_its_objects(meta, access, hooks).await;
+}
+
+#[tokio::test]
 async fn an_expiring_lease_raises_one_event_across_servers() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::an_expiring_lease_raises_one_event_across_servers(meta, access, hooks)

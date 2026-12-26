@@ -1614,14 +1614,15 @@ impl Repositories {
 /// How often a creation that failed asks for its repository's deletion while the store is busy; each time has waited.
 const UNDO_ATTEMPTS: usize = 10;
 
-/// `undo_create` on shared handles, so a spawned task can run it.
+/// `undo_create` on shared handles, so a spawned task can run it. Whether the repository is gone.
 pub(crate) async fn undo_create(
     meta: &Arc<dyn MetadataStore>,
     access: &AccessService,
     record: &RepoRecord,
     actor: &UserId,
-) {
-    if let Err(e) = delete_created(meta, access, record, actor).await {
+) -> bool {
+    let deleted = delete_created(meta, access, record, actor).await;
+    if let Err(e) = &deleted {
         tracing::error!(
             repository = record.address(),
             id = %record.id,
@@ -1629,6 +1630,7 @@ pub(crate) async fn undo_create(
             "a repository whose creation failed could not be removed"
         );
     }
+    deleted.is_ok()
 }
 
 async fn delete_created(

@@ -216,7 +216,7 @@ fn push_refuses_a_local_commit_that_holds_an_edit_of_an_older_revision() {
         "{err}"
     );
     assert_names_the_revisions(&err);
-    assert!(err.contains("pyn reset HEAD~1"), "{err}");
+    assert!(err.contains("pyn reset HEAD~<n>"), "{err}");
     assert_eq!(git(&ws, &["rev-parse", "refs/remotes/origin/main"]), tip);
     assert_eq!(published_map(&env, "other"), "map two");
 
@@ -252,7 +252,7 @@ fn a_commit_with_no_record_is_refused_unless_it_is_the_servers_content() {
         err.contains(&format!(
             "{MAP}: your copy is not recorded as made on any revision"
         )) && err.contains("has revision 2")
-            && err.contains("pyn reset HEAD~1"),
+            && err.contains("pyn reset HEAD~<n>"),
         "{err}"
     );
     assert_eq!(published_map(&env, "other"), "map two");

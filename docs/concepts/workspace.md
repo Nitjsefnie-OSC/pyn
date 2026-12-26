@@ -806,9 +806,9 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   edits of an unknown revision.
 - `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
   file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
-  paths are named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
-  `pyn reset HEAD~1`, then commit the file again to keep the changes as the next revision, or take the server's with
-  `pyn checkout -- <path>`. A deletion is checked the same way. `pyn lock` on a path whose local commit is stale
+  paths are named with both revisions, exit `128`, nothing sent. The hint is to undo every unpushed commit
+  that changes it with `pyn reset HEAD~<n>`, then commit the file again to keep the changes as the next revision, or take
+  the server's with `pyn checkout -- <path>`. A deletion is checked the same way. `pyn lock` on a path whose local commit is stale
   takes the lock but warns that the commit is based on an older revision; the lock does not make it current and the push
   is still refused.
 - A file in the workspace that pyn does not track, unless a local commit the server lacks already changed that path

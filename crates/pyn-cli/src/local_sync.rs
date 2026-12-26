@@ -2546,8 +2546,8 @@ fn check_edit_bases(
         " ! [rejected]        {branch} -> {branch} (edited on an older revision)\n\
          error: failed to push some refs: a local commit records changes to an exclusive file made on an older revision \
          than the server has{}\n\
-         hint: undo the commit with `pyn reset HEAD~1`, then commit the file again to keep your changes as the next \
-         revision, or `pyn checkout -- <path>` to take the server's\nnothing was pushed; the server is unchanged",
+         hint: undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then \
+         commit the file again to keep your changes as the next revision, or `pyn checkout -- <path>` to take the server's\nnothing was pushed; the server is unchanged",
         crate::edit_base::lines(&behind, "the server")
     ))
     .into())

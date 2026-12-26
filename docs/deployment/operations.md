@@ -207,7 +207,8 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
   everything written since it was taken.
 - Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone, pull, commit and push, but `log`, `show`, `diff`
   between commits, `ls`, `lock` and `verify` fail with `error decoding response body`, and `repo create --policy` reports
-  that the policy was not accepted although it was. A workspace made by v0.4.7 keeps working with the v0.4.8 `pyn`.
+  that the policy was not accepted although it was. Push a v0.4.7 workspace's commits before running the v0.4.8
+  `pyn` in it ([unpushed commits](#unpushed-commits-made-by-v047)).
 - Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
   holds them; a shared version has no `id`, `hash` or `hash_version`; the history of a path is newest first only
   (`order=oldest` is `400`), and its `next_cursor` is opaque.
@@ -217,6 +218,24 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 - A database on another machine needs a verified certificate, or v0.4.8 refuses to start
   ([upgrading to a verified database certificate](#upgrading-to-a-verified-database-certificate)).
 - A resumable upload that is open during the upgrade may start again from the beginning. Finished files are not affected.
+
+#### Unpushed commits made by v0.4.7
+
+In every work tree and on every branch, push with the v0.4.7 `pyn` before running a v0.4.8 `pyn` there; this works
+against an upgraded server too. The v0.4.8 `pyn` refuses an unpushed v0.4.7 commit that changes or deletes an existing
+exclusive file (`edited on an older revision`), because v0.4.7 did not record which revision the file was edited from.
+
+If it does, or the v0.4.7 `pyn` cannot push or lock any more, recover with the v0.4.8 `pyn`. Do not go back to v0.4.7
+in that workspace.
+
+1. `pyn status` gives the number of local commits not yet published. Undo all of them with `pyn reset HEAD~<that number>`;
+   your changes stay in the files.
+2. For each exclusive file, run `pyn log -- <path>`. If it lists commits you do not have, someone else changed the file:
+   run `pyn diff <newest of them> -- <path>` and put their changes into your file. pyn may not notice that your copy is
+   older, so this comparison is the check against overwriting their work.
+3. `pyn lock <path>` each exclusive file, deleted ones too. If it asks for `--keep-mine` or `--take-theirs`, use
+   `--keep-mine` only once their changes are in your file.
+4. `pyn add` the changed, new and deleted files, then `pyn commit` and `pyn push`.
 
 ### Forwarded addresses
 

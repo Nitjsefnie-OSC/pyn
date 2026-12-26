@@ -119,19 +119,18 @@ fn pool_options(settings: &PoolSettings, connections: u32) -> PgPoolOptions {
 
 /// A connection, a lock or the end of a statement waited for past its bound is `ServerBusy`, not an internal error.
 fn db(e: sqlx::Error) -> PynError {
-    let timed_out = match &e {
-        sqlx::Error::PoolTimedOut => true,
-        sqlx::Error::Database(d) => {
-            matches!(
+    match &e {
+        sqlx::Error::PoolTimedOut => PynError::ServerBusy,
+        sqlx::Error::Database(d)
+            if matches!(
                 d.code().as_deref(),
                 Some(QUERY_CANCELED | LOCK_NOT_AVAILABLE)
-            )
+            ) =>
+        {
+            tracing::warn!(error = %e, "the database gave up on a statement; the request is answered as busy");
+            PynError::ServerBusy
         }
-        _ => false,
-    };
-    match timed_out {
-        true => PynError::ServerBusy,
-        false => PynError::Storage(e.to_string()),
+        _ => PynError::Storage(e.to_string()),
     }
 }
 

@@ -71,6 +71,10 @@ async fn a_deletion_behind_a_long_write_gives_up_and_lets_the_writers_behind_it_
         let (store, id) = (store.clone(), id.clone());
         tokio::spawn(async move { store.delete_tag(&id, "none").await })
     };
+    behind(store.pool(), holder, 2, || {
+        delete.is_finished() || next.is_finished()
+    })
+    .await;
     let refused = finished(delete).await;
     assert!(matches!(refused, Err(PynError::ServerBusy)), "{refused:?}");
     assert!(started.elapsed() < Duration::from_secs(30));

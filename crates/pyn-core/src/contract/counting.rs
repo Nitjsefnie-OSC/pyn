@@ -216,6 +216,63 @@ impl MetadataStore for CountingStore {
         self.inner.list_locks(repo, now).await
     }
 
+    async fn lapsed_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.count();
+        self.inner.lapsed_locks(now, limit, except).await
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<u64> {
+        self.count();
+        self.inner.remove_unregistered_lapsed_locks(repo, now).await
+    }
+
+    async fn expire_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.count();
+        self.inner
+            .expire_lock_with_events(repo, path, now, events)
+            .await
+    }
+
+    async fn expiring_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.count();
+        self.inner.expiring_locks(now, lead, limit, except).await
+    }
+
+    async fn warn_expiring_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.count();
+        self.inner
+            .warn_expiring_lock_with_events(repo, path, now, lead, events)
+            .await
+    }
+
     async fn count_expiring_locks_of(
         &self,
         holder: &crate::Holder,
@@ -642,9 +699,13 @@ impl MetadataStore for CountingStore {
         self.inner.set_applied_policy(repo, commit).await
     }
 
-    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
+    async fn pending_policies(
+        &self,
+        limit: usize,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<RepoId>> {
         self.count();
-        self.inner.pending_policies(limit).await
+        self.inner.pending_policies(limit, except).await
     }
 
     async fn uploaded_sizes(
@@ -1204,9 +1265,10 @@ impl MetadataStore for CountingStore {
         &self,
         id: &RepoId,
         events: &[crate::EventDraft],
+        audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
         self.count();
-        self.inner.delete_repo_with_events(id, events).await
+        self.inner.delete_repo_with_events(id, events, audit).await
     }
 
     async fn owner_usage(&self, owner: &UserId) -> crate::Result<crate::Usage> {

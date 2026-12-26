@@ -151,7 +151,7 @@ pub async fn an_expiring_lease_is_claimed_once_per_lease(store: Store) {
     h.svc.checkout(&b, &user("bob"), None).await.unwrap();
     assert!(
         store
-            .expiring_locks(h.clock.now(), lead, 100)
+            .expiring_locks(h.clock.now(), lead, 100, &[])
             .await
             .unwrap()
             .is_empty()
@@ -159,7 +159,7 @@ pub async fn an_expiring_lease_is_claimed_once_per_lease(store: Store) {
 
     h.clock.advance(Duration::minutes(6 * 60 + 40));
     let now = h.clock.now();
-    let due = store.expiring_locks(now, lead, 100).await.unwrap();
+    let due = store.expiring_locks(now, lead, 100, &[]).await.unwrap();
     let due: Vec<_> = due
         .iter()
         .map(|(r, l)| (r.clone(), l.path.clone()))
@@ -184,7 +184,7 @@ pub async fn an_expiring_lease_is_claimed_once_per_lease(store: Store) {
     assert_eq!(claims, 1, "one caller claims each lease");
     assert!(
         store
-            .expiring_locks(now, lead, 100)
+            .expiring_locks(now, lead, 100, &[])
             .await
             .unwrap()
             .is_empty()
@@ -204,7 +204,7 @@ pub async fn an_expiring_lease_is_claimed_once_per_lease(store: Store) {
         .unwrap();
     h.clock.advance(Duration::minutes(7 * 60 + 45));
     let now = h.clock.now();
-    let due = store.expiring_locks(now, lead, 100).await.unwrap();
+    let due = store.expiring_locks(now, lead, 100, &[]).await.unwrap();
     assert_eq!(due.len(), 1, "a renewal makes the new lease claimable");
     assert_eq!(due[0].1.path, a);
     assert!(
@@ -219,7 +219,7 @@ pub async fn an_expiring_lease_is_claimed_once_per_lease(store: Store) {
     let now = h.clock.now();
     assert!(
         store
-            .expiring_locks(now, lead, 100)
+            .expiring_locks(now, lead, 100, &[])
             .await
             .unwrap()
             .is_empty()
@@ -285,7 +285,7 @@ pub async fn expiring_locks_of_a_person_are_counted_as_the_warning_finds_them(st
         (lock.expires_at, 0),
     ] {
         assert_eq!(count(&repos[..1], now).await, expected, "{now}");
-        let warned = store.expiring_locks(now, lead, 100).await.unwrap();
+        let warned = store.expiring_locks(now, lead, 100, &[]).await.unwrap();
         let mine = warned
             .iter()
             .filter(|(r, l)| *r == repos[0] && l.holder.account() == &alice)

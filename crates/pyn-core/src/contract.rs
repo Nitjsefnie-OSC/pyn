@@ -214,6 +214,17 @@ impl Harness {
     }
 }
 
+/// `MetadataStore::delete_repo`, again while it is refused as busy: tests in one database lock repositories by their ids,
+/// and many of them use the same.
+pub async fn delete_repo(store: &Store, repo: &RepoId) -> bool {
+    loop {
+        match store.delete_repo(repo).await {
+            Err(PynError::ServerBusy) => {}
+            other => return other.unwrap(),
+        }
+    }
+}
+
 fn harness(store: Store) -> Harness {
     harness_with(store, RULES)
 }
@@ -2442,8 +2453,8 @@ pub async fn deleting_a_repository_removes_only_its_own_data(store: Store) {
             .unwrap();
     }
 
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
-    assert!(!store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(delete_repo(&store, &RepoId::new("game")).await);
+    assert!(!delete_repo(&store, &RepoId::new("game")).await);
     assert_eq!(store.find_repo(&user("alice"), "game").await.unwrap(), None);
     assert!(h.svc.head(&map).await.unwrap().is_none());
     assert!(h.svc.locks().await.unwrap().is_empty());
@@ -2508,7 +2519,7 @@ pub async fn repository_creation_stops_at_the_owners_cap(store: Store) {
         "{err}"
     );
 
-    assert!(store.delete_repo(&RepoId::new("a1")).await.unwrap());
+    assert!(delete_repo(&store, &RepoId::new("a1")).await);
     create("a4", "alice", Some(3)).await.unwrap();
     let err = create("a5", "alice", Some(3)).await.unwrap_err();
     assert!(
@@ -2619,7 +2630,7 @@ pub async fn usage_counts_distinct_content_once_per_repository(store: Store) {
         );
     }
 
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(delete_repo(&store, &RepoId::new("game")).await);
     let after = store.owner_usage(&user("alice")).await.unwrap();
     assert_eq!((after.repositories, after.stored_bytes), (1, 5));
     assert_eq!(
@@ -5493,6 +5504,21 @@ struct HookedMeta {
     after_push: Mutex<Option<Hook>>,
     /// Every read of the sizes of contents fails, which a conversion needs.
     sizes_fail: std::sync::atomic::AtomicBool,
+    /// Every listing of lapsed locks fails.
+    lapsed_fail: std::sync::atomic::AtomicBool,
+    /// How many deletions of a repository are refused as busy from now on.
+    busy_deletes: std::sync::atomic::AtomicUsize,
+    failing: Mutex<Option<(RepoId, Fault)>>,
+}
+
+/// What fails for one repository, each time it is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fault {
+    Record,
+    /// The default branch, which the policy is read from.
+    Policy,
+    /// Removing or warning of the lock on a path.
+    Lock(RepoPath),
 }
 
 impl HookedMeta {
@@ -5512,7 +5538,26 @@ impl HookedMeta {
             before_acquire: Mutex::new(None),
             after_push: Mutex::new(None),
             sizes_fail: Default::default(),
+            lapsed_fail: Default::default(),
+            busy_deletes: Default::default(),
+            failing: Mutex::new(None),
         })
+    }
+
+    /// Makes `fault` happen for one repository from now on, in place of the one before; `None` ends it.
+    fn fail(&self, fault: Option<(RepoId, Fault)>) {
+        *self.failing.lock().unwrap() = fault;
+    }
+
+    fn check(&self, repo: &RepoId, fault: &Fault) -> crate::Result<()> {
+        let failing = self.failing.lock().unwrap();
+        if failing
+            .as_ref()
+            .is_some_and(|(r, f)| r == repo && f == fault)
+        {
+            return Err(PynError::Storage("the store is away".into()));
+        }
+        Ok(())
     }
 
     /// Runs `hook` once `skip` branch reads have passed and the next one has returned.
@@ -5734,6 +5779,63 @@ impl MetadataStore for HookedMeta {
         self.inner.list_locks(repo, now).await
     }
 
+    async fn lapsed_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        if self.lapsed_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PynError::Storage("the store is away".into()));
+        }
+        self.inner.lapsed_locks(now, limit, except).await
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<u64> {
+        self.inner.remove_unregistered_lapsed_locks(repo, now).await
+    }
+
+    async fn expire_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.check(repo, &Fault::Lock(path.clone()))?;
+        self.inner
+            .expire_lock_with_events(repo, path, now, events)
+            .await
+    }
+
+    async fn expiring_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.inner.expiring_locks(now, lead, limit, except).await
+    }
+
+    async fn warn_expiring_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.check(repo, &Fault::Lock(path.clone()))?;
+        self.inner
+            .warn_expiring_lock_with_events(repo, path, now, lead, events)
+            .await
+    }
+
     async fn count_expiring_locks_of(
         &self,
         holder: &crate::Holder,
@@ -5845,6 +5947,7 @@ impl MetadataStore for HookedMeta {
     }
 
     async fn default_branch(&self, repo: &RepoId) -> crate::Result<Option<crate::Branch>> {
+        self.check(repo, &Fault::Policy)?;
         let found = self.inner.default_branch(repo).await;
         self.branch_read().await;
         found
@@ -6110,8 +6213,12 @@ impl MetadataStore for HookedMeta {
         self.inner.set_applied_policy(repo, commit).await
     }
 
-    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
-        self.inner.pending_policies(limit).await
+    async fn pending_policies(
+        &self,
+        limit: usize,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<RepoId>> {
+        self.inner.pending_policies(limit, except).await
     }
 
     async fn uploaded_sizes(
@@ -6581,6 +6688,7 @@ impl MetadataStore for HookedMeta {
     }
 
     async fn get_repo(&self, id: &RepoId) -> crate::Result<Option<RepoRecord>> {
+        self.check(id, &Fault::Record)?;
         let found = self.inner.get_repo(id).await;
         Self::count_read(&self.after_repo_read).await;
         found
@@ -6621,8 +6729,15 @@ impl MetadataStore for HookedMeta {
         &self,
         id: &RepoId,
         events: &[crate::EventDraft],
+        audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
-        self.inner.delete_repo_with_events(id, events).await
+        use std::sync::atomic::Ordering::SeqCst;
+        let busy = self.busy_deletes.load(SeqCst);
+        if busy > 0 {
+            self.busy_deletes.store(busy - 1, SeqCst);
+            return Err(PynError::ServerBusy);
+        }
+        self.inner.delete_repo_with_events(id, events, audit).await
     }
 
     async fn owner_usage(&self, owner: &UserId) -> crate::Result<crate::Usage> {

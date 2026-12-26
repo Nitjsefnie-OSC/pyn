@@ -17,16 +17,17 @@ use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
-    Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FileVersion,
-    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryCommit, Holder, LeaseRenewal, LfsObject,
-    Lock, LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant,
-    MetadataStore, Mode, ObjectFormat, ObjectId, PathSeek, PathUsage, Person, PolicyMove,
-    PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies,
-    RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
-    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    Agent, AuditScope, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove,
+    ChangesetItem, Claimant, Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead,
+    FileMode, FileVersion, FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryCommit, Holder,
+    LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase, LockChange,
+    LockEventBuilder, LockGrant, MetadataStore, Mode, NewAuditEvent, ObjectFormat, ObjectId,
+    PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit,
+    PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId,
+    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
+    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
+    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
+    Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -37,6 +38,10 @@ use sqlx::{AssertSqlSafe, Connection, PgPool, Postgres, Row};
 static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const UNIQUE_VIOLATION: &str = "23505";
+/// A statement ran past `statement_timeout`.
+const QUERY_CANCELED: &str = "57014";
+/// A lock was not free within `lock_timeout`.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 // Arbitrary constant: concurrent starts take turns instead of applying the same change of policy twice.
 const REMOVED_POLICIES_LOCK: i64 = 0x0070_796e_7270_6f6c;
@@ -112,11 +117,20 @@ fn pool_options(settings: &PoolSettings, connections: u32) -> PgPoolOptions {
         })
 }
 
-/// A pool with no free connection in time is `ServerBusy`, not an internal error.
+/// A connection, a lock or the end of a statement waited for past its bound is `ServerBusy`, not an internal error.
 fn db(e: sqlx::Error) -> PynError {
-    match e {
+    match &e {
         sqlx::Error::PoolTimedOut => PynError::ServerBusy,
-        e => PynError::Storage(e.to_string()),
+        sqlx::Error::Database(d)
+            if matches!(
+                d.code().as_deref(),
+                Some(QUERY_CANCELED | LOCK_NOT_AVAILABLE)
+            ) =>
+        {
+            tracing::warn!(error = %e, "the database gave up on a statement; the request is answered as busy");
+            PynError::ServerBusy
+        }
+        _ => PynError::Storage(e.to_string()),
     }
 }
 
@@ -574,10 +588,13 @@ async fn release_spellings(
         return Ok(Vec::new());
     }
     let rows = sqlx::query(
-        "DELETE FROM locks
-         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
-           AND expires_at > COALESCE($4, clock_timestamp())
-         RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
+        "WITH gone AS MATERIALIZED (
+             SELECT path FROM locks
+             WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
+               AND expires_at > COALESCE($4, clock_timestamp())
+             ORDER BY path COLLATE \"C\" FOR UPDATE)
+         DELETE FROM locks l USING gone g WHERE l.repo = $1 AND l.path = g.path
+         RETURNING l.path, l.owner, l.acquired_at, l.expires_at, l.agent, l.agent_name",
     )
     .bind(repo.as_str())
     .bind(keys.iter().cloned().collect::<Vec<_>>())
@@ -1013,9 +1030,29 @@ pub(crate) async fn try_hold_repo(
     Ok(got)
 }
 
+/// The advisory key a rename of an account holds exclusively and a deletion of a repository shared, each before its first
+/// row and the deletion before its hold on the repository. A rename changes rows of any table in any repository, which a
+/// deletion takes in an order of its own, so the two never hold rows at once. Whoever waits for this key holds nothing
+/// yet, so no deadlock passes through it.
+const RENAME_LOCK: &str = "pyn:account-rename:";
+
+/// Holds off the deletion of every repository until the transaction ends; see `RENAME_LOCK`.
+pub(crate) async fn hold_deletions(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || current_schema()::text, 0))")
+        .bind(RENAME_LOCK)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+/// How long a deletion waits for one lock before it is refused as busy: the repository's later writers wait behind it.
+const DELETE_LOCK_TIMEOUT: &str = "2s";
+
 /// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
 /// Lock order of every write: this hold, the `repo_commits` row (`next_commit`), the owner's storage lock
 /// (`lock_storage`), the repository's totals row (`lock_totals`), then object, upload and leftover rows.
+/// A statement that takes several rows of `locks` takes them by path bytewise.
 pub(crate) async fn hold_repo(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
@@ -2439,7 +2476,7 @@ impl MetadataStore for PgMetadataStore {
                 sqlx::query(
                     "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
                             (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
-                     FROM locks WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
+                     FROM locks WHERE repo = $1 AND path = ANY($2) ORDER BY path COLLATE \"C\" FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(named)
@@ -2451,7 +2488,7 @@ impl MetadataStore for PgMetadataStore {
                     "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
                             (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
                      FROM locks WHERE repo = $1 AND owner = $2 AND ($4 = '*' OR agent IS NOT DISTINCT FROM $4) AND expires_at > $3
-                     ORDER BY path FOR UPDATE",
+                     ORDER BY path COLLATE \"C\" FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(who.account().as_str())
@@ -2510,17 +2547,20 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         lead: chrono::Duration,
         limit: u32,
+        except: &[RepoId],
     ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
             "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE expires_at > COALESCE($1::timestamptz, now())
                AND expires_at <= COALESCE($1::timestamptz, now()) + make_interval(secs => $2)
                AND expiry_warned_for IS DISTINCT FROM expires_at
+               AND repo <> ALL($4)
              ORDER BY expires_at LIMIT $3",
         )
         .bind(self.bound_now(now))
         .bind(seconds(lead))
         .bind(i64::from(limit))
+        .bind(except.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2647,19 +2687,47 @@ impl MetadataStore for PgMetadataStore {
         row.as_ref().map(lock_from).transpose()
     }
 
-    async fn lapsed_locks(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<(RepoId, Lock)>> {
+    async fn lapsed_locks(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> Result<Vec<(RepoId, Lock)>> {
         let rows = sqlx::query(
             "SELECT repo, path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-             WHERE expires_at <= COALESCE($1, now()) ORDER BY expires_at LIMIT $2",
+             WHERE expires_at <= COALESCE($1, now()) AND repo <> ALL($3) ORDER BY expires_at LIMIT $2",
         )
         .bind(self.bound_now(now))
         .bind(i64::from(limit))
+        .bind(except.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         rows.iter()
             .map(|r| Ok((RepoId::new(r.get::<String, _>("repo")), lock_from(r)?)))
             .collect()
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: DateTime<Utc>,
+    ) -> Result<u64> {
+        // Locked by path bytewise, the order in which statements that take several locks of a repository cannot deadlock.
+        let done = sqlx::query(
+            "WITH gone AS MATERIALIZED (
+                 SELECT path FROM locks
+                 WHERE repo = $1 AND expires_at <= COALESCE($2, now())
+                   AND NOT EXISTS (SELECT 1 FROM repositories WHERE id = $1)
+                 ORDER BY path COLLATE \"C\" FOR UPDATE)
+             DELETE FROM locks l USING gone g WHERE l.repo = $1 AND l.path = g.path",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected())
     }
 
     async fn expire_lock_with_events(
@@ -3113,6 +3181,11 @@ impl MetadataStore for PgMetadataStore {
             {
                 last_use.insert(item.path.clone(), i);
             }
+        }
+        // An import takes every live lock below.
+        if !import {
+            let named: Vec<&RepoPath> = last_use.keys().collect();
+            folds::hold_locks(&mut tx, repo, pusher, &named).await?;
         }
         let wanted: Vec<&str> = match import {
             true => Vec::new(),
@@ -4471,7 +4544,7 @@ impl MetadataStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
-    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>> {
+    async fn pending_policies(&self, limit: usize, except: &[RepoId]) -> Result<Vec<RepoId>> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT b.repo FROM branches b
              JOIN commits c ON c.repo = b.repo AND c.id = b.head
@@ -4479,10 +4552,11 @@ impl MetadataStore for PgMetadataStore {
              JOIN revisions r ON r.repo = p.repo AND r.commit_id = p.id AND r.path = '.pyn/pyn.toml'
              LEFT JOIN applied_policies a ON a.repo = b.repo
              LEFT JOIN commits q ON q.repo = a.repo AND q.id = a.commit_id
-             WHERE b.is_default AND NOT r.deleted AND (q.seq IS NULL OR q.seq < p.seq)
+             WHERE b.is_default AND NOT r.deleted AND (q.seq IS NULL OR q.seq < p.seq) AND b.repo <> ALL($2)
              ORDER BY b.repo LIMIT $1",
         )
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(except.iter().map(RepoId::as_str).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -6100,8 +6174,25 @@ impl MetadataStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
-    async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_repo_with_events(
+        &self,
+        id: &RepoId,
+        events: &[EventDraft],
+        audit: Option<&NewAuditEvent>,
+    ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(DELETE_LOCK_TIMEOUT)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1 || current_schema()::text, 0))",
+        )
+        .bind(RENAME_LOCK)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         // Waits out recorders holding the repository, so none records after the rows below are gone.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("repo-live:{id}"))
@@ -6110,6 +6201,7 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)?;
         object_record::lock_totals(&mut tx, id).await?;
         for stmt in [
+            "SELECT 1 FROM locks WHERE repo = $1 ORDER BY path COLLATE \"C\" FOR UPDATE",
             "DELETE FROM locks WHERE repo = $1",
             "DELETE FROM revisions WHERE repo = $1",
             "DELETE FROM path_keys WHERE repo = $1",
@@ -6161,6 +6253,10 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
             self.queue_events(&mut tx, events).await?;
+            if let Some(entry) = audit {
+                let log = AuditScope::Repo(id.clone());
+                audit::append(&mut tx, &log, vec![entry.clone()]).await?;
+            }
         }
         tx.commit().await.map_err(db)?;
         Ok(removed)

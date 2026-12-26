@@ -553,7 +553,7 @@ impl tokio::io::AsyncRead for DeleteAtEof {
         if self.delete.is_none() {
             let (store, repo) = (self.store.clone(), self.repo.clone());
             self.delete = Some(tokio::spawn(async move {
-                assert!(store.delete_repo(&repo).await.unwrap());
+                assert!(super::delete_repo(&store, &repo).await);
             }));
         }
         let delete = self.delete.as_mut().expect("spawned above");
@@ -608,7 +608,7 @@ pub async fn a_deleted_repository_takes_no_new_records(store: Store) {
         .record_upload(&repo, &id, 1, 100, crate::UploadReservation(0))
         .await
         .unwrap();
-    assert!(store.delete_repo(&repo).await.unwrap());
+    assert!(super::delete_repo(&store, &repo).await);
 
     let now = Utc::now();
     let lfs = crate::LfsObject {
@@ -668,7 +668,7 @@ pub async fn a_deleted_repository_takes_no_lock_or_policy_record(store: Store) {
         .create_repo(super::repo_record("game", "alice", "game"))
         .await
         .unwrap();
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(super::delete_repo(&store, &RepoId::new("game")).await);
     let lock = h
         .svc
         .lock_path(&path("Content/a"), &who("alice"))
@@ -710,12 +710,12 @@ pub async fn writes_racing_a_delete_leave_nothing_behind(store: Store) {
     }
     let deleter = {
         let (store, repo) = (store.clone(), repo.clone());
-        tokio::spawn(async move { store.delete_repo(&repo).await })
+        tokio::spawn(async move { super::delete_repo(&store, &repo).await })
     };
     for task in tasks {
         let _ = task.await.unwrap();
     }
-    assert!(deleter.await.unwrap().unwrap());
+    assert!(deleter.await.unwrap());
     assert!(store.get_repo(&repo).await.unwrap().is_none());
     assert!(
         store
@@ -992,6 +992,58 @@ impl MetadataStore for BudgetGateStore {
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::Lock>> {
         self.inner.list_locks(repo, now).await
+    }
+
+    async fn lapsed_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.inner.lapsed_locks(now, limit, except).await
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<u64> {
+        self.inner.remove_unregistered_lapsed_locks(repo, now).await
+    }
+
+    async fn expire_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.inner
+            .expire_lock_with_events(repo, path, now, events)
+            .await
+    }
+
+    async fn expiring_locks(
+        &self,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        limit: u32,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.inner.expiring_locks(now, lead, limit, except).await
+    }
+
+    async fn warn_expiring_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+        events: Option<crate::LockEventBuilder<'_>>,
+    ) -> crate::Result<Option<crate::Lock>> {
+        self.inner
+            .warn_expiring_lock_with_events(repo, path, now, lead, events)
+            .await
     }
 
     async fn count_expiring_locks_of(
@@ -1366,8 +1418,12 @@ impl MetadataStore for BudgetGateStore {
         self.inner.set_applied_policy(repo, commit).await
     }
 
-    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
-        self.inner.pending_policies(limit).await
+    async fn pending_policies(
+        &self,
+        limit: usize,
+        except: &[RepoId],
+    ) -> crate::Result<Vec<RepoId>> {
+        self.inner.pending_policies(limit, except).await
     }
 
     async fn uploaded_sizes(
@@ -1891,8 +1947,9 @@ impl MetadataStore for BudgetGateStore {
         &self,
         id: &RepoId,
         events: &[crate::EventDraft],
+        audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
-        self.inner.delete_repo_with_events(id, events).await
+        self.inner.delete_repo_with_events(id, events, audit).await
     }
 
     async fn owner_usage(&self, owner: &UserId) -> crate::Result<crate::Usage> {

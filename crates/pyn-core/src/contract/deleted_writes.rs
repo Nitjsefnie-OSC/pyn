@@ -15,7 +15,7 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
     meta.create_repo(repo_record("game", "alice", "game"))
         .await
         .unwrap();
-    assert!(meta.delete_repo(&repo).await.unwrap());
+    assert!(super::delete_repo(&meta, &repo).await);
     access.delete_repo_access(&repo).await.unwrap();
 
     let invite = InviteRecord {

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use pyn_core::contract::{Access, Store, Webhooks};
 use pyn_core::{
-    AccessStore, AccountId, AccountKind, DeliveryQuery, EventDraft, Limits, LimitsChange,
+    AccessStore, AccountId, AccountKind, DeliveryQuery, EventDraft, Limits, LimitsChange, Lock,
     MetadataStore, NewAccount, NewSubscription, PynError, RepoId, RepoRecord, RepoSettings,
     RepoUpdate, ServerSettings, SignupStage, UserId, Visibility, WebhookStore,
 };
@@ -319,7 +319,7 @@ async fn a_failed_event_append_rolls_the_change_back() {
     );
     assert!(s.find_repo(&alice, "game").await.unwrap().is_some());
     failed(
-        s.delete_repo_with_events(&RepoId::new("r1"), &[bad()])
+        s.delete_repo_with_events(&RepoId::new("r1"), &[bad()], None)
             .await
             .map(|_| ()),
     );
@@ -360,6 +360,76 @@ async fn revoked_access_stops_notifications() {
     let (meta, access, hooks): (Store, Access, Webhooks) =
         (store.clone(), store.clone(), store.clone());
     pyn_core::contract::revoked_access_stops_notifications(meta, access, hooks).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    let end_agent = async |repo: &RepoId, now: DateTime<Utc>| {
+        sqlx::query(
+            "INSERT INTO locks (repo, path, owner, acquired_at, expires_at, fold_key, agent_token, agent_name, agent_since)
+             VALUES ($1, 'agent.bin', 'alice', $2, $3, 'agent.bin', 'ended', 'bot', $2)",
+        )
+        .bind(repo.as_str())
+        .bind(now)
+        .bind(now + Duration::hours(10))
+        .execute(store.pool())
+        .await
+        .unwrap();
+        1_usize
+    };
+    pyn_core::contract::one_failing_repository_leaves_the_lock_sweeps_to_the_others(
+        meta, access, hooks, end_agent,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    // The scratch schema has no `locks_repo_fk`, which refuses such a row.
+    let leave = async |repo: &RepoId, lock: Lock| {
+        sqlx::query(
+            "INSERT INTO locks (repo, path, owner, acquired_at, expires_at, fold_key)
+             VALUES ($1, $2, $3, $4, $5, $2)",
+        )
+        .bind(repo.as_str())
+        .bind(lock.path.as_str())
+        .bind(lock.holder.account().as_str())
+        .bind(lock.acquired_at)
+        .bind(lock.expires_at)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    };
+    pyn_core::contract::lapsed_locks_of_an_unregistered_repository_go_without_an_event(
+        meta, access, hooks, leave,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_busy_store_puts_a_deletion_off_without_a_trace() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_busy_store_puts_a_deletion_off_without_a_trace(meta, access, hooks).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_fork_that_cannot_be_undone_keeps_its_objects() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_fork_that_cannot_be_undone_keeps_its_objects(meta, access, hooks).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

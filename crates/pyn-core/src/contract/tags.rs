@@ -197,6 +197,6 @@ pub async fn deleting_a_repository_removes_its_tags(store: Store) {
         .create_tag(&who("alice"), "v1", None, None)
         .await
         .unwrap();
-    assert!(store.delete_repo(h.svc.repo()).await.unwrap());
+    assert!(super::delete_repo(&store, h.svc.repo()).await);
     assert!(names(&h).await.is_empty());
 }

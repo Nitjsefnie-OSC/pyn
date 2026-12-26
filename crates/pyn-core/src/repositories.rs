@@ -1,7 +1,7 @@
 //! The repository registry as a service: who may create, change and delete repositories, and a `RepoService`
 //! built on demand for each.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -31,7 +31,7 @@ use crate::service::{
 };
 use crate::store::MetadataStore;
 use crate::sync::Locked;
-use crate::types::{Lock, RepoPath, UserId};
+use crate::types::{Lock, RepoId, RepoPath, UserId};
 use crate::webhook::OutboxEvent;
 
 mod activity;
@@ -160,6 +160,30 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
 /// Queued removals and avatar keys handled at once.
 const REMOVAL_BATCH: usize = 500;
 
+/// Locks or repositories one listing of a sweep takes.
+const SWEEP_PAGE: u32 = 500;
+
+/// A repository as a sweep finds it.
+enum Swept {
+    Open {
+        address: String,
+        service: Arc<RepoService>,
+    },
+    /// Not registered.
+    Missing,
+    /// It could not be read or its policy not loaded, which is logged.
+    Failed,
+}
+
+/// The paths of a page of locks by repository, each repository's in the order of the page.
+fn by_repository(page: Vec<(RepoId, Lock)>) -> BTreeMap<RepoId, Vec<RepoPath>> {
+    let mut repos: BTreeMap<RepoId, Vec<RepoPath>> = BTreeMap::new();
+    for (repo, lock) in page {
+        repos.entry(repo).or_default().push(lock.path);
+    }
+    repos
+}
+
 impl Repositories {
     /// Drops the resumable LFS uploads that lapsed and removes the folders of ended ones. Returns how many lapsed.
     pub async fn sweep_tus_sessions(&self) -> Result<usize> {
@@ -264,75 +288,188 @@ impl Repositories {
 
     /// Applies the change of policy of each repository whose default branch holds a policy file newer than the one applied
     /// (a copy that stopped between the commit and the change). Run it at start and in the sweep; returns how many.
+    /// A repository that fails is logged and tried again by the next run.
     pub async fn settle_pending_policies(&self) -> Result<usize> {
         let mut settled = 0;
-        for repo in self.meta.pending_policies(500).await? {
-            let Some(record) = self.meta.get_repo(&repo).await? else {
-                continue;
-            };
-            let svc = self.service_for(&record).await?;
-            match svc.settle_pending_policy().await {
-                Ok(()) => settled += 1,
-                Err(e) => tracing::error!(
-                    repository = record.address(),
-                    error = %e,
-                    "a change of policy could not be applied; it will be tried again"
-                ),
+        let mut left_out: BTreeSet<RepoId> = BTreeSet::new();
+        loop {
+            let except: Vec<RepoId> = left_out.iter().cloned().collect();
+            let page = self
+                .meta
+                .pending_policies(SWEEP_PAGE as usize, &except)
+                .await?;
+            let full = page.len() >= SWEEP_PAGE as usize;
+            for repo in page {
+                let done = match self.swept(&repo).await {
+                    Swept::Open { address, service } => {
+                        match service.settle_pending_policy().await {
+                            Ok(()) => {
+                                settled += 1;
+                                true
+                            }
+                            Err(e) => {
+                                tracing::error!(
+                                    repository = address,
+                                    error = %e,
+                                    "a change of policy could not be applied; it will be tried again"
+                                );
+                                false
+                            }
+                        }
+                    }
+                    Swept::Missing | Swept::Failed => false,
+                };
+                if !done {
+                    left_out.insert(repo);
+                }
+            }
+            if !full || left_out.len() == except.len() {
+                return Ok(settled);
             }
         }
-        Ok(settled)
     }
 
     /// Removes the leases that ran out, queueing `lock.expired` for each, and the locks of agent tokens that ended
-    /// without releasing them; returns how many were removed.
+    /// without releasing them; returns how many were removed. A lock or repository that fails is logged and tried again
+    /// by the next run; leases left under a repository that is not registered go without an event.
     pub async fn sweep_expired_locks(&self) -> Result<usize> {
-        let lapsed = self.meta.lapsed_locks(self.clock.now(), 500).await?;
-        let mut removed = 0;
-        for (repo, lock) in lapsed {
-            let Some(record) = self.meta.get_repo(&repo).await? else {
-                continue;
-            };
-            match self
-                .service_for(&record)
-                .await?
-                .expire_lock(&lock.path)
-                .await
-            {
-                Ok(true) => removed += 1,
-                Ok(false) | Err(PynError::RepoNotFound(_)) => {}
-                Err(e) => return Err(e),
-            }
+        let removed = self.remove_lapsed_locks().await;
+        let orphaned = self.access.release_orphaned_agent_locks().await;
+        if let (Err(_), Err(e)) = (&removed, &orphaned) {
+            tracing::error!(error = %e, "the locks of ended agent tokens could not be released");
         }
-        let orphaned = self.access.release_orphaned_agent_locks().await?;
-        Ok(removed + usize::try_from(orphaned).unwrap_or(usize::MAX))
+        Ok(removed? + usize::try_from(orphaned?).unwrap_or(usize::MAX))
     }
 
-    /// Queues `lock.expiring` for each live lease ending within the lead that has none yet; returns how many.
+    async fn remove_lapsed_locks(&self) -> Result<usize> {
+        let mut removed = 0;
+        let mut left_out: BTreeSet<RepoId> = BTreeSet::new();
+        loop {
+            let except: Vec<RepoId> = left_out.iter().cloned().collect();
+            let page = self
+                .meta
+                .lapsed_locks(self.clock.now(), SWEEP_PAGE, &except)
+                .await?;
+            let full = page.len() >= SWEEP_PAGE as usize;
+            for (repo, paths) in by_repository(page) {
+                let mut failed = false;
+                match self.swept(&repo).await {
+                    Swept::Open { address, service } => {
+                        for path in paths {
+                            match service.expire_lock(&path).await {
+                                Ok(true) => removed += 1,
+                                Ok(false) | Err(PynError::RepoNotFound(_)) => {}
+                                Err(e) => {
+                                    failed = true;
+                                    tracing::error!(
+                                        repository = address.as_str(),
+                                        path = %path,
+                                        error = %e,
+                                        "a lapsed lock could not be removed; it will be tried again"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Swept::Missing => {
+                        let now = self.clock.now();
+                        match self.meta.remove_unregistered_lapsed_locks(&repo, now).await {
+                            Ok(n) => removed += usize::try_from(n).unwrap_or(usize::MAX),
+                            Err(e) => {
+                                failed = true;
+                                tracing::error!(
+                                    repository = %repo,
+                                    error = %e,
+                                    "the lapsed locks of an unregistered repository could not be removed"
+                                );
+                            }
+                        }
+                    }
+                    Swept::Failed => failed = true,
+                }
+                if failed {
+                    left_out.insert(repo);
+                }
+            }
+            if !full || left_out.len() == except.len() {
+                return Ok(removed);
+            }
+        }
+    }
+
+    /// Queues `lock.expiring` for each live lease ending within the lead that has none yet; returns how many. A lock or
+    /// repository that fails is logged and tried again by the next run.
     pub async fn warn_expiring_locks(&self) -> Result<usize> {
         if self.expiring_lead <= chrono::Duration::zero() {
             return Ok(0);
         }
-        let due = self
-            .meta
-            .expiring_locks(self.clock.now(), self.expiring_lead, 500)
-            .await?;
         let mut warned = 0;
-        for (repo, lock) in due {
-            let Some(record) = self.meta.get_repo(&repo).await? else {
-                continue;
-            };
-            match self
-                .service_for(&record)
-                .await?
-                .warn_expiring(&lock.path, self.expiring_lead)
-                .await
-            {
-                Ok(true) => warned += 1,
-                Ok(false) | Err(PynError::RepoNotFound(_)) => {}
-                Err(e) => return Err(e),
+        let mut left_out: BTreeSet<RepoId> = BTreeSet::new();
+        loop {
+            let except: Vec<RepoId> = left_out.iter().cloned().collect();
+            let page = self
+                .meta
+                .expiring_locks(self.clock.now(), self.expiring_lead, SWEEP_PAGE, &except)
+                .await?;
+            let full = page.len() >= SWEEP_PAGE as usize;
+            for (repo, paths) in by_repository(page) {
+                let mut failed = false;
+                match self.swept(&repo).await {
+                    Swept::Open { address, service } => {
+                        for path in paths {
+                            match service.warn_expiring(&path, self.expiring_lead).await {
+                                Ok(true) => warned += 1,
+                                Ok(false) | Err(PynError::RepoNotFound(_)) => {}
+                                Err(e) => {
+                                    failed = true;
+                                    tracing::error!(
+                                        repository = address.as_str(),
+                                        path = %path,
+                                        error = %e,
+                                        "an expiring lock could not be warned of; it will be tried again"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Swept::Missing | Swept::Failed => failed = true,
+                }
+                if failed {
+                    left_out.insert(repo);
+                }
+            }
+            if !full || left_out.len() == except.len() {
+                return Ok(warned);
             }
         }
-        Ok(warned)
+    }
+
+    /// Opens a repository for a sweep, which goes on without one that fails.
+    async fn swept(&self, repo: &RepoId) -> Swept {
+        let record = match self.meta.get_repo(repo).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return Swept::Missing,
+            Err(e) => {
+                tracing::error!(
+                    repository = %repo,
+                    error = %e,
+                    "a sweep could not read a repository; it will be tried again"
+                );
+                return Swept::Failed;
+            }
+        };
+        let address = record.address();
+        match self.service_for(&record).await {
+            Ok(service) => Swept::Open { address, service },
+            Err(e) => {
+                tracing::error!(
+                    repository = address,
+                    error = %e,
+                    "a sweep could not open a repository; it will be tried again"
+                );
+                Swept::Failed
+            }
+        }
     }
 
     /// The repository's lock events with an id above `after`, oldest first, and the id to resume from.
@@ -485,8 +622,20 @@ impl Repositories {
         action: AuditAction,
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
+        let entry = self.audit_entry(actor, action, detail);
+        self.audit
+            .record(&AuditScope::Repo(record.id.clone()), entry)
+            .await
+    }
+
+    fn audit_entry(
+        &self,
+        actor: Actor<'_>,
+        action: AuditAction,
+        detail: impl Into<AuditDetail>,
+    ) -> NewAuditEvent {
         let detail = detail.into();
-        let event = NewAuditEvent {
+        NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
             acting_admin: actor.acting_admin.cloned(),
@@ -494,10 +643,7 @@ impl Repositories {
             path: None,
             detail: detail.text,
             times: detail.times,
-        };
-        self.audit
-            .record(&AuditScope::Repo(record.id.clone()), event)
-            .await
+        }
     }
 
     fn cached(&self, record: &RepoRecord) -> Option<Arc<RepoService>> {
@@ -1417,12 +1563,12 @@ impl Repositories {
         self.access.ensure_owner_writable(&record.owner).await
     }
 
-    /// Removes the repository, its locks, revisions, access and stored content. Its audit log stays.
+    /// Removes the repository, its locks, revisions, access and stored content. Its audit log stays and ends with the
+    /// deletion; one refused as `ServerBusy` changes nothing and may be tried again.
     pub async fn delete(&self, actor: &Identity, record: &RepoRecord) -> Result<()> {
         self.require_deletable(actor, record).await?;
         let detail = format!("deleted {}", record.address());
-        self.record(record, actor.into(), AuditAction::RepoDeleted, detail)
-            .await?;
+        let entry = self.audit_entry(actor.into(), AuditAction::RepoDeleted, detail);
         let owner_id = self.access.account_id(&record.owner).await?;
         let scope = RepoScope::new(owner_id.clone(), record.id.clone());
         let deleted = self.access.draft(DomainEvent::RepositoryDeleted {
@@ -1433,34 +1579,67 @@ impl Repositories {
             actor: actor.user.clone(),
         })?;
         let (meta, objects, id) = (self.meta.clone(), self.objects.clone(), record.id.clone());
+        let audit = self.audit.clone();
+        let in_store = crate::audit::kept_by(audit.as_ref(), &meta);
         self.access
             .queue_removal(&Removal::Repo(scope.clone()))
             .await?;
-        // Spawned so that a dropped request cannot leave the objects behind.
-        tokio::spawn(async move {
-            meta.delete_repo_with_events(&id, &[deleted]).await?;
+        // Spawned so that a dropped request cannot leave the objects behind or the deletion out of the log.
+        let logged = tokio::spawn(async move {
+            let removed = meta
+                .delete_repo_with_events(&id, &[deleted], in_store.then_some(&entry))
+                .await?;
+            let log = AuditScope::Repo(id.clone());
+            let logged = match (removed, in_store) {
+                (false, _) => Ok(()),
+                (true, true) => {
+                    audit.appended(&log, &[entry]);
+                    Ok(())
+                }
+                (true, false) => audit.record(&log, entry).await,
+            };
             if let Err(e) = objects.delete_repo(&scope).await {
                 tracing::warn!(repo = %id, error = %e, "the deleted repository's objects could not be removed; it will be retried");
             }
-            Ok::<(), PynError>(())
+            Ok::<_, PynError>(logged)
         })
         .await
         .map_err(|e| PynError::Storage(e.to_string()))??;
         self.services.locked().remove(&record.id);
-        self.access.forget_repo(&record.id).await
+        self.access.forget_repo(&record.id).await?;
+        logged
     }
 }
 
-/// `undo_create` on shared handles, so a spawned task can run it.
+/// How often a creation that failed asks for its repository's deletion while the store is busy; each time has waited.
+const UNDO_ATTEMPTS: usize = 10;
+
+/// `undo_create` on shared handles, so a spawned task can run it. Whether the repository is gone.
 pub(crate) async fn undo_create(
     meta: &Arc<dyn MetadataStore>,
     access: &AccessService,
     record: &RepoRecord,
     actor: &UserId,
-) {
-    let Ok(owner_id) = access.account_id(&record.owner).await else {
-        return;
-    };
+) -> bool {
+    let deleted = delete_created(meta, access, record, actor).await;
+    if let Err(e) = &deleted {
+        tracing::error!(
+            repository = record.address(),
+            id = %record.id,
+            error = %e,
+            "a repository whose creation failed could not be removed"
+        );
+    }
+    deleted.is_ok()
+}
+
+async fn delete_created(
+    meta: &Arc<dyn MetadataStore>,
+    access: &AccessService,
+    record: &RepoRecord,
+    actor: &UserId,
+) -> Result<()> {
+    let owner_id = access.account_id(&record.owner).await?;
     let events: Vec<_> = access
         .draft(DomainEvent::RepositoryDeleted {
             repo_id: record.id.clone(),
@@ -1471,5 +1650,14 @@ pub(crate) async fn undo_create(
         })
         .into_iter()
         .collect();
-    let _ = meta.delete_repo_with_events(&record.id, &events).await;
+    let mut attempt = 1;
+    loop {
+        let deleted = meta
+            .delete_repo_with_events(&record.id, &events, None)
+            .await;
+        match deleted {
+            Err(PynError::ServerBusy) if attempt < UNDO_ATTEMPTS => attempt += 1,
+            other => return other.map(|_| ()),
+        }
+    }
 }

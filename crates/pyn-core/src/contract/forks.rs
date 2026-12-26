@@ -215,7 +215,7 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         "later source commits stay in the source"
     );
 
-    assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
+    assert!(super::delete_repo(&store, &RepoId::new("game")).await);
     let orphan = store.get_repo(&fork.id).await.unwrap().unwrap();
     assert_eq!(orphan.fork_of, None, "the link goes with the source");
     assert_eq!(
@@ -725,7 +725,7 @@ pub async fn a_fork_starts_with_its_sources_policy_applied(store: Store) {
             .await
             .unwrap();
         assert_eq!(store.applied_policy(&fork.id).await.unwrap(), mark, "{id}");
-        let pending = store.pending_policies(100).await.unwrap();
+        let pending = store.pending_policies(100, &[]).await.unwrap();
         assert!(!pending.contains(&fork.id), "{id}");
     }
 }

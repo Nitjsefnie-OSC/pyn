@@ -1903,6 +1903,12 @@ impl MemoryMetadataStore {
         };
     }
 
+    /// Stores `lock` under `repo`, which need not be registered and may be deleted, as an older server could leave it.
+    pub fn leave_lock(&self, repo: &RepoId, lock: Lock) {
+        let key = (repo.clone(), lock.path.clone());
+        self.state.locked().locks.insert(key, lock);
+    }
+
     /// Makes every tree read fail, or work again.
     pub fn fail_tree_reads(&self, fail: bool) {
         self.state.locked().trees_unreadable = fail;
@@ -2099,6 +2105,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         lead: chrono::Duration,
         limit: u32,
+        except: &[RepoId],
     ) -> Result<Vec<(RepoId, Lock)>> {
         let st = self.state.locked();
         let mut out: Vec<(RepoId, Lock)> = st
@@ -2108,6 +2115,7 @@ impl MetadataStore for MemoryMetadataStore {
                 live(l, now)
                     && l.expires_at <= now + lead
                     && st.expiry_warned.get(*k) != Some(&l.expires_at)
+                    && !except.contains(&k.0)
             })
             .map(|((r, _), l)| (r.clone(), l.clone()))
             .collect();
@@ -2187,17 +2195,44 @@ impl MetadataStore for MemoryMetadataStore {
         }
     }
 
-    async fn lapsed_locks(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<(RepoId, Lock)>> {
+    async fn lapsed_locks(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+        except: &[RepoId],
+    ) -> Result<Vec<(RepoId, Lock)>> {
         let st = self.state.locked();
         let mut out: Vec<(RepoId, Lock)> = st
             .locks
             .iter()
-            .filter(|(_, l)| !live(l, now))
+            .filter(|((r, _), l)| !live(l, now) && !except.contains(r))
             .map(|((r, _), l)| (r.clone(), l.clone()))
             .collect();
         out.sort_by_key(|(_, l)| l.expires_at);
         out.truncate(limit as usize);
         Ok(out)
+    }
+
+    async fn remove_unregistered_lapsed_locks(
+        &self,
+        repo: &RepoId,
+        now: DateTime<Utc>,
+    ) -> Result<u64> {
+        let mut st = self.state.locked();
+        if st.repos.contains_key(repo) {
+            return Ok(0);
+        }
+        let gone: Vec<Key> = st
+            .locks
+            .iter()
+            .filter(|((r, _), l)| r == repo && !live(l, now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in &gone {
+            st.expiry_warned.remove(key);
+            st.locks.remove(key);
+        }
+        Ok(gone.len() as u64)
     }
 
     async fn expire_lock_with_events(
@@ -3108,7 +3143,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(())
     }
 
-    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>> {
+    async fn pending_policies(&self, limit: usize, except: &[RepoId]) -> Result<Vec<RepoId>> {
         let st = self.state.locked();
         let policy = RepoPath::from_stored(POLICY_PATH)?;
         let pending = |(repo, all): (&RepoId, &Vec<Branch>)| {
@@ -3118,7 +3153,7 @@ impl MetadataStore for MemoryMetadataStore {
             let applied = st.applied_policies.get(repo);
             let owed =
                 applied.is_none_or(|a| st.commit_seq(repo, a) < st.commit_seq(repo, &rev.commit));
-            (!rev.deleted && owed).then(|| repo.clone())
+            (!rev.deleted && owed && !except.contains(repo)).then(|| repo.clone())
         };
         Ok(st.branches.iter().filter_map(pending).take(limit).collect())
     }
@@ -4366,7 +4401,12 @@ impl MetadataStore for MemoryMetadataStore {
         self.outbox.queue(events)
     }
 
-    async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_repo_with_events(
+        &self,
+        id: &RepoId,
+        events: &[EventDraft],
+        _audit: Option<&NewAuditEvent>,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         if !st.repos.contains_key(id) {
             return Ok(false);

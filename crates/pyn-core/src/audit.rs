@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -714,6 +715,15 @@ impl From<&RepoId> for AuditScope {
     fn from(id: &RepoId) -> Self {
         Self::Repo(id.clone())
     }
+}
+
+/// Whether `store` keeps `log` itself, wrapped or not, so a change can write its entry in its own transaction.
+pub(crate) fn kept_by<S: ?Sized>(log: &dyn AuditStore, store: &Arc<S>) -> bool {
+    let mut log = log;
+    while let Some(inner) = log.inner() {
+        log = inner;
+    }
+    std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(store))
 }
 
 /// Append-only record of administrative and locking events, hash-chained per scope. Events are never changed or removed.

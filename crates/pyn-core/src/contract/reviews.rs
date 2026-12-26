@@ -736,10 +736,7 @@ pub async fn deleting_a_repository_removes_its_reviews(store: Store) {
         )
         .await
         .unwrap();
-    store
-        .delete_repo(&crate::RepoId::new("game"))
-        .await
-        .unwrap();
+    super::delete_repo(&store, &crate::RepoId::new("game")).await;
     let repo = crate::RepoId::new("game");
     let pulls = store.pulls();
     assert!(pulls.reviews(&repo, 1).await.unwrap().is_empty());

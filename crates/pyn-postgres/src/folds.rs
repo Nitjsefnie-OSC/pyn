@@ -167,6 +167,39 @@ pub(crate) async fn spellings_of(
 /// Paths whose keys are asked for by name.
 const KEYS_AT_ONCE: usize = 20_000;
 
+/// Locks every row of `locks` that a write of `paths` by `writer` locks after this, by path bytewise: the paths' own,
+/// whoever holds them, and the writer's on another spelling, lapsed ones too. It decides nothing.
+pub(crate) async fn hold_locks(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    writer: &Claimant,
+    paths: &[&RepoPath],
+) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    // As `spellings_locked` reads them.
+    let every = paths.len() > KEYS_AT_ONCE;
+    let wanted: Vec<String> = match every {
+        true => Vec::new(),
+        false => paths.iter().map(|p| fold_key(p.as_str())).collect(),
+    };
+    sqlx::query(
+        "SELECT 1 FROM locks
+         WHERE repo = $1 AND (path = ANY($2) OR (owner = $3 AND ($5 OR fold_key = ANY($4))))
+         ORDER BY path COLLATE \"C\" FOR UPDATE",
+    )
+    .bind(repo.as_str())
+    .bind(paths.iter().map(|p| p.as_str()).collect::<Vec<_>>())
+    .bind(writer.account().as_str())
+    .bind(wanted)
+    .bind(every)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 /// The fold keys of those of `paths` that `writer` holds a live lock on under any spelling; locks those rows.
 pub(crate) async fn spellings_locked(
     tx: &mut Transaction<'_, Postgres>,
@@ -189,7 +222,7 @@ pub(crate) async fn spellings_locked(
         "SELECT fold_key FROM locks
          WHERE repo = $1 AND ($6 OR fold_key = ANY($2)) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
            AND expires_at > COALESCE($4, clock_timestamp())
-         FOR UPDATE",
+         ORDER BY path COLLATE \"C\" FOR UPDATE",
     )
     .bind(repo.as_str())
     .bind(wanted)
@@ -234,6 +267,7 @@ pub(crate) async fn may_land_unlocked(
         .filter(|i| i.lock_holder.is_some())
         .map(|i| &i.revision.path)
         .collect();
+    hold_locks(tx, repo, writer, &locked).await?;
     let named: Vec<&str> = locked.iter().map(|p| p.as_str()).collect();
     let held: HashSet<String> = sqlx::query_scalar(
         "SELECT path FROM locks

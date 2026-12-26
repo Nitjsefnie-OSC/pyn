@@ -1520,7 +1520,7 @@ pub async fn a_policy_loaded_by_another_request_first_still_releases_its_locks(s
         }
         assert!(h.svc.locks().await.unwrap().is_empty(), "skip {skip}");
         assert!(
-            store.pending_policies(100).await.unwrap().is_empty(),
+            store.pending_policies(100, &[]).await.unwrap().is_empty(),
             "skip {skip}"
         );
     }
@@ -1565,7 +1565,7 @@ pub async fn a_policy_change_a_stopped_process_left_owed_is_applied_by_another(s
         }
         stopped += 1;
         assert_eq!(
-            store.pending_policies(100).await.unwrap(),
+            store.pending_policies(100, &[]).await.unwrap(),
             [h.svc.repo().clone()],
             "skip {skip}"
         );
@@ -1574,7 +1574,7 @@ pub async fn a_policy_change_a_stopped_process_left_owed_is_applied_by_another(s
         other.svc.apply_pending_policy(&who).await.unwrap();
         assert!(h.svc.locks().await.unwrap().is_empty(), "skip {skip}");
         assert!(
-            store.pending_policies(100).await.unwrap().is_empty(),
+            store.pending_policies(100, &[]).await.unwrap().is_empty(),
             "skip {skip}"
         );
     }
@@ -1704,7 +1704,7 @@ pub async fn a_policy_change_cut_short_repeats_cleanly(store: Store) {
         assert_eq!(history(&h).await, again, "skip {skip}");
         assert_eq!(policy_trail(&h).await, once, "skip {skip}");
         assert!(
-            store.pending_policies(100).await.unwrap().is_empty(),
+            store.pending_policies(100, &[]).await.unwrap().is_empty(),
             "skip {skip}"
         );
     }
@@ -1744,7 +1744,7 @@ pub async fn two_copies_applying_a_policy_change_at_once_apply_it_once(store: St
         task.abort();
         let _ = task.await;
         let copy = replica(&h);
-        if store.pending_policies(100).await.unwrap().is_empty() {
+        if store.pending_policies(100, &[]).await.unwrap().is_empty() {
             continue;
         }
         // The first copy stops inside its apply, the second starts meanwhile.
@@ -1791,7 +1791,7 @@ pub async fn two_copies_applying_a_policy_change_at_once_apply_it_once(store: St
         let applied = trail.iter().filter(|l| l.contains(&entry)).count();
         assert_eq!(applied, 1, "skip {skip}: applied twice: {trail:?}");
         assert!(
-            store.pending_policies(100).await.unwrap().is_empty(),
+            store.pending_policies(100, &[]).await.unwrap().is_empty(),
             "skip {skip}"
         );
     }

@@ -1,9 +1,16 @@
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use pyn_core::contract::{Access, Store, Webhooks};
 use pyn_core::memory::{MemoryAccessStore, MemoryMetadataStore, MemoryWebhookStore};
+use pyn_core::{Lock, RepoId};
 
 fn memory() -> (Store, Access, Webhooks) {
+    let (meta, access, hooks) = memory_meta();
+    (meta, access, hooks)
+}
+
+fn memory_meta() -> (Arc<MemoryMetadataStore>, Access, Webhooks) {
     let access = MemoryAccessStore::new();
     let hooks = Arc::new(MemoryWebhookStore::new().with_watchers(&access));
     (
@@ -103,6 +110,42 @@ async fn watchers_are_queued_the_events_their_level_asks_for() {
 async fn revoked_access_stops_notifications() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::revoked_access_stops_notifications(meta, access, hooks).await;
+}
+
+#[tokio::test]
+async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others() {
+    let (meta, access, hooks) = memory();
+    // This store releases an agent token's locks with the token, so it holds none of an ended one.
+    let end_agent = async |_: &RepoId, _: DateTime<Utc>| 0_usize;
+    pyn_core::contract::one_failing_repository_leaves_the_lock_sweeps_to_the_others(
+        meta, access, hooks, end_agent,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event() {
+    let (meta, access, hooks) = memory_meta();
+    let leave = async |repo: &RepoId, lock: Lock| meta.leave_lock(repo, lock);
+    pyn_core::contract::lapsed_locks_of_an_unregistered_repository_go_without_an_event(
+        meta.clone(),
+        access,
+        hooks,
+        leave,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_busy_store_puts_a_deletion_off_without_a_trace() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_busy_store_puts_a_deletion_off_without_a_trace(meta, access, hooks).await;
+}
+
+#[tokio::test]
+async fn a_fork_that_cannot_be_undone_keeps_its_objects() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_fork_that_cannot_be_undone_keeps_its_objects(meta, access, hooks).await;
 }
 
 #[tokio::test]

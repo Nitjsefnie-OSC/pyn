@@ -12,7 +12,7 @@ use crate::tls::{self, DatabaseTls};
 use sqlx::{PgPool, Row};
 
 use crate::agents::hold_account_locks;
-use crate::{PgMetadataStore, db};
+use crate::{PgMetadataStore, db, hold_deletions};
 
 /// The migration that added the deletion records pruning reads.
 const DELETION_TIMES: i64 = 94;
@@ -480,6 +480,7 @@ impl PgMetadataStore {
         events: &[EventDraft],
     ) -> Result<RenameOutcome> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_deletions(&mut tx).await?;
         let found = sqlx::query(
             "SELECT account_id, created_at FROM users WHERE id = $1 AND kind = 'user' FOR UPDATE",
         )
@@ -599,6 +600,7 @@ impl PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_deletions(&mut tx).await?;
         hold_account_locks(&mut tx, old).await?;
         let moved = rename_owner_in(&mut tx, old, new, now).await?;
         tx.commit().await.map_err(db)?;

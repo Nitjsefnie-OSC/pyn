@@ -1,4 +1,5 @@
-//! A deletion of a repository waits only briefly for whoever holds it and changes nothing when it gives up.
+//! A deletion of a repository waits only briefly for whoever holds it, changes nothing when it gives up, and never
+//! deadlocks with the rename of an account.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,8 +8,8 @@ use chrono::Utc;
 use pyn_core::memory::MemoryObjectStore;
 use pyn_core::{
     AccessService, AccessStore, AuditAction, AuditQuery, AuditScope, AuditStore, Claimant,
-    Credential, Identity, MemoryLimitEvents, MetadataStore, PynError, RepoId, RepoUpdate,
-    Repositories, Rules, SystemClock,
+    Credential, Identity, MemoryLimitEvents, MetadataStore, PynError, RenameOutcome, RepoId,
+    RepoUpdate, Repositories, Rules, SystemClock,
 };
 use pyn_postgres::PgMetadataStore;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -87,6 +88,53 @@ async fn a_deletion_behind_a_long_write_gives_up_and_lets_the_writers_behind_it_
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_deletion_that_waits_for_a_rename_holds_up_no_writer() {
+    let store = scratch().await;
+    let id = repo(&store, "delete-renaming", "alice", &["a.png"])
+        .await
+        .id;
+    let bob = user("bob");
+    store.create_user(&bob, Utc::now()).await.unwrap();
+    let mut held = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = 'bob' FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let holder = pid(&mut held).await;
+    let rename = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .rename_account(&bob, &user("robert"), Utc::now(), &[])
+                .await
+        })
+    };
+    behind(store.pool(), holder, 1, || rename.is_finished()).await;
+    let delete = {
+        let (store, id) = (store.clone(), id.clone());
+        tokio::spawn(async move { store.delete_repo(&id).await })
+    };
+    behind(store.pool(), holder, 2, || delete.is_finished()).await;
+    let free: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('repo-live:delete-renaming', 0))",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(free, "the deletion holds the repository while it waits");
+    let refused = finished(delete).await;
+    assert!(matches!(refused, Err(PynError::ServerBusy)), "{refused:?}");
+    held.rollback().await.unwrap();
+    let renamed = finished(rename).await;
+    assert!(
+        matches!(renamed, Ok(RenameOutcome::Renamed { .. })),
+        "{renamed:?}"
+    );
+    assert!(store.delete_repo(&id).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn a_refused_deletion_leaves_no_entry_and_no_event_and_the_repository_in_use() {
     let store = scratch().await;
     let clock = Arc::new(SystemClock);
@@ -160,4 +208,133 @@ async fn a_refused_deletion_leaves_no_entry_and_no_event_and_the_repository_in_u
     let entries = actions.iter().filter(|a| **a == AuditAction::RepoDeleted);
     assert_eq!((entries.count(), events), (1, 1));
     assert!(store.get_repo(&game.id).await.unwrap().is_none());
+}
+
+/// Makes each statement that does `change` to `table` wait until the transaction returned with its backend's id ends.
+async fn paused(
+    store: &PgMetadataStore,
+    change: &str,
+    table: &str,
+) -> (Transaction<'static, Postgres>, i32) {
+    for sql in [
+        "CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext(TG_TABLE_SCHEMA)); RETURN NULL; END $$"
+            .to_string(),
+        format!(
+            "CREATE TRIGGER pause BEFORE {change} ON {table} FOR EACH STATEMENT EXECUTE FUNCTION pause()"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema()))")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let holder_pid = pid(&mut holder).await;
+    (holder, holder_pid)
+}
+
+/// The owner's rename and that of an account that only has rows in the repository, each against the deletion, with the
+/// first of the two stopped half way until the other waits.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_rename_and_a_deletion_never_deadlock() {
+    // The rename stops before it changes the first table, the deletion before it empties the second.
+    for (n, (who, updated, deleted)) in [
+        ("alice", "locks", "branches"),
+        ("bob", "branches", "pull_requests"),
+        ("carol", "pull_thread_comments", "pull_threads"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for deletes_first in [false, true] {
+            let case = format!("{who}, the deletion first: {deletes_first}");
+            let store = scratch().await;
+            let id = repo(
+                &store,
+                &format!("delete-rename-{n}-{deletes_first}"),
+                "alice",
+                &["a.png", "b.png"],
+            )
+            .await
+            .id;
+            for name in ["alice", "bob", "carol"] {
+                store.create_user(&user(name), Utc::now()).await.unwrap();
+            }
+            lock(&store, &id, &Claimant::from(&user("alice")), &["a.png"]).await;
+            lock(&store, &id, &Claimant::from(&user("bob")), &["b.png"]).await;
+            let tip = store.get_branch(&id, "main").await.unwrap().unwrap().head;
+            store
+                .create_branch(&id, "work", &tip.unwrap(), &user("bob"), Utc::now(), None)
+                .await
+                .unwrap();
+            for sql in [
+                "INSERT INTO pull_reviews (repo, number, reviewer, state, body, commit_id, submitted_at)
+                 VALUES ($1, 1, 'carol', 'comment', '', '', now())",
+                "INSERT INTO pull_threads (repo, number, path, side, line, commit_id, content, author, created_at)
+                 VALUES ($1, 1, 'a.png', 'right', 1, '', '', 'carol', now())",
+                "INSERT INTO pull_thread_comments (repo, thread, author, body, created_at)
+                 SELECT repo, id, 'carol', '', now() FROM pull_threads WHERE repo = $1",
+            ] {
+                sqlx::query(sql)
+                    .bind(id.as_str())
+                    .execute(store.pool())
+                    .await
+                    .unwrap();
+            }
+
+            let rename = {
+                let (store, new) = (store.clone(), user(&format!("{who}-two")));
+                async move {
+                    store
+                        .rename_account(&user(who), &new, Utc::now(), &[])
+                        .await
+                }
+            };
+            let delete = {
+                let (store, id) = (store.clone(), id.clone());
+                async move { store.delete_repo(&id).await }
+            };
+            let (renamed, gone) = if deletes_first {
+                let (holder, holder_pid) = paused(&store, "DELETE", deleted).await;
+                let delete = tokio::spawn(delete);
+                behind(store.pool(), holder_pid, 1, || delete.is_finished()).await;
+                let rename = tokio::spawn(rename);
+                behind(store.pool(), holder_pid, 2, || delete.is_finished()).await;
+                holder.rollback().await.unwrap();
+                (finished(rename).await, finished(delete).await)
+            } else {
+                let (holder, holder_pid) = paused(&store, "UPDATE", updated).await;
+                let rename = tokio::spawn(rename);
+                behind(store.pool(), holder_pid, 1, || rename.is_finished()).await;
+                let delete = tokio::spawn(delete);
+                behind(store.pool(), holder_pid, 2, || delete.is_finished()).await;
+                holder.rollback().await.unwrap();
+                (finished(rename).await, finished(delete).await)
+            };
+            assert!(
+                matches!(renamed, Ok(RenameOutcome::Renamed { .. })),
+                "{case}: {renamed:?}"
+            );
+            match gone {
+                Ok(true) => {}
+                Err(PynError::ServerBusy) => {
+                    let kept = store.get_repo(&id).await.unwrap().unwrap();
+                    let owner = if who == "alice" { "alice-two" } else { "alice" };
+                    assert_eq!(kept.owner, user(owner), "{case}");
+                    assert!(store.delete_repo(&id).await.unwrap(), "{case}");
+                }
+                other => panic!("{case}: {other:?}"),
+            }
+            assert!(store.get_repo(&id).await.unwrap().is_none(), "{case}");
+            let left = rows_of(&store, &id).await;
+            assert!(left.iter().all(|(_, n)| *n == 0), "{case}: {left:?}");
+            assert!(store.account(&user(who)).await.unwrap().is_none(), "{case}");
+        }
+    }
 }

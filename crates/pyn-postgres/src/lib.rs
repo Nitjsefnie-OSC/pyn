@@ -1031,6 +1031,22 @@ pub(crate) async fn try_hold_repo(
     Ok(got)
 }
 
+/// The advisory key a rename of an account holds exclusively and a deletion of a repository shared, each before its first
+/// row and the deletion before its hold on the repository. A rename changes rows of any table in any repository, which a
+/// deletion takes in an order of its own, so the two never hold rows at once. Whoever waits for this key holds nothing
+/// yet, so no deadlock passes through it.
+const RENAME_LOCK: &str = "pyn:account-rename:";
+
+/// Holds off the deletion of every repository until the transaction ends; see `RENAME_LOCK`.
+pub(crate) async fn hold_deletions(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || current_schema()::text, 0))")
+        .bind(RENAME_LOCK)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 /// How long a deletion waits for one lock before it is refused as busy: the repository's later writers wait behind it.
 const DELETE_LOCK_TIMEOUT: &str = "2s";
 
@@ -6171,6 +6187,13 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1 || current_schema()::text, 0))",
+        )
+        .bind(RENAME_LOCK)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         // Waits out recorders holding the repository, so none records after the rows below are gone.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("repo-live:{id}"))

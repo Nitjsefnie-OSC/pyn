@@ -559,7 +559,7 @@ async fn edited_info(
     (status = 204, description = "removes the repository's files, history, locks and access; its audit log is kept"),
     (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
-    (status = 503, body = api::ErrorBody, description = "server_busy: a long write to the repository holds the deletion up; nothing changed; Retry-After says how many seconds to wait"),
+    (status = 503, body = api::ErrorBody, description = "server_busy: a long write to the repository or an account rename holds the deletion up; nothing changed; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn delete_repo(
     State(s): State<AppState>,

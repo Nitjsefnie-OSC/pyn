@@ -1242,7 +1242,7 @@ pub trait MetadataStore: Send + Sync {
 
     /// Like `delete_repo`, queueing `events` in the same transaction when a repository was removed. A store that keeps the
     /// audit log appends `audit` to the repository's in it too; another ignores it. `ServerBusy`, with nothing changed, when
-    /// a write to the repository holds the deletion up for long.
+    /// a write to the repository or an account's rename holds the deletion up for long.
     async fn delete_repo_with_events(
         &self,
         id: &RepoId,

@@ -10586,7 +10586,7 @@
             }
           },
           "503": {
-            "description": "server_busy: a long write to the repository holds the deletion up; nothing changed; Retry-After says how many seconds to wait",
+            "description": "server_busy: a long write to the repository or an account rename holds the deletion up; nothing changed; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {

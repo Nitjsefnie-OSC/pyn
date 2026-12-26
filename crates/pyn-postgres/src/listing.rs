@@ -15,7 +15,8 @@ pub(crate) async fn commits(
     numbers: &[u64],
     window: usize,
 ) -> Result<Vec<HistoryCommit>> {
-    // A commit whose pusher an earlier release left out takes it from its revisions.
+    // An earlier release left some pushers out: take the revisions' author, the pull request's merger, or a merge's
+    // author when its name and address are one account's. The author alone is free text a client chooses.
     let rows = sqlx::query(
         "WITH named(seq) AS (
              SELECT seq FROM commits WHERE repo = $1 AND id = ANY($2)
@@ -25,17 +26,35 @@ pub(crate) async fn commits(
              SELECT seq FROM named
              UNION (SELECT seq FROM commits WHERE repo = $1 AND seq < (SELECT min(seq) FROM named)
                     ORDER BY seq DESC LIMIT $4)
+         ),
+         -- A fast-forwarded head is not a commit the merger made.
+         mergers(id, account) AS (
+             SELECT merge_commit, min(merged_by) FROM pull_requests
+             WHERE repo = $1 AND state = 'merged' AND merge_commit IS DISTINCT FROM frozen_head
+               AND EXISTS (SELECT 1 FROM commits WHERE repo = $1 AND pushed_by IS NULL
+                           AND seq = ANY(ARRAY(SELECT seq FROM wanted)))
+             GROUP BY merge_commit
          )
          SELECT c.seq, c.id, c.parents, c.tree, c.created_at, c.changeset,
                 COALESCE(c.pushed_by, (SELECT r.author FROM revisions r
-                                       WHERE r.repo = c.repo AND r.commit_id = c.id LIMIT 1)) AS pushed_by,
+                                       WHERE r.repo = c.repo AND r.commit_id = c.id LIMIT 1),
+                         m.account,
+                         (SELECT u.id FROM users u
+                          WHERE cardinality(c.parents) > 1 AND u.id = c.author_name AND u.kind <> 'org'
+                            AND (c.author_email = u.id || '@pyn.invalid'
+                                 OR starts_with(c.author_email, u.account_id || '+' || u.id || '@users.noreply.')
+                                 OR (c.author_email = u.email AND u.email_verified_at IS NOT NULL)
+                                 OR EXISTS (SELECT 1 FROM account_emails e
+                                            WHERE e.user_id = u.id AND e.address = c.author_email
+                                              AND e.verified_at IS NOT NULL)))) AS pushed_by,
                 CASE WHEN position('pyn-restored-from'::bytea IN c.raw) > 0 THEN c.raw END AS raw,
                 EXISTS (SELECT 1 FROM revisions r
                         WHERE r.repo = c.repo AND r.commit_id = c.id
                           AND r.mode IS DISTINCT FROM 'shared') AS numbered,
                 EXISTS (SELECT 1 FROM commit_index i
                         WHERE i.repo = c.repo AND i.commit_id = c.id AND i.root <> 0) AS indexed
-         FROM commits c WHERE c.repo = $1 AND c.seq = ANY(ARRAY(SELECT seq FROM wanted))",
+         FROM commits c LEFT JOIN mergers m ON m.id = c.id
+         WHERE c.repo = $1 AND c.seq = ANY(ARRAY(SELECT seq FROM wanted))",
     )
     .bind(repo.as_str())
     .bind(ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>())

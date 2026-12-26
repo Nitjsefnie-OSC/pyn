@@ -78,13 +78,14 @@ pub(crate) async fn agent_works(
 }
 
 /// Locks every row of `locks` of the account by repository and path bytewise, ahead of a change of the account that
-/// reaches them through their key in no order. Its tokens come first, as whatever ends one locks it before its locks.
+/// reaches them through their key in no order. Its tokens come first, as whatever ends one locks it before its locks; they
+/// are not ordered, as no other statement that takes several orders them.
 pub(crate) async fn hold_account_locks(
     tx: &mut Transaction<'_, Postgres>,
     user: &UserId,
 ) -> Result<()> {
     for sql in [
-        "SELECT 1 FROM tokens WHERE user_id = $1 ORDER BY id COLLATE \"C\" FOR UPDATE",
+        "SELECT 1 FROM tokens WHERE user_id = $1 FOR UPDATE",
         "SELECT 1 FROM locks WHERE owner = $1 ORDER BY repo COLLATE \"C\", path COLLATE \"C\" FOR UPDATE",
     ] {
         sqlx::query(sql)

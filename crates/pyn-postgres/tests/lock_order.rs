@@ -8,8 +8,8 @@ use chrono::{TimeDelta, Utc};
 use pyn_core::commit_record::{draft_commit, tree_of};
 use pyn_core::{
     AccessStore, AgentAccess, ChangesetItem, Claimant, FileMode, MetadataStore, Mode, NewRevision,
-    ObjectId, Person, PushedCommit, PynError, RepoId, RepoPath, RepoRecord, RepoSettings, Result,
-    RevisionId, TokenRecord, UserId, Visibility, fixtures,
+    ObjectId, Person, PushedCommit, PynError, RenameOutcome, RepoId, RepoPath, RepoRecord,
+    RepoSettings, Result, RevisionId, TokenRecord, UserId, Visibility, fixtures,
 };
 use pyn_postgres::PgMetadataStore;
 use sqlx::PgPool;
@@ -297,20 +297,27 @@ async fn a_check_in_and_a_renewal_of_every_lock_do_not_deadlock_in_any_order_of_
     }
 }
 
+/// An agent token of `alice` for the repository.
+async fn agent_token(store: &PgMetadataStore, repo: &RepoId) -> TokenRecord {
+    let now = Utc::now();
+    let token = TokenRecord {
+        agent: Some(AgentAccess::Granted),
+        expires_at: Some(now + TimeDelta::days(1)),
+        ..fixtures::token_record("aaaaaaaaaaaa", "alice", &[], vec![repo.clone()], now)
+    };
+    store.create_token(token.clone()).await.unwrap();
+    token
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
 async fn the_release_of_an_agents_locks_deadlocks_with_no_push_or_deletion() {
     for (id, deletes) in [("order-agent", false), ("order-agent-gone", true)] {
         let store = store().await;
-        let (alice, now) = (user("alice"), Utc::now());
-        store.create_user(&alice, now).await.unwrap();
+        let alice = user("alice");
+        store.create_user(&alice, Utc::now()).await.unwrap();
         let repo = repo(&store, id, "alice", &[ZETA, ALPHA]).await.id;
-        let token = TokenRecord {
-            agent: Some(AgentAccess::Granted),
-            expires_at: Some(now + TimeDelta::days(1)),
-            ..fixtures::token_record("aaaaaaaaaaaa", "alice", &[], vec![repo.clone()], now)
-        };
-        store.create_token(token.clone()).await.unwrap();
+        let token = agent_token(&store, &repo).await;
         let agent = Claimant::new(&alice, token.agent_view(), false);
         lock(&store, &repo, &agent, &[ALPHA, ZETA]).await;
         let revoke = {
@@ -340,6 +347,37 @@ async fn the_release_of_an_agents_locks_deadlocks_with_no_push_or_deletion() {
         assert!(revoked.unwrap());
         assert_eq!(locks_left(&store).await, 0);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_renamed_account_and_the_end_of_its_agent_token_do_not_deadlock() {
+    let store = store().await;
+    let alice = user("alice");
+    store.create_user(&alice, Utc::now()).await.unwrap();
+    let repo = repo(&store, "order-token", "carol", &[ZETA]).await.id;
+    let token = agent_token(&store, &repo).await;
+    let agent = Claimant::new(&alice, token.agent_view(), false);
+    lock(&store, &repo, &agent, &[ZETA]).await;
+    let rename = {
+        let store = store.clone();
+        async move {
+            store
+                .rename_account(&alice, &user("alicia"), Utc::now(), &[])
+                .await
+        }
+    };
+    let revoke = {
+        let store = store.clone();
+        async move { store.revoke_token(&token.id, Utc::now()).await }
+    };
+    let (renamed, revoked) = crossed(&store, ZETA, rename, revoke).await;
+    assert!(
+        matches!(renamed, Ok(RenameOutcome::Renamed { .. })),
+        "{renamed:?}"
+    );
+    assert!(revoked.unwrap());
+    assert_eq!(locks_left(&store).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

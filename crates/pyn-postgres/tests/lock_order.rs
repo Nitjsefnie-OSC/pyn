@@ -176,6 +176,7 @@ async fn renew_all(store: Arc<PgMetadataStore>, repo: RepoId, who: UserId) -> Re
 }
 
 /// Waits until `n` backends wait for `pid`, directly or behind one another, or `ended` says that one no longer does.
+/// A concurrent index build waiting out a queued transaction is not one of them.
 pub(crate) async fn behind(pool: &PgPool, pid: i32, n: i64, ended: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -184,6 +185,7 @@ pub(crate) async fn behind(pool: &PgPool, pid: i32, n: i64, ended: impl Fn() -> 
                  SELECT $1::int4
                  UNION
                  SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))
+                 WHERE a.wait_event IS DISTINCT FROM 'virtualxid'
              )
              SELECT count(*) - 1 FROM waiting",
         )

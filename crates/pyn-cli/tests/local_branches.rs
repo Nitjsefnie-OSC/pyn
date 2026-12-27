@@ -521,6 +521,23 @@ fn commits_are_replayed_on_a_branch_deleted_from_this_workspace() {
 }
 
 #[test]
+fn a_pull_on_a_deleted_branch_leaves_it_as_it_is() {
+    for from_here in [true, false] {
+        let (env, ws) = seeded();
+        env.server_branch(&ws, "alice", "feature");
+        delete_feature(&env, &ws, from_here);
+        commit(&env, &ws, "Source/b.cpp", "mine", "mine");
+        env.seed("alice", "Source/a.cpp", "newer", Some(1));
+
+        let pulled = env.ok(&ws, "alice", &["pull"]);
+        // The fetch in it brings `main`.
+        assert!(pulled.ends_with("Already up to date.\n"), "{pulled}");
+        assert_eq!(read(&ws, "Source/a.cpp"), "one", "here: {from_here}");
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+#[test]
 fn a_push_with_nothing_to_send_asks_the_server_once() {
     let (env, ws) = seeded();
     env.take_requests();

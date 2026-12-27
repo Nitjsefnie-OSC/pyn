@@ -979,6 +979,26 @@ fn a_deleted_branch_needs_no_lock_for_what_was_pushed_under_one() {
 }
 
 #[test]
+fn a_pushed_commit_is_replayed_and_pushed_again_once_its_branch_is_deleted_from_here() {
+    let (env, ws) = with_policy(Some("Content/"));
+    env.seed("alice", MAP, "map one", None);
+    env.ok(&ws, "alice", &["pull"]);
+    Lacks::DeletedHere.begin(&env, &ws, || {
+        env.ok(&ws, "alice", &["lock", MAP]);
+        commit_map(&env, &ws, "map edited");
+        env.ok(&ws, "alice", &["push"]);
+    });
+    env.seed("alice", "Source/b.cpp", "newer", None);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["rebase", "origin/main"]);
+
+    let refused = env.fails(&ws, "alice", &["push"]);
+    follow(&env, &ws, &refused);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(map_on_work(&env), "map edited");
+}
+
+#[test]
 fn a_deleted_branch_moved_to_the_default_one_locks_its_version() {
     let (env, ws) = with_policy(Some("Content/"));
     env.seed("alice", MAP, "map one", None);
@@ -1007,6 +1027,63 @@ fn a_new_branch_from_before_its_file_was_exclusive_is_pushed_without_the_lock() 
     env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
     env.ok(&ws, "alice", &["commit", "-m", "two"]);
     env.ok(&ws, "alice", Lacks::NeverPushed.push());
+}
+
+/// The lock brings in the default branch's version of a map that is not edited here.
+#[test]
+fn a_lock_on_a_deleted_branch_leaves_it_to_be_pushed() {
+    for lacks in [Lacks::DeletedHere, Lacks::DeletedElsewhere] {
+        let (env, ws) = with_policy(Some("Content/"));
+        env.seed("alice", MAP, "map one", None);
+        env.ok(&ws, "alice", &["pull"]);
+        lacks.begin(&env, &ws, || {});
+        write(&ws, "Source/a.cpp", "two");
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "two"]);
+        env.seed("alice", MAP, "map two", Some(1));
+
+        env.ok(&ws, "alice", &["lock", MAP]);
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+/// Before the server has the branch it knows only the default branch's map, which is another version, is shared or is
+/// not there.
+#[test]
+fn a_lock_that_only_the_branch_gives_names_the_commands_that_publish_it() {
+    for lacks in LACKS {
+        for default in ["newer", "shared", "missing"] {
+            if (lacks, default) == (Lacks::NeverPushed, "missing") {
+                continue;
+            }
+            let state = format!("{lacks:?}, {default}");
+            let (env, ws) = with_policy(Some("Content/"));
+            if default != "missing" {
+                env.seed("alice", MAP, "map one", None);
+                env.ok(&ws, "alice", &["pull"]);
+            }
+            lacks.begin(&env, &ws, || {
+                if default == "missing" {
+                    std::fs::create_dir_all(ws.join("Content")).unwrap();
+                    commit_map(&env, &ws, "map one");
+                    env.ok(&ws, "alice", &["push"]);
+                }
+            });
+            match default {
+                "newer" => env.seed("alice", MAP, "map two", Some(1)),
+                "shared" => change_policy(&env, SHARED),
+                _ => {}
+            }
+            env.ok(&ws, "alice", &["fetch"]);
+            commit_map(&env, &ws, "map edited");
+
+            let refused = env.fails(&ws, "alice", &["lock", MAP]);
+            assert!(!refused.contains("pyn pull"), "{state}: {refused}");
+            follow(&env, &ws, &refused);
+            env.ok(&ws, "alice", &["lock", MAP]);
+            env.ok(&ws, "alice", &["push"]);
+            assert_eq!(map_on_work(&env), "map edited", "{state}");
+        }
+    }
 }
 
 /// The map is exclusive where `work` starts and shared on the default branch, so its lock can be had only on `work`.
@@ -1045,11 +1122,14 @@ fn a_replay_on_a_branch_the_server_lacks_is_not_concluded_without_the_lock_its_p
             let refused = env.fails(&ws, "alice", &[replay, "--continue"]);
             follow(&env, &ws, &refused);
             stop_and_choose();
-            let refused = env.fails(&ws, "alice", &[replay, "--continue"]);
-            assert!(
-                refused.contains(&format!("`pyn lock {MAP}`")),
-                "{state}: {refused}"
-            );
+            // The revert has the version of the server's tip, which is concluded without the lock once there is one.
+            if replay != "revert" {
+                let refused = env.fails(&ws, "alice", &[replay, "--continue"]);
+                assert!(
+                    refused.contains(&format!("`pyn lock {MAP}`")),
+                    "{state}: {refused}"
+                );
+            }
             env.ok(&ws, "alice", &["lock", MAP]);
             env.ok(&ws, "alice", &[replay, "--continue"]);
             env.ok(&ws, "alice", &["push"]);

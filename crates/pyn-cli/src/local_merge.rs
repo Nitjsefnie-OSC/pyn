@@ -1763,9 +1763,8 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 backend,
                 ws,
                 &store,
-                (orig, Some(theirs)),
-                at,
                 (tip, [orig, theirs]),
+                (true, at),
                 &resolved,
             )?;
             let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
@@ -1884,9 +1883,8 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 backend,
                 ws,
                 &store,
-                (tip, None),
-                at,
                 (run.tip, [tip, current]),
+                (false, at),
                 &resolved,
             )?;
             adopt(ws, &index)?;

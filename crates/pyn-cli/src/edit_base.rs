@@ -524,6 +524,7 @@ pub fn adopt_replayed(
         if let Some(from) = from {
             // Of two commits made into one, the older revision counts.
             let base = from.iter().filter_map(|c| bases.of(&path, &blob, c)).min();
+            // Mostly it counts for the new commit already, and the file need not be written.
             if let Some(base) = base.filter(|b| bases.of(&path, &blob, id) != Some(*b)) {
                 edits.push(edit(path, blob, base));
             }
@@ -570,16 +571,15 @@ pub fn adopt_replayed(
     Bases::edit(ws, |bases| bases.record(store, edits))
 }
 
-/// Records the content the person chose for each conflict on top of `ours`, which the commit `made` of the two `sides`
-/// has: an edit of the server's revision if one side was the server's (`theirs` of a merge only if it has the server's
-/// commit `at`), else what the local commit below has. A side's own content that was made on a later one stays so.
+/// Records, for the commit `made` out of `ours` and `theirs`, the content the person chose for each conflict on top of
+/// `ours`: an edit of the server's revision if one side was the server's (`theirs` only if `made` merges it and it has
+/// the server's commit `at`), else what the local commit below has. A side's own content made on a later one stays so.
 pub fn record_choices(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
-    (ours, theirs): (ObjectId, Option<ObjectId>),
-    at: Option<ObjectId>,
-    (made, sides): (ObjectId, [ObjectId; 2]),
+    (made, [ours, theirs]): (ObjectId, [ObjectId; 2]),
+    (merges, at): (bool, Option<ObjectId>),
     chosen: &BTreeMap<String, Option<String>>,
 ) -> Result<()> {
     if chosen.is_empty() {
@@ -587,20 +587,21 @@ pub fn record_choices(
     }
     let paths: BTreeSet<String> = chosen.keys().cloned().collect();
     let mut lineage = Lineage::new(store)?;
-    let mut own = Vec::new();
-    for side in sides {
-        own.push(lineage.origins(side, paths.clone())?);
-    }
-    let mut origins = lineage.origins(ours, paths.clone())?;
-    if let Some(theirs) = theirs
-        && at.map_or(Ok(true), |at| store.reaches(theirs, &at))?
-    {
-        let fetched = lineage.origins(theirs, paths)?.into_iter();
-        origins.extend(fetched.filter(|(_, origin)| matches!(origin, Origin::Server(_))));
-    }
+    let sides = [
+        lineage.origins(ours, paths.clone())?,
+        lineage.origins(theirs, paths)?,
+    ];
+    let [mine, other] = &sides;
+    let merged = merges && at.map_or(Ok(true), |at| store.reaches(theirs, &at))?;
+    let below = |path: &str| {
+        let fetched = other.get(path);
+        fetched
+            .filter(|origin| merged && matches!(origin, Origin::Server(_)))
+            .or(mine.get(path))
+    };
     let mut snaps = Snapshots::default();
-    for origin in origins.values() {
-        if let Origin::Server(id) = origin {
+    for path in chosen.keys() {
+        if let Some(Origin::Server(id)) = below(path) {
             snaps.load(backend, id)?;
         }
     }
@@ -608,7 +609,7 @@ pub fn record_choices(
     Bases::edit(ws, |bases| {
         let mut edits = Vec::new();
         for (path, blob) in chosen {
-            let (base, listed) = match origins.get(path) {
+            let (base, listed) = match below(path) {
                 Some(Origin::Server(id)) => {
                     let entry = snaps.get(id, path);
                     (
@@ -620,7 +621,7 @@ pub fn record_choices(
                 None => (None, None),
             };
             let blob = blob.as_deref().unwrap_or(DELETED);
-            let had = own.iter().filter_map(|origins| match origins.get(path)? {
+            let had = sides.iter().filter_map(|side| match side.get(path)? {
                 Origin::Local(commit, content) if content == blob => bases.of(path, blob, commit),
                 _ => None,
             });

@@ -137,8 +137,8 @@ Without `--keep-mine` or `--take-theirs` it leaves the changes in place and adds
 
 `base` is the revision the changes build on, `0` for none of the server's, and `head` the one the lock was taken at.
 `lock --keep-mine <path>` adds `"kept": "mine"` (the copy is recorded at the head and stays modified);
-`lock --take-theirs <path>` adds `"kept": "theirs"` and `"set_aside"`, the repository path the changes were moved to (`<path>.mine`). An unchanged copy that is behind is brought
-up to date and gets none of these fields.
+`lock --take-theirs <path>` adds `"kept": "theirs"` and `"set_aside"`, the repository path the changes were moved to
+(`<path>.mine`). An unchanged copy that is behind is brought up to date and gets none of these fields.
 
 ### `branch`
 

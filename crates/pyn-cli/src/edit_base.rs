@@ -37,8 +37,10 @@ pub fn lines(behind: &[Behind], below: &str) -> String {
         .iter()
         .map(|b| match b.base {
             Some(base) => format!(
-                "\n  {}: your changes are on revision {base}, {below} has revision {}",
-                b.path, b.head
+                "\n  {}: {}, {below} has revision {}",
+                b.path,
+                crate::stale_edit::built_on(base),
+                b.head
             ),
             None => format!(
                 "\n  {}: your copy is not recorded as made on any revision, {below} has revision {}",

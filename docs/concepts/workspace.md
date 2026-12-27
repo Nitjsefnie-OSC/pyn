@@ -305,8 +305,8 @@ you are inside the workspace and take paths relative to your current directory.
   taken at in `.pyn/local_only/state/needs_resolve.toml`, and `pyn commit` (every form) and `pyn push` refuse the path, exit
   `128`, until one side is kept. A server restored from a backup gives revision numbers out again, so a copy can have the
   number of the head and other content. `pyn lock` compares both: it writes the head over such a copy when it has no
-  changes, and otherwise records it as based on no revision (0), which needs one side kept too. A binary file cannot be
-  merged, so resolving it means choosing:
+  changes, and otherwise records it as based on no revision (0), which needs one side kept too; `pyn stash` of the file
+  waits for that as well. A binary file cannot be merged, so resolving it means choosing:
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
     still modified, and the next commit publishes it as the revision after the head.
   - `pyn lock --take-theirs <path>` moves the copy to `<path>.mine` (refused if that file exists), takes it out of the
@@ -317,8 +317,9 @@ you are inside the workspace and take paths relative to your current directory.
   it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag
   later renews the lock at the head and resolves. `pyn status` shows the path as `needs resolve: edited on rN, locked at
   rM` (`no server revision` instead of `rN` for a copy based on none), with a line under the counts. The mark lapses by
-  itself once the copy is recorded at another revision (an update after the changes are undone, for example). In a workspace without local commits, `pyn commit <path> --base N` and `--file`
-  are left to the server, which refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
+  itself once the copy is recorded at another revision (an update after the changes are undone, for example). In a
+  workspace without local commits, `pyn commit <path> --base N` and `--file` are left to the server, which refuses a stale
+  base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
 - **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
   local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
   `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit

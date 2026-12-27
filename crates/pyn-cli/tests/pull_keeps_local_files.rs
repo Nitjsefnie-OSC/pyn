@@ -1290,6 +1290,10 @@ fn a_hard_reset_drops_the_edit_of_a_taken_map_and_keeps_the_map() {
         let (env, ws) = taken_map(local);
         match work {
             "committed" => commit(&env, &ws, MAP, "dropped"),
+            "deleted" => {
+                env.ok(&ws, "alice", &["rm", MAP]);
+                env.ok(&ws, "alice", &["commit", "-m", "gone"]);
+            }
             _ => write(&ws, MAP, "dropped"),
         }
         if work == "staged" {
@@ -1312,7 +1316,9 @@ fn a_hard_reset_drops_the_edit_of_a_taken_map_and_keeps_the_map() {
             for work in ["edited", "staged"] {
                 scope.spawn(move || walk(local, work, "HEAD"));
             }
-            scope.spawn(move || walk(local, "committed", "HEAD~1"));
+            for work in ["committed", "deleted"] {
+                scope.spawn(move || walk(local, work, "HEAD~1"));
+            }
         }
         scope.spawn(move || walk(true, "edited", "HEAD~1"));
     });
@@ -1345,6 +1351,44 @@ fn a_commit_on_a_taken_map_that_is_reset_stays_an_edit_of_that_revision() {
             }
         }
     });
+}
+
+#[test]
+fn an_edit_of_the_older_map_stays_one_when_the_merge_that_kept_it_and_its_commit_are_reset() {
+    for how in ["--mixed", "--soft"] {
+        let (env, ws) = taken_map(true);
+        env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]);
+        commit(&env, &ws, MAP, "first, then alice");
+        refused(&env, &ws, &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["checkout", "--ours", "--", MAP]);
+        env.ok(&ws, "alice", &["add", MAP]);
+        env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+        for _ in ["the merge", "her commit"] {
+            env.ok(&ws, "alice", &["reset", how, "HEAD~1"]);
+        }
+        assert_eq!(read(&ws, MAP), "first, then alice", "{how}");
+        env.ok(&ws, "alice", &["commit", "-am", "again"]);
+        let err = refused(&env, &ws, &["pull", "--no-rebase"]);
+        let conflict = format!("CONFLICT (exclusive): {MAP}");
+        assert!(err.contains(&conflict), "{how}: {err}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        env.fails(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, MAP), "bob", "{how}");
+    }
+}
+
+#[test]
+fn a_deletion_of_the_older_map_that_a_soft_reset_leaves_staged_is_refused_on_the_newer_one() {
+    let (env, ws) = taken_map(true);
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]);
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "gone"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["reset", "--soft", "origin/main"]);
+    let err = env.fails(&ws, "alice", &["commit", "-m", "gone"]);
+    assert!(err.contains(MAP), "{err}");
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob");
 }
 
 #[test]

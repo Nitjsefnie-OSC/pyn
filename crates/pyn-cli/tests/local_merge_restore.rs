@@ -421,6 +421,12 @@ fn stop_and_choose(env: &Env, ws: &Path, path: &str, side: &str) {
     env.ok(ws, "alice", &["add", path]);
 }
 
+/// Puts `ws` on a local branch that follows the server's `name`, which another workspace then deletes.
+fn on_a_deleted_branch(env: &Env, ws: &Path, direct: &Path, name: &str) {
+    env.server_branch(ws, "alice", name);
+    env.ok(direct, "alice", &["push", "origin", "--delete", name]);
+}
+
 fn in_a_fresh_clone(env: &Env, branch: &str, path: &str) -> String {
     let fresh = clone_with(env, "fresh", &[]);
     env.ok(&fresh, "alice", &["switch", branch]);
@@ -472,13 +478,20 @@ fn a_merge_that_brings_the_first_policy_file_is_judged_by_the_policy_before_it()
     assert_eq!(in_a_fresh_clone(&env, "main", path), "topic\n");
 }
 
-/// Under the server's policy file on `main`, and under the initial policy on `feature`, which never got that file.
+/// Under the server's policy file on `main`, and under the initial policy on `feature`, which never got that file. Once the
+/// server has deleted `feature`, only `main` decides.
 #[test]
 fn a_file_that_the_server_has_exclusive_on_either_branch_needs_its_lock_to_conclude() {
     let path = "Content/new.obj";
-    for (here, policy) in [("main", CONTENT_EXCLUSIVE), ("feature", SHARE_ALL)] {
+    for (here, policy, deleted) in [
+        ("main", CONTENT_EXCLUSIVE, false),
+        ("feature", SHARE_ALL, false),
+        ("feature", CONTENT_EXCLUSIVE, true),
+    ] {
         let (env, ws, direct) = seeded();
-        if here == "feature" {
+        if deleted {
+            on_a_deleted_branch(&env, &ws, &direct, here);
+        } else if here == "feature" {
             env.server_branch(&ws, "alice", here);
         }
         add_on_topic(&env, &ws, here, path);
@@ -528,22 +541,33 @@ fn an_unpublished_policy_change_decides_nothing_on_a_branch_that_is_not_the_defa
     assert_eq!(in_a_fresh_clone(&env, "feature", path), "ours\n");
 }
 
-/// The server judges the push of a new branch by the policy at the commit it starts from, and one that changes the policy
-/// by that change; it can grant the lock those ask for only once it has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lacks {
+    NewBranch,
+    DeletedBranch,
+    PolicyChange,
+}
+
+/// The server judges the push of a branch it lacks, new or deleted there, by the policy at the commit it starts from, and
+/// one that changes the policy by that change; it can grant the lock those ask for only once it has them.
 #[test]
-fn what_the_server_does_not_have_yet_is_published_before_the_merge_is_concluded() {
-    for new_branch in [true, false] {
-        let (env, ws, _direct) = seeded();
-        let (here, path) = match new_branch {
-            true => ("feature", "Content/new.obj"),
-            false => ("main", "Source/new.cpp"),
+fn what_the_server_does_not_have_is_published_before_the_merge_is_concluded() {
+    for lacks in [Lacks::NewBranch, Lacks::DeletedBranch, Lacks::PolicyChange] {
+        let (env, ws, direct) = seeded();
+        let (here, path) = match lacks {
+            Lacks::PolicyChange => ("main", "Source/new.cpp"),
+            _ => ("feature", "Content/new.obj"),
         };
-        if new_branch {
-            env.ok(&ws, "alice", &["switch", "-c", here]);
+        match lacks {
+            Lacks::NewBranch => drop(env.ok(&ws, "alice", &["switch", "-c", here])),
+            Lacks::DeletedBranch => on_a_deleted_branch(&env, &ws, &direct, here),
+            Lacks::PolicyChange => {}
+        }
+        if lacks != Lacks::PolicyChange {
             env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
         }
         add_on_topic(&env, &ws, here, path);
-        if !new_branch {
+        if lacks == Lacks::PolicyChange {
             let rules = SHARE_ALL.to_string() + "[exclusive]\npaths = [\"Source/new.cpp\"]\n";
             commit(&env, &ws, ".pyn/pyn.toml", &rules);
         }
@@ -554,13 +578,50 @@ fn what_the_server_does_not_have_yet_is_published_before_the_merge_is_concluded(
         assert!(!refused.contains("pyn lock"), "{refused}");
 
         env.ok(&ws, "alice", &["merge", "--abort"]);
-        env.ok(&ws, "alice", &["push", "--set-upstream", "origin", here]);
+        // A deleted branch is still the upstream, so the command that the message names is enough.
+        match lacks {
+            Lacks::DeletedBranch => env.ok(&ws, "alice", &["push"]),
+            _ => env.ok(&ws, "alice", &["push", "--set-upstream", "origin", here]),
+        };
         stop_and_choose(&env, &ws, path, "--theirs");
         env.ok(&ws, "alice", &["lock", path]);
         env.ok(&ws, "alice", &["commit", "-m", "merged"]);
         env.ok(&ws, "alice", &["push"]);
-        assert_eq!(in_a_fresh_clone(&env, here, path), "topic\n", "{here}");
+        assert_eq!(in_a_fresh_clone(&env, here, path), "topic\n", "{lacks:?}");
     }
+}
+
+/// The local branch lacks the commits that the pull fetched, so a push would be refused.
+#[test]
+fn a_pull_whose_branch_was_deleted_meanwhile_names_neither_a_lock_nor_a_push() {
+    let (env, ws, direct) = seeded();
+    let path = "Content/new.obj";
+    env.server_branch(&ws, "alice", "feature");
+    commit(&env, &ws, path, "ours\n");
+    let other = clone_with(&env, "other", &[]);
+    env.ok(&other, "alice", &["switch", "feature"]);
+    commit(&env, &other, path, "theirs\n");
+    env.ok(&other, "alice", &["push"]);
+    env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+    env.ok(&direct, "alice", &["update"]);
+    env.ok(&direct, "alice", &["merge", "feature"]);
+
+    let stopped = env.fails(&ws, "alice", &["pull", "--no-rebase"]);
+    let line = format!("CONFLICT (exclusive): {path} is exclusive");
+    assert!(stopped.contains(&line), "{stopped}");
+    env.ok(&direct, "alice", &["push", "origin", "--delete", "feature"]);
+    env.ok(&ws, "alice", &["checkout", "--ours", "--", path]);
+    env.ok(&ws, "alice", &["add", path]);
+    let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+    for command in ["pyn lock", "pyn push"] {
+        assert!(!refused.contains(command), "{refused}");
+    }
+    assert!(refused.contains("`pyn pull --abort`"), "{refused}");
+
+    env.ok(&ws, "alice", &["pull", "--abort"]);
+    assert_eq!(read(&ws, path), "ours\n");
+    let over = env.fails(&ws, "alice", &["pull", "--abort"]);
+    assert!(over.contains("no pull"), "{over}");
 }
 
 #[test]

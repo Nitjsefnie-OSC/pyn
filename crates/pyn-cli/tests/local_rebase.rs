@@ -552,29 +552,36 @@ fn a_new_file_the_servers_main_made_exclusive_needs_the_lock() {
     stops_on_exclusive(&env, &ws, &["rebase", "origin/main"], (NEW, "main\n"));
 }
 
-/// The push adds the file, so it needs no lock whatever policy the new branch gets.
+/// The push adds the file, so it needs no lock whatever policy the branch gets, new or deleted on the server.
 #[test]
 fn a_new_file_on_a_branch_the_server_lacks_is_rebased_without_a_lock() {
-    let (env, ws) = seeded();
-    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
-    commit_local(&env, &ws, NEW, "topic\n", "topic adds it");
-    env.ok(&ws, "alice", &["switch", "main"]);
-    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
-    commit_local(&env, &ws, NEW, "feature\n", "feature adds it");
-    env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+    for deleted in [false, true] {
+        let (env, ws) = seeded();
+        env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+        commit_local(&env, &ws, NEW, "topic\n", "topic adds it");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        if deleted {
+            env.server_branch(&ws, "alice", "feature");
+            env.ok(&env.dir("seed"), "alice", &["branch", "-D", "feature"]);
+        } else {
+            env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+        }
+        commit_local(&env, &ws, NEW, "feature\n", "feature adds it");
+        env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
 
-    stops_on_exclusive(&env, &ws, &["rebase", "topic"], (NEW, "topic\n"));
-    env.ok(&ws, "alice", &["checkout", "--theirs", "--", NEW]);
-    env.ok(&ws, "alice", &["add", NEW]);
-    env.ok(&ws, "alice", &["rebase", "--continue"]);
-    env.ok(
-        &ws,
-        "alice",
-        &["push", "--set-upstream", "origin", "feature"],
-    );
-    let fresh = clone_with(&env, "third", &[]);
-    env.ok(&fresh, "alice", &["switch", "feature"]);
-    assert_eq!(read(&fresh, NEW), "feature\n");
+        stops_on_exclusive(&env, &ws, &["rebase", "topic"], (NEW, "topic\n"));
+        env.ok(&ws, "alice", &["checkout", "--theirs", "--", NEW]);
+        env.ok(&ws, "alice", &["add", NEW]);
+        env.ok(&ws, "alice", &["rebase", "--continue"]);
+        env.ok(
+            &ws,
+            "alice",
+            &["push", "--set-upstream", "origin", "feature"],
+        );
+        let fresh = clone_with(&env, "third", &[]);
+        env.ok(&fresh, "alice", &["switch", "feature"]);
+        assert_eq!(read(&fresh, NEW), "feature\n", "deleted: {deleted}");
+    }
 }
 
 #[test]

@@ -24,6 +24,9 @@ const REMOTES: &str = "refs/remotes/origin/";
 /// branch is called that.
 pub(crate) const RENAMING: &str = "refs/renaming/";
 
+/// The last fetched tips of the server's branches deleted from here, each by its id: the server keeps their commits.
+pub(crate) const DELETED: &str = "refs/deleted/";
+
 /// How long a rename waits for another one.
 const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -472,7 +475,9 @@ impl LocalStore {
             .resolve(DETACHED_REF)?
             .into_iter()
             .collect();
-        for (name, _) in self.repo().refs().list("refs/")? {
+        let mut refs = self.repo().refs().list("refs/")?;
+        refs.retain(|(name, _)| !name.starts_with(DELETED));
+        for (name, _) in refs {
             // A tag may name something that is not a commit.
             tips.extend(self.repo().resolve(&name));
         }

@@ -25,6 +25,7 @@ use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
 use crate::local_branch_merge::unfiled_policy;
+use crate::local_branches::DELETED;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -324,8 +325,7 @@ impl LocalStore {
     }
 
     /// Whether the server has the fetched `branch`, and its commit that a push of `tip` to it builds on: the branch's tip
-    /// as last fetched, or for a branch the server lacks, new or deleted there, the newest commit of the first-parent line
-    /// that it has. It keeps the commits of a deleted branch, so it is asked for those that no fetched branch has.
+    /// as last fetched, or for a branch the server lacks, new or deleted there, its newest commit on the first-parent line.
     pub(crate) fn base_on_server(
         &self,
         api: &Api,
@@ -337,30 +337,17 @@ impl LocalStore {
             None => None,
         };
         // A deletion made elsewhere leaves the remote-tracking ref.
-        let there = match branch {
-            Some(branch) => branch::find(api, branch)?.is_some(),
-            None => false,
-        };
-        if there && fetched.is_some() {
+        if let (Some(branch), Some(_)) = (branch, fetched)
+            && branch::find(api, branch)?.is_some()
+        {
             return Ok((true, fetched));
         }
         let start = match self.first_parents(Some(tip), &self.on_server()?)? {
-            None => tip,
-            Some(Outgoing {
-                commits,
-                base: Some(base),
-                ..
-            }) => {
-                let has = |id: &ObjectId| {
-                    let at = api.repo_route(route("/commits/{}", &[&id.to_hex()]));
-                    at.and_then(|at| api.send(api.get(at))).is_ok()
-                };
-                // A branch that is there but was never fetched is no deleted one: the push finds out what it is.
-                let stored = commits.partition_point(|id| !there && has(id));
-                let newest = commits.get(..stored).and_then(<[_]>::last);
-                newest.copied().unwrap_or(base)
-            }
-            Some(_) => return Ok((false, None)),
+            None => Some(tip),
+            Some(line) => line.base,
+        };
+        let Some(start) = start else {
+            return Ok((false, None));
         };
         Ok(match fetched {
             // Commits of the deleted branch that are not on the line must not be left out.
@@ -369,9 +356,11 @@ impl LocalStore {
         })
     }
 
-    /// Every commit of a remote-tracking branch, which the server therefore holds.
+    /// Every commit of a remote-tracking branch, or of one deleted from here, which the server therefore holds.
     pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
-        self.reach(self.remote_heads()?.into_iter().map(|(_, id)| id).collect())
+        let mut tips = self.remote_heads()?;
+        tips.extend(self.repo().refs().list(DELETED)?);
+        self.reach(tips.into_iter().map(|(_, id)| id).collect())
     }
 
     /// Stores the commits and trees of a page, all verified first; a commit needs its tree and parents already stored.
@@ -2078,9 +2067,11 @@ pub fn delete_remote(
     for spec in &specs {
         let name = spec.strip_prefix(':').unwrap_or(spec);
         let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-        if let Some(store) = store
-            && store.remote_tip(name)?.is_none()
-        {
+        let fetched = match store {
+            Some(store) => store.remote_tip(name)?,
+            None => None,
+        };
+        if store.is_some() && fetched.is_none() {
             bail!("error: unable to delete '{name}': remote ref does not exist");
         }
         let route = api.repo_route(route("/branches/{*}", &[&name]))?;
@@ -2088,7 +2079,8 @@ pub fn delete_remote(
             api.request(Method::DELETE, &route)
                 .query(&[("force", true)]),
         )?;
-        if let Some(store) = store {
+        if let (Some(store), Some(at)) = (store, fetched) {
+            store.put_quietly(&format!("{DELETED}{at}"), Expect::Any, &at)?;
             store
                 .repo()
                 .refs()

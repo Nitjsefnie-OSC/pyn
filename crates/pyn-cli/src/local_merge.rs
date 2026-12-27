@@ -1658,8 +1658,10 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
 
 /// The staged paths that are as the server's tip of the branch has them and need no lock to conclude `op`: push goes
 /// through, or names a way. The server refuses a merge that only chooses between two of its own versions without the
-/// lock, so in a merge a local commit must have changed the path.
+/// lock, so in a merge a local commit must have changed the path. A replay on a branch the server lacks, and so with no
+/// tip there, needs the lock that the push of such a commit will need.
 fn concludes_unlocked(
+    backend: &dyn Backend,
     store: &LocalStore,
     branch: &str,
     index: &Index,
@@ -1686,6 +1688,18 @@ fn concludes_unlocked(
     if op.op == Op::Merge && !same.is_empty() {
         let changed = crate::edit_base::changed_locally(store, heads)?;
         same.retain(|path| changed.contains(path));
+    } else if !same.is_empty() && branch != DETACHED {
+        let changed = crate::edit_base::changed_locally(store, heads)?;
+        let sent = |path: &String| changed.contains(path) && head.contains_key(path.as_bytes());
+        let api = backend.pyn_server("commit")?;
+        let on = |tip| store.base_on_server(api, api.branch.as_deref(), tip);
+        // Without the server the push is what tells.
+        if same.iter().any(sent)
+            && let Some(tip) = heads.first()
+            && on(*tip).is_ok_and(|(has_branch, _)| !has_branch)
+        {
+            same.retain(|path| !sent(path));
+        }
     }
     Ok(same)
 }
@@ -1772,7 +1786,12 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
         refuse_unstaged(ws, op.op.command())?;
     }
     let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
-    let unlocked = concludes_unlocked(&store, &state.branch, &index, &op, &[orig, theirs])?;
+    // A replay has made its commits up to `tip` so far.
+    let heads = match op.tip.as_deref() {
+        Some(tip) => vec![id_of(tip)?],
+        None => vec![orig, theirs],
+    };
+    let unlocked = concludes_unlocked(backend, &store, &state.branch, &index, &op, &heads)?;
     let exclusive: Vec<&String> = op
         .sides
         .iter()

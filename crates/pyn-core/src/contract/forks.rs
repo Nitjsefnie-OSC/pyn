@@ -573,6 +573,7 @@ pub async fn a_fork_names_its_source_only_to_a_caller_who_may_know_of_it(
             description: None,
             secret_hash: "00".repeat(32),
             owner: user(owner),
+            owner_id: None,
             repo_access,
             repos: covered.iter().map(|r| r.id.clone()).collect(),
             grants: TokenRecord::full_grants(),

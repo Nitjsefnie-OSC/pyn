@@ -1,6 +1,9 @@
 //! Organizations: namespaces that own repositories and are run by their owners.
 
+use std::collections::HashSet;
+
 use super::*;
+use crate::audit::LogStart;
 use crate::deletion::Removal;
 use crate::repo::RepoRecord;
 
@@ -14,6 +17,18 @@ pub(crate) fn search_term(query: Option<&str>) -> Result<Option<String>> {
         )));
     }
     Ok(query.map(str::to_lowercase))
+}
+
+const EARLIER_TOKENS_PAGE: usize = 1_000;
+
+/// The token id a token entry's detail names: `token <id> ...`.
+fn token_of(event: &AuditEvent) -> Option<&str> {
+    let token = matches!(
+        event.action.known(),
+        Some(AuditAction::TokenCreated | AuditAction::TokenRevoked)
+    );
+    let rest = event.detail.strip_prefix("token ").filter(|_| token)?;
+    rest.split(' ').next()
 }
 
 pub(super) fn not_org_member(org: &UserId, user: &UserId) -> PynError {
@@ -121,6 +136,41 @@ impl AccessService {
         Ok(())
     }
 
+    /// Creates the organization, dated as its `org_created` entry, which is written with it where the store can.
+    async fn create_org_recorded(
+        &self,
+        org: &UserId,
+        id: &AccountId,
+        owner: &UserId,
+        max_owned: Option<u64>,
+        events: &[EventDraft],
+        entry: NewAuditEvent,
+    ) -> Result<()> {
+        let (store, at) = (&self.store, entry.at);
+        let logged = if self.audit_with_accounts {
+            store
+                .create_org_logged(org, id, owner, at, max_owned, events, &entry)
+                .await?
+        } else {
+            let created = store
+                .create_org_with_events(org, id, owner, at, max_owned, events)
+                .await?;
+            created.then_some(false)
+        };
+        let Some(logged) = logged else {
+            return Err(PynError::UserExists(org.clone()));
+        };
+        if let Some(audit) = &self.audit {
+            let scope = AuditScope::Org(org.clone());
+            if logged {
+                audit.appended(&scope, &[entry]);
+            } else {
+                audit.record(&scope, entry).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Creates an organization with the actor as its first owner. The server may limit this to administrators.
     pub async fn create_org(&self, actor: &Identity, name: &str) -> Result<AccountRecord> {
         actor.refuse_agent()?;
@@ -141,22 +191,11 @@ impl AccessService {
             owner_id,
             actor: actor.user.clone(),
         })?;
-        if !self
-            .store
-            .create_org_with_events(&org, &id, &actor.user, now, max_owned, &[created])
-            .await?
-        {
-            return Err(PynError::UserExists(org));
-        }
-        self.keep_typed_name(&org, name, now).await?;
         let detail = format!("{org} created, owner {}", actor.user);
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::OrgCreated,
-            detail,
-        )
-        .await?;
+        let entry = self.audit_entry(actor.into(), AuditAction::OrgCreated, detail);
+        self.create_org_recorded(&org, &id, &actor.user, max_owned, &[created], entry)
+            .await?;
+        self.keep_typed_name(&org, name, now).await?;
         self.org(&org).await
     }
 
@@ -185,22 +224,11 @@ impl AccessService {
             owner_id,
             actor: actor.user.clone(),
         })?;
-        if !self
-            .store
-            .create_org_with_events(&org, &id, owner, self.clock.now(), max_owned, &[created])
-            .await?
-        {
-            return Err(PynError::UserExists(org));
-        }
-        self.keep_typed_name(&org, name, self.clock.now()).await?;
         let detail = format!("{org} created, owner {owner}");
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::OrgCreated,
-            detail.clone(),
-        )
-        .await?;
+        let entry = self.audit_entry(actor.into(), AuditAction::OrgCreated, detail.clone());
+        self.create_org_recorded(&org, &id, owner, max_owned, &[created], entry)
+            .await?;
+        self.keep_typed_name(&org, name, self.clock.now()).await?;
         self.record_server(actor.into(), AuditAction::OrgCreated, detail)
             .await?;
         self.org(&org).await
@@ -280,7 +308,12 @@ impl AccessService {
         })?;
         self.queue_removal(&Removal::Avatars(org_id.clone()))
             .await?;
-        if self.store.delete_org_with_events(name, &[deleted]).await? {
+        let now = self.clock.now();
+        if self
+            .store
+            .delete_org_with_events(name, now, &[deleted])
+            .await?
+        {
             self.drop_avatars(&org_id).await;
         }
         Ok(())
@@ -294,14 +327,91 @@ impl AccessService {
         query: &AuditQuery,
     ) -> Result<Vec<AuditEvent>> {
         actor.require_org_grant(name, ORG_AUDIT_READ)?;
-        self.org(name).await?;
+        let org = self.org(name).await?;
         self.require_org_owner(name, &actor.user).await?;
         match &self.audit {
             Some(store) => {
                 let scope = AuditScope::Org(name.clone());
-                crate::integrity::check_events(&scope, store.list(&scope, query).await?)
+                let start = Self::org_log_start(&**store, &org).await?;
+                let events = Self::org_log_page(&**store, &scope, start, query).await?;
+                crate::integrity::check_events(&scope, events)
             }
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// Past the deletion of the name's previous holder. Every deletion is logged before it happens, so a creation
+    /// with none after it is this organization's; one followed by a deletion is only if it is no older.
+    async fn org_log_start(store: &dyn AuditStore, org: &AccountRecord) -> Result<LogStart> {
+        let scope = AuditScope::Org(org.user.clone());
+        let newest = |action, before| AuditQuery {
+            action: Some(action),
+            before,
+            limit: 1,
+            ..AuditQuery::default()
+        };
+        let query = newest(AuditAction::OrgCreated, None);
+        let created = store.list(&scope, &query).await?.pop();
+        let query = newest(AuditAction::OrgDeleted, None);
+        let mut deleted = store.list(&scope, &query).await?.pop();
+        let created = created
+            .filter(|c| deleted.as_ref().is_none_or(|d| d.id < c.id) || c.at >= org.created_at);
+        if let Some(c) = &created {
+            let query = newest(AuditAction::OrgDeleted, Some(c.id));
+            deleted = store.list(&scope, &query).await?.pop();
+        }
+        Ok(deleted.map_or(LogStart::Whole, |d| LogStart::After {
+            deleted: d.id,
+            created: created.map(|c| (c.id, org.created_at)),
+        }))
+    }
+
+    /// One page from `start` on, without the entries v0.4.7 wrote for tokens of an earlier holder of the name.
+    async fn org_log_page(
+        store: &dyn AuditStore,
+        scope: &AuditScope,
+        start: LogStart,
+        query: &AuditQuery,
+    ) -> Result<Vec<AuditEvent>> {
+        let earlier = Self::earlier_tokens(store, scope, start).await?;
+        let (mut query, mut events) = (query.clone(), Vec::new());
+        loop {
+            let page = store.list(scope, &query).await?;
+            let last = page.len() < query.limit || page.iter().any(|e| start.passed(e));
+            query.before = page.last().map(|e| e.id);
+            events.extend(page.into_iter().filter(|e| {
+                start.includes(e) && !token_of(e).is_some_and(|t| earlier.contains(t))
+            }));
+            if last || events.len() >= query.limit {
+                events.truncate(query.limit);
+                return Ok(events);
+            }
+        }
+    }
+
+    /// The tokens whose creation this log holds from before the name's previous holder was deleted.
+    async fn earlier_tokens(
+        store: &dyn AuditStore,
+        scope: &AuditScope,
+        start: LogStart,
+    ) -> Result<HashSet<String>> {
+        let mut found = HashSet::new();
+        let LogStart::After { deleted: id, .. } = start else {
+            return Ok(found);
+        };
+        let mut query = AuditQuery {
+            action: Some(AuditAction::TokenCreated),
+            before: Some(id),
+            limit: EARLIER_TOKENS_PAGE,
+            ..AuditQuery::default()
+        };
+        loop {
+            let page = store.list(scope, &query).await?;
+            found.extend(page.iter().filter_map(token_of).map(str::to_string));
+            if page.len() < query.limit {
+                return Ok(found);
+            }
+            query.before = page.last().map(|e| e.id);
         }
     }
 
@@ -314,10 +424,14 @@ impl AccessService {
         budget: usize,
     ) -> Result<VerifyReport> {
         actor.require_org_grant(name, ORG_AUDIT_READ)?;
-        self.org(name).await?;
+        let org = self.org(name).await?;
         self.require_org_owner(name, &actor.user).await?;
         self.limit_verify(actor).await?;
-        self.verify_log(&AuditScope::Org(name.clone()), cursor, budget)
+        let start = match &self.audit {
+            Some(store) => Self::org_log_start(&**store, &org).await?,
+            None => LogStart::Whole,
+        };
+        self.verify_log(&AuditScope::Org(name.clone()), start, cursor, budget)
             .await
     }
 

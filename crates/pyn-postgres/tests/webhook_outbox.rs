@@ -327,7 +327,11 @@ async fn a_failed_event_append_rolls_the_change_back() {
 
     let org = UserId::new("acme");
     assert!(s.create_org(&org, &alice, t0()).await.unwrap());
-    failed(s.delete_org_with_events(&org, &[bad()]).await.map(|_| ()));
+    failed(
+        s.delete_org_with_events(&org, chrono::Utc::now(), &[bad()])
+            .await
+            .map(|_| ()),
+    );
     assert!(s.user_exists(&org).await.unwrap());
 
     let queued = s

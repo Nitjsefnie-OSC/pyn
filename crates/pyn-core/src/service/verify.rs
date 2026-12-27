@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use pyn_object::ObjectId;
 
 use super::RepoService;
-use crate::audit::{AuditQuery, AuditScope, AuditStore};
+use crate::audit::{AuditQuery, AuditScope, AuditStore, LogStart};
 use crate::commit_record::{TreeChange, tree_of};
 use crate::error::{PynError, Result};
 use crate::history::PathSeek;
@@ -189,7 +189,15 @@ impl RepoService {
                 }
                 Position::Audit(before) if audit => {
                     let scope = AuditScope::Repo(self.repo.clone());
-                    walk_log(&*self.audit, &scope, before, &mut report, &mut budget).await?
+                    walk_log(
+                        &*self.audit,
+                        &scope,
+                        LogStart::Whole,
+                        before,
+                        &mut report,
+                        &mut budget,
+                    )
+                    .await?
                 }
                 Position::Audit(_) => None,
             };
@@ -527,6 +535,7 @@ impl RepoService {
 pub(crate) async fn verify_log_step(
     audit: &dyn AuditStore,
     scope: &AuditScope,
+    start: LogStart,
     cursor: Option<&str>,
     budget: usize,
 ) -> Result<VerifyReport> {
@@ -541,15 +550,16 @@ pub(crate) async fn verify_log_step(
     };
     let mut report = VerifyReport::default();
     let mut budget = Budget(budget.max(1));
-    let next = walk_log(audit, scope, before, &mut report, &mut budget).await?;
+    let next = walk_log(audit, scope, start, before, &mut report, &mut budget).await?;
     report.next = next.map(|p| p.encode());
     Ok(report)
 }
 
-/// Checks `scope`'s log below `before`, newest first, chunk by chunk with the link to the event before each.
+/// Checks `scope`'s log from `start` to below `before`, newest first, chunk by chunk with the link to the event before each.
 async fn walk_log(
     audit: &dyn AuditStore,
     scope: &AuditScope,
+    start: LogStart,
     mut before: Option<i64>,
     report: &mut VerifyReport,
     budget: &mut Budget,
@@ -563,8 +573,10 @@ async fn walk_log(
             ..AuditQuery::default()
         };
         let mut page = audit.list(scope, &query).await?;
-        let more = page.len() > want;
-        let predecessor = if more { page.pop() } else { None };
+        // The first event before `start` is only the link the oldest shown one must match.
+        let shown = page.iter().take_while(|e| start.includes(e)).count();
+        let more = shown > want;
+        let predecessor = page.drain(shown.min(want)..).next();
         page.reverse();
         checked += page.len() as u64;
         budget.spend(page.len());

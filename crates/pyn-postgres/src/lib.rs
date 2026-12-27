@@ -6410,6 +6410,107 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_ties_invitations_only_to_the_organization_they_were_made_for() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO users (id, account_id, kind, created_at) VALUES
+               ('kept', 'o1', 'org', now() - interval '2 days'), ('reused', 'o2', 'org', now())",
+            "ALTER TABLE server_invitations DROP COLUMN org_account_id",
+            "INSERT INTO server_invitations (id, secret_hash, org, org_role, created_by, created_at, expires_at)
+             SELECT org, 'h', org, 'owner', 'root', now() - interval '1 day', now() + interval '1 day'
+             FROM unnest(ARRAY['kept', 'reused', 'gone']) AS org",
+            "DELETE FROM _sqlx_migrations WHERE version = 135",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let tied: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT org, org_account_id FROM server_invitations ORDER BY org")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        let tied: Vec<_> = tied
+            .iter()
+            .map(|(o, a)| (o.as_str(), a.as_deref()))
+            .collect();
+        assert_eq!(
+            tied,
+            [("gone", None), ("kept", Some("o1")), ("reused", None)]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_ties_tokens_only_to_the_owner_they_were_made_for() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO users (id, account_id, kind, created_at) VALUES
+               ('alice', 'u1', 'user', now() - interval '2 days'), ('renamed', 'u2', 'user', now() - interval '2 days'),
+               ('kept', 'o1', 'org', now() - interval '2 days'), ('reused', 'o2', 'org', now())",
+            "ALTER TABLE tokens DROP COLUMN owner_account_id",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, owner, repo_access, grants, repos, created_at)
+             SELECT owner, 'alice', owner, 'h', owner, 'all', '{}', '{}', now() - interval '1 day'
+             FROM unnest(ARRAY['alice', 'kept', 'reused', 'renamed', 'gone']) AS owner",
+            "INSERT INTO account_renames (account_id, old_name, new_name, held_from, at)
+             VALUES ('u1', 'zold', 'alice', now() - interval '3 days', now() - interval '1 hour')",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, owner, repo_access, grants, repos, created_at, sign_in)
+             VALUES ('signin', 'alice', 'signin', 'h', 'older', 'all', '{}', '{}', now() - interval '1 day', true),
+                    ('before', 'alice', 'before', 'h', 'zold', 'all', '{}', '{}', now() - interval '1 day', false),
+                    ('after', 'alice', 'after', 'h', 'zold', 'all', '{}', '{}', now(), false)",
+            "DELETE FROM _sqlx_migrations WHERE version = 136",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let tied: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT owner, owner_account_id, revoked_at IS NOT NULL FROM tokens WHERE id NOT IN ('signin', 'before', 'after') ORDER BY owner",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let tied: Vec<_> = tied
+            .iter()
+            .map(|(o, a, r)| (o.as_str(), a.as_deref(), *r))
+            .collect();
+        assert_eq!(
+            tied,
+            [
+                ("alice", Some("u1"), false),
+                ("gone", None, true),
+                ("kept", Some("o1"), false),
+                ("renamed", None, true),
+                ("reused", None, true)
+            ]
+        );
+        let own: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT id, owner, revoked_at IS NOT NULL FROM tokens
+             WHERE id IN ('signin', 'before', 'after') ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let own: Vec<_> = own
+            .iter()
+            .map(|(i, o, r)| (i.as_str(), o.as_str(), *r))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                ("after", "zold", true),
+                ("before", "alice", false),
+                ("signin", "alice", false)
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn the_upgrade_disables_webhooks_of_accounts_that_are_gone() {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = PgMetadataStore::connect_in_scratch_schema(&url)

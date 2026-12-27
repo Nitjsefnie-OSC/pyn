@@ -221,7 +221,7 @@ async fn host_service(
     let events = WebhookLimitEvents::new(store.clone(), recorded.unwrap_or(configured_url));
     Ok(
         AccessService::new(store.clone(), Arc::new(SystemClock), Arc::new(events))
-            .with_audit(store),
+            .with_account_audit(store),
     )
 }
 

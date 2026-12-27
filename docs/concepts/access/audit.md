@@ -16,7 +16,13 @@ role grants, giving a team a role or taking it away, creating or revoking a toke
 repository's audit log with the actor and what changed, and are visible to `view_audit`. Server-wide account actions and service credential changes go to
 the [server audit log](joining.md#protecting-open-registration), and so do [administrator access sessions](tokens.md#administrator-access-sessions), which are also written to a security log of the affected account. Work in a repository is recorded in its log too: locks taken, released and forced, check-ins, restores and deletions, policy changes, branches,
 tags, merges and pull request reviews. A token limited to selected repositories is logged in each of them; any other token in the
-organization log of the organization that owns it, or in the server log when its owner is the account itself. Token secrets are never recorded, and neither are sign-in sessions.
+organization log of the organization that owns it, or in the server log when its owner is the account itself or that
+organization has been deleted. Token secrets are never recorded, and neither are sign-in sessions.
+
+An organization's log holds its own entries, the oldest being those written as it was created. A deleted organization's
+entries are kept, but they are not listed or verified for a later organization of the same name, and nobody reads them
+through the API. Entries that v0.4.7 wrote into a later organization's log for a deleted one's token are not listed
+either; verification still checks them.
 
 An entry's `detail` says what happened in words. Times it names are not written into the text but carried in `times`, a map
 from name to an RFC 3339 time that clients format for the reader (`pyn audit` shows them after the detail in local time);

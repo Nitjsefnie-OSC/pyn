@@ -142,6 +142,8 @@ Creating an invitation into an organization is refused when the organization's m
 or organization deleted after the code was made does not stop the person: the account is created without that role, and the
 `server_invitation_used` entry says which role was skipped. The same holds for a repository invitation, or a `POST
 .../users`, whose repository is deleted at that very moment; the latter is logged as `account_added_by_admin`.
+A code belongs to the organization or repository it was made for, not to its name: a new organization that takes the name of a
+deleted one gets nobody from the earlier one's codes, which hold no seat there.
 
 An administrator can also add an account directly, with `POST /v1/admin/users` and `{username, password}` (`201`, the account as `GET /v1/admin/users` lists it;
 `400 invalid_request` for a bad name or a password under 10 characters, `409 user_exists`). The account is active and has no

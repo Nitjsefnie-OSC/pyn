@@ -414,6 +414,8 @@ pub struct TokenRecord {
     pub secret_hash: String,
     /// The account the token acts for: the creator's own, or one organization they may create tokens for.
     pub owner: UserId,
+    /// The owner's account id when the token was made; without it only an own-account token works.
+    pub owner_id: Option<AccountId>,
     pub repo_access: RepoAccess,
     /// Used only with `RepoAccess::Selected`.
     pub repos: Vec<RepoId>,
@@ -1277,6 +1279,8 @@ pub struct ServerInvitation {
     /// The address it was meant for; the server never reads mail sent there.
     pub email: Option<String>,
     pub grant: Option<InvitationGrant>,
+    /// The organization an organization grant was made for; without it the grant joins none.
+    pub org_id: Option<AccountId>,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -2154,6 +2158,7 @@ pub mod fixtures {
             description: None,
             secret_hash: "00".repeat(32),
             owner: UserId::new(user),
+            owner_id: None,
             repo_access: if repos.is_empty() {
                 RepoAccess::All
             } else {
@@ -2266,6 +2271,7 @@ mod tests {
                 description: None,
                 secret_hash: String::new(),
                 owner: UserId::new("alice"),
+                owner_id: None,
                 repo_access: RepoAccess::All,
                 repos: Vec::new(),
                 grants: grants.iter().copied().collect(),
@@ -2334,6 +2340,7 @@ mod tests {
                 description: None,
                 secret_hash: String::new(),
                 owner: UserId::new(owner),
+                owner_id: None,
                 repo_access: RepoAccess::Public,
                 repos: Vec::new(),
                 grants: grants.iter().copied().collect(),

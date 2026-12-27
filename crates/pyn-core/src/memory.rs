@@ -4681,11 +4681,13 @@ impl AccessState {
             .values()
             .filter(|i| &i.org == org && i.expires_at > now)
             .count() as u64;
+        let org_id = self.accounts.get(org).map(|a| &a.id);
         let invited_to_server = self
             .server_invitations
             .values()
             .filter(|i| {
                 matches!(&i.grant, Some(InvitationGrant::Organization { org: o, .. }) if o == org)
+                    && i.org_id.as_ref() == org_id
                     && i.used_at.is_none()
                     && i.revoked_at.is_none()
                     && i.expires_at > now
@@ -4700,6 +4702,34 @@ impl AccessState {
             });
         }
         Ok(())
+    }
+
+    fn add_member(
+        &mut self,
+        org: &UserId,
+        user: &UserId,
+        role: OrgRole,
+        max_members: Option<u64>,
+        max_owned: Option<u64>,
+    ) -> Result<bool> {
+        let key = (org.clone(), user.clone());
+        if self.org_roles.contains_key(&key) {
+            return Ok(false);
+        }
+        if let Some(limit) = max_members
+            && self.org_roles.keys().filter(|(o, _)| o == org).count() as u64 >= limit
+        {
+            return Err(PynError::MemberLimitReached {
+                org: org.to_string(),
+                limit,
+                pending: 0,
+            });
+        }
+        if role == OrgRole::Owner {
+            self.check_owned_cap(user, max_owned)?;
+        }
+        self.org_roles.insert(key, role);
+        Ok(true)
     }
 
     fn check_owned_cap(&self, user: &UserId, max_owned: Option<u64>) -> Result<()> {
@@ -5293,7 +5323,12 @@ impl AccessStore for MemoryAccessStore {
         Ok(out)
     }
 
-    async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_org_with_events(
+        &self,
+        org: &UserId,
+        now: DateTime<Utc>,
+        events: &[EventDraft],
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         let Some(org_id) = st
             .accounts
@@ -5318,6 +5353,10 @@ impl AccessStore for MemoryAccessStore {
         st.member_creation.remove(org);
         st.org_settings.remove(org);
         st.creation_rules.retain(|(o, _, _), _| o != org);
+        let owned = st.tokens.values_mut();
+        for token in owned.filter(|t| &t.owner == org && &t.user != org) {
+            token.revoked_at.get_or_insert(now);
+        }
         st.two_factor.forget_org(org);
         Ok(true)
     }
@@ -5392,25 +5431,30 @@ impl AccessStore for MemoryAccessStore {
         max_members: Option<u64>,
         max_owned: Option<u64>,
     ) -> Result<bool> {
+        self.state
+            .locked()
+            .add_member(org, user, role, max_members, max_owned)
+    }
+
+    async fn join_org_of_id(
+        &self,
+        org: &UserId,
+        org_id: &AccountId,
+        user: &UserId,
+        role: OrgRole,
+        max_members: Option<u64>,
+        max_owned: Option<u64>,
+    ) -> Result<Option<bool>> {
         let mut st = self.state.locked();
-        let key = (org.clone(), user.clone());
-        if st.org_roles.contains_key(&key) {
-            return Ok(false);
+        let same = st
+            .accounts
+            .get(org)
+            .is_some_and(|a| a.kind == AccountKind::Org && &a.id == org_id);
+        if !same {
+            return Ok(None);
         }
-        if let Some(limit) = max_members
-            && st.org_roles.keys().filter(|(o, _)| o == org).count() as u64 >= limit
-        {
-            return Err(PynError::MemberLimitReached {
-                org: org.to_string(),
-                limit,
-                pending: 0,
-            });
-        }
-        if role == OrgRole::Owner {
-            st.check_owned_cap(user, max_owned)?;
-        }
-        st.org_roles.insert(key, role);
-        Ok(true)
+        st.add_member(org, user, role, max_members, max_owned)
+            .map(Some)
     }
 
     async fn create_org_invitation(

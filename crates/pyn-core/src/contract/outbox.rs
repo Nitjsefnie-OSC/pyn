@@ -1908,7 +1908,11 @@ pub async fn refused_changes_queue_no_event(meta: Store, access_store: Access, h
     assert_eq!(count(&w.hooks).await, before);
     assert!(
         access_store
-            .delete_org_with_events(&UserId::new("nobody"), &[draft("organization.deleted")])
+            .delete_org_with_events(
+                &UserId::new("nobody"),
+                chrono::Utc::now(),
+                &[draft("organization.deleted")],
+            )
             .await
             .map(|deleted| !deleted)
             .unwrap()

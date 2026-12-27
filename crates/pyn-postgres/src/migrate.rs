@@ -344,6 +344,8 @@ mod tests {
             "ALTER TABLE commits DROP COLUMN pushed_by, DROP COLUMN policy_commit, ADD COLUMN policy_revision bigint".into(),
             "ALTER TABLE applied_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "ALTER TABLE removed_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
+            "ALTER TABLE server_invitations DROP COLUMN org_account_id".into(),
+            "ALTER TABLE tokens DROP COLUMN owner_account_id".into(),
             "DELETE FROM _sqlx_migrations WHERE 126 <= version".into(),
         ]);
         for stmt in stmts {

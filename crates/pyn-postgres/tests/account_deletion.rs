@@ -60,7 +60,10 @@ async fn deletions_are_recorded_with_their_time() {
     assert!(none.0.is_empty() && none.1.is_empty());
 
     store.delete_repo(&repo.id).await.unwrap();
-    store.delete_org_with_events(&org, &[]).await.unwrap();
+    store
+        .delete_org_with_events(&org, chrono::Utc::now(), &[])
+        .await
+        .unwrap();
     let hour = TimeDelta::hours(1);
     let later = store
         .deleted_owners_and_repositories(Some(Utc::now() + hour))

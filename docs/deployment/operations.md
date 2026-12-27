@@ -210,6 +210,8 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
   shared file, although the server has made it, and `repo create --policy` reports that the policy was not accepted
   although it was. Push a v0.4.7 workspace's commits before running the v0.4.8 `pyn` in it
   ([unpushed commits](#unpushed-commits-made-by-v047)).
+- Check organization tokens after the upgrade. One that cannot be tied to the organization it was made for, such as
+  a token left by a deleted organization, is revoked and has to be created again.
 - Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
   holds them; a shared version has no `id`, `hash` or `hash_version`; the history of a path is newest first only
   (`order=oldest` is `400`), and its `next_cursor` is opaque.

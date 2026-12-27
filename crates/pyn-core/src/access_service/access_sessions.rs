@@ -186,8 +186,13 @@ impl AccessService {
         actor.require_full_scope()?;
         self.limit_verify(actor).await?;
         let account = self.existing_account(&actor.user).await?;
-        self.verify_log(&AuditScope::Account(account.id), cursor, budget)
-            .await
+        self.verify_log(
+            &AuditScope::Account(account.id),
+            LogStart::Whole,
+            cursor,
+            budget,
+        )
+        .await
     }
 
     async fn views(&self, records: Vec<AccessSessionRecord>) -> Result<Vec<AccessSessionView>> {

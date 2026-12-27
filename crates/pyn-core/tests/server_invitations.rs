@@ -931,6 +931,40 @@ async fn an_invitation_to_a_deleted_organization_registers_without_its_role() {
 }
 
 #[tokio::test]
+async fn an_invitation_never_joins_a_new_organization_of_the_same_name() {
+    let w = invite_only();
+    let root = admin(&w).await;
+    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
+    let request = NewServerInvitation {
+        grant: Some(InvitationGrant::Organization {
+            org: org.clone(),
+            role: OrgRole::Owner,
+        }),
+        ..Default::default()
+    };
+    let made = w
+        .svc
+        .create_server_invitation(&root, request)
+        .await
+        .unwrap();
+    w.svc.delete_org(&root, &org).await.unwrap();
+    w.clock.advance(Duration::minutes(1));
+    w.svc.create_org(&root, "studio").await.unwrap();
+    w.svc
+        .register(Registration::new("bob", PASSWORD).invite(&made.code))
+        .await
+        .unwrap();
+    let role = w.store.org_role(&org, &UserId::new("bob")).await.unwrap();
+    assert_eq!(role, None);
+    let (action, detail) = last_server_event(&w).await;
+    assert_eq!(action, AuditAction::ServerInvitationUsed);
+    assert!(
+        detail.contains("role owner in organization studio skipped"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
 async fn an_invitation_to_a_full_organization_is_refused_before_the_code_is_used() {
     let (w, root, org) = studio(2).await;
     let made = w

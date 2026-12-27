@@ -49,11 +49,19 @@ impl AccessService {
                 self.ensure_repo_writable(repo).await?
             }
             Some(InvitationGrant::Organization { org, .. }) => {
-                self.ensure_owner_writable(org).await?
+                if self.is_org_of_id(org, record.org_id.as_ref()).await? {
+                    self.ensure_owner_writable(org).await?;
+                }
             }
             None => {}
         }
         Ok(record)
+    }
+
+    /// Whether `org` is still the organization `org_id` names, not a later one that took the name.
+    async fn is_org_of_id(&self, org: &UserId, org_id: Option<&AccountId>) -> Result<bool> {
+        let account = self.store.account(org).await?;
+        Ok(account.is_some_and(|a| a.kind == AccountKind::Org && Some(&a.id) == org_id))
     }
 
     /// Refuses an organization grant a new account could not take, before the account is created or the code is used:
@@ -65,7 +73,7 @@ impl AccessService {
         let Some(InvitationGrant::Organization { org, role }) = &invitation.grant else {
             return Ok(());
         };
-        if !self.is_org(org).await? {
+        if !self.is_org_of_id(org, invitation.org_id.as_ref()).await? {
             return Ok(());
         }
         if *role == OrgRole::Owner
@@ -102,7 +110,8 @@ impl AccessService {
                     .await
             }
             Some(InvitationGrant::Organization { org, role }) => {
-                self.join_new_account(org, user, *role).await
+                let org_id = invitation.org_id.as_ref();
+                self.join_new_account(org, org_id, user, *role).await
             }
             None => Ok(None),
         };
@@ -146,6 +155,7 @@ impl AccessService {
     async fn join_new_account(
         &self,
         org: &UserId,
+        org_id: Option<&AccountId>,
         user: &UserId,
         role: OrgRole,
     ) -> Result<Option<String>> {
@@ -154,17 +164,21 @@ impl AccessService {
                 "; role {role} in organization {org} skipped: the organization is {why}"
             )))
         };
-        if !self.is_org(org).await? {
+        let Some(org_id) = org_id else {
+            return skipped("deleted");
+        };
+        if !self.is_org_of_id(org, Some(org_id)).await? {
             return skipped("deleted");
         }
         let max_members = self.effective_limits(org).await?.members;
         let max_owned = self.owned_org_cap(user).await?;
         let result = self
             .store
-            .add_org_member_capped(org, user, role, max_members, max_owned)
+            .join_org_of_id(org, org_id, user, role, max_members, max_owned)
             .await;
         match self.limit_result(org, result, self.clock.now()).await {
-            Ok(_) => {}
+            Ok(Some(_)) => {}
+            Ok(None) => return skipped("deleted"),
             Err(PynError::MemberLimitReached { .. }) => return skipped("full"),
             Err(_) if !self.is_org(org).await? => return skipped("deleted"),
             Err(e) => return Err(e),
@@ -199,6 +213,7 @@ impl AccessService {
             .as_deref()
             .map(account::normalize_email)
             .transpose()?;
+        let mut org_id = None;
         match &request.grant {
             Some(InvitationGrant::Repository { repo, .. }) => {
                 self.ensure_repo_writable(repo).await?;
@@ -214,7 +229,7 @@ impl AccessService {
                 }
             }
             Some(InvitationGrant::Organization { org, .. }) => {
-                self.org(org).await?;
+                org_id = Some(self.org(org).await?.id);
                 self.ensure_owner_writable(org).await?;
             }
             None => {}
@@ -235,6 +250,7 @@ impl AccessService {
             secret_hash,
             email: email.clone(),
             grant: request.grant,
+            org_id,
             created_by: actor.user.clone(),
             created_at: now,
             expires_at: now + Duration::days(days),

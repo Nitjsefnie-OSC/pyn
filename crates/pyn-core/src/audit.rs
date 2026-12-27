@@ -675,6 +675,34 @@ pub struct AuditQuery {
     pub limit: usize,
 }
 
+/// Where a log's readable entries begin, told by entry ids: replica clocks do not agree.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LogStart {
+    Whole,
+    /// After an earlier holder's `deleted` entry. Only entries older than the `created` one are also checked by time.
+    After {
+        deleted: i64,
+        created: Option<(i64, DateTime<Utc>)>,
+    },
+}
+
+impl LogStart {
+    pub(crate) fn includes(self, event: &AuditEvent) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::After { deleted, created } => {
+                event.id > deleted
+                    && created.is_none_or(|(id, at)| event.id >= id || event.at >= at)
+            }
+        }
+    }
+
+    /// Whether `event` and every older one are an earlier holder's.
+    pub(crate) fn passed(self, event: &AuditEvent) -> bool {
+        matches!(self, Self::After { deleted, .. } if event.id <= deleted)
+    }
+}
+
 /// What a log belongs to: a repository, an organization, or the server itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuditScope {

@@ -30,6 +30,7 @@ mod lock_order;
 mod memory_bound;
 mod newer_values;
 mod object_record;
+mod org_audit;
 mod owner_keys;
 mod pool;
 mod ratelimit;

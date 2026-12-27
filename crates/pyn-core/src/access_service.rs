@@ -26,7 +26,8 @@ use crate::account_self::{
 };
 use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
 use crate::audit::{
-    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
+    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, LogStart,
+    NewAuditEvent,
 };
 use crate::clock::{self, Clock};
 use crate::deletion::{
@@ -397,6 +398,28 @@ pub trait AccessStore: Send + Sync {
         events: &[EventDraft],
     ) -> Result<bool>;
 
+    /// `create_org_with_events`, also writing `entry` to the organization's log in the same transaction if this store
+    /// keeps that log. `None` when the name is taken, else whether the entry was written.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the creation and its entry are one write"
+    )]
+    async fn create_org_logged(
+        &self,
+        org: &UserId,
+        id: &AccountId,
+        owner: &UserId,
+        now: DateTime<Utc>,
+        max_owned: Option<u64>,
+        events: &[EventDraft],
+        _entry: &NewAuditEvent,
+    ) -> Result<Option<bool>> {
+        let created = self
+            .create_org_with_events(org, id, owner, now, max_owned, events)
+            .await?;
+        Ok(created.then_some(false))
+    }
+
     async fn org_role(&self, org: &UserId, user: &UserId) -> Result<Option<OrgRole>>;
 
     /// At most `limit` organizations ordered by name (bytewise), strictly after `after`, whose name contains `query`
@@ -411,13 +434,19 @@ pub trait AccessStore: Send + Sync {
     /// The organizations the user belongs to with their role, ordered by name.
     async fn orgs_of(&self, user: &UserId) -> Result<Vec<(UserId, OrgRole)>>;
 
-    /// Removes the organization with its member, team and policy records; false if there is no such organization.
+    /// Removes the organization with its member, team and policy records and revokes the tokens others made for
+    /// it; false if there is no such organization.
     async fn delete_org(&self, org: &UserId) -> Result<bool> {
-        self.delete_org_with_events(org, &[]).await
+        self.delete_org_with_events(org, Utc::now(), &[]).await
     }
 
     /// Like `delete_org`, queueing `events` in the same transaction when the organization was removed.
-    async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool>;
+    async fn delete_org_with_events(
+        &self,
+        org: &UserId,
+        now: DateTime<Utc>,
+        events: &[EventDraft],
+    ) -> Result<bool>;
 
     /// Sets the organization's deleting mark in one step unless a mark newer than `stale_before` is already set.
     async fn mark_org_deleting(
@@ -450,6 +479,17 @@ pub trait AccessStore: Send + Sync {
         max_members: Option<u64>,
         max_owned: Option<u64>,
     ) -> Result<bool>;
+
+    /// `add_org_member_capped` only while `org_id` still holds the name, in one atomic step; `None` when it does not.
+    async fn join_org_of_id(
+        &self,
+        org: &UserId,
+        org_id: &AccountId,
+        user: &UserId,
+        role: OrgRole,
+        max_members: Option<u64>,
+        max_owned: Option<u64>,
+    ) -> Result<Option<bool>>;
 
     /// Records the invitation unless the user already belongs to the organization or has one pending. Members plus
     /// invitations open at `created_at`, server invitations with a role in the organization included, reaching
@@ -1794,6 +1834,7 @@ pub struct AccessService {
     pub(crate) limit_events: Arc<dyn crate::LimitEvents>,
     config: AccessConfig,
     audit: Option<Arc<dyn AuditStore>>,
+    audit_with_accounts: bool,
     limits: Arc<dyn RateLimitStore>,
     email: Arc<dyn EmailSender>,
     passwords: Arc<dyn PasswordWorker>,
@@ -1911,6 +1952,7 @@ struct IssuedToken<'a> {
     name: &'a str,
     description: Option<&'a str>,
     owner: UserId,
+    owner_id: Option<AccountId>,
     repo_access: RepoAccess,
     repos: Vec<RepoId>,
     grants: BTreeMap<TokenResource, GrantLevel>,
@@ -1945,6 +1987,7 @@ impl AccessService {
             limit_events,
             config: AccessConfig::default(),
             audit: None,
+            audit_with_accounts: false,
             limits: Arc::new(MemoryRateLimitStore::new()),
             email: Arc::new(NullEmailSender),
             passwords: Arc::new(InlinePasswords),
@@ -2050,6 +2093,12 @@ impl AccessService {
         self
     }
 
+    /// `with_audit` for a log kept by the account store, which can then write an entry with the change it records.
+    pub fn with_account_audit(mut self, store: Arc<dyn AuditStore>) -> Self {
+        self.audit_with_accounts = true;
+        self.with_audit(store)
+    }
+
     /// The queueable form of a change, to hand to the store that makes it.
     pub(crate) fn draft(&self, event: DomainEvent) -> Result<EventDraft> {
         self.limit_events.draft(event, self.clock.now())
@@ -2065,8 +2114,18 @@ impl AccessService {
         let Some(store) = &self.audit else {
             return Ok(());
         };
+        let event = self.audit_entry(actor, action, detail);
+        store.record(&scope.into(), event).await
+    }
+
+    fn audit_entry(
+        &self,
+        actor: Actor<'_>,
+        action: AuditAction,
+        detail: impl Into<AuditDetail>,
+    ) -> NewAuditEvent {
         let detail = detail.into();
-        let event = NewAuditEvent {
+        NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
             acting_admin: actor.acting_admin.cloned(),
@@ -2074,8 +2133,7 @@ impl AccessService {
             path: None,
             detail: detail.text,
             times: detail.times,
-        };
-        store.record(&scope.into(), event).await
+        }
     }
 
     /// The builder of a repository's `member.changed` event for a store to run in the transaction of the change:
@@ -2272,6 +2330,9 @@ impl AccessService {
         }
         if record.expires_at.is_some_and(|t| t <= now) {
             return Err(unauthenticated("token expired"));
+        }
+        if self.token_owner_gone(&record).await? {
+            return Err(unauthenticated("the token's owner no longer exists"));
         }
         if allow_pending {
             self.require_may_sign_in(&record.user).await?;
@@ -2481,6 +2542,8 @@ impl AccessService {
         req: NewToken,
     ) -> Result<(TokenRecord, String)> {
         actor.require_full_scope()?;
+        // Read before the rights checks, so a token is never tied to a later account of the name.
+        let owner_id = self.store.account(&req.owner).await?.map(|a| a.id);
         let grants = match req.agent {
             Some(access) => self.agent_grants(actor, &req, access).await?,
             None => self.ordinary_grants(actor, &req).await?,
@@ -2499,6 +2562,7 @@ impl AccessService {
                     name: &req.name,
                     description: req.description.as_deref(),
                     owner: req.owner,
+                    owner_id,
                     repo_access: req.repo_access,
                     repos: req.repos,
                     grants,
@@ -2666,12 +2730,25 @@ impl AccessService {
             }
             return Ok(());
         }
-        let scope = if record.owner == record.user {
-            AuditScope::Server
-        } else {
+        // An organization's log only while that organization, not a later one of its name, is there.
+        let org = record.owner != record.user
+            && self.is_org(&record.owner).await?
+            && !self.token_owner_gone(record).await?;
+        let scope = if org {
             AuditScope::Org(record.owner.clone())
+        } else {
+            AuditScope::Server
         };
         self.record(scope, actor, action, detail).await
+    }
+
+    /// Whether the owner is no longer the account the token was made for: names are reused, account ids are not.
+    async fn token_owner_gone(&self, record: &TokenRecord) -> Result<bool> {
+        if record.owner == record.user {
+            return Ok(false);
+        }
+        let held = self.store.account(&record.owner).await?;
+        Ok(record.owner_id.is_none() || held.map(|a| a.id) != record.owner_id)
     }
 
     /// A token's owner is the creator's own account or an organization the creator belongs to.
@@ -2815,6 +2892,7 @@ impl AccessService {
             description,
             secret_hash,
             owner: t.owner,
+            owner_id: t.owner_id,
             repo_access: t.repo_access,
             repos: t.repos,
             grants: t.grants,
@@ -3531,6 +3609,7 @@ impl AccessService {
                 name: "sign-in",
                 description: None,
                 owner: user.clone(),
+                owner_id: None,
                 repo_access: RepoAccess::All,
                 repos: Vec::new(),
                 grants: TokenRecord::full_grants(),
@@ -4531,6 +4610,7 @@ impl AccessService {
                     name: "test",
                     description: None,
                     owner: user.clone(),
+                    owner_id: None,
                     repo_access: RepoAccess::All,
                     repos: Vec::new(),
                     grants: TokenRecord::full_grants(),
@@ -4554,6 +4634,8 @@ impl AccessService {
         repos: Vec<RepoId>,
     ) -> Result<String> {
         let permissions: Vec<_> = permissions.into_iter().collect();
+        self.store.ensure_user(owner, self.clock.now()).await?;
+        let owner_id = self.store.account(owner).await?.map(|a| a.id);
         let (_, full) = self
             .issue_token(
                 user,
@@ -4561,6 +4643,7 @@ impl AccessService {
                     name: "test",
                     description: None,
                     owner: owner.clone(),
+                    owner_id,
                     repo_access: if repos.is_empty() {
                         RepoAccess::All
                     } else {
@@ -4927,17 +5010,19 @@ impl AccessService {
     ) -> Result<VerifyReport> {
         self.require_server_admin(actor).await?;
         self.limit_verify(actor).await?;
-        self.verify_log(&AuditScope::Server, cursor, budget).await
+        self.verify_log(&AuditScope::Server, LogStart::Whole, cursor, budget)
+            .await
     }
 
     async fn verify_log(
         &self,
         scope: &AuditScope,
+        start: LogStart,
         cursor: Option<&str>,
         budget: usize,
     ) -> Result<VerifyReport> {
         match &self.audit {
-            Some(store) => verify_log_step(&**store, scope, cursor, budget).await,
+            Some(store) => verify_log_step(&**store, scope, start, cursor, budget).await,
             None => Ok(VerifyReport {
                 audit_events: Some(0),
                 ..VerifyReport::default()

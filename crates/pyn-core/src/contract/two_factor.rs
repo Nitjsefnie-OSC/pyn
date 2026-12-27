@@ -508,7 +508,7 @@ pub async fn an_organization_requirement_is_its_own_and_reaches_only_its_members
 
     assert!(
         store
-            .delete_org_with_events(&user("globex"), &[])
+            .delete_org_with_events(&user("globex"), chrono::Utc::now(), &[])
             .await
             .unwrap()
     );

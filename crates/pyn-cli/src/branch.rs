@@ -436,7 +436,12 @@ pub(crate) fn start_point(backend: &dyn Backend, api: &Api, spec: &str) -> Resul
     }
 }
 
-fn create(backend: &dyn Backend, api: &Api, new: &str, start: Option<&str>) -> Result<api::Branch> {
+pub(crate) fn create(
+    backend: &dyn Backend,
+    api: &Api,
+    new: &str,
+    start: Option<&str>,
+) -> Result<api::Branch> {
     let start = match start {
         Some(s) => Some(start_point(backend, api, s)?),
         None => api.branch.clone(),

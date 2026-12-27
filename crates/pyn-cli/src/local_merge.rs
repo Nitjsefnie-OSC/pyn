@@ -21,8 +21,8 @@ use crate::local_commit::{author, logged, signature};
 use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
-    CaseMove, Conflict, Joined, Judge, Rejected, Sides as Entries, Step, api_mode, case_moves,
-    dirty_paths, has_no_lock, my_locks,
+    BranchStart, CaseMove, Conflict, Joined, Judge, Rejected, Sides as Entries, Step, api_mode,
+    case_moves, dirty_paths, has_no_lock, my_locks, publish_start,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::policy::POLICY_PATH;
@@ -1683,21 +1683,34 @@ fn concludes_unlocked(
 }
 
 /// Refuses to conclude `op` on the branch `local`, whose tip was `orig`, without the locks of `missing`. A file the
-/// server shares needs none, unless the push of a merge commit is judged by what the server lacks: the branch itself, or
-/// a policy change on the default branch.
+/// server shares needs none, unless the push is judged by what the server lacks: a branch that starts where the file is
+/// exclusive, or for a merge commit the branch itself or a policy change on the default branch.
 fn require_locks<'a>(
     backend: &dyn Backend,
     store: &LocalStore,
     (op, local, orig): (&LocalOp, &str, ObjectId),
     missing: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
+    let mut missing = missing.peekable();
+    if missing.peek().is_none() {
+        return Ok(());
+    }
     let api = backend.pyn_server("commit")?;
-    let mut branch = api.branch.as_deref();
-    let (mut shared, mut unlocked) = (Vec::new(), Vec::new());
+    let tip = op.tip.as_deref().map_or(Ok(orig), id_of)?;
+    let (has_branch, base) = store.base_on_server(api, api.branch.as_deref(), tip)?;
+    let branch = api.branch.as_deref().filter(|_| has_branch);
+    let start = base.filter(|_| !has_branch && local != DETACHED);
+    let begun = start.map(|at| BranchStart::at(backend, &at)).transpose()?;
+    let (mut withheld, mut unlocked) = (Vec::new(), Vec::new());
     for path in missing {
-        match has_no_lock(api, &mut branch, path)? {
-            true => shared.push(format!("\t{path}")),
-            false => unlocked.push(format!("\t`pyn lock {path}`")),
+        let waits = begun.as_ref().is_some_and(|u| u.withholds(path));
+        let shared = has_no_lock(api, branch, path)?;
+        let exclusive =
+            (begun.as_ref()).is_some_and(|u| u.mode(path) == Some(api::Mode::Exclusive));
+        if !waits && !shared {
+            unlocked.push(format!("\t`pyn lock {path}`"));
+        } else if op.merges() || !shared || exclusive {
+            withheld.push(format!("\t{path}"));
         }
     }
     if !unlocked.is_empty() {
@@ -1706,10 +1719,9 @@ fn require_locks<'a>(
             unlocked.join("\n")
         );
     }
-    if shared.is_empty() || !op.merges() {
+    if withheld.is_empty() {
         return Ok(());
     }
-    let deleted = branch.is_none() && api.branch.is_some();
     let lacks = match branch {
         None => "this branch".to_string(),
         Some(branch) => {
@@ -1722,19 +1734,25 @@ fn require_locks<'a>(
     };
     let command = match op.by_merge {
         true => "pyn merge",
-        false => "pyn pull",
+        false => op.op.command(),
     };
     // A deleted branch is pushed again only on top of the last commit fetched from it.
-    let holds_fetched = |at| store.reaches(orig, &at);
-    let pushable = !deleted || store.published(local)?.map_or(Ok(false), holds_fetched)?;
-    let publish = match pushable {
-        true => ", publish the branch with `pyn push`, then start again",
-        false => "",
+    let holds_fetched = |at| store.reaches(tip, &at);
+    let pushable = local != DETACHED
+        && (has_branch || store.published(local)?.map_or(Ok(true), holds_fetched)?);
+    let publish = match start {
+        _ if !pushable => String::new(),
+        Some(at) => {
+            let to = api.branch.as_deref().unwrap_or(local);
+            let steps = publish_start(store, (local, to), true, &at)?;
+            format!(", publish the branch where it starts with {steps}, then start again")
+        }
+        None => ", publish the branch with `pyn push`, then start again".to_string(),
     };
     bail!(
         "the server does not have {lacks}, which decides whether an exclusive file that both sides changed needs your \
          lock to be concluded:\n{}\ngive this up with `{command} --abort`{publish}",
-        shared.join("\n")
+        withheld.join("\n")
     )
 }
 

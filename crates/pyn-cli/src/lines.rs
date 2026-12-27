@@ -19,7 +19,10 @@ use crate::workspace::{FileState, Workspace};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Line {
     pub(crate) commit: String,
-    content: String,
+    pub(crate) content: String,
+    /// Regular for one that an older pyn kept.
+    #[serde(default)]
+    pub(crate) file_mode: api::FileMode,
     /// The revisions in the history of its commit, by number, with their content.
     upto: BTreeMap<u64, String>,
 }
@@ -235,6 +238,7 @@ impl<'a> Lines<'a> {
         Ok(Some(Line {
             commit: own.commit,
             content: own.content,
+            file_mode: own.file_mode,
             upto,
         }))
     }

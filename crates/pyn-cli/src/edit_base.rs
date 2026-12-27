@@ -258,7 +258,8 @@ impl<'a> MadeOn<'a> {
     }
 }
 
-fn key(blob: Option<&ObjectId>) -> String {
+/// The content key that records and [`MadeOn::of`] take: the blob id, or `deleted` for none.
+pub(crate) fn key(blob: Option<&ObjectId>) -> String {
     blob.map_or_else(|| DELETED.to_string(), ObjectId::to_hex)
 }
 

@@ -6,17 +6,22 @@ use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Args};
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::ObjectId;
+use pyn_proto as api;
 
 use crate::backend::Backend;
+use crate::edit_base::{self, MadeOn};
 use crate::git_home::Exits;
+use crate::lines::Lines;
+use crate::local_merge::flat;
 use crate::local_refs::Reason;
-use crate::local_store::LocalStore;
+use crate::local_store::{Files, LocalStore};
 use crate::local_sync::api_mode;
 use crate::snapshot::{self, Base, short};
 use crate::spelling::Names;
 use crate::staging::{self, Index};
+use crate::taken::{self, Fate, Taken};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
-use crate::{branch, localfile, merging, sync};
+use crate::{branch, local_switch, localfile, merging, sync};
 
 /// As in git the modes are alternatives and the last one given wins, so each overrides all of them.
 const MODES: [&str; 5] = ["soft", "mixed", "hard", "keep", "merge"];
@@ -193,7 +198,7 @@ fn pick(
             };
             found.follow(text, start, |id| Ok(store.repo().commit(id)?.parents))?
         }
-        None => crate::local_switch::resolve(store, ws, text).map_err(|_| {
+        None => local_switch::resolve(store, ws, text).map_err(|_| {
             anyhow::anyhow!(
                 "{text} is not a commit; use HEAD, HEAD~N, a commit hash, a tag or origin/<branch>"
             )
@@ -218,6 +223,83 @@ fn file_above(ws: &Workspace, path: &str) -> Option<String> {
         .filter_map(|(at, _)| path.get(..at))
         .find(|folder| localfile::exists(&ws.abs(folder)))
         .map(str::to_string)
+}
+
+type State = BTreeMap<String, FileState>;
+
+/// The exclusive files among `paths` that are at a version that `pyn lock` or `pyn update` brought in, newer than the
+/// branch, when it goes from `tip` to `target`, whose files and revisions are given: what the local commits changed was
+/// made on that version. `target`'s own replaces it unless it is an earlier one. Second, the files whose version the
+/// server did not tell.
+fn brought_in(
+    (backend, ws, store): (&dyn Backend, &Workspace, &LocalStore),
+    state: &State,
+    (tip, target): (ObjectId, ObjectId),
+    (wanted, revisions): (&Files, &BTreeMap<String, Option<u64>>),
+    paths: &[&str],
+) -> Result<(State, Vec<(String, u64)>)> {
+    let mut unknown = Vec::new();
+    if paths.is_empty() {
+        return Ok((State::new(), unknown));
+    }
+    let own = flat(store, Some(tip))?;
+    let mut under = Vec::new();
+    for id in local_switch::newest_known(store, &tip, &store.on_server()?)? {
+        under.push((id, flat(store, Some(id))?));
+    }
+    let (mut made_on, mut committed) = (MadeOn::new(store), Vec::new());
+    for path in paths {
+        let entry = own.get(path.as_bytes());
+        let known = state.get(*path);
+        // The copy is not of the version the commits have, so what they were made on says nothing about it.
+        if known.is_some_and(|k| !taken::is_at(k, entry)) {
+            continue;
+        }
+        // What a merge took from the server goes with the merge.
+        let of_server = |(_, files): &(ObjectId, Files)| files.get(path.as_bytes()) == entry;
+        if under.iter().any(of_server) {
+            continue;
+        }
+        let base = match known {
+            Some(known) => known.revision,
+            None => {
+                let content = edit_base::key(entry.map(|e| &e.id));
+                made_on.of(tip, path, &content)?
+            }
+        };
+        let there = revisions.get(*path).copied().flatten();
+        if let Some(base) = base.filter(|b| *b > there.unwrap_or(0)) {
+            committed.push((path.to_string(), base));
+        }
+    }
+    let mut lines = Lines::new(backend, ws, Some(store));
+    lines.find(&committed, &[])?;
+    let mut bases = State::new();
+    for (path, base) in committed {
+        let Some(line) = lines.of(&path, base)? else {
+            unknown.push((path, base));
+            continue;
+        };
+        let version = FileState {
+            revision: Some(base),
+            hash: line.content.clone(),
+            legacy: false,
+            mode: "exclusive".into(),
+            file_mode: line.file_mode,
+            base: None,
+            exclusive_hash: None,
+        };
+        bases.insert(path, version);
+    }
+    let carried = |taken: &Taken, path: &str| {
+        let content = wanted.get(path.as_bytes()).map(|e| e.id.to_hex());
+        taken.fate(path, content.as_deref()) == Some(Fate::Carried)
+    };
+    for (id, files) in &under {
+        let taken = Taken::find((backend, ws), store, &bases, (*id, files), &[target], true)?;
+        bases.retain(|path, _| carried(&taken, path));
+    }
+    Ok((bases, unknown))
 }
 
 pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<()> {
@@ -283,9 +365,6 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         _ => Index::default(),
     };
     let wanted = repo.flatten_work(t_tree.as_ref(), &Pathspec::default())?;
-    if kind == Kind::Hard {
-        ws.check_collisions(wanted.keys())?;
-    }
     let mut paths: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
     for c in repo.diff_trees(t_tree.as_ref(), tip_tree.as_ref(), &Pathspec::default())? {
         let mode = c.new.or(c.old).map(|e| e.mode);
@@ -314,8 +393,48 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             }
         }
     }
+    let files = backend.list_files()?;
+    let me = backend.whoami()?;
+    let (listed, failed) = local_switch::entries_checked(backend, &store, &target)?;
+    let served: BTreeMap<String, Option<u64>> = listed
+        .into_iter()
+        .filter(|e| e.revision != Some(0))
+        .map(|e| (e.path, e.revision))
+        .collect();
+    // The branch may have one shared by a policy older than the server's.
+    let listed_exclusive: BTreeSet<&str> = (files.iter())
+        .filter(|f| f.mode == api::Mode::Exclusive)
+        .map(|f| f.path.as_str())
+        .collect();
+    let exclusive: Vec<&str> = (paths.keys().map(String::as_str))
+        .filter(|path| {
+            state.get(*path).is_some_and(taken::is_exclusive) || listed_exclusive.contains(path)
+        })
+        .filter(|_| !store.standalone())
+        .collect();
+    if failed && !exclusive.is_empty() {
+        bail!(
+            "the server did not say which revisions that commit has of these files, so nothing was changed; run the \
+             command again:\n\t{}",
+            exclusive.join("\n\t")
+        );
+    }
+    let (mut kept, unknown) = brought_in(
+        (backend, ws, &store),
+        &state,
+        (tip, target),
+        (&wanted, &served),
+        &exclusive,
+    )?;
+    for (path, version) in &kept {
+        if let Some((old, _)) = paths.get_mut(path) {
+            *old = Some(taken::entry_of(version)?);
+        }
+    }
     let mut in_the_way = BTreeSet::new();
     if kind == Kind::Hard {
+        let stay = kept.keys().map(String::as_bytes);
+        ws.check_collisions(wanted.keys().map(Vec::as_slice).chain(stay))?;
         let here = |kept: bool| {
             paths
                 .iter()
@@ -332,14 +451,18 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             &removed.collect(),
         )?;
     }
-    let files = backend.list_files()?;
-    let me = backend.whoami()?;
-    let served: BTreeMap<String, Option<u64>> =
-        crate::local_switch::entries_at(backend, &store, &target)?
-            .into_iter()
-            .filter(|e| e.revision != Some(0))
-            .map(|e| (e.path, e.revision))
-            .collect();
+    if kind == Kind::Hard {
+        // Content that cannot be had stops the reset before a file changes.
+        for (path, (old, _)) in &paths {
+            if let Some(entry) = old
+                && !store.has(&entry.id)?
+            {
+                store.blob(backend, &entry.id.to_hex()).with_context(|| {
+                    format!("reading the content of {path}; nothing was changed")
+                })?;
+            }
+        }
+    }
     for path in &in_the_way {
         let file = ws.dest(path)?;
         set_read_only(&file, false)?;
@@ -356,6 +479,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     }
     let mut order: Vec<_> = paths.into_iter().collect();
     order.sort_by_key(|(_, (old, _))| old.is_some());
+    let mut made_on = MadeOn::new(&store);
     for (path, (old, new)) in order {
         let previous = state.remove(&path);
         let revision = served
@@ -373,6 +497,18 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             |k| k.mode.clone(),
         );
         if kind == Kind::Soft {
+            let known = previous.as_ref().and_then(|k| k.revision);
+            let at_tip = previous
+                .as_ref()
+                .is_some_and(|k| taken::is_at(k, new.as_ref()));
+            // The copy here may be of another revision than the one the commits changed.
+            let base_revision = match at_tip || store.standalone() {
+                true => known,
+                false => {
+                    let content = edit_base::key(new.as_ref().map(|e| &e.id));
+                    made_on.of(tip, &path, &content)?.or(known)
+                }
+            };
             let entry = match new {
                 Some(n) => {
                     let bytes = store.blob(backend, &n.id.to_hex())?;
@@ -381,7 +517,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                     staging::Entry {
                         hash,
                         file_mode: api_mode(n.mode)?,
-                        base_revision: previous.as_ref().and_then(|k| k.revision),
+                        base_revision,
                         base_commit: previous.as_ref().and_then(FileState::write_base),
                         deleted: false,
                     }
@@ -389,7 +525,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                 None => staging::Entry {
                     hash: String::new(),
                     file_mode: api_mode(old.map_or(pyn_object::FileMode::Regular, |o| o.mode))?,
-                    base_revision: previous.as_ref().and_then(|k| k.revision),
+                    base_revision,
                     base_commit: previous.as_ref().and_then(FileState::write_base),
                     deleted: true,
                 },
@@ -406,33 +542,33 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             }
             continue;
         };
-        let bytes = store.blob(backend, &entry.id.to_hex())?;
-        let file_mode = api_mode(entry.mode)?;
+        let record = match kept.remove(&path) {
+            Some(version) => version,
+            None => FileState {
+                revision,
+                hash: entry.id.to_hex(),
+                legacy: false,
+                mode,
+                file_mode: api_mode(entry.mode)?,
+                base: None,
+                exclusive_hash: None,
+            },
+        };
         if kind == Kind::Hard {
+            let bytes = store.blob(backend, &record.hash)?;
             let target = ws.dest_with_parents(&path)?;
             set_read_only(&target, false)?;
             ws.write_file(&path, &bytes)?;
-            localfile::apply(&target, &path, file_mode)?;
+            localfile::apply(&target, &path, record.file_mode)?;
             let held = files
                 .iter()
                 .find(|f| f.path == path)
                 .is_some_and(|f| !sync::wants_read_only(ws, f, &me));
-            if mode == "exclusive" && !held {
+            if taken::is_exclusive(&record) && !held {
                 ws.lock_down(&target)?;
             }
         }
-        state.insert(
-            path,
-            FileState {
-                revision,
-                hash: hash_of(&bytes),
-                legacy: false,
-                mode,
-                file_mode,
-                base: None,
-                exclusive_hash: None,
-            },
-        );
+        state.insert(path, record);
     }
     let why = format!("reset: moving to {}", commit.unwrap_or("HEAD"));
     store.move_tip(&branch, tip, target, Reason::new(&target, &why))?;
@@ -440,6 +576,12 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     index.save(ws)?;
     if kind != Kind::Soft {
         crate::unmerged::clear(ws)?;
+    }
+    for (path, revision) in unknown {
+        eprintln!(
+            "warning: revision {revision} of {path}, which your commit was made on, could not be read from the server, \
+             so the file is recorded at the older version that {typed} has; `pyn pull` brings the newest"
+        );
     }
     let at = short(&target.to_hex()).to_string();
     if store.standalone() {

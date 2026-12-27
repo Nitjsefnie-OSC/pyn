@@ -871,7 +871,13 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   them). A commit that is on no branch any more but builds on the published one, such as `HEAD@{1}` after an amend
   ([the reflog](#the-reflog)), can be gone back to as well. Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
   dropped changes staged, `--mixed` (the default) keeps them in the files unstaged and clears the staging area, `--hard` puts
-  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
+  the files back to the commit and asks you to type the branch name. `--yes` skips that; without a terminal and without
+  `--yes` it refuses and changes nothing, so a script passes `--yes`. A file whose content at the commit is a server revision
+  is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. An exclusive file that a dropped commit
+  changed on [a newer revision than the branch has](#working-in-a-workspace) stays an edit of that revision, and `--hard`
+  puts that revision back. When the server does not give it, the file goes to the commit's version with a warning. Untracked
+  files are left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git.
+  Untracked files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
   name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the

@@ -806,11 +806,11 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   amend, of a path that a commit the server lacks already changed keeps that commit's record, or none; what a merge
   took from a commit the server has is no local change, so an edit after it is one of the revision the merge brought.
   A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records, for a
-  conflict the person resolved, the server's revision if one side was the server's; in a conflict between two local
-  commits the result keeps the record of the commit below, or none. A successful push forgets what it sent, except
-  content that another local commit the server lacks, on any branch, still has. A damaged file stops `pyn commit`
-  before it changes anything and names the file; deleting it makes the commits made before then count as edits of an
-  unknown revision.
+  conflict the person resolved, the server's revision if one side was the server's, also when the person kept the content
+  of an older local commit; what is built on that merge goes by it. In a conflict between two local commits the result
+  keeps the record of the commit below, or none. A successful push forgets what it sent, except content that another
+  local commit the server lacks, on any branch, still has. A damaged file stops `pyn commit` before it changes anything
+  and names the file; deleting it makes the commits made before then count as edits of an unknown revision.
 - `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
   file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
   paths are named with both revisions, exit `128`, nothing sent. The hint is to undo every unpushed commit

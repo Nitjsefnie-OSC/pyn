@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
 use crate::lines::{Lines, content_at};
-use crate::local_store::LocalStore;
+use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Outgoing, Written};
 use crate::localfile;
 use crate::staging::Index;
@@ -61,7 +61,8 @@ struct Bases {
     /// overwrites.
     #[serde(default)]
     files: BTreeMap<String, BTreeMap<String, u64>>,
-    /// By path, blob id and commit id: the higher revisions, where commits have the same content made on several.
+    /// By path, blob id and commit id: the revision for each recorded commit, where they have the same content made on
+    /// several.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     commits: BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>>,
 }
@@ -136,6 +137,13 @@ impl Bases {
         self.commits.get(path)?.get(blob)
     }
 
+    /// The content of `path` at `commit` and what it was made on, if that commit is recorded by its id.
+    fn own(&self, path: &str, commit: &ObjectId) -> Option<(&String, u64)> {
+        let id = commit.to_hex();
+        let mut blobs = self.commits.get(path)?.iter();
+        blobs.find_map(|(blob, commits)| Some((blob, *commits.get(&id)?)))
+    }
+
     /// What the content `blob` that `commit` itself gave the path was made on.
     fn of(&self, path: &str, blob: &str, commit: &ObjectId) -> Option<u64> {
         let any = self.get(path, blob)?;
@@ -149,17 +157,24 @@ impl Bases {
         let mut read = None;
         for edit in edits {
             let (path, blob) = (edit.path, edit.blob);
+            // `Lineage::origins` passes over a merge that is not named where the commit below it is.
+            let commits = self.named(&path, &blob);
+            let told = commits.is_none_or(|c| c.contains_key(&edit.commit.to_hex()));
             match self.of(&path, &blob, &edit.commit) {
-                Some(had) if had == edit.base => continue,
+                Some(had) if had == edit.base && told => continue,
                 Some(_) => {}
                 None => {
                     self.put(&path, &blob, edit.base);
                     continue;
                 }
             }
-            let written = match &mut read {
-                Some(written) => written,
-                unread => unread.insert(written_locally(store, made.clone())?),
+            let (live, written) = match &mut read {
+                Some(read) => read,
+                unread => {
+                    let live = local_commits(store, made.clone())?;
+                    let written = written_by(store, &live)?;
+                    unread.insert((live, written))
+                }
             };
             let same = (path, blob);
             let others = written.get(&same).into_iter().flatten();
@@ -167,14 +182,19 @@ impl Bases {
             let mut each: BTreeMap<String, u64> = others
                 .filter_map(|id| Some((id.to_hex(), self.of(path, blob, id)?)))
                 .collect();
+            // A merge that kept its first side did not write the content, but has a record.
+            for (id, base) in self.named(path, blob).into_iter().flatten() {
+                if live.contains(&parse_id(id)?) {
+                    each.insert(id.clone(), *base);
+                }
+            }
             each.insert(edit.commit.to_hex(), edit.base);
             // A commit that no branch reaches, as on a detached HEAD, is not among them: what counts for it must not go up.
             let all = each.values().copied().chain(self.get(path, blob));
             let lowest = all.min().unwrap_or(edit.base);
-            each.retain(|_, base| *base != lowest);
             self.forget(path, blob);
             self.put(path, blob, lowest);
-            if !each.is_empty() {
+            if each.values().any(|base| *base != lowest) {
                 let named = self.commits.entry(path.clone()).or_default();
                 named.insert(blob.clone(), each);
             }
@@ -231,16 +251,16 @@ impl<'a> MadeOn<'a> {
         }
     }
 
-    /// What the `content` that `path` has at the commit `at` was made on, by whichever commit under it made it.
+    /// What the `content` that `path` has at the commit `at` was made on, by the commit under it that it is from.
     pub(crate) fn of(&mut self, at: ObjectId, path: &str, content: &str) -> Result<Option<u64>> {
-        let bases = self.bases()?;
+        let bases = Self::read(&mut self.bases, self.store)?;
         let any = bases.get(path, content);
         if bases.named(path, content).is_none() {
             return Ok(any);
         }
         Ok(match self.origin(at, path)? {
             Some(Origin::Local(commit, blob)) if blob == content => {
-                self.bases()?.of(path, content, &commit)
+                Self::read(&mut self.bases, self.store)?.of(path, content, &commit)
             }
             _ => any,
         })
@@ -250,16 +270,18 @@ impl<'a> MadeOn<'a> {
     /// where the server's own commits left it so, or the commit has no record.
     pub(crate) fn of_local(&mut self, at: ObjectId, path: &str) -> Result<Option<u64>> {
         Ok(match self.origin(at, path)? {
-            Some(Origin::Local(commit, blob)) => self.bases()?.of(path, &blob, &commit),
+            Some(Origin::Local(commit, blob)) => {
+                Self::read(&mut self.bases, self.store)?.of(path, &blob, &commit)
+            }
             _ => None,
         })
     }
 
-    fn bases(&mut self) -> Result<&Bases> {
-        Ok(match &mut self.bases {
+    fn read<'b>(bases: &'b mut Option<Bases>, store: &LocalStore) -> Result<&'b Bases> {
+        Ok(match bases {
             Some(bases) => bases,
             unread => {
-                let shared = self.store.repo().objects().dir().ancestors().nth(2);
+                let shared = store.repo().objects().dir().ancestors().nth(2);
                 let file = shared.context("the folder of the store")?.join(BASES);
                 unread.insert(Bases::read(&file)?)
             }
@@ -267,11 +289,12 @@ impl<'a> MadeOn<'a> {
     }
 
     fn origin(&mut self, at: ObjectId, path: &str) -> Result<Option<Origin>> {
+        let bases = Self::read(&mut self.bases, self.store)?;
         let lineage = match &mut self.lineage {
             Some(lineage) => lineage,
             unread => unread.insert(Lineage::new(self.store)?),
         };
-        let mut origins = lineage.origins(at, BTreeSet::from([path.to_string()]))?;
+        let mut origins = lineage.origins(bases, at, BTreeSet::from([path.to_string()]))?;
         Ok(origins.remove(path))
     }
 }
@@ -311,16 +334,23 @@ fn written(store: &LocalStore, id: &ObjectId) -> Result<BTreeMap<String, String>
     changes(store, first, id)
 }
 
-/// The commits that the server lacks, under the local branches and `also`, by each path and content key they wrote.
-fn written_locally(
-    store: &LocalStore,
-    also: Vec<ObjectId>,
-) -> Result<HashMap<(String, String), Vec<ObjectId>>> {
+/// The commits that the server lacks, under the local branches and `also`.
+fn local_commits(store: &LocalStore, also: Vec<ObjectId>) -> Result<HashSet<ObjectId>> {
     let held = store.on_server()?;
     let mut tips = also;
     tips.extend(store.heads()?.into_iter().map(|(_, id)| id));
+    let mut found = store.reach(tips)?;
+    found.retain(|id| !held.contains(id));
+    Ok(found)
+}
+
+/// The `commits` by each path and content key they wrote.
+fn written_by(
+    store: &LocalStore,
+    commits: &HashSet<ObjectId>,
+) -> Result<HashMap<(String, String), Vec<ObjectId>>> {
     let mut found: HashMap<_, Vec<ObjectId>> = HashMap::new();
-    for id in store.reach(tips)?.iter().filter(|id| !held.contains(id)) {
+    for id in commits {
         for change in written(store, id)? {
             found.entry(change).or_default().push(*id);
         }
@@ -377,13 +407,17 @@ impl<'a> Lineage<'a> {
     }
 
     /// Where each of `paths` has its content at `start` from. A merge is followed into the parent it took the path
-    /// from, one the server has first: what it takes is no local change. A path no commit ever had is left out.
+    /// from, one the server has first: what it takes is no local change. Local content is from the first commit on the
+    /// way that `bases` names, such as a merge concluded with it: that choice is what it is made on since. A path no
+    /// commit ever had is left out.
     fn origins(
         &mut self,
+        bases: &Bases,
         start: ObjectId,
         paths: BTreeSet<String>,
     ) -> Result<BTreeMap<String, Origin>> {
         let mut found = BTreeMap::new();
+        let mut named: BTreeMap<String, Origin> = BTreeMap::new();
         let mut todo = vec![(start, paths)];
         while let Some((id, mut paths)) = todo.pop() {
             if paths.is_empty() {
@@ -392,6 +426,13 @@ impl<'a> Lineage<'a> {
             if self.held.contains(&id) {
                 found.extend(paths.into_iter().map(|p| (p, Origin::Server(id))));
                 continue;
+            }
+            for path in &paths {
+                if let Some((blob, _)) = bases.own(path, &id)
+                    && !named.contains_key(path)
+                {
+                    named.insert(path.clone(), Origin::Local(id, blob.clone()));
+                }
             }
             let mut left = BTreeMap::new();
             for (parent, changed) in self.links(id)? {
@@ -404,6 +445,11 @@ impl<'a> Lineage<'a> {
                     .collect();
             }
             found.append(&mut left);
+        }
+        for (path, first) in named {
+            if matches!(found.get(&path), Some(Origin::Local(..))) {
+                found.insert(path, first);
+            }
         }
         Ok(found)
     }
@@ -436,11 +482,27 @@ pub fn record_commit(
     let mut changes = written(store, made)?;
     changes.retain(|path, _| replaced.is_some() || index.entries.contains_key(path));
     let below = match replaced.or(commit.parents.first().copied()) {
-        Some(start) => Lineage::new(store)?.origins(start, changes.keys().cloned().collect())?,
+        Some(start) => {
+            let paths = changes.keys().cloned().collect();
+            Lineage::new(store)?.origins(&Bases::load(ws)?, start, paths)?
+        }
         None => BTreeMap::new(),
     };
     Bases::edit(ws, |bases| {
         let mut edits = Vec::new();
+        // What an amended merge recorded for a file that it has as its first parent does is no change of it.
+        if let Some(old) = &replaced {
+            for path in bases.commits.keys().filter(|p| !changes.contains_key(*p)) {
+                let now = content_at(store, made, path).unwrap_or_else(|| DELETED.to_string());
+                let own = bases.own(path, old).filter(|(blob, _)| **blob == now);
+                edits.extend(own.map(|(_, base)| Edit {
+                    commit: *made,
+                    path: path.clone(),
+                    blob: now.clone(),
+                    base,
+                }));
+            }
+        }
         for (path, blob) in changes {
             let known = state.get(&path);
             let base = match below.get(&path) {
@@ -552,7 +614,7 @@ pub fn adopt_replayed(
     }
     if !missing.is_empty() {
         let paths = missing.iter().map(|(path, _)| path.clone()).collect();
-        let below = Lineage::new(store)?.origins(on, paths)?;
+        let below = Lineage::new(store)?.origins(&bases, on, paths)?;
         let mut landed = Vec::new();
         for (path, blob) in missing {
             match below.get(&path) {
@@ -604,10 +666,10 @@ pub fn record_choices(
         return Ok(());
     }
     let paths: BTreeSet<String> = chosen.keys().cloned().collect();
-    let mut lineage = Lineage::new(store)?;
+    let (known, mut lineage) = (Bases::load(ws)?, Lineage::new(store)?);
     let sides = [
-        lineage.origins(ours, paths.clone())?,
-        lineage.origins(theirs, paths)?,
+        lineage.origins(&known, ours, paths.clone())?,
+        lineage.origins(&known, theirs, paths)?,
     ];
     let [mine, other] = &sides;
     let merged = merges && at.map_or(Ok(true), |at| store.reaches(theirs, &at))?;
@@ -679,7 +741,8 @@ pub fn record_kept(
         return Ok(());
     }
     let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
-    let mut origins = Lineage::new(store)?.origins(tip, kept.iter().cloned().collect())?;
+    let paths = kept.iter().cloned().collect();
+    let mut origins = Lineage::new(store)?.origins(&Bases::load(ws)?, tip, paths)?;
     let mut edits = Vec::new();
     for entry in snap.iter().filter(|e| e.mode == api::Mode::Exclusive) {
         if let Some(Origin::Local(commit, blob)) = origins.remove(&entry.path) {
@@ -697,7 +760,7 @@ pub fn record_kept(
 /// Forgets the records of what a push sent, except those of content that a local commit the server still lacks, on any
 /// branch, has too.
 pub fn forget_pushed(ws: &Workspace, store: &LocalStore, writes: &[Written]) -> Result<()> {
-    let needed = written_locally(store, Vec::new())?;
+    let needed = written_by(store, &local_commits(store, Vec::new())?)?;
     Bases::edit(ws, |bases| {
         for w in writes {
             for (path, gone) in &w.paths {
@@ -776,7 +839,7 @@ pub fn stale_in_commits(
             .filter(|(path, blob)| snaps.get(at, path).is_some_and(|now| now.content != *blob))
             .map(|(path, blob)| (path.clone(), blob))
             .collect();
-        for (path, origin) in lineage.origins(below, blobs.keys().cloned().collect())? {
+        for (path, origin) in lineage.origins(&bases, below, blobs.keys().cloned().collect())? {
             let Origin::Server(server) = origin else {
                 continue;
             };
@@ -834,7 +897,7 @@ pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) ->
     // A path a commit of the branch already changed, say by deleting it, is not new: that commit has its record.
     if let Some(tip) = store.tip(&branch)? {
         let paths = fresh.keys().map(|p| (*p).clone()).collect();
-        let below = Lineage::new(&store)?.origins(tip, paths)?;
+        let below = Lineage::new(&store)?.origins(&Bases::default(), tip, paths)?;
         fresh.retain(|p, _| !matches!(below.get(*p), Some(Origin::Local(..))));
     }
     let Some(at) = store.published(&branch)?.filter(|_| !fresh.is_empty()) else {

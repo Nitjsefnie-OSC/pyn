@@ -1692,9 +1692,10 @@ fn require_locks<'a>(
     missing: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
     let api = backend.pyn_server("commit")?;
+    let mut branch = api.branch.as_deref();
     let (mut shared, mut unlocked) = (Vec::new(), Vec::new());
     for path in missing {
-        match has_no_lock(api, path)? {
+        match has_no_lock(api, &mut branch, path)? {
             true => shared.push(format!("\t{path}")),
             false => unlocked.push(format!("\t`pyn lock {path}`")),
         }
@@ -1708,11 +1709,12 @@ fn require_locks<'a>(
     if shared.is_empty() || !op.merges() {
         return Ok(());
     }
-    let lacks = match &api.branch {
+    let deleted = branch.is_none() && api.branch.is_some();
+    let lacks = match branch {
         None => "this branch".to_string(),
         Some(branch) => {
             let changed = crate::edit_base::changed_locally(store, &[orig])?;
-            if !changed.contains(POLICY_PATH) || *branch != crate::branch::server_default(api)? {
+            if !changed.contains(POLICY_PATH) || branch != crate::branch::server_default(api)? {
                 return Ok(());
             }
             format!("this branch's change of {POLICY_PATH}")
@@ -1722,10 +1724,14 @@ fn require_locks<'a>(
         true => "pyn merge",
         false => "pyn pull",
     };
+    // The branch lacks what a pull fetched from a deleted one, so a push would be refused.
+    let publish = match deleted && !op.by_merge {
+        true => "",
+        false => ", publish the branch with `pyn push`, then start again",
+    };
     bail!(
-        "the server does not have {lacks} yet, which decides whether an exclusive file that both sides changed needs \
-         your lock to be concluded:\n{}\ngive this up with `{command} --abort`, publish the branch with `pyn push`, \
-         then start again",
+        "the server does not have {lacks}, which decides whether an exclusive file that both sides changed needs your \
+         lock to be concluded:\n{}\ngive this up with `{command} --abort`{publish}",
         shared.join("\n")
     )
 }

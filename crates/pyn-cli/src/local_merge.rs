@@ -1827,9 +1827,6 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 run.step(run.tip, logged("rebase (continue)", &record.message));
-                if !more_melds(&run) {
-                    let _ = std::fs::remove_dir_all(meld_dir(ws));
-                }
             } else if tree == repo.commit(&tip)?.tree {
                 run.dropped += 1;
             } else {
@@ -1887,6 +1884,10 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 (false, at),
                 &resolved,
             )?;
+            // Last: until here a failure leaves the squash chain to be continued.
+            if cmd.melds() && !more_melds(&run) {
+                let _ = std::fs::remove_dir_all(meld_dir(ws));
+            }
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);
             start.halt = cmd == Cmd::Edit;

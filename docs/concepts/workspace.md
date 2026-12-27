@@ -922,14 +922,20 @@ some branches exist only here, some only on the server, and the remote-tracking 
   `push.default=simple` does; `pyn push [-u] origin <local>[:<remote>]` names the branches. `pyn push --delete <branch>` and
   `pyn push origin :<branch>` delete a branch on the server (whatever its state) and its remote-tracking ref.
   A push to a branch the server does not have creates it in the same push (from the first new commit's parent, which the
-  server must have) and prints ` * [new branch]`; `pyn push -u origin <branch>` also sets the upstream. A new branch with no
-  commit of its own is refused, because the server creates a branch only from pushed commits.
+  server must have) and prints ` * [new branch]`; `pyn push -u origin <branch>` also sets the upstream. A branch with no commit
+  that the server lacks is created at its tip. `Everything up-to-date` means that the server has the branch: a push asks for it.
+- The server judges the push of a branch it does not have by the policy and the versions at the commit the branch starts from,
+  but it grants locks by the default branch's until it has the branch. When the push needs a lock that can only be had then,
+  because the default branch shares the file by now or has another version of it, the refusal names the commands that publish the
+  branch at that commit; after them `pyn lock` works and the push goes through.
 - A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update`
   refuses on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
   `pyn merge <branch>` is still the server's merge of two server branches.
 - When the server branch a local one follows is deleted, `pyn status` says the upstream is gone, as git does (`[gone]` with
   `-sb`), and reports the local state with the default branch's modes and locks. Other reads and `pyn lock` answer from the
-  default branch in the same way, and `pyn update` refuses.
+  default branch in the same way, and `pyn update` refuses. `pyn push` publishes the branch again, with the commits it had, which
+  need no new lock, and the unpublished ones; it is refused as `non-fast-forward` while the local branch lacks commits last fetched
+  from the deleted one. `pyn rebase`, `cherry-pick` and `revert` go on working on it.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### The reflog

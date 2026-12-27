@@ -543,7 +543,8 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   not part of the merge cannot be staged meanwhile. A resolved exclusive path needs the person's live lock to be concluded
   (`pyn lock <path>`; the message names it); nothing is committed without it, except for taking the file as the server's tip has
   it when a local commit changed it, which needs none to conclude. The push of that local commit does, or can leave the
-  change out (see [push](workspace.md#local-commits)). `pyn fetch`, `pull`, `push`, `reset`, `switch` and
+  change out (see [push](workspace.md#local-commits)). A file the server shares has no lock and
+  [needs none](merging.md#merges-in-a-workspace-with-local-commits). `pyn fetch`, `pull`, `push`, `reset`, `switch` and
   `update` are refused while it is in progress.
 - **Rebase.** The same record holds the replay: the commits done, the one being applied and those still to come. A conflict
   stops it at that commit, with its clean changes and the markers in the working tree, `--ours` being the fetched side and

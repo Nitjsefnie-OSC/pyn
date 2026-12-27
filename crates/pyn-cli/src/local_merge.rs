@@ -22,7 +22,7 @@ use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
     CaseMove, Conflict, Joined, Judge, Rejected, Sides as Entries, Step, api_mode, case_moves,
-    dirty_paths, my_locks,
+    dirty_paths, has_no_lock, my_locks,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::policy::POLICY_PATH;
@@ -649,7 +649,7 @@ fn conflict_lines(conflicts: &BTreeMap<Vec<u8>, Conflict>, kept: &[String]) -> (
 
 const RESOLVE: &str = "fix conflicts, stage each with `pyn add <path>` (a file you deleted is staged the same way), then run `pyn commit`";
 const SIDES: &str = "hint: To keep the version of a file on one side, use `pyn checkout --ours|--theirs -- <path>`.";
-const LOCKS: &str = "hint: An exclusive file needs its lock to be concluded: choose a side, then `pyn lock <path>`.";
+const LOCKS: &str = "hint: An exclusive file needs its lock to be concluded, unless the server shares it: choose a side, then `pyn lock <path>`.";
 
 fn sides_of(conflicts: &BTreeMap<Vec<u8>, Conflict>) -> Result<BTreeMap<String, Sides>> {
     conflicts
@@ -1682,6 +1682,50 @@ fn concludes_unlocked(
     Ok(same)
 }
 
+/// Refuses to conclude `op`, whose local tip was `orig`, without the locks of `missing`. A file the server shares needs
+/// none, now or at the push, unless that is judged by what the server lacks: the branch itself, or its policy change.
+fn require_locks<'a>(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    (op, orig): (&LocalOp, ObjectId),
+    missing: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let api = backend.pyn_server("commit")?;
+    let (mut shared, mut unlocked) = (Vec::new(), Vec::new());
+    for path in missing {
+        match has_no_lock(api, path)? {
+            true => shared.push(format!("\t{path}")),
+            false => unlocked.push(format!("\t`pyn lock {path}`")),
+        }
+    }
+    if !unlocked.is_empty() {
+        bail!(
+            "an exclusive file that both sides changed needs your lock to be concluded; take it with:\n{}\nthen commit again",
+            unlocked.join("\n")
+        );
+    }
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let lacks = if api.branch.is_none() {
+        "this branch".to_string()
+    } else if crate::edit_base::changed_locally(store, &[orig])?.contains(POLICY_PATH) {
+        format!("this branch's change of {POLICY_PATH}")
+    } else {
+        return Ok(());
+    };
+    let command = match op.by_merge {
+        true => "pyn merge",
+        false => op.op.command(),
+    };
+    bail!(
+        "the server does not have {lacks} yet, which decides whether an exclusive file that both sides changed needs \
+         your lock to be concluded:\n{}\ngive this up with `{command} --abort`, publish the branch with `pyn push`, \
+         then start again",
+        shared.join("\n")
+    )
+}
+
 fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
@@ -1702,17 +1746,8 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
         .collect();
     if !exclusive.is_empty() {
         let mine = my_locks(backend)?;
-        let missing: Vec<String> = exclusive
-            .iter()
-            .filter(|p| !mine.contains(**p))
-            .map(|p| format!("\t`pyn lock {p}`"))
-            .collect();
-        if !missing.is_empty() {
-            bail!(
-                "an exclusive file that both sides changed needs your lock to be concluded; take it with:\n{}\nthen commit again",
-                missing.join("\n")
-            );
-        }
+        let missing = exclusive.into_iter().filter(|p| !mine.contains(*p));
+        require_locks(backend, &store, (&op, orig), missing)?;
     }
     let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
     let landing = (state.branch.as_str(), &[orig, theirs][..]);

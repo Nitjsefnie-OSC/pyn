@@ -1340,6 +1340,22 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
         .collect())
 }
 
+/// Whether the server has no lock for `path` because it is shared, by the policy of the branch `api` names and by the
+/// default branch's. It says so only when asked for one: the base here is no file's, so asking never takes the lock.
+/// Any other answer, or none, is a no.
+pub(crate) fn has_no_lock(api: &Api, path: &str) -> Result<bool> {
+    let body = api::CheckoutRequest {
+        path: path.to_string(),
+        base_commit: None,
+        base_revision: Some(0),
+        branch: api.branch.clone(),
+        take_over: false,
+    };
+    let call = api.request(Method::POST, &api.repo_route("/checkout")?);
+    let answer = api.send(call.json(&body));
+    Ok(answer.is_err_and(|e| is_code(&e, "not_exclusive")))
+}
+
 /// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.
 pub(crate) type Listing = (Option<u64>, HashMap<String, bool>);
 

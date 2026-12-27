@@ -58,6 +58,8 @@ Goal: finish a `pyn pull` or `pyn merge` that stopped because both sides changed
    pyn lock Content/Maps/Arena.umap
    ```
 
+   If it answers `not_exclusive`, the server shares the file: go on without the lock.
+
 5. Conclude the merge:
 
    ```bash

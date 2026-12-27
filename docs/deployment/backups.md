@@ -193,9 +193,11 @@ receive `PYN_DATABASE_URL` on their command line; on a host other users can insp
 file instead of the URL.
 
 The release image sets `PYN_DATA_DIR=/data`, which is refused beside a bucket, so a containerised `SERVER_BIN` for a
-bucket deployment must unset it, for example
-`SERVER_BIN="docker run --rm --env-file /etc/pyn/backup.env -v /srv/pyn-backups:/srv/pyn-backups --entrypoint env <image> -u PYN_DATA_DIR pyn-server"`.
-The container writes as uid 10001, so that user needs write access to a directory copy.
+bucket deployment needs the empty line `PYN_DATA_DIR=` in its environment file, next to `PYN_S3_*`, for example
+`SERVER_BIN="docker run --rm --env-file /etc/pyn/backup.env -v /srv/pyn-backups:/srv/pyn-backups <image>"`. The images of
+v0.4.7 and earlier refuse the empty value too: for them, end the command with
+`--entrypoint env <image> -u PYN_DATA_DIR pyn-server` instead of `<image>`. The container writes as uid 10001, so that
+user needs write access to a directory copy.
 
 A containerised `SERVER_BIN` also connects to the database: `prune-backup-objects` at the end of each backup,
 `check-objects` and `prune-deleted-objects` during a restore. Give the container `PYN_DATABASE_URL`, any
@@ -245,13 +247,14 @@ loading or checking fails. Into an empty database a failed check leaves the load
 #### With the bundled database
 
 Provisional: not yet run against a Docker deployment. The Compose files' database publishes no port, so the dump and the
-server commands run inside the Compose project. From the folder that holds the Compose file and `.env`, with the `PYN_S3_*` settings in `.env` and the override that
-[unsets `PYN_DATA_DIR`](several-copies.md#several-copies-on-a-bucket) in place:
+server commands run inside the Compose project. From the folder that holds the Compose file and `.env`, with the
+[bucket settings](several-copies.md#several-copies-on-a-bucket) in `.env`, the empty `PYN_DATA_DIR=` included (or the
+override that page gives for v0.4.7 and earlier, which these commands use too):
 
 ```bash
 export PYN_DATABASE_URL="postgres://pyn:$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt"
 export PG_DUMP="docker compose exec -T db pg_dump"
-export SERVER_BIN="docker compose run --rm --no-deps -T --user $(id -u):$(id -g) -v /srv/pyn-backups:/srv/pyn-backups --entrypoint env server -u PYN_DATA_DIR pyn-server"
+export SERVER_BIN="docker compose run --rm --no-deps -T --user $(id -u):$(id -g) -v /srv/pyn-backups:/srv/pyn-backups server"
 mkdir -p /srv/pyn-backups
 /path/to/pyn/scripts/backup-bucket.sh /srv/pyn-backups
 ```

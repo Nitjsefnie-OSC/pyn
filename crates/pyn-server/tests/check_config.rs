@@ -276,6 +276,26 @@ fn a_policy_file_and_secret_files_are_read_like_the_real_start() {
 }
 
 #[test]
+fn an_empty_data_directory_goes_with_a_bucket_and_stops_a_server_without_one() {
+    let output = check(&[
+        ("PYN_DATA_DIR", ""),
+        ("PYN_S3_BUCKET", "b"),
+        ("PYN_S3_ENDPOINT", "https://s3.example"),
+        ("PYN_S3_ACCESS_KEY_ID", "x"),
+        ("PYN_S3_SECRET_ACCESS_KEY", "x"),
+    ]);
+    assert!(output.status.success(), "{}", out(&output));
+    let output = check(&[("PYN_DATA_DIR", "")]);
+    assert_eq!(output.status.code(), Some(1), "{}", out(&output));
+    let found = problems(&output);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("PYN_DATA_DIR") && found[0].contains("PYN_S3_BUCKET"),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn several_copies_need_a_database_and_shared_storage() {
     let output = check(&[("PYN_INSTANCES", "2")]);
     assert!(problems(&output)[0].starts_with("PYN_INSTANCES above 1 needs"));

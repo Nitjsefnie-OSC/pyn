@@ -70,7 +70,8 @@ services:
       # Verifies the bundled database's certificate and its name
       PYN_DATABASE_URL: postgres://pyn:${POSTGRES_PASSWORD}@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt
       PYN_SECRET_KEY: ${PYN_SECRET_KEY:?set PYN_SECRET_KEY in .env (openssl rand -hex 32)}
-      PYN_DATA_DIR: /data
+      # With a bucket (PYN_S3_*), set PYN_DATA_DIR= (empty) in .env
+      PYN_DATA_DIR: ${PYN_DATA_DIR-/data}
     ports:
       - "${PYN_PUBLISH:-127.0.0.1:7878}:7878"
     volumes:

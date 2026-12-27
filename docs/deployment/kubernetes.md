@@ -99,7 +99,7 @@ A server that cannot reach PostgreSQL or the bucket when it starts exits with th
 
 Size PostgreSQL's connection limit for every copy of every slot together, and add the lifecycle rule that aborts incomplete multipart uploads ([several copies on a bucket](several-copies.md#several-copies-on-a-bucket)).
 
-The image sets `PYN_DATA_DIR=/data`, which the server refuses together with a bucket. The chart therefore starts the server through `env -u PYN_DATA_DIR pyn-server` when it uses a bucket; `server.unsetDataDir: false` drops that.
+The image sets `PYN_DATA_DIR=/data`, which the server refuses together with a bucket (an empty value counts as unset). The chart therefore starts the server through `env -u PYN_DATA_DIR pyn-server` when it uses a bucket; `server.unsetDataDir: false` drops that.
 
 Other settings go in `server.env` as plain values (any `PYN_*` from [configuration](../configuration.md)) or `server.extraEnv` for entries that read a Secret. Email is `smtp.*` with the user and password by Secret reference ([email](compose.md#email)).
 

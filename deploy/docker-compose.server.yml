@@ -123,7 +123,8 @@ services:
       # Verifies the bundled database's certificate and its name
       PYN_DATABASE_URL: postgres://pyn:${POSTGRES_PASSWORD}@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt
       PYN_SECRET_KEY: ${PYN_SECRET_KEY:?set PYN_SECRET_KEY in .env (openssl rand -hex 32)}
-      PYN_DATA_DIR: /data
+      # With a bucket (PYN_S3_*), set PYN_DATA_DIR= (empty) in .env
+      PYN_DATA_DIR: ${PYN_DATA_DIR-/data}
       # Encrypted by default: the server also listens with TLS 1.3 on 7879 with the certificate tls-init made. PYN_INTERNAL_TLS= (empty) is the opt-out.
       PYN_TLS_ADDR: ${PYN_INTERNAL_TLS-0.0.0.0:7879}
       PYN_TLS_CERT_FILE: /run/pyn-tls/server.crt

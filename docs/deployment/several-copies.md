@@ -43,21 +43,18 @@ PostgreSQL. The example is DigitalOcean Spaces; another provider changes only th
    PYN_S3_BUCKET=my-pyn-space
    PYN_S3_ACCESS_KEY_ID_FILE=/run/secrets/spaces_key_id
    PYN_S3_SECRET_ACCESS_KEY_FILE=/run/secrets/spaces_secret
+   PYN_DATA_DIR=
    ```
 
-   The container image sets `PYN_DATA_DIR=/data`, and the shipped Compose files set it too. The server refuses it beside
-   a bucket, even empty, so removing the line from the Compose file is not enough. Start the server without it, with a
-   `docker-compose.override.yml` next to the Compose file:
-
-   ```yaml
-   services:
-     server:
-       entrypoint: [env, -u, PYN_DATA_DIR, pyn-server]
-   ```
+   The empty `PYN_DATA_DIR=` is needed in every container: the image sets it to `/data`, which the server refuses beside
+   a bucket, and an empty value counts as unset there. With the shipped Compose files these lines go in `.env`; in your
+   own service definitions set it the same way (the [Helm chart](kubernetes.md) takes care of it). The images of
+   v0.4.7 and earlier refuse the empty value and their Compose files ignore it: they need
+   `entrypoint: [env, -u, PYN_DATA_DIR, pyn-server]` under `server` in a `docker-compose.override.yml` next to the Compose
+   file, which keeps working with later releases.
 
    The shipped files also set `PYN_DATABASE_URL` to their bundled database, and a value in `.env` does not replace it: to
-   use another database, set it under `environment:` of `server` in the same override. In your own service definitions,
-   unset `PYN_DATA_DIR` the same way (the [Helm chart](kubernetes.md) already does).
+   use another database, set it under `environment:` of `server` in a `docker-compose.override.yml`.
 
    Use `https://<region>.digitaloceanspaces.com` as the endpoint (without the Space's name: with the default
    virtual-host addressing the server puts the bucket in front of the host itself). Keep `PYN_S3_PATH_STYLE` unset for
@@ -130,8 +127,8 @@ Cutover from a data directory to a bucket:
    `docker compose run --rm -e PYN_S3_ENDPOINT=... server migrate-objects --from-data-dir /data --to-s3 --verify`
    with the data volume mounted.
 4. Run it once more: it should report `copied: 0` and `failed: 0`.
-5. Switch the configuration: set `PYN_S3_*` and unset `PYN_DATA_DIR` (the server refuses both together; in a container
-   see the override [above](#several-copies-on-a-bucket)), then start the server. Check `GET /v1/admin/settings` shows `storage` kind `s3` and clone a repository.
+5. Switch the configuration: set `PYN_S3_*` and unset `PYN_DATA_DIR`, or in a container set it empty
+   ([above](#several-copies-on-a-bucket)), since the server refuses a data directory beside a bucket. Then start the server. Check `GET /v1/admin/settings` shows `storage` kind `s3` and clone a repository.
 6. Keep the old directory until you have used the new store for a while; it is untouched and the way back
    (`--from-s3 --to-data-dir /data`) works the same way.
 

@@ -16,6 +16,7 @@ use crate::git_home::clean_message;
 use crate::git_home::meld;
 use crate::git_home::todo::{Cmd, Flag, Item};
 use crate::incoming::{self, Blocked, Held, Seen};
+use crate::local_branch_merge::listed_modes;
 use crate::local_branches::DETACHED;
 use crate::local_commit::{author, logged, signature};
 use crate::local_refs::{Moves, Reason};
@@ -1683,7 +1684,9 @@ fn concludes_unlocked(
 }
 
 /// Refuses to conclude `op`, whose local tip was `orig`, without the locks of `missing`. A file the server shares needs
-/// none, now or at the push, unless that is judged by what the server lacks: the branch itself, or its policy change.
+/// none, unless the push is judged by another policy than the server answers by: that of the commit a new branch starts
+/// from, or an unpublished one on the default branch. That asks for the lock of a file the server has, and, only in a
+/// merge commit, of one that the push adds.
 fn require_locks<'a>(
     backend: &dyn Backend,
     store: &LocalStore,
@@ -1694,7 +1697,7 @@ fn require_locks<'a>(
     let (mut shared, mut unlocked) = (Vec::new(), Vec::new());
     for path in missing {
         match has_no_lock(api, path)? {
-            true => shared.push(format!("\t{path}")),
+            true => shared.push(path),
             false => unlocked.push(format!("\t`pyn lock {path}`")),
         }
     }
@@ -1707,22 +1710,52 @@ fn require_locks<'a>(
     if shared.is_empty() {
         return Ok(());
     }
-    let lacks = if api.branch.is_none() {
-        "this branch".to_string()
-    } else if crate::edit_base::changed_locally(store, &[orig])?.contains(POLICY_PATH) {
-        format!("this branch's change of {POLICY_PATH}")
-    } else {
-        return Ok(());
-    };
     let command = match op.by_merge {
         true => "pyn merge",
         false => op.op.command(),
+    };
+    let lines = |paths: &[&String]| {
+        let lines: Vec<String> = paths.iter().map(|p| format!("\t{p}")).collect();
+        lines.join("\n")
+    };
+    if api.branch.is_none() {
+        let tip = op.tip.as_deref().map_or(Ok(orig), id_of)?;
+        let modes = listed_modes(backend, store, &[tip])?;
+        let mut held = shared.clone();
+        held.retain(|path| modes.get(*path) == Some(&false));
+        if !held.is_empty() {
+            bail!(
+                "this branch starts from a commit whose policy asks for your lock of an exclusive file that both sides \
+                 changed, and the server, which shares it by now, has no lock for it:\n{}\ngive this up with \
+                 `{command} --abort`, run `pyn fetch` and `pyn rebase origin/{}`{}, then start again",
+                lines(&held),
+                crate::branch::server_default(api)?,
+                if op.merges() {
+                    " here and on the merged branch"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    if !op.merges() {
+        return Ok(());
+    }
+    let lacks = match &api.branch {
+        None => "this branch".to_string(),
+        Some(branch) => {
+            let changed = crate::edit_base::changed_locally(store, &[orig])?;
+            if !changed.contains(POLICY_PATH) || *branch != crate::branch::server_default(api)? {
+                return Ok(());
+            }
+            format!("this branch's change of {POLICY_PATH}")
+        }
     };
     bail!(
         "the server does not have {lacks} yet, which decides whether an exclusive file that both sides changed needs \
          your lock to be concluded:\n{}\ngive this up with `{command} --abort`, publish the branch with `pyn push`, \
          then start again",
-        shared.join("\n")
+        lines(&shared)
     )
 }
 

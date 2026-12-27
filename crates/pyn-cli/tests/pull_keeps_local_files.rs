@@ -814,6 +814,48 @@ fn an_edit_of_a_shared_file_updated_on_its_own_moves_with_a_new_branch_and_a_sta
 }
 
 #[test]
+fn a_shared_file_updated_to_one_side_of_a_merge_is_committed_and_pushed() {
+    let path = "Source/a.cpp";
+    let text = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n");
+    let walk = |numbers: bool, side: &str| {
+        let case = format!("numbers {numbers}, merged as {side}");
+        let env = match numbers {
+            true => start(),
+            false => start_without_shared_numbers(),
+        };
+        env.seed("alice", path, &text("1", "8"), None);
+        let ws = clone_with(&env, "ws", &[]);
+        let bob = clone_with(&env, "bob", &[]);
+        env.ok(&bob, "alice", &["switch", "-c", "feature"]);
+        commit(&env, &bob, path, &text("feature", "8"));
+        env.ok(&bob, "alice", &["push", "-u", "origin", "feature"]);
+        env.ok(&bob, "alice", &["switch", "main"]);
+        commit(&env, &bob, path, &text("main", "8"));
+        env.ok(&bob, "alice", &["push"]);
+        refused(&env, &bob, &["merge", "feature"]);
+        write(&bob, path, &text(side, "8"));
+        env.ok(&bob, "alice", &["add", path]);
+        env.ok(&bob, "alice", &["commit", "-m", "merge"]);
+        env.ok(&bob, "alice", &["push"]);
+
+        env.ok(&ws, "alice", &["update", path]);
+        assert_eq!(read(&ws, path), text(side, "8"), "{case}");
+        commit(&env, &ws, path, &text(side, "mine"));
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, path), text(side, "mine"), "{case}");
+    };
+    std::thread::scope(|scope| {
+        for numbers in [false, true] {
+            for side in ["main", "feature"] {
+                scope.spawn(move || walk(numbers, side));
+            }
+        }
+    });
+}
+
+#[test]
 fn a_lock_does_not_make_an_edit_of_the_older_map_win() {
     let (env, ws) = taken_map(true);
     env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]);

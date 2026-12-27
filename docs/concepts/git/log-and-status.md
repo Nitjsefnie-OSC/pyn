@@ -61,7 +61,8 @@ engine is the one `pyn diff` uses, including its `--stat` layout and the options
 
 `-<n>` is the same as `-n <n>`. `--all` starts from `HEAD` and every ref (`refs/`, including tags, remote-tracking branches and the
 stash), together with any revisions named. `--first-parent` follows only the first parent of each commit, with git's
-simplification when a path is given, and shows a merge's diff against its first parent. `--decorate[=short|full|auto|no]` (and git's boolean spellings;
+simplification when a path is given (with a range too, a merge can differ: see the differences below), and shows a merge's
+diff against its first parent. `--decorate[=short|full|auto|no]` (and git's boolean spellings;
 `--no-decorate`, the last of the two wins) names the refs at a commit after its id in `--oneline`, `oneline`, `short`, `medium`,
 `full`, `fuller` and `raw`; `%d` and `%D` always do, in the `full` form (`refs/heads/main`) under `--decorate=full`. Without a flag
 `log.decorate` decides (`short`, `full`, `auto`, `no`, git's booleans; a bare key is true, an unknown value is off) and
@@ -102,9 +103,14 @@ keep the configured/default width; an explicit numeric width applies to both.
 
 Differences from git:
 
-- With both a revision range that excludes history and a path, the choice of merge commits whose parents are on the excluded
-  side can differ from git's, which decides it while the walk is still marking commits as excluded. Ranges alone, and paths
-  alone, match.
+- With both a revision range that excludes history and a path, `pyn log` can list more commits than git. This happens at a
+  merge with a parent that is an ancestor of the excluded commit, but not that commit itself:
+  - If that parent has the path as the merge leaves it, pyn goes on into the other side of the merge. Git does so too or
+    stops there, depending on the commit dates.
+  - With `--first-parent`, if that parent is the first and the merge changed the path, pyn lists the merge. Git can leave
+    it out.
+
+  Ranges alone, and paths alone, match.
 - `--since` and `--until` only filter; git also stops walking at the first commit older than `--since`, which differs only for
   histories whose commit dates are not in order. A date git cannot read is `now`, as in git, and a time before 1970 counts as far in the future (git reads it as a huge unsigned number, so `--since="100 years ago"` shows nothing and `--until="100 years ago"` everything). Dates are read as git's `approxidate` reads them (`2 days ago`, `in 5 years`, `noon yesterday`, `Dec 25`, years from 2100 on, and `GIT_TEST_DATE_NOW` for the current time). A date git writes (an ISO or RFC 2822 form, `<seconds> <zone>`, `YYYYMMDDTHHMMSS`, a zone name such as `PST`) is read by a port of git's strict `parse_date_basic` first, so a month name, a time and a year with no day land two days before the first of the month, as in git. About one random multi-part string in a thousand still reads differently (a time followed directly by `.<digits>` after a relative phrase such as `3 weeks 1:02.3:04`, or a phrase with `never` followed by a relative amount, where git ends at the epoch).
 - `%d` does not hide `refs/notes/*` or other namespaces: they print by full name. Unlisted placeholders (`%C`, `%w`, `%<`,

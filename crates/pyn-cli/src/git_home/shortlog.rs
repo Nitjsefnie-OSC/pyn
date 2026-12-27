@@ -91,16 +91,24 @@ fn from_history(
     };
     let (mut include, mut hidden): (Vec<ObjectId>, HashSet<ObjectId>) =
         (Vec::new(), HashSet::new());
+    let mut excluded = Vec::new();
     for rev in &args.revs {
         if let Some(rest) = rev.strip_prefix('^') {
-            hidden.extend(git.reachable(&commit_of(rest)?)?);
+            let id = commit_of(rest)?;
+            hidden.extend(git.reachable(&id)?);
+            excluded.push(id);
         } else if let Some((a, b)) = rev.split_once("...") {
             let (a, b) = (commit_of(a)?, commit_of(b)?);
             let (from_a, from_b) = (git.reachable(&a)?, git.reachable(&b)?);
             hidden.extend(from_a.intersection(&from_b).copied());
+            if !args.paths.is_empty() {
+                excluded.extend(git.merge_bases(&a, &b)?);
+            }
             include.extend([a, b]);
         } else if let Some((a, b)) = rev.split_once("..") {
-            hidden.extend(git.reachable(&commit_of(a)?)?);
+            let a = commit_of(a)?;
+            hidden.extend(git.reachable(&a)?);
+            excluded.push(a);
             include.push(commit_of(b)?);
         } else {
             include.push(commit_of(rev)?);
@@ -114,6 +122,7 @@ fn from_history(
     }
     let spec = git.pathspec(cwd, &args.paths, false)?;
     let mut walk = git.repo.log_hiding(&include, hidden, spec)?;
+    walk.excluding(excluded);
     while let Some(entry) = walk.next_entry()? {
         let who = if args.committer {
             &entry.commit.committer

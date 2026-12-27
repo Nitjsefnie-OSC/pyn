@@ -119,3 +119,20 @@ fn a_pushed_commit_is_listed_above_the_commit_it_was_built_on() {
         "{log}"
     );
 }
+
+// git 2.56.0 lists only `after` for this history: the excluded commit has the file as the merge leaves it.
+#[test]
+fn a_path_limit_follows_a_merge_into_the_excluded_commit() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "side"]);
+    commit(&env, &ws, "Source/a.cpp", "two", "side one");
+    commit(&env, &ws, "Source/a.cpp", "one", "side two");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit(&env, &ws, "Source/b.cpp", "bee", "main one");
+    env.ok(&ws, "alice", &["merge", "side", "-m", "merge side"]);
+    commit(&env, &ws, "Source/a.cpp", "three", "after");
+    for range in [&["^HEAD~2", "HEAD"][..], &["HEAD~2..HEAD"]] {
+        let args = [&["log", "--format=%s"][..], range, &["--", "Source/a.cpp"]].concat();
+        assert_eq!(env.ok(&ws, "alice", &args), "after\n", "{range:?}");
+    }
+}

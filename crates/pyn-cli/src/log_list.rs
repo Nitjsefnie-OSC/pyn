@@ -248,11 +248,14 @@ impl<'a> Walk<'a> {
             None => store.tip(branch)?,
             from => from,
         };
-        let hidden = store.ancestors(resolve(&narrow.to)?)?;
+        let excluded = resolve(&narrow.to)?;
+        let hidden = store.ancestors(excluded)?;
         let spec = match &narrow.path {
             Some(path) if alone => Pathspec::new([path.as_str()]),
             _ => Pathspec::default(),
         };
+        let mut log = store.repo().log_hiding(head.as_slice(), hidden, spec)?;
+        log.excluding(excluded);
         let tips = match store.standalone() {
             true => Vec::new(),
             false => store.remote_heads()?.into_iter().map(|h| h.1).collect(),
@@ -262,7 +265,7 @@ impl<'a> Walk<'a> {
             store,
             narrow,
             scope,
-            log: store.repo().log_hiding(head.as_slice(), hidden, spec)?,
+            log,
             given: HashSet::new(),
             head,
             alone,

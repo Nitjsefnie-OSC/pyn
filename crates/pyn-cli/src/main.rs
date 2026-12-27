@@ -2839,6 +2839,9 @@ fn run(cli: Cli) -> Result<()> {
     };
     let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
+    if let Some(repo) = &repo {
+        local_branches::set_connected(&base, repo);
+    }
     let token = match alone {
         true => None,
         false => credentials::token_for(cli.token, &base)?,
@@ -3956,7 +3959,11 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 let l = taken
                     .map_err(|e| {
-                        if committed {
+                        let publish = |w| local_sync::lock_once_published(&backend, w, &path, &e);
+                        let publish = ws.as_ref().and_then(|w| publish(w).ok().flatten());
+                        if let Some(publish) = publish {
+                            e.context(publish)
+                        } else if committed {
                             stale_local_hint(e)
                         } else if edited {
                             changed_copy_hint(e)
@@ -6925,7 +6932,16 @@ fn local_base(
     if !store.unpublished(&branch)?.paths.contains_key(path) {
         return Ok((LockBase::at_revision(backend, path, known)?, false));
     }
-    let (Some(tip), Some(server)) = (store.tip(&branch)?, store.published(&branch)?) else {
+    let Some(tip) = store.tip(&branch)? else {
+        return Ok((LockBase::at_revision(backend, path, known)?, true));
+    };
+    let api = backend.pyn_server("lock")?;
+    let server = match store.base_on_server(api, api.branch.as_deref(), tip) {
+        Ok((_, at)) => at,
+        // A token for locks alone may not read the branches.
+        Err(_) => store.published(&branch)?,
+    };
+    let Some(server) = server else {
         return Ok((LockBase::at_revision(backend, path, known)?, true));
     };
     let mut heads = vec![tip];

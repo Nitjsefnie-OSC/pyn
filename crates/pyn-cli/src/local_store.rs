@@ -16,6 +16,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::local_refs::{Reason, Recorder};
+use crate::local_sync::is_code;
 use crate::localfile;
 use crate::standalone;
 use crate::workspace::{FileState, Workspace};
@@ -44,7 +45,14 @@ pub trait Remote {
 
 impl<T: Backend + ?Sized> Remote for T {
     fn fetch_commits(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {
-        self.commit_page(before, limit)
+        // Not `send`, which reads the default branch once the server has deleted the upstream.
+        let api = self.pyn_server("fetch")?;
+        let mut call = api.on_branch(api.get(&api.repo_route("/commits")?));
+        call = call.query(&[("limit", limit)]);
+        if let Some(before) = before {
+            call = call.query(&[("before", before)]);
+        }
+        api.answer(api.transport.send(call)?)?.json()
     }
 
     fn fetch_commit(&self, id: &str) -> Result<api::Commit> {
@@ -649,9 +657,14 @@ pub fn refresh<R: Remote + ?Sized>(remote: &R, ws: &Workspace) -> Result<()> {
     let store = LocalStore::open_or_create(ws, &branch)?;
     let fresh = store.tip(&branch)?.is_none().then(|| branch.clone());
     if let Some(server) = branch::server_branch(Some(ws)).or(fresh) {
-        store.sync_history(remote, (&server, &branch), &|tip| {
+        let synced = store.sync_history(remote, (&server, &branch), &|tip| {
             store.is_checked_out(remote, ws, tip)
-        })?;
+        });
+        match synced {
+            // The server has deleted the upstream, so nothing says where it is.
+            Err(e) if is_code(&e, "branch_not_found") => {}
+            synced => synced?,
+        }
     }
     store.store_checked_out(ws, &ws.load_state()?)
 }

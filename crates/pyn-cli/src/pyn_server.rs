@@ -162,10 +162,6 @@ impl Backend for PynServer {
         self.head_commit()
     }
 
-    fn commit_page(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {
-        self.commit_page_filtered(before, limit, &CommitFilter::default())
-    }
-
     fn commit_page_filtered(
         &self,
         before: Option<&str>,

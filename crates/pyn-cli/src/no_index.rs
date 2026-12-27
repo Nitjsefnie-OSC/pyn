@@ -69,7 +69,6 @@ impl Backend for Detached {
         list_files() -> Vec<api::FileEntry>;
         tree(path: Option<&str>) -> api::TreeListing;
         head_commit() -> Option<String>;
-        commit_page(before: Option<&str>, limit: usize) -> api::CommitPage;
         commit(id: &str) -> api::Commit;
         snapshot(commit: Option<&str>) -> (Option<String>, Vec<api::SnapshotEntry>);
         content(path: &str, revision: u64, probe: Option<usize>) -> Vec<u8>;

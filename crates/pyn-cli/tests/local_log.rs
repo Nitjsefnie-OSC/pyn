@@ -277,12 +277,17 @@ fn log_ref_keeps_what_the_server_has_by_the_name() {
         assert!(!kept.contains("local"), "{form:?}: {kept}");
     }
 
-    let id = env.ok(
-        &ws,
-        "alice",
-        &["log", "--ref", "v1.0", "-n", "1", "--format=%H"],
-    );
+    // The store has this commit, but nothing there says that the server has it: the branch is another one by now.
+    env.ok(&ws, "alice", &["switch", "-c", "moved"]);
+    commit(&env, &ws, "Source/b.cpp", "two", "moved");
+    env.ok(&ws, "alice", &["push", "-u", "origin", "moved"]);
+    let id = env.ok(&ws, "alice", &["log", "-n", "1", "--format=%H"]);
     let id = id.trim();
+    env.ok(&ws, "alice", &["switch", "main"]);
+    for args in [["branch", "-D", "moved"], ["branch", "moved", "main"]] {
+        env.ok(&env.dir("seed"), "alice", &args);
+    }
+    env.ok(&ws, "alice", &["fetch"]);
     env.take_requests();
     env.ok(&ws, "alice", &["log", id]);
     let asked = env.take_requests();

@@ -90,10 +90,8 @@ pub trait Backend {
         self.head_commit()
     }
 
-    /// Commits newest first, strictly older than `before` (an id or abbreviation) when given.
-    fn commit_page(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage>;
-
-    /// `commit_page` narrowed by the server's commit filters.
+    /// Commits newest first, strictly older than `before` (an id or abbreviation) when given, narrowed by the server's
+    /// commit filters.
     fn commit_page_filtered(
         &self,
         _before: Option<&str>,
@@ -218,9 +216,6 @@ mod tests {
             unimplemented!()
         }
         fn head_commit(&self) -> Result<Option<String>> {
-            unimplemented!()
-        }
-        fn commit_page(&self, _: Option<&str>, _: usize) -> Result<api::CommitPage> {
             unimplemented!()
         }
         fn commit(&self, _: &str) -> Result<api::Commit> {

@@ -213,7 +213,7 @@ impl<'a> Guard<'a> {
 
 fn edit_todo(ws: &Workspace, store: &LocalStore) -> Result<()> {
     local_merge::edit_todo(ws, |branch, todo| {
-        let published = store.published(branch)?;
+        let published = store.compared_to(branch)?;
         if published.is_none() && !store.standalone() {
             bail!("the rebase has no published tip");
         }
@@ -373,7 +373,7 @@ fn start(
     }
     let published = match only_on_server {
         true => Some(tip),
-        false => store.published_or_base(&branch)?,
+        false => store.compared_to(&branch)?,
     };
     if published.is_none() && !store.standalone() {
         bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");

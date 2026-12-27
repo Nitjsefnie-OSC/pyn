@@ -301,7 +301,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let onto = match store.published(&branch)? {
+    let onto = match store.compared_to(&branch)? {
         Some(onto) => onto,
         None if store.standalone() => tip,
         None => bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first"),

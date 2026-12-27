@@ -994,7 +994,7 @@ pub fn server_commits_under(
     branch: &str,
     heads: &[ObjectId],
 ) -> Result<Vec<ObjectId>> {
-    if store.published(branch)?.is_none() {
+    if store.compared_to(branch)?.is_none() {
         return Ok(Vec::new());
     }
     let known = store.on_server()?;

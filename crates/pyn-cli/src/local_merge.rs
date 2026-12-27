@@ -225,6 +225,14 @@ impl LocalOp {
         }
     }
 
+    /// The command whose `--abort` gives this up.
+    pub(crate) fn command(&self) -> &'static str {
+        match self.by_merge {
+            true => "pyn merge",
+            false => self.op.command(),
+        }
+    }
+
     /// Whether the branch counts as unmoved until this ends.
     pub fn merges(&self) -> bool {
         self.op == Op::Merge
@@ -1732,10 +1740,7 @@ fn require_locks<'a>(
             format!("this branch's change of {POLICY_PATH}")
         }
     };
-    let command = match op.by_merge {
-        true => "pyn merge",
-        false => op.op.command(),
-    };
+    let command = op.command();
     // A deleted branch is pushed again only on top of the last commit fetched from it.
     let holds_fetched = |at| store.reaches(tip, &at);
     let pushable = local != DETACHED

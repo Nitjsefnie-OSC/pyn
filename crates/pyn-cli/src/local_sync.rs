@@ -25,7 +25,7 @@ use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
 use crate::local_branch_merge::unfiled_policy;
-use crate::local_branches::DELETED;
+use crate::local_branches::{DELETED, DETACHED};
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -1423,9 +1423,11 @@ impl BranchStart {
         self.start.get(path).map(|(mode, ..)| *mode)
     }
 
-    /// Whether the lock for an edit of `path` can only be had once the server has the branch.
+    /// Whether the lock for an edit of `path`, a file where the branch starts, can only be had once the server has the
+    /// branch.
     pub(crate) fn withholds(&self, path: &str) -> bool {
-        self.start.get(path) != self.default.get(path)
+        let start = self.start.get(path);
+        start.is_some() && start != self.default.get(path)
     }
 }
 
@@ -1450,6 +1452,51 @@ pub(crate) fn publish_start(
         steps.push_str(&format!(", `pyn switch {local}`"));
     }
     Ok(steps)
+}
+
+/// What gets the lock on `path` that the server `refused` for a branch it lacks, where it went by the default branch's
+/// policy and version; `None` where something else is in the way.
+pub(crate) fn lock_once_published(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    path: &str,
+    refused: &anyhow::Error,
+) -> Result<Option<String>> {
+    let stale = is_code(refused, "stale_base");
+    let shared = is_code(refused, "not_exclusive");
+    let local = branch::name(Some(ws));
+    let Some(store) = LocalStore::open(ws).filter(|_| stale || shared) else {
+        return Ok(None);
+    };
+    let Some(tip) = store.tip(&local)?.filter(|_| local != DETACHED) else {
+        return Ok(None);
+    };
+    let api = backend.pyn_server("lock")?;
+    let up = api.branch.as_deref();
+    let (false, Some(start)) = store.base_on_server(api, up, tip)? else {
+        return Ok(None);
+    };
+    let exclusive = || -> Result<bool> {
+        let mode = BranchStart::at(backend, &start)?.mode(path);
+        Ok(mode == Some(api::Mode::Exclusive))
+    };
+    if !store.reaches(tip, &start)? || !(stale || exclusive()?) {
+        return Ok(None);
+    }
+    let end = match merging::load(ws)?.and_then(|merge| merge.local) {
+        Some(op) => format!(
+            "give the {} up with `{} --abort`, ",
+            op.name(),
+            op.command()
+        ),
+        None => String::new(),
+    };
+    let branch = up.unwrap_or(&local);
+    let steps = publish_start(&store, (&local, branch), true, &start)?;
+    Ok(Some(format!(
+        "until the server has '{branch}' it grants locks by its default branch; {end}publish the commit where '{local}' \
+         starts with {steps}, then lock again"
+    )))
 }
 
 /// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.

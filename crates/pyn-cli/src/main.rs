@@ -3955,7 +3955,11 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 let l = taken
                     .map_err(|e| {
-                        if committed {
+                        let publish = |w| local_sync::lock_once_published(&backend, w, &path, &e);
+                        let publish = ws.as_ref().and_then(|w| publish(w).ok().flatten());
+                        if let Some(publish) = publish {
+                            e.context(publish)
+                        } else if committed {
                             stale_local_hint(e)
                         } else if edited {
                             changed_copy_hint(e)

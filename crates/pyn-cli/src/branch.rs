@@ -1706,8 +1706,9 @@ pub fn restore_from_commit(
         crate::lockcheck::note_offline(backend, &[&path]);
         return Ok(());
     };
-    // An exclusive file is restored by revision number.
-    if crate::is_exclusive(backend, &path)
+    // An exclusive file is restored by revision number, if the commit's version has one.
+    if source.revision.is_some()
+        && crate::is_exclusive(backend, &path)
         && let Err(e) = crate::revision_number(commit)
     {
         crate::usage_error(&e);

@@ -11,10 +11,9 @@ New here? [Shared and exclusive paths](shared-and-exclusive.md) is the model on 
 pyn separates three things that most version control systems fuse together. Each exists per [repository](repositories.md): a
 server hosts many, addressed as `owner/name`.
 
-1. **File content history.** Every path has immutable, numbered revisions (1, 2, 3, ...). A restore appends a new
-   revision with old content; nothing is ever rewritten.
-   Commits are named by hash. Numbered revisions remain for exclusive paths and for per-path history on a
-   pyn server home; a shared path is identified by its content (see [commit hashes and revision
+1. **File content history.** The history is the commits, named by hash; nothing is ever rewritten, and a restore adds a
+   new version with old content. An exclusive path also has immutable, numbered revisions (1, 2, 3, ...); a shared path
+   has none and is identified by its content (see [commit hashes and revision
    numbers](commits.md#commit-hashes-and-revision-numbers)).
 2. **Collaboration policy.** Each path is `shared` (git-style: concurrent edits are allowed; merged by [`pyn merge`](merging.md), see [git compatibility](git-compatibility.md)) or
    `exclusive` (one editor at a time, enforced by the server). Policy is decided by [`pyn.toml`](pyn-toml.md) and is
@@ -183,7 +182,8 @@ Any revision of a file can be fetched read-only, without a lock: `pyn get <path>
 
 Making an older revision the working version again is a **restore**: `pyn restore <path> <revision>` (or
 `pyn restore --source <revision> <path>`). The revision is written as listings print it (`r2`) or as the bare number (`2`), as
-for `pyn get --rev` and `--base`. Only an exclusive file has revisions to restore. For a shared one in a workspace,
+for `pyn get --rev` and `--base` (`pyn commit --base` also takes a commit id). Only an exclusive file has revisions to
+restore; one of its versions that has no number is restored by commit (`--source <commit>`). For a shared one in a workspace,
 `pyn restore --source <commit> <path>` puts that commit's version in the working copy (with `--staged` in the index, with
 `--staged --worktree` in both) to be committed like any edit, as `git restore --source` does. It takes one file.
 
@@ -237,6 +237,6 @@ a stale edit is rejected rather than silently overwriting someone else's work.
 ## Terminology
 
 - **Path**: repo-relative, `/`-separated, no `.`/`..` segments.
-- **Revision**: one immutable version of one path, numbered per path.
+- **Revision**: one immutable, numbered version of one exclusive path. A shared path's versions are its commits.
 - **Lease**: how long a lock lasts before it expires on its own.
 - **Base revision**: the revision a client's copy was taken from; sent with lock and commit.

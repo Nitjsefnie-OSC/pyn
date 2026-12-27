@@ -413,9 +413,11 @@ impl RepoService {
                 lost_theirs.push(path.clone());
             }
         }
-        let mut gone_ours = self.removals_since(&head, &plan.bases, &lost_ours).await?;
+        let mut gone_ours = self
+            .removals_since(&Pending::default(), &head, &plan.bases, &lost_ours)
+            .await?;
         let mut gone_theirs = self
-            .removals_since(&source, &plan.bases, &lost_theirs)
+            .removals_since(&Pending::default(), &source, &plan.bases, &lost_theirs)
             .await?;
         let mut met = Vec::new();
         let mut known = Known::default();
@@ -436,15 +438,9 @@ impl RepoService {
                 {
                     for (commit, file) in [(&head, &mut o), (&source, &mut t)] {
                         if let Some(file) = file {
-                            self.fill_made(commit, file).await?;
+                            self.fill_made(&Pending::default(), commit, file).await?;
                         }
                     }
-                    known
-                        .ours
-                        .extend(o.as_ref().or(gone_o.as_ref()).and_then(|f| f.made));
-                    known
-                        .theirs
-                        .extend(t.as_ref().or(gone_t.as_ref()).and_then(|f| f.made));
                 }
             } else if base.tree.contains_key(&path)
                 && t.is_none()
@@ -459,6 +455,30 @@ impl RepoService {
                 ));
             }
             met.push((path, o, t, gone_o, gone_t));
+        }
+        let mut judged = Vec::new();
+        for (path, o, t, gone_o, gone_t) in &mut met {
+            let (a, b) = (
+                o.as_ref().or(gone_o.as_ref()),
+                t.as_ref().or(gone_t.as_ref()),
+            );
+            if rules.mode_for(path) == Mode::Exclusive
+                && a.zip(b).is_some_and(|(a, b)| a.shared() || b.shared())
+            {
+                judged.push((
+                    o.as_mut().or(gone_o.as_mut()),
+                    t.as_mut().or(gone_t.as_mut()),
+                ));
+            }
+        }
+        let files = judged
+            .iter_mut()
+            .flat_map(|(o, t)| [o.as_deref_mut(), t.as_deref_mut()]);
+        self.trace_arrivals(&Pending::default(), files.flatten().collect())
+            .await?;
+        for (o, t) in judged {
+            known.ours.extend(o.and_then(|f| f.made));
+            known.theirs.extend(t.and_then(|f| f.made));
         }
         let none = Pending::default();
         let known = Known {
@@ -756,7 +776,11 @@ impl RepoService {
             known: theirs_known,
             foreign: on_default && t.shared() && !theirs_known,
         };
-        let ours_newer = (held_ours.shared || held_theirs.shared) && self.newer(o, t).await?;
+        // Which is newer only decides between versions each side knows.
+        let ours_newer = (held_ours.shared || held_theirs.shared)
+            && held_ours.known
+            && held_theirs.known
+            && self.newer(&Pending::default(), o, t).await?;
         Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => take(),
@@ -896,26 +920,29 @@ impl RepoService {
             };
             super::check_file_mode(&r.path, r.file_mode)?;
             self.referenced_size(&r.content).await?;
-            let unnumbered = [&p.ours, &p.theirs]
-                .into_iter()
-                .flatten()
-                .any(|f| f.number().is_none());
+            let content = Content::Blob(r.content);
+            let settled = settle(
+                self.algorithm(),
+                p.ours.as_ref(),
+                p.theirs.as_ref(),
+                content.clone(),
+                r.file_mode,
+            )?;
+            let kept = match &settled {
+                Verdict::Keep => p.ours.as_ref(),
+                Verdict::Point(f) => Some(&**f),
+                _ => None,
+            };
             // Keeping or pointing at a version without a number would leave the conflict to return.
             let write = match p.verdict {
                 Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify) => true,
-                Verdict::Conflict(_) => unnumbered,
+                Verdict::Conflict(_) => kept.is_some_and(|f| f.number().is_none()),
                 _ => false,
             };
             p.verdict = if p.mode == Mode::Exclusive && write {
-                Verdict::Write(Content::Blob(r.content), r.file_mode)
+                Verdict::Write(content, r.file_mode)
             } else {
-                settle(
-                    self.algorithm(),
-                    p.ours.as_ref(),
-                    p.theirs.as_ref(),
-                    Content::Blob(r.content),
-                    r.file_mode,
-                )?
+                settled
             };
         }
         Ok(())
@@ -934,7 +961,9 @@ impl RepoService {
                 content: b.content.id(self.algorithm())?,
                 file_mode: b.file_mode,
             });
-            if b.revision.is_none() && self.content_size(&b.content).await? <= MAX_TEXT_MERGE {
+            if matches!(b.content, Content::Bytes(_))
+                && self.content_size(&b.content).await? <= MAX_TEXT_MERGE
+            {
                 inputs.base_inline = Some(self.load(&b.content).await?);
             }
         }
@@ -1000,14 +1029,13 @@ impl RepoService {
             if same_as_ours {
                 continue;
             }
-            let revision = holder.or_else(|| {
-                [p.theirs.as_ref(), p.ours.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .find(|r| r.content == content && r.file_mode == file_mode)
-                    .and_then(FileAt::number)
-            });
-            let inputs = if revision.is_none() {
+            let taken = [p.theirs.as_ref(), p.ours.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|r| r.content == content && r.file_mode == file_mode);
+            let revision = holder.or_else(|| taken.and_then(FileAt::number));
+            // A side's version taken whole has nothing to merge, with a number or without.
+            let inputs = if revision.is_none() && taken.is_none() {
                 Some(self.inputs(p).await?)
             } else {
                 None
@@ -1209,8 +1237,8 @@ impl RepoService {
             self.require_readd_locks(who, &Pending::default(), tip, &moves)
                 .await?;
         }
-        if target.default {
-            self.require_replacement_locks(who, &Pending::default(), &moves)
+        if let Some(head) = target.head.as_ref().filter(|_| target.default) {
+            self.require_replacement_locks(who, &Pending::default(), head, &moves)
                 .await?;
         }
         let guard = self
@@ -1386,7 +1414,7 @@ impl RepoService {
         self.require_readd_locks(who, &Pending::default(), tip, &moves)
             .await?;
         if target.default {
-            self.require_replacement_locks(who, &Pending::default(), &moves)
+            self.require_replacement_locks(who, &Pending::default(), &head, &moves)
                 .await?;
         }
         let moved = plan
@@ -1446,7 +1474,7 @@ impl RepoService {
                 who.into(),
                 AuditAction::Checkin,
                 &rev.path,
-                format!("r{}: {} (merge {})", rev.id, detail, written.commit),
+                rev.labelled(format!("{detail} (merge {})", written.commit)),
             )
             .await?;
         }

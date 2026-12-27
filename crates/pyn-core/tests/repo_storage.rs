@@ -9,7 +9,7 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, ChunkedBackend, Credential, FastForward, FileMode, Identity,
+    AccessConfig, AccessService, Base, ChunkedBackend, Credential, FastForward, FileMode, Identity,
     Keying, ManualClock, MergeRequest, MetadataStore, ObjectBackend, ObjectId, PynError,
     Registration, RegistrationMode, RepoPath, RepoRecord, RepoService, Repositories, Rules, UserId,
     Visibility,
@@ -172,19 +172,24 @@ async fn commit(
         Some(b) => b.to_string(),
         None => open.service.default_branch().await?.name,
     };
-    let base = open
+    let number = open
         .service
         .revision_on(&branch, &path)
         .await?
+        .filter(|r| r.numbered())
         .map(|r| r.id);
+    let base = match (number, open.service.head_of(&branch).await?) {
+        (None, Some(head)) => Base::Commit(head.to_hex()),
+        (number, _) => Base::Revision(number),
+    };
     open.service
-        .checkin_on(
+        .checkin_based(
             &branch,
             &who,
             &path,
             content,
             FileMode::Regular,
-            base,
+            &base,
             "m".into(),
         )
         .await

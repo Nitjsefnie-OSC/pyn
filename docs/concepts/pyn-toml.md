@@ -272,7 +272,7 @@ conversion rules are decision #195.
 
 ## Stranded versions
 
-When a path becomes exclusive on the default branch, a **diverged version** of it on another branch is a revision of the
+When a path becomes exclusive on the default branch, a **diverged version** of it on another branch is a version of the
 path that was made under the shared mode, that the default branch's history does not contain, and whose content differs
 from the default branch's. It is stranded: it stays in history, nothing is deleted, and it cannot merge into the path's
 single line. A branch that has not picked the policy up can still commit the path as a shared one, so a version made after

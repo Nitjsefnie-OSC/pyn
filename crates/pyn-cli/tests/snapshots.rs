@@ -290,6 +290,8 @@ fn diff_against_a_commit_compares_the_workspace_and_reports_binary_files() {
         ],
     );
     std::fs::write(&bin, b"\x00\x01\x02second").unwrap();
+    // A shared file has no revision number: the copy names the commit it is at.
+    let head = env.ok(&home, "alice", &["log", "--format=%H", "-n", "1"]);
     env.ok(
         &home,
         "alice",
@@ -301,7 +303,7 @@ fn diff_against_a_commit_compares_the_workspace_and_reports_binary_files() {
             "-m",
             "bin 2",
             "--base",
-            "1",
+            head.trim(),
         ],
     );
 

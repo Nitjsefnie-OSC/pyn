@@ -18,19 +18,13 @@ fn setup() -> (Env, PathBuf) {
     ));
     let env = start_with_clock(clock.clone());
     let ws = env.dir("ws");
-    let steps: [(&str, &str, &str, &str, &[&str]); 4] = [
-        ("alice", "Source/a.txt", "one\n", "seed a", &[]),
-        ("bob", "Source/b.txt", "bee\n", "Add B for the build", &[]),
-        (
-            "alice",
-            "Source/a.txt",
-            "two\n",
-            "tweak a",
-            &["--base", "1"],
-        ),
-        ("alice", "Docs/n.md", "notes\n", "write notes", &[]),
+    let steps = [
+        ("alice", "Source/a.txt", "one\n", "seed a"),
+        ("bob", "Source/b.txt", "bee\n", "Add B for the build"),
+        ("alice", "Source/a.txt", "two\n", "tweak a"),
+        ("alice", "Docs/n.md", "notes\n", "write notes"),
     ];
-    for (i, (user, path, text, message, extra)) in steps.iter().enumerate() {
+    for (i, (user, path, text, message)) in steps.iter().enumerate() {
         if i > 0 {
             clock.advance(Duration::days(1));
         }
@@ -44,7 +38,12 @@ fn setup() -> (Env, PathBuf) {
             "-m",
             message,
         ];
-        args.extend(*extra);
+        // The edit of a file names the commit its copy is at: a shared one has no revision number.
+        let head;
+        if *message == "tweak a" {
+            head = env.ok(&env.dir("seed"), user, &["log", "--format=%H", "-n", "1"]);
+            args.extend(["--base", head.trim()]);
+        }
         env.ok(&env.dir("seed"), user, &args);
     }
     env.ok(

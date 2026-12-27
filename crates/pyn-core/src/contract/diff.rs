@@ -1,6 +1,7 @@
 //! Line diffs and file lines every `MetadataStore` must satisfy, through `RepoService`.
 
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
+use super::{changes_on, checkin_on};
 use crate::service::{DIFF_MAX_FILE_BYTES, DiffLineKind, DiffOptions, DiffStatus};
 use crate::{Deletion, FileMode, Mode, PynError, RevisionId};
 
@@ -116,29 +117,29 @@ pub async fn a_diff_tells_added_deleted_renamed_and_binary_paths_apart(store: St
         file_mode: FileMode::Regular,
         base,
     };
-    h.svc
-        .checkin_changes_on(
-            "f",
-            &who("alice"),
-            vec![
-                entry("Source/new.txt", fresh, None),
-                entry("Source/blob.bin", bin, None),
-                entry("Source/new-name.txt", carried, None),
-            ],
-            vec![
-                Deletion {
-                    path: gone.clone(),
-                    base: Some(RevisionId(1)),
-                },
-                Deletion {
-                    path: moved.clone(),
-                    base: Some(RevisionId(1)),
-                },
-            ],
-            "reshape".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "f",
+        &who("alice"),
+        vec![
+            entry("Source/new.txt", fresh, None),
+            entry("Source/blob.bin", bin, None),
+            entry("Source/new-name.txt", carried, None),
+        ],
+        vec![
+            Deletion {
+                path: gone.clone(),
+                base: Some(RevisionId(1)),
+            },
+            Deletion {
+                path: moved.clone(),
+                base: Some(RevisionId(1)),
+            },
+        ],
+        "reshape".into(),
+    )
+    .await
+    .unwrap();
 
     let d = h.svc.diff(None, "f", DiffOptions::default()).await.unwrap();
     let got: Vec<_> = d
@@ -309,18 +310,18 @@ pub async fn a_file_too_large_to_diff_is_listed_without_hunks(store: Store) {
     branch_at(&h, "f", "main").await;
     let big = "y\n".repeat(DIFF_MAX_FILE_BYTES as usize / 2 + 1);
     let big = blob(&h, &big).await;
-    h.svc
-        .checkin_on(
-            "f",
-            &who("alice"),
-            &a,
-            big,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "big".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "f",
+        &who("alice"),
+        &a,
+        big,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "big".into(),
+    )
+    .await
+    .unwrap();
     let d = h.svc.diff(None, "f", DiffOptions::default()).await.unwrap();
     let f = &d.files[0];
     assert!(f.too_large && f.hunks.is_empty());
@@ -339,7 +340,7 @@ pub async fn file_lines_are_a_range_of_a_path_at_a_revision(store: Store) {
     let r = h.svc.file_lines("main", &a, 3, Some(5)).await.unwrap();
     assert_eq!(
         (r.total, r.start, r.revision, r.commit),
-        (12, 3, Some(2), first)
+        (12, 3, None, first)
     );
     assert_eq!(r.lines, ["l3", "l4", "l5"]);
     let by_commit = h
@@ -362,18 +363,18 @@ pub async fn file_lines_are_a_range_of_a_path_at_a_revision(store: Store) {
         .unwrap_err();
     assert!(matches!(err, PynError::RevisionNotFound { .. }), "{err}");
     let bin = h.svc.upload_blob(vec![0, 1]).await.unwrap();
-    h.svc
-        .checkin_on(
-            "main",
-            &who("alice"),
-            &path("Source/b.bin"),
-            bin,
-            FileMode::Regular,
-            None,
-            "bin".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "main",
+        &who("alice"),
+        &path("Source/b.bin"),
+        bin,
+        FileMode::Regular,
+        None,
+        "bin".into(),
+    )
+    .await
+    .unwrap();
     let err = h
         .svc
         .file_lines("main", &path("Source/b.bin"), 1, None)

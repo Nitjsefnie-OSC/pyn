@@ -110,7 +110,7 @@ pub async fn push_known_commits(store: Store) -> RepoId {
     let (mut tree, mut tip) = (Files::new(), None);
     let mut push = PushObjects::default();
     for n in 0..3 {
-        set(&mut tree, &format!("Source/f{n}"), content);
+        set(&mut tree, &format!("Content/f{n}.umap"), content);
         let built = build(&tree, tip, "k", n);
         tip = Some(built.id);
         push.commits.push((built.id, built.raw));

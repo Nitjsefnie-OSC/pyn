@@ -68,8 +68,9 @@ the default branch when it does not.
 
 ## Revisions and the tree of a path
 
-Revisions stay one table per repository: a path's revisions are numbered `1, 2, 3, ...` in the order they were written,
-whichever branch wrote them, and each [revision hash](integrity.md) chains to the path's previous revision in that order.
+Only a write to an exclusive path (and to `.pyn/pyn.toml`) makes a revision (decision #2414); a shared path's versions
+are its commits, and the revisions it got before v0.4.8 stay. Revisions are one table per repository: a path's revisions
+are numbered `1, 2, 3, ...` in the order they were written, whichever branch wrote them, and each [revision hash](integrity.md) chains to the path's previous revision in that order.
 The v2 encoding is unchanged: it already covers the commit id, and the commit id covers the parents.
 
 - The revisions of an **exclusive** path form a tree (decision #299, which supersedes #28). Each records the revision it
@@ -81,8 +82,8 @@ The v2 encoding is unchanged: it already covers the commit id, and the commit id
   brings another branch's), or `pyn get <path> --rev N` fetches a revision by number to lock with `--base N`.
   A single branch therefore sees one line, exactly as before. Revisions written before bases were recorded are based on
   the revision before them.
-- A **shared** path may be written on several branches at once. Its base is the revision the branch itself has, so two
-  branches can both append a revision to the path; each branch sees the highest-numbered one in its own ancestry.
+- A **shared** path may be written on several branches at once. A write names the commit its copy is based on, so each
+  branch moves on with its own commits.
 
 ## The revision of a path at a commit
 
@@ -146,12 +147,11 @@ Because a branch keeps its policy until it picks up a later one:
 
 - **Shared to exclusive on the default branch.** The default branch records a conversion revision (the next revision of the
   path's line). All the paths one policy change converts share one commit, split every 10,000 paths. A branch that has not picked it up still treats the path as shared: it may keep committing the path without a
-  lock, and each of those revisions is a shared revision outside the default branch's history, a **diverged version**. When
+  lock, and each of those versions is a shared one outside the default branch's history, a **diverged version**. When
   the branch picks the policy commit up, the diverged version meets the conversion revision and the path is a conflict that
-  is never merged automatically ([merging](merging.md#exclusive-paths)). The data is in the revisions: each records the mode
-  it was made under, so a shared revision that the default branch's history does not contain, of a path that is exclusive
-  there, is a diverged version whatever its number (a stale branch's revision made after the conversion has a higher number
-  than the conversion revision, one made before has a lower one).
+  is never merged automatically ([merging](merging.md#exclusive-paths)). A shared version that the default branch's history
+  does not contain, of a path that is exclusive there, is a diverged version, whether it was made before the conversion or
+  after it.
 - **Exclusive to shared on the default branch.** Live locks on the path are released. A branch that has not picked it up still
   sees the path as exclusive: it can lock the path again (for that branch) and commit it under the lock, extending the
   single line. When the branch picks the policy up the path merges by content like any shared path.
@@ -164,9 +164,9 @@ before it is refused as not a fast-forward.
 A push takes effect at one moment, whatever the dates of its commits. A path that is exclusive before and after it keeps
 its lock and its revision, also when a policy commit inside the push makes the path shared for a while. Only when the default
 branch also gets another version of the file in that while does the path get a conversion revision, and a lock on it is
-released and audited. A commit and a merge count alike, and so does a removal, whatever mode the merged branch had the path in
-and even if the content is the same. A lock on a path that is shared before and after is released too if a policy in between
-made it exclusive.
+released and audited. A commit and a merge count alike, and so does a removal, whatever mode the merged branch had the path in.
+A merge that leaves the file as the default branch had it keeps the lock and the revision. A lock on a path that is shared
+before and after is released if a policy in between made it exclusive.
 
 [Policy changes](pyn-toml.md#changing-policy) report the stranded versions of the first case.
 

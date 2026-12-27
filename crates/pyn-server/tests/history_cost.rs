@@ -44,6 +44,11 @@ const DEEP: usize = 100;
 const GONE: &str = "Source/gone.txt";
 
 const RULES: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+/// The first commit's policy, so `WAS` has a number before the second commit makes it shared.
+const RULES_FIRST: &str =
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\", \"Mixed/\"]\n";
+/// Numbered while exclusive, then written once without a number.
+const WAS: &str = "Mixed/was.txt";
 const PASSWORD: &str = "correct horse battery";
 const T0: i64 = 1_790_000_000;
 const REPO: &str = "/v1/repos/alice/game";
@@ -108,7 +113,7 @@ impl World {
             store.clone(),
             access.clone(),
             clock,
-            Rules::from_toml(RULES).unwrap(),
+            Rules::from_toml(RULES_FIRST).unwrap(),
         ));
         let app = router_with(
             AppState {
@@ -260,13 +265,19 @@ impl World {
             let id = self.blob(batch, "gone".to_string());
             self.files.insert(GONE.to_string(), id);
             // A repository with a policy file, as one made by the server or the web app has.
-            let policy = self.blob(batch, RULES.to_string());
+            let policy = self.blob(batch, RULES_FIRST.to_string());
             self.files.insert(".pyn/pyn.toml".to_string(), policy);
+            let was = self.blob(batch, "numbered".to_string());
+            self.files.insert(WAS.to_string(), was);
         } else {
             if n == 1 {
                 self.files.remove(GONE);
+                let policy = self.blob(batch, RULES.to_string());
+                self.files.insert(".pyn/pyn.toml".to_string(), policy);
             }
-            let path = if edits_exclusive(n) {
+            let path = if n == 2 {
+                WAS.to_string()
+            } else if edits_exclusive(n) {
                 "Content/e00.umap".to_string()
             } else {
                 shared_path((n - 1) % SHARED)
@@ -301,6 +312,15 @@ impl World {
 
     async fn seed(&mut self, commits: usize) {
         let started = Instant::now();
+        // The policy change is pushed by itself, under its lock.
+        for _ in self.made..2 {
+            if self.made > 0 {
+                self.lock(".pyn/pyn.toml").await;
+            }
+            let mut batch = Batch::new();
+            self.step(&mut batch);
+            self.push(batch).await;
+        }
         while self.made < commits {
             let end = commits.min(self.made + BATCH);
             if self.made > 0 && (self.made..end).any(edits_exclusive) {
@@ -468,6 +488,11 @@ fn cases() -> Vec<Case> {
     vec![
         case("open the root folder", Get("/tree"), None),
         case("open a folder", Get("/tree?path=Source/m00"), None),
+        case(
+            "open a folder with a file numbered before it was shared",
+            Get("/tree?path=Mixed"),
+            None,
+        ),
         case(
             "open a folder unchanged since the start",
             Get("/tree?path=Archive"),

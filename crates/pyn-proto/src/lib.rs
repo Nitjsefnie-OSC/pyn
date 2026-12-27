@@ -650,7 +650,7 @@ pub struct MergeChange {
     /// A revision of the path that holds exactly this content and file mode, when one does.
     #[schema(required = true)]
     pub revision: Option<u64>,
-    /// The versions to merge line by line, present only when no revision holds the result.
+    /// The versions to merge line by line, present only when neither a revision nor a side of the merge holds the result.
     #[schema(required = true)]
     pub inputs: Option<MergeInputs>,
 }

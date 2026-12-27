@@ -109,7 +109,7 @@ pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Sto
     use crate::{PynError, RevisionId};
 
     let h = harness(store);
-    let a = path("Source/a.cpp");
+    let a = path("Content/a.umap");
     let empty = h.svc.history_page_on("main", &a, None, None).await.unwrap();
     assert!(
         empty.revisions.is_empty() && empty.next.is_none(),
@@ -117,6 +117,8 @@ pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Sto
     );
 
     for i in 1..=5u64 {
+        let held = i.checked_sub(1).filter(|b| *b > 0).map(RevisionId);
+        h.svc.checkout(&a, &user("alice"), held).await.unwrap();
         put_on(
             &h,
             "main",
@@ -202,7 +204,7 @@ pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Sto
     assert_eq!(ids(&default).len(), 5);
     assert_eq!(h.svc.history_on("main", &a).await.unwrap().len(), 5);
 
-    let map = path("Content/a.umap");
+    let map = path("Content/map.umap");
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     put_on(&h, "main", "alice", &map, "v1", None).await;
     h.svc

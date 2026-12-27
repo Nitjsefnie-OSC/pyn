@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::{Harness, Store, blob, entry, harness, path, repo_record, service_in, user, who};
-use crate::{Deletion, FolderUsage, PathUsage, PynError, RevisionId};
+use crate::{Deletion, FolderUsage, PathUsage, PynError};
 
 struct OwnerCap(Option<u64>);
 
@@ -88,20 +88,23 @@ pub async fn a_repository_cap_refuses_only_writes_that_add_stored_bytes(store: S
         .checkin(&who("alice"), &c, six, None, "no new bytes".into())
         .await
         .unwrap();
+    let head = shrunk.head_of("main").await.unwrap().unwrap();
+    let based = std::collections::BTreeMap::from([(c.clone(), head.to_hex())]);
     shrunk
-        .checkin_changes_on(
+        .checkin_changes_from(
             "main",
             &who("alice"),
             Vec::new(),
             vec![Deletion {
                 path: c.clone(),
-                base: Some(RevisionId(1)),
+                base: None,
             }],
+            &based,
             "free".into(),
         )
         .await
         .unwrap();
-    assert!(shrunk.head(&a).await.unwrap().is_some());
+    assert!(shrunk.read(&a, None).await.is_ok());
     assert_eq!(
         store
             .repo_usage(&crate::RepoId::new("game"))
@@ -110,16 +113,15 @@ pub async fn a_repository_cap_refuses_only_writes_that_add_stored_bytes(store: S
             .stored_bytes,
         6
     );
-    let err = shrunk
-        .checkin(
-            &who("alice"),
-            &c,
-            shrunk.upload_blob(b"z".to_vec()).await.unwrap(),
-            Some(RevisionId(2)),
-            "grows".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = super::checkin_over(
+        &shrunk,
+        &who("alice"),
+        &c,
+        shrunk.upload_blob(b"z".to_vec()).await.unwrap(),
+        "grows".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             err,
@@ -132,14 +134,9 @@ pub async fn a_repository_cap_refuses_only_writes_that_add_stored_bytes(store: S
         "{err}"
     );
 
-    service(&store, &h, "game", None, None)
-        .checkin(
-            &who("alice"),
-            &c,
-            blob(&h, "x".repeat(100).as_str()).await,
-            Some(RevisionId(2)),
-            "uncapped".into(),
-        )
+    let big = blob(&h, "x".repeat(100).as_str()).await;
+    let open = service(&store, &h, "game", None, None);
+    super::checkin_over(&open, &who("alice"), &c, big, "uncapped".into())
         .await
         .unwrap();
 }
@@ -350,7 +347,7 @@ pub async fn usage_is_broken_down_by_folder_and_path_counting_content_once(store
     svc.checkin(&who("alice"), &c, small, None, "c".into())
         .await
         .unwrap();
-    svc.checkin(&who("alice"), &c, big, Some(RevisionId(1)), "c2".into())
+    super::checkin_over(&svc, &who("alice"), &c, big, "c2".into())
         .await
         .unwrap();
     svc.checkin(&who("alice"), &d, small, None, "d".into())

@@ -1,6 +1,7 @@
 //! A frozen owner (decision #429), through `RepoService`: every write is refused with `owner_frozen` and leaves nothing
 //! behind, reads and releasing locks continue, and unfreezing restores writes.
 
+use super::{changes_on, changeset, checkin};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -14,7 +15,7 @@ use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::audit::AuditQuery;
 use crate::merge::{FastForward, MergeRequest};
 use crate::object::Keying;
-use crate::{ChangeEntry, Deletion, FileMode, MemoryOwnerWrites, PynError, RepoPath, RevisionId};
+use crate::{ChangeEntry, Deletion, FileMode, MemoryOwnerWrites, PynError, RepoPath};
 
 const OWNER: &str = "owner";
 
@@ -109,43 +110,45 @@ pub async fn a_frozen_owner_refuses_every_write_and_leaves_nothing_behind(store:
     h.writes.freeze(&user(OWNER), "abuse report");
     let alice = who("alice");
 
+    refused(checkin(&h, &alice, &src, extra, Some(first.id), "m".into()).await);
     refused(
-        h.svc
-            .checkin(&alice, &src, extra, Some(first.id), "m".into())
-            .await,
+        checkin(
+            &h,
+            &alice,
+            &path(".pyn/pyn.toml"),
+            extra,
+            None,
+            "policy".into(),
+        )
+        .await,
     );
     refused(
-        h.svc
-            .checkin(&alice, &path(".pyn/pyn.toml"), extra, None, "policy".into())
-            .await,
+        changeset(
+            &h,
+            &alice,
+            vec![ChangeEntry {
+                path: path("Source/b.cpp"),
+                content: extra,
+                file_mode: FileMode::Regular,
+                base: None,
+            }],
+            "set".into(),
+        )
+        .await,
     );
     refused(
-        h.svc
-            .checkin_changeset(
-                &alice,
-                vec![ChangeEntry {
-                    path: path("Source/b.cpp"),
-                    content: extra,
-                    file_mode: FileMode::Regular,
-                    base: None,
-                }],
-                "set".into(),
-            )
-            .await,
-    );
-    refused(
-        h.svc
-            .checkin_changes_on(
-                "main",
-                &alice,
-                Vec::new(),
-                vec![Deletion {
-                    path: src.clone(),
-                    base: Some(first.id),
-                }],
-                "rm".into(),
-            )
-            .await,
+        changes_on(
+            &h,
+            "main",
+            &alice,
+            Vec::new(),
+            vec![Deletion {
+                path: src.clone(),
+                base: Some(first.id),
+            }],
+            "rm".into(),
+        )
+        .await,
     );
     refused(
         h.svc
@@ -212,7 +215,9 @@ pub async fn a_frozen_owner_stays_readable_and_unfreezing_restores_writes(store:
 
     assert_eq!(h.svc.files(None, 10).await.unwrap().len(), 1);
     assert_eq!(h.svc.tree(None).await.unwrap().len(), 1);
-    assert_eq!(h.svc.history(&src).await.unwrap().len(), 1);
+    let at = h.svc.read_at(None, None).await.unwrap();
+    let log = h.svc.path_log_at(&at, &src, None, None).await.unwrap();
+    assert_eq!(log.revisions.len(), 1);
     assert_eq!(h.svc.snapshot_on("main").await.unwrap().entries.len(), 1);
     assert!(h.svc.read(&src, None).await.is_ok());
     assert_eq!(
@@ -225,12 +230,11 @@ pub async fn a_frozen_owner_stays_readable_and_unfreezing_restores_writes(store:
 
     h.writes.unfreeze(&user(OWNER));
     let extra = blob(&h, "two").await;
-    let next = h
-        .svc
-        .checkin(&who("alice"), &src, extra, Some(first.id), "two".into())
+    let next = checkin(&h, &who("alice"), &src, extra, Some(first.id), "two".into())
         .await
         .unwrap();
-    assert_eq!(next.id, RevisionId(first.id.0 + 1));
+    assert_eq!(h.svc.read(&src, None).await.unwrap().1, b"two");
+    assert!(!next.numbered());
 }
 
 /// Freezes the owner when the upload first reads its bytes.

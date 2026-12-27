@@ -23,7 +23,7 @@ async fn pg() -> (Store, Forget) {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(gone.rows_affected() > 0);
+        assert_eq!(gone.rows_affected(), 0, "no shared version has a record");
     });
     (store, forget)
 }

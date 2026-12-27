@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use pyn_core::{HeadCounts, ObjectId, PynError, RepoId, Result};
 use pyn_object::{FileMode, parse_tree};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -22,16 +23,17 @@ const COUNT_COMMIT: &str = "
         UNION ALL
         SELECT k.id, k.parent, chain.depth + 1 FROM chain JOIN commits k ON k.repo = $1 AND k.id = chain.parent
     ), mine AS (
-        SELECT r.path, r.deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive,
+        SELECT p.path, COALESCE(r.deleted, true) AS deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive,
                COALESCE(r.created_at, c.created_at) AS created_at
-        FROM commit_pointers p JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+        FROM commit_pointers p LEFT JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
         LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
         WHERE p.repo = $1 AND p.commit_id = $2
     ), prior AS (
-        SELECT DISTINCT ON (p.path) p.path, r.deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive
+        SELECT DISTINCT ON (p.path) p.path, COALESCE(r.deleted, true) AS deleted,
+               COALESCE(r.mode = 'exclusive', false) AS exclusive
         FROM chain
         JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
-        JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+        LEFT JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
         WHERE p.path IN (SELECT path FROM mine)
         ORDER BY p.path, chain.depth
     ), delta AS (
@@ -73,7 +75,7 @@ async fn count_tree(
 ) -> Result<()> {
     let row: (String, Option<String>, Option<i64>, bool) = sqlx::query_as(
         "SELECT c.tree, p.tree, p.file_count,
-                EXISTS (SELECT 1 FROM commit_pointers x WHERE x.repo = $1 AND x.commit_id = $2)
+                EXISTS (SELECT 1 FROM commit_pointers x WHERE x.repo = $1 AND x.commit_id = $2 AND x.revision > 0)
          FROM commits c LEFT JOIN commits p ON p.repo = c.repo AND p.id = c.parent
          WHERE c.repo = $1 AND c.id = $2",
     )
@@ -115,12 +117,9 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<u64> {
             .await
             .map_err(db)?;
     for row in &rows {
-        sqlx::query(COUNT_COMMIT)
-            .bind(row.get::<String, _>("repo"))
-            .bind(row.get::<String, _>("id"))
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        let repo = RepoId::new(row.get::<String, _>("repo"));
+        let commit = object_id(row.get("id"), "commit id")?;
+        count_commit(&mut tx, &repo, &commit).await?;
     }
     tx.commit().await.map_err(db)?;
     Ok(rows.len() as u64)
@@ -199,7 +198,13 @@ pub(crate) async fn head_counts(
                  WHERE NOT r.deleted AND r.mode = 'exclusive') AS exclusive,
                 (SELECT max(COALESCE(r.created_at, c.created_at)) FROM ptr JOIN revisions r
                  ON r.repo = $1 AND r.path = ptr.path AND r.id = ptr.revision
-                 LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS newest"
+                 LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS newest,
+                -- A commit with no numbered pointer that changed the tree, as `count_tree` takes it.
+                (SELECT max(c.created_at) FROM chain
+                 JOIN commits c ON c.repo = $1 AND c.id = chain.id
+                 LEFT JOIN commits p ON p.repo = c.repo AND p.id = c.parent
+                 WHERE c.tree IS DISTINCT FROM p.tree AND NOT EXISTS (SELECT 1 FROM commit_pointers x
+                       WHERE x.repo = $1 AND x.commit_id = c.id AND x.revision > 0)) AS unnumbered"
     )))
     .bind(repo.as_str())
     .bind(commit.to_hex())
@@ -209,6 +214,8 @@ pub(crate) async fn head_counts(
     Ok(HeadCounts {
         files: count_files(pool, repo, tree).await?,
         exclusive_files: stored(row.get::<i64, _>("exclusive"), "exclusive")?,
-        updated_at: row.get("newest"),
+        updated_at: row
+            .get::<Option<DateTime<Utc>>, _>("newest")
+            .max(row.get("unnumbered")),
     })
 }

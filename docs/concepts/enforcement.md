@@ -83,7 +83,8 @@ commit of the same push brought one in or merged one.
   not edited from it (added again after a deletion, or added apart from it on another branch, even if its conflict was
   settled there), it needs your lock on the file (`409 lock_required`), unless the content is the same. So does a version
   written, or a removal made, while the path was shared, by a branch that had not picked the policy up. Other branches
-  are not covered.
+  are not covered. Where the default branch's version has no revision number, equal content is not enough to count
+  as edited from it: the writer's history has to hold the commit that made it.
 
 Two people can add the same path on two branches. The lock does not prevent it: the second merge finds the file added on
 both sides and stops with a [conflict](merging.md).

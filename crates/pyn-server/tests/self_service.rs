@@ -566,8 +566,21 @@ async fn every_history_surface_shows_the_current_name_and_the_rename_reaches_the
     )
     .await
     .json();
-    let change = tree.entries[0].last_change.as_ref().unwrap();
-    assert_eq!(change.author_current.as_deref(), Some("alicia"));
+    // A shared file has no revision in the tree: its commit is shown as written, and its history names the account now.
+    assert_eq!(tree.entries[0].last_change, None);
+    assert!(tree.entries[0].last_commit.is_some());
+    let file: api::HistoryPage = send(
+        &s.app,
+        call(
+            "alicia",
+            "GET",
+            "/v1/repos/alicia/game/history?path=a.txt",
+            None,
+        ),
+    )
+    .await
+    .json();
+    assert_eq!(file.revisions[0].author_current.as_deref(), Some("alicia"));
 
     let summary: api::RepoSummary = send(
         &s.app,

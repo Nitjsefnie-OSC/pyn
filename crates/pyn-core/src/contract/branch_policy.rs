@@ -120,12 +120,12 @@ pub async fn a_branch_keeps_the_policy_it_has_until_it_picks_up_a_later_one(stor
         "shared in both: {err}"
     );
     h.svc
-        .checkout_on("new", &a, &user("bob"), Some(RevisionId(2)))
+        .checkout_on("new", &a, &user("bob"), Some(RevisionId(1)))
         .await
         .unwrap();
     let err = h
         .svc
-        .checkout_on("main", &a, &user("carol"), Some(RevisionId(2)))
+        .checkout_on("main", &a, &user("carol"), Some(RevisionId(1)))
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
@@ -230,14 +230,7 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
             &v.author,
             v.conversion
         ),
-        (
-            &a,
-            "feature",
-            &user("alice"),
-            Some(edit.id),
-            &user("bob"),
-            None
-        )
+        (&a, "feature", &user("alice"), None, &user("bob"), None)
     );
 
     let recorded = policy_on(&h, "main", A_EXCLUSIVE, None).await;
@@ -245,7 +238,7 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
     let conversion = line.last().unwrap();
     assert_eq!(conversion.mode, Some(Mode::Exclusive));
     assert_eq!(recorded.stranded.len(), 1);
-    assert_eq!(recorded.stranded[0].revision, Some(edit.id));
+    assert_eq!(recorded.stranded[0].revision, None);
     assert_eq!(recorded.stranded[0].conversion, Some(conversion.id));
 
     let told = h
@@ -268,13 +261,10 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
     ] {
         assert!(told[0].detail.contains(part), "{}", told[0].detail);
     }
+    let at = h.svc.read_at(Some("feature"), None).await.unwrap();
+    let log = h.svc.path_log_at(&at, &a, None, None).await.unwrap();
     assert!(
-        h.svc
-            .history_on("feature", &a)
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.id == edit.id),
+        log.revisions.iter().any(|r| r.commit() == edit.commit),
         "the stranded version stays in history"
     );
     let report = h.svc.verify(None, true).await.unwrap();
@@ -307,7 +297,7 @@ pub async fn a_merge_after_a_conversion_shows_what_happened_and_when(store: Stor
         );
         assert_eq!(
             (note.diverged, note.diverged_by.clone(), note.diverged_at),
-            (Some(edit.id), user("bob"), edit.created_at)
+            (None, user("bob"), edit.created_at)
         );
     }
     let other = h
@@ -324,7 +314,7 @@ pub async fn a_version_made_on_a_stale_branch_after_the_conversion_is_still_dive
     policy_on(&h, "main", A_EXCLUSIVE, None).await;
     let conversion = h.svc.history(&a).await.unwrap().pop().unwrap();
     let later = put_on(&h, "feature", "bob", &a, "after\n", Some(edit.id.0)).await;
-    assert!(later.id > conversion.id);
+    assert!(!later.numbered() && conversion.numbered());
 
     let preview = h
         .svc
@@ -333,7 +323,7 @@ pub async fn a_version_made_on_a_stale_branch_after_the_conversion_is_still_dive
         .unwrap();
     assert_eq!(preview.outcome, MergeOutcome::Conflicted);
     let note = preview.conflicts[0].conversion.as_ref().unwrap();
-    assert_eq!(note.diverged, Some(later.id));
+    assert_eq!(note.diverged, None);
 
     let same = h
         .svc
@@ -399,7 +389,7 @@ pub async fn exclusive_to_shared_releases_locks_and_never_strands(store: Store) 
 
 pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: Store) {
     let h = harness(store);
-    let (a, edit) = diverged(&h).await;
+    let (a, _) = diverged(&h).await;
     h.svc
         .create_branch(&who("alice"), "policy", Some("main"))
         .await
@@ -419,7 +409,7 @@ pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: S
         .unwrap();
     assert_eq!(h.svc.mode_for(&a), Mode::Exclusive);
     assert_eq!(done.stranded.len(), 1);
-    assert_eq!(done.stranded[0].revision, Some(edit.id));
+    assert_eq!(done.stranded[0].revision, None);
     assert_eq!(done.stranded[0].branch, "feature");
     assert!(done.stranded[0].conversion.is_some());
     let told = h

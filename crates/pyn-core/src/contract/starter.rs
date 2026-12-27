@@ -174,13 +174,13 @@ pub async fn an_import_policy_lasts_until_the_default_branch_has_a_policy_file(
     open.create_branch(&admin, "old", None).await.unwrap();
     let second = open.upload_blob(b"two".to_vec()).await.unwrap();
     let on_old = open
-        .checkin_on(
+        .checkin_based(
             "old",
             &admin,
             &png,
             second,
             FileMode::Regular,
-            Some(rev.id),
+            &crate::Base::Commit(rev.commit.to_hex()),
             "import".into(),
         )
         .await
@@ -199,13 +199,13 @@ pub async fn an_import_policy_lasts_until_the_default_branch_has_a_policy_file(
         let svc = repos.open("alice", "moved").await.unwrap().service;
         assert_eq!(svc.mode_for(&png), Mode::Shared, "the file's rules");
         let refused = svc
-            .checkin_on(
+            .checkin_based(
                 "old",
                 &admin,
                 &png,
                 third,
                 FileMode::Regular,
-                Some(on_old.id),
+                &crate::Base::Commit(on_old.revision.commit.to_hex()),
                 "late".into(),
             )
             .await;

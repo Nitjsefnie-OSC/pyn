@@ -1,5 +1,6 @@
 //! Uploaded objects are scoped to the repository that uploaded them, while the object store stays shared.
 
+use super::{changeset, checkin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -34,32 +35,28 @@ pub async fn an_object_is_usable_only_by_the_repository_that_uploaded_it(store: 
     let c = blob(&h, "shared bytes").await;
 
     for err in [
-        other
-            .svc
-            .checkin(&who("alice"), &a, c, None, "x".into())
+        checkin(&other, &who("alice"), &a, c, None, "x".into())
             .await
             .unwrap_err(),
-        other
-            .svc
-            .checkin_changeset(
-                &who("alice"),
-                vec![crate::ChangeEntry {
-                    path: a.clone(),
-                    content: c,
-                    file_mode: FileMode::Regular,
-                    base: None,
-                }],
-                "x".into(),
-            )
-            .await
-            .unwrap_err(),
+        changeset(
+            &other,
+            &who("alice"),
+            vec![crate::ChangeEntry {
+                path: a.clone(),
+                content: c,
+                file_mode: FileMode::Regular,
+                base: None,
+            }],
+            "x".into(),
+        )
+        .await
+        .unwrap_err(),
     ] {
         assert!(matches!(err, PynError::ObjectMissing(_)), "{err}");
     }
     assert!(other.svc.head(&a).await.unwrap().is_none());
 
-    h.svc
-        .checkin(&who("alice"), &a, c, None, "x".into())
+    checkin(&h, &who("alice"), &a, c, None, "x".into())
         .await
         .unwrap();
     let read = other.svc.read_blob(&c, None).await.err().unwrap();
@@ -80,11 +77,16 @@ pub async fn uploads_are_reported_missing_per_repository_and_dedup_in_the_store(
     let again = other.svc.upload_blob(b"same bytes".to_vec()).await.unwrap();
     assert_eq!(again, c);
     assert!(other.svc.missing_objects(&[c]).await.unwrap().is_empty());
-    other
-        .svc
-        .checkin(&who("alice"), &path("Source/a.cpp"), c, None, "x".into())
-        .await
-        .unwrap();
+    checkin(
+        &other,
+        &who("alice"),
+        &path("Source/a.cpp"),
+        c,
+        None,
+        "x".into(),
+    )
+    .await
+    .unwrap();
 
     let third = harness_on(
         h.store.clone(),
@@ -124,11 +126,12 @@ pub async fn a_merge_resolution_needs_content_the_repository_knows(store: Store)
     let other = other_repo(&h);
     let bin = path("Source/img.bin");
     let put = |branch: &'static str, bytes: Vec<u8>, base: Option<u64>| {
-        let (svc, bin) = (h.svc.clone(), bin.clone());
+        let (h, bin) = (&h, bin.clone());
         async move {
-            let c = svc.upload_blob(bytes).await.unwrap();
+            let c = h.svc.upload_blob(bytes).await.unwrap();
             let base = base.map(crate::RevisionId);
-            svc.checkin_on(
+            super::checkin_on(
+                h,
                 branch,
                 &who("alice"),
                 &bin,
@@ -414,8 +417,7 @@ pub async fn every_referenced_object_is_listed_once(store: Store) {
         .await
         .unwrap();
     let checked_in = blob(&h, "v1").await;
-    h.svc
-        .checkin(&who("alice"), &map, checked_in, None, "first".into())
+    checkin(&h, &who("alice"), &map, checked_in, None, "first".into())
         .await
         .unwrap();
     let pending = blob(&h, "uploaded, not checked in").await;
@@ -733,9 +735,7 @@ pub async fn a_policy_file_over_the_size_bound_is_refused(store: Store) {
     let mut text = String::from("[meta]\ndefault = \"shared\"\n#");
     text.push_str(&"x".repeat(crate::rules::MAX_POLICY_BYTES as usize));
     let big = h.svc.upload_blob(text.into_bytes()).await.unwrap();
-    let err = h
-        .svc
-        .checkin(&who("alice"), &policy, big, None, "big".into())
+    let err = checkin(&h, &who("alice"), &policy, big, None, "big".into())
         .await
         .unwrap_err();
     assert!(
@@ -768,8 +768,7 @@ pub async fn audit_details_carry_a_bounded_message(store: Store) {
         }
         out
     };
-    h.svc
-        .checkin_changeset(&who("alice"), entries, message)
+    changeset(&h, &who("alice"), entries, message)
         .await
         .unwrap();
     let events = h

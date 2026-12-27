@@ -1,5 +1,6 @@
 //! Reads at a branch, a tag or a commit every `MetadataStore` must serve, through `RepoService`.
 
+use super::changes_on;
 use super::{Store, harness, path, put_on, user, who};
 use crate::{ArchiveLimits, Deletion, HistoryBy, PynError, RefKind, RevisionId};
 
@@ -97,7 +98,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         .into_iter()
         .map(|f| (f.path.to_string(), f.revision, f.lock.is_some()))
         .collect();
-    assert_eq!(files, [("Source/a.cpp".into(), Some(RevisionId(1)), false)]);
+    assert_eq!(files, [("Source/a.cpp".into(), None, false)]);
     let on_main = h.svc.files_at(&main, None, 10).await.unwrap();
     assert_eq!(on_main.len(), 3, "the branch lists the locked path too");
 
@@ -116,7 +117,11 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
     assert_eq!(counts, [("Content", Some(1)), ("Source", Some(0))]);
     let source = h.svc.tree_at(&v1, Some(&path("Source"))).await.unwrap();
     assert_eq!(source.len(), 1);
-    assert_eq!(source[0].last_change.as_ref().unwrap().id, RevisionId(1));
+    assert!(
+        source[0].last_change.is_none(),
+        "a shared file has no number"
+    );
+    assert!(source[0].last_commit.is_some());
     let err = h
         .svc
         .tree_at(&v1, Some(&path("Content")))
@@ -125,7 +130,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
     assert!(matches!(err, PynError::PathNotFound(_)), "{err}");
 
     let (rev, _) = h.svc.read_stream_at(&v1, &a, None, None).await.unwrap();
-    assert_eq!(rev.number(), Some(RevisionId(1)));
+    assert_eq!(rev.number(), None);
     let err = h
         .svc
         .read_stream_at(&v1, &b, None, None)
@@ -134,11 +139,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         .unwrap();
     assert!(matches!(err, PynError::RevisionNotFound { .. }), "{err}");
 
-    let page = h
-        .svc
-        .history_page_at(&v1, &a, crate::PathSeek::After(None), None)
-        .await
-        .unwrap();
+    let page = h.svc.path_log_at(&v1, &a, None, None).await.unwrap();
     assert_eq!(page.revisions.len(), 1);
     let repo = h
         .svc
@@ -179,19 +180,19 @@ pub async fn an_archive_holds_the_files_at_its_ref_within_its_limits(store: Stor
         .await
         .unwrap();
     put_on(&h, "main", "alice", &a, "longer", Some(1)).await;
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: b.clone(),
-                base: Some(RevisionId(1)),
-            }],
-            "drop b".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: b.clone(),
+            base: Some(RevisionId(1)),
+        }],
+        "drop b".into(),
+    )
+    .await
+    .unwrap();
 
     let v1 = h.svc.resolve_read("v1").await.unwrap();
     let main = h.svc.read_at(None, None).await.unwrap();

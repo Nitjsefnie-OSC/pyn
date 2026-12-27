@@ -232,9 +232,9 @@ fn an_initialised_folder_does_not_publish_on_commit() {
     std::fs::write(ws.join("a.txt"), "one").unwrap();
     env.ok(&ws, "alice", &["add", "."]);
     env.ok(&ws, "alice", &["commit", "-m", "first"]);
-    env.fails(&ws, "alice", &["get", "a.txt", "--rev", "1"]);
+    env.fails(&ws, "alice", &["get", "a.txt"]);
     env.ok(&ws, "alice", &["push"]);
-    assert_eq!(env.ok(&ws, "alice", &["get", "a.txt", "--rev", "1"]), "one");
+    assert_eq!(env.ok(&ws, "alice", &["get", "a.txt"]), "one");
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn the_first_commit_of_an_empty_repository_is_pushed() {
     env.ok(&ws, "alice", &["add", "."]);
     env.ok(&ws, "alice", &["commit", "-m", "first"]);
     env.ok(&ws, "alice", &["push"]);
-    assert_eq!(env.ok(&ws, "alice", &["get", "a.txt", "--rev", "1"]), "one");
+    assert_eq!(env.ok(&ws, "alice", &["get", "a.txt"]), "one");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Branch reads and writes of shared files that have no revision rows.
 
+use super::{changes_on, checkin_on};
 use std::collections::BTreeMap;
 
 use super::push::{build, build_merge, set};
@@ -38,19 +39,19 @@ where
         .unwrap();
     put_on(&h, "f", "alice", &path("Source/a.cpp"), "changed", Some(1)).await;
     put_on(&h, "f", "alice", &path("Source/sub/new.txt"), "new", None).await;
-    h.svc
-        .checkin_changes_on(
-            "f",
-            &who("alice"),
-            Vec::new(),
-            vec![crate::Deletion {
-                path: path("Source/gone.cpp"),
-                base: Some(RevisionId(1)),
-            }],
-            "remove".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "f",
+        &who("alice"),
+        Vec::new(),
+        vec![crate::Deletion {
+            path: path("Source/gone.cpp"),
+            base: Some(RevisionId(1)),
+        }],
+        "remove".into(),
+    )
+    .await
+    .unwrap();
 
     let read = || {
         let h = &h;
@@ -116,8 +117,8 @@ where
         }
     };
     let (numbers, lines, same) = read().await;
-    assert!(numbers.iter().all(|(_, n)| n.is_some()));
-    assert_eq!(lines, Some(2));
+    assert!(numbers.iter().all(|(name, n)| n.is_some() == (name == MAP)));
+    assert_eq!(lines, None);
 
     let shared: Vec<RepoPath> = SHARED
         .iter()
@@ -238,10 +239,16 @@ where
         path: path("gone.txt"),
         base: Some(RevisionId(1)),
     };
-    h.svc
-        .checkin_changes_on("f", &who("alice"), Vec::new(), vec![deletion], "rm".into())
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "f",
+        &who("alice"),
+        Vec::new(),
+        vec![deletion],
+        "rm".into(),
+    )
+    .await
+    .unwrap();
     h.svc
         .create_branch(&who("alice"), "g", Some("f"))
         .await
@@ -320,19 +327,18 @@ where
 
     // Another spelling of a file only the trees hold is still refused.
     let content = blob(&h, "clash").await;
-    let err = h
-        .svc
-        .checkin_on(
-            "main",
-            &who("alice"),
-            &path("a.TXT"),
-            content,
-            FileMode::Regular,
-            None,
-            "clash".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = checkin_on(
+        &h,
+        "main",
+        &who("alice"),
+        &path("a.TXT"),
+        content,
+        FileMode::Regular,
+        None,
+        "clash".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::PathCollision { .. }), "{err}");
 
     let report = h.svc.verify(None, false).await.unwrap();
@@ -483,16 +489,16 @@ where
         path: x.clone(),
         base: Some(RevisionId(1)),
     };
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![deletion],
-            "rm".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![deletion],
+        "rm".into(),
+    )
+    .await
+    .unwrap();
     put_on(&h, "without", "alice", &path("w.txt"), "w", None).await;
     let pull = merge("main", "without");
     h.svc.merge(&who("alice"), pull).await.unwrap();
@@ -526,16 +532,16 @@ where
         path: gone.clone(),
         base: Some(RevisionId(2)),
     };
-    h.svc
-        .checkin_changes_on(
-            "drops",
-            &who("alice"),
-            Vec::new(),
-            vec![deletion],
-            "rm".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "drops",
+        &who("alice"),
+        Vec::new(),
+        vec![deletion],
+        "rm".into(),
+    )
+    .await
+    .unwrap();
     let removed = head(&h, "drops").await;
     put_on(&h, "drops", "alice", &path("d.txt"), "d", None).await;
     forget(h.svc.repo().clone(), vec![gone.clone()]).await;

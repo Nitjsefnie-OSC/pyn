@@ -4,6 +4,7 @@
 use super::push::{Built, Files, build, build_merge, objects, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness_with, path, user, who};
+use super::{changes_on, checkin_on};
 use crate::{
     ChangeEntry, Deletion, FastForward, FileMode, MergeRequest, ObjectId, PynError, Resolution,
     RevisionId, WritePath,
@@ -25,18 +26,18 @@ async fn checkin(
     base: Option<RevisionId>,
 ) -> crate::Result<()> {
     let c = blob(h, text).await;
-    h.svc
-        .checkin_on(
-            branch,
-            &who(who_),
-            &path(p),
-            c,
-            FileMode::Regular,
-            base,
-            text.into(),
-        )
-        .await
-        .map(drop)
+    checkin_on(
+        h,
+        branch,
+        &who(who_),
+        &path(p),
+        c,
+        FileMode::Regular,
+        base,
+        text.into(),
+    )
+    .await
+    .map(drop)
 }
 
 async fn changeset(
@@ -60,8 +61,7 @@ async fn changeset(
             base: Some(RevisionId(*base)),
         })
         .collect();
-    h.svc
-        .checkin_changes_on("main", &who("alice"), changed, deletions, "set".into())
+    changes_on(h, "main", &who("alice"), changed, deletions, "set".into())
         .await
         .map(drop)
 }

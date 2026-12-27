@@ -319,7 +319,9 @@ you are inside the workspace and take paths relative to your current directory.
   rM` (`no server revision` instead of `rN` for a copy based on none), with a line under the counts. The mark lapses by
   itself once the copy is recorded at another revision (an update after the changes are undone, for example). In a
   workspace without local commits, `pyn commit <path> --base N` and `--file` are left to the server, which refuses a stale
-  base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
+  base. `--base` also takes a commit id (`pyn commit <path> --file <file> --base <commit>`), which is how a copy of a
+  shared file names its version outside a workspace. A path changed in a local commit is not part of this: see
+  [Local commits](#local-commits).
 - **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
   local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
   `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit

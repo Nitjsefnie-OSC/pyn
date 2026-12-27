@@ -64,7 +64,7 @@ fn item(
             message: "m".into(),
             created_at: Utc::now(),
             restored_from: None,
-            mode: Mode::Shared,
+            mode: Mode::Exclusive,
             deleted: false,
             size,
             changeset: None,

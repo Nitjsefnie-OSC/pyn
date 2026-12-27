@@ -1,6 +1,7 @@
 //! Client-built commits pushed to a branch (decision #300), through `RepoService::push_commits`: every store must
 //! take the whole push or none of it.
 
+use super::{checkin, checkin_on};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -166,7 +167,9 @@ pub async fn a_long_message_on_a_commit_of_many_files_is_held_once(store: Store)
     for &id in &ids {
         let commit = h.svc.get_commit(&id).await.unwrap();
         assert_eq!(commit.message, format!("{message}\n"));
-        assert_eq!(commit.revisions.len(), 10_000);
+        assert!(commit.revisions.is_empty(), "shared files have no numbers");
+        let changed = h.svc.commit_versions(std::slice::from_ref(&commit)).await;
+        assert_eq!(changed.unwrap()[0].len(), 10_000);
         let said = h.svc.commit_messages([id]).await.unwrap();
         assert_eq!(said, vec![(id, message.clone())]);
     }
@@ -202,16 +205,15 @@ pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
     let mut ids = Vec::new();
     for (n, (message, ..)) in cases.iter().enumerate() {
         let content = blob(&h, &format!("v{n}")).await;
-        let made = h
-            .svc
-            .checkin(
-                &who("alice"),
-                &path(&format!("f{n}.txt")),
-                content,
-                None,
-                (*message).into(),
-            )
-            .await;
+        let made = checkin(
+            &h,
+            &who("alice"),
+            &path(&format!("f{n}.txt")),
+            content,
+            None,
+            (*message).into(),
+        )
+        .await;
         let Ok(rev) = made else {
             assert!(message.is_empty(), "{message:?} was refused");
             continue;
@@ -244,11 +246,16 @@ pub async fn a_listing_marks_a_paragraph_past_its_read_bound_truncated(store: St
     let h = harness(store);
     let para = "p".repeat(9000);
     let content = blob(&h, "v").await;
-    let rev = h
-        .svc
-        .checkin(&who("alice"), &path("f.txt"), content, None, para.clone())
-        .await
-        .unwrap();
+    let rev = checkin(
+        &h,
+        &who("alice"),
+        &path("f.txt"),
+        content,
+        None,
+        para.clone(),
+    )
+    .await
+    .unwrap();
     let listed = h.svc.commit_subjects([rev.commit]).await.unwrap();
     assert_eq!(listed[0].subject, para[..1024]);
     assert!(listed[0].subject_truncated);
@@ -275,12 +282,13 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
 
     let stored = h.svc.get_commit(&first.id).await.unwrap();
     assert_eq!(stored.raw, first.raw);
-    assert_eq!(stored.revisions.len(), 2);
     assert_eq!(&*stored.author.name, "carol");
     assert_eq!(stored.author.offset_minutes, 120);
     let stored = h.svc.get_commit(&second.id).await.unwrap();
     assert_eq!(stored.parents, vec![first.id]);
-    let paths: Vec<_> = stored.revisions.iter().map(|r| r.path.as_str()).collect();
+    let changed = h.svc.commit_versions(std::slice::from_ref(&stored)).await;
+    let changed = changed.unwrap().remove(0);
+    let paths: Vec<_> = changed.iter().map(|v| v.path().as_str()).collect();
     assert_eq!(paths, ["Source/a.cpp", "Tools/run.sh"]);
 
     // An import lists the newest revision of each path.
@@ -288,30 +296,29 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     assert_eq!(
         listed,
         [
-            ("Source/b.cpp", 1),
-            ("Source/a.cpp", 2),
-            ("Tools/run.sh", 1)
+            ("Source/b.cpp", 0),
+            ("Source/a.cpp", 0),
+            ("Tools/run.sh", 0)
         ]
     );
-    let a_hist = h.svc.history(&path("Source/a.cpp")).await.unwrap();
-    assert_eq!(a_hist.iter().map(|r| r.id.0).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(a_hist[1].base, Some(RevisionId(1)));
-    assert_eq!(a_hist[1].content, a2);
-    assert_eq!(a_hist[1].author, user("alice"));
-    assert_eq!(a_hist[1].person, None, "the author is the commit's");
-    let person = h.svc.get_commit(&a_hist[1].commit).await.unwrap().author;
-    assert_eq!((&*person.name, person.offset_minutes), ("carol", 120));
-    assert_eq!(a_hist[1].created_at.timestamp(), T0 + 2);
-    assert_eq!(super::said(&h.svc, &a_hist[1]).await, "second");
-    let run = h.svc.head(&path("Tools/run.sh")).await.unwrap().unwrap();
-    assert_eq!(run.file_mode, FileMode::Executable);
-    assert_eq!(run.mode, Some(Mode::Shared));
-
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let a = path("Source/a.cpp");
+    let log = h.svc.path_log_at(&at, &a, None, None).await.unwrap();
+    let listed = &log.revisions;
+    let made: Vec<_> = listed.iter().map(|v| v.commit()).collect();
+    assert_eq!(made, [second.id, first.id]);
+    assert_eq!((listed[0].content(), listed[0].number()), (a2, None));
+    let by = h.svc.get_commit(&second.id).await.unwrap();
+    assert_eq!((&*by.author.name, by.author.offset_minutes), ("carol", 120));
+    assert_eq!(by.created_at.timestamp(), T0 + 2);
+    assert_eq!(by.message.trim(), "second");
     let report = h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert_eq!(report.commits, 2);
     let snap = h.svc.snapshot_on("main").await.unwrap();
     assert_eq!(snap.entries.len(), 3);
+    let run = snap.entries.iter().find(|e| e.path == path("Tools/run.sh"));
+    assert_eq!(run.unwrap().file_mode, FileMode::Executable);
 }
 
 pub async fn a_pushed_restore_is_recorded_and_checked(store: Store) {
@@ -473,7 +480,8 @@ pub async fn a_commit_already_on_another_branch_is_moved_onto_not_duplicated(sto
     assert!(revs.is_empty());
     assert_eq!(head(&h, "main").await, Some(next.id));
     assert_eq!(head(&h, "feature").await, Some(next.id));
-    assert_eq!(h.svc.history(&path("Source/b.cpp")).await.unwrap().len(), 1);
+    let kept = path("Source/b.cpp");
+    assert!(h.svc.read_on("feature", &kept, None).await.is_ok());
 
     // Pushing it again, or an older commit the branch already has, still is no fast-forward.
     for again in [&next, &root] {
@@ -735,8 +743,7 @@ pub async fn a_pushed_exclusive_revision_is_based_on_the_branchs_pointer(store: 
         blob(&h, "v3").await,
     );
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
-    h.svc
-        .checkin(&who("alice"), &map, v1, None, "one".into())
+    checkin(&h, &who("alice"), &map, v1, None, "one".into())
         .await
         .unwrap();
     h.svc
@@ -747,18 +754,18 @@ pub async fn a_pushed_exclusive_revision_is_based_on_the_branchs_pointer(store: 
         .checkout_on("feature", &map, &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
-    h.svc
-        .checkin_on(
-            "feature",
-            &who("alice"),
-            &map,
-            v2,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "feature".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "feature",
+        &who("alice"),
+        &map,
+        v2,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "feature".into(),
+    )
+    .await
+    .unwrap();
 
     // main's pointer is still r1, so a push there is based on r1, not on the feature's r2.
     let main_head = head(&h, "main").await.unwrap();

@@ -107,6 +107,8 @@ struct Counts {
     files: i64,
     exclusive: i64,
     newest: Option<DateTime<Utc>>,
+    /// The commit's tree; none before the first commit.
+    tree: Option<ObjectId>,
     policy: Option<ObjectId>,
 }
 
@@ -511,15 +513,22 @@ pub(crate) async fn write(
             let (n, _) = paths.number(&item.path)?;
             let line = lines.get_mut(n as usize).ok_or_else(overflow)?;
             let prior = at.pointers.get(n).and_then(|r| out.get(r as usize));
-            let next = line.0 + 1;
             let size = item.size;
-            let rev = item.create(
-                RevisionId(stored(next, "revision id")?),
-                line.1.take(),
-                prior.map(|r| r.id),
-                commit_id,
-            );
-            *line = (next, Some(rev.hash.clone()));
+            let numbered = item.numbered();
+            // An import judges every commit by one policy, so a path is numbered in all of them or in none.
+            let rev = if numbered {
+                let next = line.0 + 1;
+                let rev = item.create(
+                    RevisionId(stored(next, "revision id")?),
+                    line.1.take(),
+                    prior.map(|r| r.id),
+                    commit_id,
+                );
+                *line = (next, Some(rev.hash.clone()));
+                rev
+            } else {
+                item.unnumbered(commit_id)
+            };
             let path = rev.path.as_str();
             if held.contains(path) && last_use.get(path) == Some(&i) {
                 released_paths.push(rev.path.clone());
@@ -527,9 +536,12 @@ pub(crate) async fn write(
             let index = u32::try_from(out.len()).map_err(|_| overflow())?;
             made.insert((commit_id, n), index);
             pointed.push((n, index));
-            rows.revisions.push((out.len(), size, seq));
+            if numbered {
+                rows.revisions.push((out.len(), size, seq));
+            }
             out.push(rev);
         }
+        let mut numbered_here = false;
         for (n, index) in pointed {
             let new = out.get(index as usize).ok_or_else(overflow)?;
             let prior = at.pointers.get(n).and_then(|r| out.get(r as usize));
@@ -538,13 +550,23 @@ pub(crate) async fn write(
             let id = column(new.id.0, "revision id")?;
             at.counts.files += live(new) - prior.map_or(0, live);
             at.counts.exclusive += exclusive(new) - prior.map_or(0, exclusive);
-            at.counts.newest = at.counts.newest.max(Some(new.created_at));
+            if new.numbered() {
+                numbered_here = true;
+                at.counts.newest = at.counts.newest.max(Some(new.created_at));
+            }
             if new.path.as_str() == POLICY_PATH {
                 at.counts.policy = Some(new.commit);
             }
-            rows.pointers.push((commit_id, new.path.clone(), id));
+            if new.numbered() {
+                rows.pointers.push((commit_id, new.path.clone(), id));
+            }
             at.pointers.set(n, index).ok_or_else(overflow)?;
         }
+        // Without a revision, the commit that changed the tree stands for its files.
+        if !numbered_here && at.counts.tree != Some(c.record.tree) {
+            at.counts.newest = at.counts.newest.max(Some(c.record.created_at));
+        }
+        at.counts.tree = Some(c.record.tree);
         rows.trees.extend(c.trees);
         rows.commit_bytes += c.record.raw.len() + c.record.message.len();
         rows.commits.push((seq, c.record, at.counts));

@@ -247,3 +247,35 @@ fn a_locked_exclusive_file_without_a_number_can_be_removed() {
     env.ok(&ws, "alice", &["commit", "-m", "gone"]);
     assert_eq!(status_of(&env, &ws, MAP, &[]), Value::Null);
 }
+
+#[test]
+fn an_exclusive_file_is_restored_to_a_version_without_a_number_by_its_commit() {
+    let env = start();
+    env.seed("alice", A, "one", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "clone",
+            "--no-local-store",
+            source.as_str(),
+            ws.to_str().unwrap(),
+        ],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    let first = env.ok(&ws, "alice", &["log", "--format=%H", "-n", "1"]);
+    env.seed("alice", A, "two", Some(1));
+    let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/\"]\n";
+    env.seed("alice", ".pyn/pyn.toml", policy, None);
+    env.ok(&ws, "alice", &["update"]);
+    env.ok(&ws, "alice", &["lock", A]);
+
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--yes", "--source", first.trim(), A],
+    );
+    assert_eq!(env.ok(&ws, "alice", &["get", A]), "one");
+}

@@ -132,6 +132,7 @@ pub async fn merged_history(store: Store, forget: Forget) {
     let mut long_files = files.clone();
     let mut long_head = base.id;
     let mut head = base.id;
+    let mut dropped = None;
     for round in 0..4 {
         // A line that stays open while main takes merges, so that pages end with several commits waiting.
         let (blob, at) = next();
@@ -158,6 +159,9 @@ pub async fn merged_history(store: Store, forget: Forget) {
             theirs.remove("Docs/old.md");
         }
         let s2 = build(&theirs, Some(s1.id), "theirs too", at);
+        if round == 1 {
+            dropped = Some(s2.id);
+        }
         files = ours;
         for p in ["Source/b.txt", "Source/c.txt"] {
             files.insert(p.to_string(), theirs[p]);
@@ -206,36 +210,19 @@ pub async fn merged_history(store: Store, forget: Forget) {
             .map(seen)
             .map(key)
             .collect();
-        if c.parents.len() < 2 {
-            assert_eq!(mine, records, "{}", c.message);
-        } else {
-            assert!(records.is_subset(&mine), "{}", c.message);
-        }
+        // Only an exclusive version has a record, and every record is listed.
+        assert!(records.is_subset(&mine), "{}", c.message);
     }
     let versions = h.svc.commit_versions(&commits).await.unwrap();
     let flat: HashSet<Seen> = versions.iter().flatten().map(seen).collect();
     assert_eq!(flat, listed, "a commit lists what history lists of it");
 
-    for (p, log) in paths.iter().zip(&each) {
-        let records = h.svc.history(&path(p)).await.unwrap();
-        let records: HashSet<Seen> = records.iter().map(recorded).collect();
-        let merges: HashSet<ObjectId> = commits
-            .iter()
-            .filter(|c| c.parents.len() > 1)
-            .map(|c| c.id)
-            .collect();
-        for v in log {
-            assert!(
-                records.contains(&seen(v)) || merges.contains(&v.commit()),
-                "{p}: {v:?}"
-            );
-        }
-        // Only the change the merge dropped is missing, as `git log -- path` leaves it out.
-        let missing = records
-            .iter()
-            .filter(|r| !log.iter().any(|v| seen(v) == **r));
-        assert_eq!(missing.count(), usize::from(*p == "Source/a.txt"), "{p}");
-    }
+    // Only the change the merge dropped is missing, as `git log -- path` leaves it out.
+    assert!(
+        each[0].iter().all(|v| Some(v.commit()) != dropped),
+        "{:?}",
+        each[0]
+    );
     assert!(
         each[3].iter().any(HistoryEntry::deleted),
         "the removal is listed"
@@ -280,7 +267,7 @@ pub async fn path_that_changes_mode(store: Store, forget: Forget) {
     let (whole, each) = pages_agree(&h, &[p]).await;
     // Making the path exclusive writes a numbered revision of its own, so each such change is listed too.
     let numbers: Vec<_> = each[0].iter().map(|v| v.number().map(|n| n.0)).collect();
-    assert_eq!(numbers, [Some(6), Some(5), None, Some(3), Some(2), None]);
+    assert_eq!(numbers, [Some(4), Some(3), None, Some(2), Some(1), None]);
     let made: Vec<_> = [3, 2, 1, 0].iter().map(|i| commits[*i].commit).collect();
     let listed: Vec<_> = each[0].iter().map(HistoryEntry::commit).collect();
     assert_eq!([listed[0], listed[2], listed[3], listed[5]], made[..]);

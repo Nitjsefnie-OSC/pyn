@@ -975,15 +975,14 @@ async fn shared_to_exclusive_records_a_conversion_revision_and_then_needs_a_lock
         .unwrap();
 
     let history = svc.history(&map).await.unwrap();
-    assert_eq!(history.len(), 2);
-    let (first, conv) = (&history[0], &history[1]);
-    assert_eq!(first.mode, Some(Mode::Shared));
+    assert_eq!(history.len(), 1, "the shared write left no number");
+    let conv = &history[0];
     assert_eq!(conv.mode, Some(Mode::Exclusive));
     assert_eq!(conv.content, c, "the current content carries over");
     assert_eq!(conv.restored_from, None);
     assert_eq!(
         svc.history(&src).await.unwrap().len(),
-        1,
+        0,
         "unchanged paths get none"
     );
 
@@ -1043,7 +1042,7 @@ async fn a_folder_rule_converts_path_by_path() {
     assert!(by_path(&drop).unwrap().contains("exclusive -> shared"));
     assert!(by_path(&new).unwrap().contains("shared -> exclusive"));
     assert_eq!(by_path(&keep), None, "an unchanged path is not converted");
-    assert_eq!(svc.history(&new).await.unwrap().len(), 2);
+    assert_eq!(svc.history(&new).await.unwrap().len(), 1);
     assert_eq!(svc.history(&keep).await.unwrap().len(), 1);
     assert_eq!(svc.history(&drop).await.unwrap().len(), 1);
 }

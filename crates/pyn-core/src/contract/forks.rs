@@ -1,6 +1,7 @@
 //! Forks at the store: what is copied, what is not, and the limits checked in the same step.
 
 use super::*;
+use super::{checkin, checkin_on};
 use std::collections::HashSet;
 
 use sha2::{Digest, Sha256};
@@ -28,10 +29,10 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         .await
         .unwrap();
     let h = harness(store.clone());
-    let (a, m) = (path("Source/a.cpp"), path("Content/m.umap"));
+    let (a, m) = (path("Content/a.umap"), path("Content/m.umap"));
+    h.svc.checkout(&a, &user("alice"), None).await.unwrap();
     let c = blob(&h, "int main() {}").await;
-    h.svc
-        .checkin(&who("alice"), &a, c, None, "a".into())
+    checkin(&h, &who("alice"), &a, c, None, "a".into())
         .await
         .unwrap();
     h.svc.checkout(&m, &user("bob"), None).await.unwrap();
@@ -205,9 +206,19 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
 
     let c = blob(&h, "int main() { return 1; }").await;
     h.svc
-        .checkin(&who("alice"), &a, c, Some(RevisionId(1)), "later".into())
+        .checkout(&a, &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &a,
+        c,
+        Some(RevisionId(1)),
+        "later".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(f.svc.files(None, 100).await.unwrap().len(), 1);
     assert_eq!(
         store.history(&fork.id, &a, None).await.unwrap().len(),
@@ -248,35 +259,40 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
         .unwrap();
     let h = harness(store.clone());
     let (alice, source) = (who("alice"), RepoId::new("game"));
-    let (a, b) = (path("Source/a.txt"), path("Source/b.txt"));
+    let (a, b) = (path("Content/a.txt"), path("Source/b.txt"));
     let main_one = blob(&h, "main one").await;
-    h.svc
-        .checkin(&alice, &a, main_one, None, "a1".into())
+    h.svc.checkout(&a, &alice, None).await.unwrap();
+    checkin(&h, &alice, &a, main_one, None, "a1".into())
         .await
         .unwrap();
     h.svc.create_branch(&alice, "feature", None).await.unwrap();
     let regular = crate::FileMode::Regular;
     let only = blob(&h, "feature only file").await;
-    h.svc
-        .checkin_on("feature", &alice, &b, only, regular, None, "b1".into())
+    checkin_on(&h, "feature", &alice, &b, only, regular, None, "b1".into())
         .await
         .unwrap();
     let side = blob(&h, "feature edit").await;
+    let one = Some(RevisionId(1));
+    let person = user("alice");
     h.svc
-        .checkin_on(
-            "feature",
-            &alice,
-            &a,
-            side,
-            regular,
-            Some(RevisionId(1)),
-            "a2".into(),
-        )
+        .checkout_on("feature", &a, &person, one)
         .await
         .unwrap();
+    checkin_on(
+        &h,
+        "feature",
+        &alice,
+        &a,
+        side,
+        regular,
+        Some(RevisionId(1)),
+        "a2".into(),
+    )
+    .await
+    .unwrap();
     let main_two = blob(&h, "main two").await;
-    h.svc
-        .checkin(&alice, &a, main_two, Some(RevisionId(1)), "a3".into())
+    h.svc.checkout(&a, &person, one).await.unwrap();
+    checkin(&h, &alice, &a, main_two, Some(RevisionId(1)), "a3".into())
         .await
         .unwrap();
     h.svc.create_tag(&alice, "v1", None, None).await.unwrap();
@@ -296,7 +312,10 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
         .head;
     let later = blob(&h, "main three").await;
     h.svc
-        .checkin(&alice, &a, later, Some(RevisionId(3)), "a4".into())
+        .checkout(&a, &person, Some(RevisionId(3)))
+        .await
+        .unwrap();
+    checkin(&h, &alice, &a, later, Some(RevisionId(3)), "a4".into())
         .await
         .unwrap();
 
@@ -689,8 +708,7 @@ pub async fn a_fork_starts_with_its_sources_policy_applied(store: Store) {
     let policy = path(crate::rules::POLICY_PATH);
     let text = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
     let content = blob(&h, text).await;
-    h.svc
-        .checkin(&who("alice"), &policy, content, None, "policy".into())
+    checkin(&h, &who("alice"), &policy, content, None, "policy".into())
         .await
         .unwrap();
     let mark = store.applied_policy(&h.svc.repo().clone()).await.unwrap();
@@ -740,9 +758,7 @@ pub async fn a_fork_of_an_earlier_head_marks_the_policy_it_copied(store: Store) 
     let source = RepoId::new("game");
     let policy = path(crate::rules::POLICY_PATH);
     let first = blob(&h, "[meta]\ndefault = \"shared\"\n").await;
-    let revision = h
-        .svc
-        .checkin(&who("alice"), &policy, first, None, "policy".into())
+    let revision = checkin(&h, &who("alice"), &policy, first, None, "policy".into())
         .await
         .unwrap();
     let mark = store.applied_policy(&source).await.unwrap();
@@ -758,16 +774,16 @@ pub async fn a_fork_of_an_earlier_head_marks_the_policy_it_copied(store: Store) 
         .checkout_on("main", &policy, &UserId::new("alice"), Some(revision.id))
         .await
         .unwrap();
-    h.svc
-        .checkin(
-            &who("alice"),
-            &policy,
-            second,
-            Some(revision.id),
-            "later".into(),
-        )
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &policy,
+        second,
+        Some(revision.id),
+        "later".into(),
+    )
+    .await
+    .unwrap();
     assert_ne!(store.applied_policy(&source).await.unwrap(), mark);
     let copy = ForkCopy::DefaultBranch {
         name: "main".to_string(),
@@ -832,12 +848,12 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
     ];
     on("main", start).await;
     let base = head("main").await;
-    on("main", vec![item("a/x", 4, Some(1))]).await;
+    on("main", vec![item("a/x", 4, None)]).await;
     store
         .create_branch(&repo, "side", &base, &alice, now, None)
         .await
         .unwrap();
-    let side = vec![item("a/y", 5, Some(1)), item("c/d/e", 6, None)];
+    let side = vec![item("a/y", 5, None), item("c/d/e", 6, None)];
     let adopted = on("side", side).await;
     let merge = MergeWrite {
         expected_head: head("main").await,
@@ -853,17 +869,13 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
         .commit_merge_on(&repo, "main", merge, now, None, &guard, None)
         .await
         .unwrap();
-    on("main", vec![item("b", 7, Some(1))]).await;
+    on("main", vec![item("b", 7, None)]).await;
     let tip = head("main").await;
     store
         .create_branch(&repo, "left", &tip, &alice, now, None)
         .await
         .unwrap();
-    on(
-        "left",
-        vec![item("b", 8, Some(2)), item("unmerged", 9, None)],
-    )
-    .await;
+    on("left", vec![item("b", 8, None), item("unmerged", 9, None)]).await;
 
     // A commit changing `b` and adding `n` with no revision of either.
     let files = [("a/x", 4), ("a/y", 5), ("b", 10), ("c/d/e", 6), ("n", 11)];

@@ -696,8 +696,9 @@ enum Editing {
         /// repository it is the commit message file, as `-F`.
         #[arg(long)]
         file: Option<std::path::PathBuf>,
-        #[arg(long, value_parser = revision_number)]
-        base: Option<u64>,
+        /// What your copy is at: a revision, or a commit holding it (a shared file has no revision number).
+        #[arg(long, value_parser = copy_base)]
+        base: Option<CopyBase>,
         /// The commit message; repeat for more paragraphs. A merge in progress has its own.
         #[arg(short, long)]
         message: Vec<String>,
@@ -4272,23 +4273,37 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
             let (file_mode, hash) = localfile::upload(&backend, &file)?;
-            let body = api::CheckinRequest {
-                // `--base` names a revision itself.
-                base_commit: match base {
-                    Some(_) => None,
-                    None => staging::Bases::new(&backend)
+            let (base_commit, base_revision) = match base {
+                Some(CopyBase::Revision(revision)) => (None, Some(revision)),
+                Some(CopyBase::Commit(commit)) => (Some(commit), None),
+                None => (
+                    staging::Bases::new(&backend)
                         .of(&path, state.as_ref().and_then(|s| s.get(&path)))?,
-                },
+                    known,
+                ),
+            };
+            let body = api::CheckinRequest {
+                base_commit,
                 path: path.clone(),
                 content: hash.clone(),
                 file_mode: Some(file_mode),
-                base_revision: base.or(known),
+                base_revision,
                 message,
                 branch: None,
             };
-            let r = backend
-                .commit_file(&body)
-                .map_err(|e| behind_hint(e, ws.is_some()))?;
+            let r = backend.commit_file(&body).map_err(|e| {
+                let unnumbered = ws.is_none()
+                    && is_stale_base(&e)
+                    && server_head_entry(&backend, &path)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|entry| entry.last_change.is_none());
+                if unnumbered {
+                    e.context("pass `--base <commit>` with a commit holding the version your copy is at, or lock it from a workspace")
+                } else {
+                    behind_hint(e, ws.is_some())
+                }
+            })?;
             if let Some(w) = &ws {
                 sync::after_commit(&backend, w, &path, r.id, &hash, file_mode, &r.commit)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
@@ -4598,24 +4613,34 @@ fn run(cli: Cli) -> Result<()> {
             yes,
             ..
         }) => {
+            let mut from = None;
             let removed = match (&source, args.as_slice()) {
                 (Some(source), [path])
                     if rp(path).is_ok_and(|p| takes_commit(&backend, ws.as_ref(), source, &p)) =>
                 {
                     let path = rp(path)?;
                     let asked = (path.as_str(), source.as_str());
-                    (is_exclusive(&backend, &path)
-                        && restore_removal(&backend, asked, message.clone(), yes)?)
-                    .then_some(path)
+                    let exclusive = is_exclusive(&backend, &path);
+                    let removed =
+                        exclusive && restore_removal(&backend, asked, message.clone(), yes)?;
+                    if exclusive && !removed {
+                        from = unnumbered_at(&backend, asked)?.map(|c| (path.clone(), c));
+                    }
+                    removed.then_some(path)
                 }
                 _ => None,
             };
             let path = match removed {
                 Some(path) => path,
                 None => {
-                    let (path, revision) = restore_target(&args, source.as_deref());
-                    let path = rp(&path)?;
-                    restore(&backend, path.clone(), revision, message, yes)?;
+                    let (path, source) = match from {
+                        Some((path, commit)) => (path, RestoreFrom::Commit(commit)),
+                        None => {
+                            let (path, revision) = restore_target(&args, source.as_deref());
+                            (rp(&path)?, RestoreFrom::Revision(revision))
+                        }
+                    };
+                    restore(&backend, path.clone(), source, message, yes)?;
                     path
                 }
             };
@@ -4928,6 +4953,27 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
     Ok(())
 }
 
+/// The LAST CHANGE cell: the commit that last changed the entry, with its revision number if it made one.
+fn last_change(entry: &api::TreeEntry, commits: &[api::CommitSubject]) -> String {
+    let revision = entry.last_change.as_ref();
+    let later = entry
+        .last_commit
+        .as_ref()
+        .filter(|c| revision.is_none_or(|r| r.commit != **c))
+        .and_then(|c| commits.iter().find(|s| s.id == *c));
+    if let Some(c) = later {
+        return format!("{} ({})", c.subject, c.author.name);
+    }
+    revision.map_or("-".to_string(), |r| {
+        format!(
+            "{} ({}{})",
+            commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
+            commit_format::shown_name(&r.author, r.author_current.as_deref()),
+            r.id.map_or_else(String::new, |id| format!(", r{id}"))
+        )
+    })
+}
+
 fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Result<()> {
     let listing = match at {
         Some(r) => pyn_server::tree_at(backend.pyn_server("ls --ref")?, path, Some(r))?,
@@ -4957,14 +5003,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
                 format!("{:?}", e.mode).to_lowercase(),
                 e.lock.as_ref().map_or("-".to_string(), |l| l.who()),
                 format!("{}{slash}", e.name),
-                e.last_change.as_ref().map_or("-".to_string(), |r| {
-                    format!(
-                        "{} ({}{})",
-                        commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
-                        commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                        r.id.map_or_else(String::new, |id| format!(", r{id}"))
-                    )
-                }),
+                last_change(e, &listing.commits),
             ]
         })
         .collect();
@@ -5381,6 +5420,24 @@ fn revision_number(text: &str) -> std::result::Result<u64, String> {
         .map_err(|_| format!("'{text}' is not a revision: use r<N> or <N>"))
 }
 
+#[derive(Debug, Clone)]
+enum CopyBase {
+    Revision(u64),
+    Commit(String),
+}
+
+fn copy_base(text: &str) -> std::result::Result<CopyBase, String> {
+    match revision_number(text) {
+        Ok(revision) => Ok(CopyBase::Revision(revision)),
+        Err(_) if text.len() >= 4 && text.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(CopyBase::Commit(text.to_string()))
+        }
+        Err(_) => Err(format!(
+            "'{text}' is not a revision or a commit: use r<N>, <N> or a commit id"
+        )),
+    }
+}
+
 /// The paths whose newest revision in `revs` is exclusive: their rows show `rN`, which rollbacks and per-file
 /// checkouts name; every other row is named by its commit alone.
 fn exclusive_paths(rows: &[log_list::Row]) -> std::collections::HashSet<String> {
@@ -5513,10 +5570,23 @@ fn not_exclusive(path: &str) -> String {
     )
 }
 
+enum RestoreFrom {
+    Revision(u64),
+    Commit(String),
+}
+
+/// The commit `source` names, when its version of `path` has no revision number to name it by.
+fn unnumbered_at(backend: &dyn Backend, (path, source): (&str, &str)) -> Result<Option<String>> {
+    let commit = branch::source_commit(backend, source)?;
+    let (_, files) = backend.snapshot(Some(&commit))?;
+    let unnumbered = files.iter().any(|f| f.path == path && f.revision.is_none());
+    Ok(unnumbered.then_some(commit))
+}
+
 fn restore(
     backend: &dyn Backend,
     path: String,
-    revision: u64,
+    from: RestoreFrom,
     message: Option<String>,
     yes: bool,
 ) -> Result<()> {
@@ -5527,16 +5597,25 @@ fn restore(
     let head = revs
         .last()
         .with_context(|| format!("{path} has no revisions"))?;
-    let source = revs
-        .iter()
-        .find(|r| r.id == Some(revision))
-        .with_context(|| format!("{path} has no revision {revision}"))?;
-    println!(
-        "Restore {path} to r{} ({}, \"{}\").",
-        source.id.unwrap_or_default(),
-        commit_format::shown_name(&source.author, source.author_current.as_deref()),
-        commit_format::subject_and_body(source.message.as_deref().unwrap_or_default()).0
-    );
+    let (named, revision, commit) = match &from {
+        RestoreFrom::Revision(revision) => {
+            let source = revs
+                .iter()
+                .find(|r| r.id == Some(*revision))
+                .with_context(|| format!("{path} has no revision {revision}"))?;
+            println!(
+                "Restore {path} to r{revision} ({}, \"{}\").",
+                commit_format::shown_name(&source.author, source.author_current.as_deref()),
+                commit_format::subject_and_body(source.message.as_deref().unwrap_or_default()).0
+            );
+            (format!("r{revision}"), Some(*revision), None)
+        }
+        RestoreFrom::Commit(commit) => {
+            let short = snapshot::short(commit);
+            println!("Restore {path} as commit {short} has it.");
+            (format!("commit {short}"), None, Some(commit.clone()))
+        }
+    };
     println!(
         "The current head r{} ({}, \"{}\") stays in history; the restore becomes r{}.",
         head.id.unwrap_or_default(),
@@ -5554,8 +5633,8 @@ fn restore(
     }
     let body = api::RestoreRequest {
         path: path.clone(),
-        revision: Some(revision),
-        commit: None,
+        revision,
+        commit,
         base_revision: head.id.unwrap_or_default(),
         confirm: format!("{path}@r{}", head.id.unwrap_or_default()),
         message,
@@ -5563,7 +5642,7 @@ fn restore(
     };
     let r = backend.restore(&body)?;
     println!(
-        "{} is now at revision {}, restored from r{revision}",
+        "{} is now at revision {}, restored from {named}",
         r.path,
         r.id.unwrap_or_default()
     );

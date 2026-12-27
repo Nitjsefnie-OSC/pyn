@@ -1,5 +1,6 @@
 //! Branch comparison every `MetadataStore` must satisfy, through `RepoService`.
 
+use super::changes_on;
 use super::{Harness, Store, blob, harness, path, put_on, who};
 use crate::merge::{FastForward, MergeRequest};
 use crate::service::{COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS};
@@ -99,19 +100,19 @@ pub async fn a_diverged_branch_is_ahead_and_behind_its_merge_base(store: Store) 
     put_on(&h, "main", "alice", &path("Source/m.cpp"), "m", None).await;
     put_on(&h, "f", "alice", &a, "a1", Some(1)).await;
     put_on(&h, "f", "alice", &path("Source/n.cpp"), "n", None).await;
-    h.svc
-        .checkin_changes_on(
-            "f",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: b.clone(),
-                base: Some(crate::RevisionId(1)),
-            }],
-            "drop b".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "f",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: b.clone(),
+            base: Some(crate::RevisionId(1)),
+        }],
+        "drop b".into(),
+    )
+    .await
+    .unwrap();
 
     let c = h.svc.compare(None, "f").await.unwrap();
     assert_eq!((c.ahead, c.behind, c.counts_capped), (3, 1, false));
@@ -208,8 +209,7 @@ pub async fn a_comparison_lists_a_bounded_number_of_paths(store: Store) {
         let h = &h;
         let entries = entries(n);
         async move {
-            h.svc
-                .checkin_changes_on(branch, &who("alice"), entries, Vec::new(), "many".into())
+            changes_on(h, branch, &who("alice"), entries, Vec::new(), "many".into())
                 .await
                 .unwrap();
             h.svc.compare(None, branch).await.unwrap()
@@ -237,8 +237,7 @@ pub async fn a_comparison_caps_its_commit_counts(store: Store) {
             file_mode: FileMode::Regular,
             base: None,
         };
-        h.svc
-            .checkin_changes_on("f", &who("alice"), vec![entry], Vec::new(), "c".into())
+        changes_on(&h, "f", &who("alice"), vec![entry], Vec::new(), "c".into())
             .await
             .unwrap();
         if i + 1 == COMPARE_MAX_COMMITS {

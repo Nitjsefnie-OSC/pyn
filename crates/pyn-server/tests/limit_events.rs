@@ -510,13 +510,13 @@ async fn merge_storage_refusal_records_the_owner_limit_event() {
             .await
             .unwrap();
         open.service
-            .checkin_on(
+            .checkin_based(
                 branch,
                 &principal,
                 &path,
                 content,
                 FileMode::Regular,
-                Some(base.id),
+                &pyn_core::Base::Commit(base.commit.to_hex()),
                 "change".into(),
             )
             .await

@@ -622,7 +622,7 @@ async fn a_push_deletes_a_shared_path() {
     assert_eq!(done.revisions.len(), 1);
     let rev = &done.revisions[0];
     assert!(rev.deleted && rev.path == "Source/dir/b.txt");
-    assert_eq!((rev.id.unwrap(), rev.base), (2, Some(1)));
+    assert_eq!((rev.id, rev.base), (None, None));
     assert!(done.stranded.is_empty());
 
     let r = send(
@@ -1007,14 +1007,8 @@ async fn a_fetch_lists_commits_with_their_pointers_and_trees_and_honours_haves()
         let id = hash_object(Algorithm::Sha256, Kind::Tree, &body).unwrap();
         assert_eq!(id.to_hex(), t.id);
     }
-    let pointer = &page.commits[1].pointers;
-    assert_eq!(
-        pointer
-            .iter()
-            .map(|r| (r.path.as_str(), r.id.unwrap()))
-            .collect::<Vec<_>>(),
-        [("Source/a.txt", 2)]
-    );
+    // A shared path has no revision to point at.
+    assert!(page.commits[1].pointers.is_empty());
 
     let stray = "0".repeat(64);
     let page = fetched(
@@ -1283,7 +1277,7 @@ async fn a_rejected_push_is_resolved_by_pushing_a_merge_commit() {
             .iter()
             .map(|r| (r.path.as_str(), r.id.unwrap()))
             .collect::<Vec<_>>(),
-        [("Content/x.umap", 2), ("Source/b.txt", 2)]
+        [("Content/x.umap", 2)]
     );
 }
 
@@ -2008,7 +2002,7 @@ async fn a_packed_fetch_lists_the_files_of_blobs_at_when_asked() {
     assert!(meta.files);
     assert_eq!(files.len(), 2);
     let a = files.iter().find(|e| e.path == "Source/a.txt").unwrap();
-    assert_eq!(a.revision, Some(1), "the revision as of the commit");
+    assert_eq!(a.revision, None, "a shared file has no revision number");
     assert!(
         files.iter().all(|e| e.path != "Content/x.umap"),
         "a path the commit lacks is not listed for its lock"
@@ -2086,9 +2080,12 @@ async fn a_packed_push_asked_for_paths_answers_each_changed_path_once() {
     let paths: Vec<_> = done
         .paths
         .iter()
-        .map(|p| (p.path.as_str(), p.revision.unwrap(), p.deleted))
+        .map(|p| (p.path.as_str(), p.revision, p.deleted))
         .collect();
-    assert_eq!(paths, [("Docs/b.txt", 2, true), ("Source/a.txt", 2, false)]);
+    assert_eq!(
+        paths,
+        [("Docs/b.txt", None, true), ("Source/a.txt", None, false)]
+    );
     let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
     assert!(body["revisions"].as_array().unwrap().is_empty());
 
@@ -2615,16 +2612,13 @@ async fn the_answer_to_a_first_push_lists_no_revision_and_each_paths_newest_with
         let done: api::PushResponse = r.json();
         assert_eq!(done.head, parts[4].id.to_hex());
         let newest = [
-            ("Content/x.umap", 5),
-            ("Source/a.txt", 1),
-            ("Source/b.txt", 1),
+            ("Content/x.umap", Some(5)),
+            ("Source/a.txt", None),
+            ("Source/b.txt", None),
         ];
         if route.ends_with("paths") {
             assert!(done.revisions.is_empty());
-            let paths = done
-                .paths
-                .iter()
-                .map(|p| (p.path.as_str(), p.revision.unwrap()));
+            let paths = done.paths.iter().map(|p| (p.path.as_str(), p.revision));
             assert_eq!(paths.collect::<Vec<_>>(), newest);
             let counts = done.counts.unwrap();
             assert_eq!((counts.commits, counts.revisions), (5, 5), "{counts:?}");

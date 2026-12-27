@@ -741,6 +741,7 @@ impl State {
                 .commit_record(repo, &id)
                 .and_then(|c| c.parents.first().copied());
         }
+        out.retain(|_, id| *id != RevisionId::NONE);
         out
     }
 
@@ -914,14 +915,20 @@ impl State {
         branch: Option<&str>,
         draft: CommitDraft,
         revs: &[Revision],
+        ended: Vec<RepoPath>,
     ) {
         let id = draft.record.id;
         for (tree, body) in draft.trees {
             self.trees.insert((repo.clone(), tree), body);
         }
+        let pointed = revs.iter().filter(|r| r.numbered());
+        let ended = ended.into_iter().map(|p| (p, RevisionId::NONE));
         self.pointers.insert(
             (repo.clone(), id),
-            revs.iter().map(|r| (r.path.clone(), r.id)).collect(),
+            pointed
+                .map(|r| (r.path.clone(), r.id))
+                .chain(ended)
+                .collect(),
         );
         self.pushed_by.insert((repo.clone(), id), pusher.clone());
         self.commits
@@ -1086,7 +1093,9 @@ impl State {
     fn path_history(&self, repo: &RepoId, roots: &[ObjectId], paths: &[RepoPath]) -> PathHistory {
         let wanted: HashSet<String> = paths.iter().map(|p| fold_key(p.as_str())).collect();
         let mut out = PathHistory::default();
-        for (r, path) in self.revisions.keys() {
+        // `versions` also names the paths only shared writes made.
+        let written: HashSet<_> = self.revisions.keys().chain(self.versions.keys()).collect();
+        for (r, path) in written {
             let key = fold_key(path.as_str());
             if r == repo && wanted.contains(&key) {
                 out.paths
@@ -1333,6 +1342,18 @@ impl State {
         }
     }
 
+    /// Those of `paths` with a revision, whose numbers end at a commit that writes them without one.
+    fn versioned<'a>(
+        &self,
+        repo: &RepoId,
+        paths: impl Iterator<Item = &'a RepoPath>,
+    ) -> Vec<RepoPath> {
+        let held: BTreeSet<&RepoPath> = paths
+            .filter(|p| self.revisions.contains_key(&(repo.clone(), (*p).clone())))
+            .collect();
+        held.into_iter().cloned().collect()
+    }
+
     /// Appends every item's revision as revision of `commit`; the caller discards `self` when one fails.
     fn apply_items(
         &mut self,
@@ -1559,23 +1580,28 @@ impl State {
                 &c.record.id,
                 (parents.first(), &*at, None),
             )?;
+            let unnumbered = revs.iter().chain(&adopted).filter(|r| !r.numbered());
+            let unnumbered = unnumbered.map(|r| &r.path);
+            let ended = self.versioned(repo, unnumbered.chain(c.taken.iter().map(|t| &t.path)));
+            for path in &ended {
+                at.remove(path);
+            }
             for r in &revs {
-                at.insert(r.path.clone(), r.id);
                 made.insert((c.record.id, r.path.clone()), r.clone());
                 if held.contains(&r.path) && last_use.get(&r.path) == Some(&i) {
                     self.locks.remove(&(repo.clone(), r.path.clone()));
                 }
             }
-            for r in &adopted {
+            let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
+            for r in pointed.iter().filter(|r| r.numbered()) {
                 at.insert(r.path.clone(), r.id);
             }
-            let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
             let draft = CommitDraft {
                 record: c.record,
                 trees: c.trees,
             };
             let on = (!c.side).then_some(branch);
-            self.append_commit(repo, pusher.account(), on, draft, &pointed);
+            self.append_commit(repo, pusher.account(), on, draft, &pointed, ended);
             out.extend(revs);
         }
         self.release_spellings(repo, pusher, &covered, now);
@@ -1634,6 +1660,10 @@ impl State {
             });
         }
 
+        *st.versions.entry(key.clone()).or_default() += 1;
+        if !revision.numbered() {
+            return Ok(revision.unnumbered(*commit));
+        }
         let previous = st
             .revisions
             .get(&key)
@@ -1649,7 +1679,6 @@ impl State {
             .entry(key.clone())
             .or_default()
             .push(created.clone());
-        *st.versions.entry(key.clone()).or_default() += 1;
         if consumed {
             st.locks.remove(&key);
         }
@@ -2387,13 +2416,17 @@ impl MetadataStore for MemoryMetadataStore {
             work.check_caps(repo, cap, added)?;
         }
         *st = work;
+        let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
+        let ended = st.versioned(repo, unnumbered);
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
-            st.append_commit(repo, guard.writer().account(), Some(branch), draft, &out);
+            let by = guard.writer().account();
+            st.append_commit(repo, by, Some(branch), draft, &out, ended);
             drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
-            st.append_commit(repo, guard.writer().account(), Some(branch), draft, &out);
+            let by = guard.writer().account();
+            st.append_commit(repo, by, Some(branch), draft, &out, ended);
         }
         Ok(out)
     }
@@ -2552,18 +2585,22 @@ impl MetadataStore for MemoryMetadataStore {
         }
         *st = work;
         let commit = draft.record.id;
+        let unnumbered = made.iter().filter(|r| !r.numbered()).map(|r| &r.path);
+        let unnumbered = unnumbered.chain(merge.taken.iter().map(|c| &c.path)).chain(
+            merge
+                .adopted
+                .iter()
+                .filter(|r| !r.numbered())
+                .map(|r| &r.path),
+        );
+        let ended = st.versioned(repo, unnumbered);
         let pointed: Vec<Revision> = merge
             .adopted
             .into_iter()
             .chain(made.iter().cloned())
             .collect();
-        st.append_commit(
-            repo,
-            guard.writer().account(),
-            Some(branch),
-            draft,
-            &pointed,
-        );
+        let by = guard.writer().account();
+        st.append_commit(repo, by, Some(branch), draft, &pointed, ended);
         if let Some(build) = events {
             let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
             self.outbox.queue(&moved)?;
@@ -3731,11 +3768,12 @@ impl MetadataStore for MemoryMetadataStore {
             }
             next = record.and_then(|c| c.parents.first().copied());
             // A shared file may change with no pointer; the commit's time stands for it.
-            if pointed.is_none_or(|p| p.is_empty())
+            if pointed.is_none_or(|p| p.iter().all(|(_, n)| *n == RevisionId::NONE))
                 && let Some(record) = record
                 && next
                     .and_then(|p| st.commit_record(repo, &p))
-                    .is_some_and(|p| p.tree != record.tree)
+                    .map(|p| p.tree)
+                    != Some(record.tree)
             {
                 counts.updated_at = counts.updated_at.max(Some(record.created_at));
             }
@@ -4089,8 +4127,10 @@ impl MetadataStore for MemoryMetadataStore {
         let tree = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.trees.contains(id));
         let object = |id: &ObjectId| keep_content(id) || lfs_objects.contains(id);
         let revision_kept = |path: &RepoPath, id: RevisionId| {
-            pick.as_ref()
-                .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| id <= *last))
+            id == RevisionId::NONE
+                || pick
+                    .as_ref()
+                    .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| id <= *last))
         };
         let revision = |path: &RepoPath, v: &Revision| revision_kept(path, v.id);
         copy_rows(&mut work.revisions, |(r, p), revs| {
@@ -4467,11 +4507,8 @@ impl MetadataStore for MemoryMetadataStore {
     async fn author_appears(&self, author: &UserId) -> Result<bool> {
         let wanted = author.as_str().to_lowercase();
         let st = self.state.locked();
-        Ok(st
-            .revisions
-            .values()
-            .flatten()
-            .any(|r| r.author.as_str().to_lowercase() == wanted))
+        let is = |u: &UserId| u.as_str().to_lowercase() == wanted;
+        Ok(st.revisions.values().flatten().any(|r| is(&r.author)) || st.pushed_by.values().any(is))
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {

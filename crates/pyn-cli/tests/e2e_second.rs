@@ -100,13 +100,13 @@ fn verify_reports_tampered_history_and_audit_log() {
     let env = common::start();
     let home = env.dir("home");
     for (i, text) in ["one", "two", "three"].into_iter().enumerate() {
-        env.seed("alice", "Source/a.ts", text, (i > 0).then_some(i as u64));
+        env.seed("alice", "Content/a.ts", text, (i > 0).then_some(i as u64));
     }
     assert_eq!(env.ok(&home, "alice", &["verify"]), "");
 
     env.meta.tamper(
         &RepoId::new("t"),
-        &RepoPath::new("Source/a.ts").unwrap(),
+        &RepoPath::new("Content/a.ts").unwrap(),
         RevisionId(2),
         |r| r.author = pyn_core::UserId::new("mallory"),
     );
@@ -114,7 +114,7 @@ fn verify_reports_tampered_history_and_audit_log() {
     assert_eq!(out.status.code(), Some(1));
     let rows = common::cell_rows(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(rows[0], ["PROBLEM", "WHAT", "PATH"]);
-    assert_eq!(rows[1], ["hash_mismatch", "r2", "Source/a.ts"]);
+    assert_eq!(rows[1], ["hash_mismatch", "r2", "Content/a.ts"]);
 
     env.audit
         .tamper(1, |e| e.actor = pyn_core::UserId::new("mallory"));

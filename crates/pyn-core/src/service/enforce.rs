@@ -198,11 +198,12 @@ impl RepoService {
 
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
     /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
-    /// does a shared version, and a removal made while the path was shared.
+    /// does a shared version, and a removal made while the path was shared. The replaced files are those of `replaced_at`.
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
         pending: &Pending,
+        replaced_at: &ObjectId,
         moves: &[(Option<FileAt>, Option<FileAt>)],
     ) -> Result<()> {
         fn live(f: &Option<FileAt>) -> Option<&FileAt> {
@@ -229,7 +230,7 @@ impl RepoService {
             };
             if let Some(old) = live(replaced) {
                 if old.version() != new.version()
-                    && (new.shared() || !self.edited_from(pending, new, old).await?)
+                    && (new.shared() || !self.edited_from(pending, replaced_at, new, old).await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
@@ -249,12 +250,23 @@ impl RepoService {
     }
 
     /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain. An `old`
-    /// no revision names is reached by a revision written directly over it.
-    async fn edited_from(&self, pending: &Pending, new: &FileAt, old: &FileAt) -> Result<bool> {
+    /// no revision names is reached by a revision written over it by someone whose history had it.
+    async fn edited_from(
+        &self,
+        pending: &Pending,
+        replaced_at: &ObjectId,
+        new: &FileAt,
+        old: &FileAt,
+    ) -> Result<bool> {
         let Some(mut at) = new.revision.clone() else {
             return Ok(false);
         };
         let Some(old_id) = old.number() else {
+            let mut old = old.clone();
+            self.fill_made(pending, replaced_at, &mut old).await?;
+            let Some(made) = old.made else {
+                return Ok(false);
+            };
             for _ in 0..UNNUMBERED_BASES {
                 if at.deleted {
                     break;
@@ -262,7 +274,9 @@ impl RepoService {
                 let commit = self.commit_in(pending, &at.commit).await?;
                 if let Some(first) = commit.and_then(|c| c.parents.first().copied()) {
                     let under = self.state_in(pending, &first, &old.path).await?;
-                    if under.is_some_and(|f| !f.deleted && f.version() == old.version()) {
+                    if under.is_some_and(|f| !f.deleted && f.version() == old.version())
+                        && self.is_ancestor_in(pending, &made, &at.commit).await?
+                    {
                         return Ok(true);
                     }
                 }

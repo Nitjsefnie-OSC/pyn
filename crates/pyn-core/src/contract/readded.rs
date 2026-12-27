@@ -1,6 +1,7 @@
 //! A file added again after a deletion on a side branch was written without a lock, so putting it over the default
 //! branch's file needs the writer's (pyn#2189).
 
+use super::changes_on;
 use super::push::{Built, Files, build, build_merge, objects, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness, path, user, who};
@@ -29,18 +30,18 @@ async fn checkin_on(
 ) {
     let content = blob(h, text).await;
     let (p, person) = (path(p), who(who_));
-    h.svc
-        .checkin_on(
-            branch,
-            &person,
-            &p,
-            content,
-            FileMode::Regular,
-            base,
-            text.into(),
-        )
-        .await
-        .unwrap();
+    super::checkin_on(
+        h,
+        branch,
+        &person,
+        &p,
+        content,
+        FileMode::Regular,
+        base,
+        text.into(),
+    )
+    .await
+    .unwrap();
 }
 
 async fn delete(h: &Harness, branch: &str, base: RevisionId) {
@@ -48,16 +49,16 @@ async fn delete(h: &Harness, branch: &str, base: RevisionId) {
         path: path(MAP),
         base: Some(base),
     };
-    h.svc
-        .checkin_changes_on(
-            branch,
-            &who("alice"),
-            Vec::<ChangeEntry>::new(),
-            vec![deletion],
-            "delete".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        h,
+        branch,
+        &who("alice"),
+        Vec::<ChangeEntry>::new(),
+        vec![deletion],
+        "delete".into(),
+    )
+    .await
+    .unwrap();
 }
 
 /// Deletes `MAP` on a branch cut from `main` under alice's lock, then adds `added` on a branch cut from that one.
@@ -369,19 +370,18 @@ async fn added_then_deleted(h: &Harness) {
 
 async fn refused_on_main(h: &Harness, p: &str) {
     let content = blob(h, "other").await;
-    let err = h
-        .svc
-        .checkin_on(
-            "main",
-            &who("carol"),
-            &path(p),
-            content,
-            FileMode::Regular,
-            None,
-            "back".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = super::checkin_on(
+        h,
+        "main",
+        &who("carol"),
+        &path(p),
+        content,
+        FileMode::Regular,
+        None,
+        "back".into(),
+    )
+    .await
+    .unwrap_err();
     needs_lock(err, p);
 }
 
@@ -505,16 +505,16 @@ pub async fn a_file_of_a_deleted_folder_needs_the_lock_to_be_added_back(store: S
         path: path(nested),
         base,
     };
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::<ChangeEntry>::new(),
-            vec![deletion],
-            "delete".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::<ChangeEntry>::new(),
+        vec![deletion],
+        "delete".into(),
+    )
+    .await
+    .unwrap();
     refused_on_main(&h, nested).await;
     checkin(&h, "main", "carol", "Content/maps/b.umap", "new").await;
 }
@@ -526,7 +526,7 @@ pub async fn a_file_added_back_while_shared_needs_the_lock_once_exclusive(store:
     checkin(&h, "main", "owner", ".pyn/pyn.toml", &policy("")).await;
     checkin(&h, "main", "alice", MAP, "base").await;
     let base = h.svc.revision_on("main", &path(MAP)).await.unwrap();
-    delete(&h, "main", base.unwrap().id).await;
+    delete(&h, "main", base.map_or(RevisionId::NONE, |r| r.id)).await;
     h.svc
         .create_branch(&who("alice"), "again", Some("main"))
         .await
@@ -562,31 +562,31 @@ pub async fn a_file_added_back_under_a_lock_merges_where_it_was_renamed_and_dele
         file_mode: FileMode::Regular,
         base: None,
     };
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            vec![entry],
-            vec![deletion],
-            "rename".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        vec![entry],
+        vec![deletion],
+        "rename".into(),
+    )
+    .await
+    .unwrap();
     let base = lock_on(&h, "main", other).await;
     let deletion = Deletion {
         path: path(other),
         base,
     };
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::<ChangeEntry>::new(),
-            vec![deletion],
-            "delete".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::<ChangeEntry>::new(),
+        vec![deletion],
+        "delete".into(),
+    )
+    .await
+    .unwrap();
     h.svc
         .create_branch(&who("alice"), "release", Some("main"))
         .await

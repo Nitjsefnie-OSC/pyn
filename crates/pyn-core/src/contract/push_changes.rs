@@ -1,6 +1,7 @@
 //! Deletions and policy-file commits in a push (issue #339), through `RepoService::push_commits_recorded`: a deletion
 //! is recorded as in a changeset, and a policy commit on the default branch is validated like a direct one.
 
+use super::changes_on;
 use std::collections::BTreeSet;
 
 use super::push::{Files, build, objects, set};
@@ -69,28 +70,31 @@ pub async fn a_push_deletes_shared_paths_and_whole_folders(store: Store) {
     assert_eq!(
         removed,
         [
-            ("Source/b.cpp", true, RevisionId(2), Some(RevisionId(1))),
-            ("Source/sub/c.cpp", true, RevisionId(2), Some(RevisionId(1))),
+            ("Source/b.cpp", true, RevisionId::NONE, None),
+            ("Source/sub/c.cpp", true, RevisionId::NONE, None),
         ]
     );
     assert!(pushed.stranded.is_empty());
     for r in &pushed.revisions {
         r.verify().unwrap();
-        assert_eq!(r.hash_version, 5);
+        assert!(!r.numbered());
         assert_eq!(super::said(&h.svc, r).await, "remove b and sub");
         assert_eq!(r.author, user("alice"));
-        assert_eq!(r.mode, Some(Mode::Shared));
+        assert_ne!(r.mode, Some(Mode::Exclusive));
     }
     assert!(pushed.revisions[0].changeset.is_some());
     assert_eq!(head(&h, "main").await, Some(gone.id));
     assert_eq!(live_paths(&h, "main").await, ["Source/a.cpp"]);
-    let kept = h.svc.history(&path("Source/b.cpp")).await.unwrap();
-    assert_eq!(kept.len(), 2, "history keeps the deleted path");
-    assert_eq!(kept[1].content, kept[0].content);
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let b = path("Source/b.cpp");
+    let kept = h.svc.path_log_at(&at, &b, None, None).await.unwrap();
+    assert_eq!(kept.revisions.len(), 2, "history keeps the deleted path");
+    assert_eq!(kept.revisions[0].content(), kept.revisions[1].content());
 
     let stored = h.svc.get_commit(&gone.id).await.unwrap();
     assert_eq!(stored.raw, gone.raw);
-    assert_eq!(stored.revisions.len(), 2);
+    let changed = h.svc.commit_versions(std::slice::from_ref(&stored)).await;
+    assert_eq!(changed.unwrap()[0].len(), 2);
     let audited = h
         .svc
         .audit(&AuditQuery {
@@ -105,14 +109,14 @@ pub async fn a_push_deletes_shared_paths_and_whole_folders(store: Store) {
     let report = h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
 
-    // The path can be added again; its base is the deletion.
+    // The path can be added again.
     let again = blob(&h, "back").await;
     set(&mut files, "Source/b.cpp", again);
     let back = build(&files, Some(gone.id), "b again", 3);
     let pushed = push(&h, &who("alice"), "main", &[&back]).await.unwrap();
     assert_eq!(
         (pushed.revisions[0].id, pushed.revisions[0].base),
-        (RevisionId(3), Some(RevisionId(2)))
+        (RevisionId::NONE, None)
     );
     assert!(!pushed.revisions[0].deleted);
 }
@@ -172,10 +176,8 @@ pub async fn a_changeset_turns_a_folder_into_a_file_and_back(store: Store) {
         base: Some(RevisionId(base)),
     };
     let alice = who("alice");
-    let commit = |entries, deletions| {
-        h.svc
-            .checkin_changes_on("main", &alice, entries, deletions, "swap".into())
-    };
+    let commit =
+        |entries, deletions| changes_on(&h, "main", &alice, entries, deletions, "swap".into());
 
     let before = head(&h, "main").await;
     let err = commit(vec![entry("Source")], vec![delete("Source/b.cpp", 1)])
@@ -306,8 +308,8 @@ pub async fn a_policy_commit_on_the_default_branch_is_validated_and_applied(stor
     h.svc.get_commit(&commit.id).await.unwrap();
     assert_eq!(h.svc.mode_for(&a), Mode::Exclusive, "the rules now apply");
     let conv = h.svc.history(&a).await.unwrap();
-    assert_eq!(conv.len(), 2, "the path converted to exclusive");
-    assert_eq!(conv[1].mode, Some(Mode::Exclusive));
+    assert_eq!(conv.len(), 1, "the path converted to exclusive");
+    assert_eq!(conv[0].mode, Some(Mode::Exclusive));
 
     let told = h
         .svc
@@ -529,7 +531,7 @@ pub async fn a_push_reports_the_versions_its_policy_strands(store: Store) {
             &a,
             "feature",
             &user("alice"),
-            Some(edit.id),
+            None,
             &user("bob"),
             Some(conversion)
         )
@@ -544,13 +546,10 @@ pub async fn a_push_reports_the_versions_its_policy_strands(store: Store) {
         .await
         .unwrap();
     assert_eq!(told.len(), 1);
+    let at = h.svc.read_at(Some("feature"), None).await.unwrap();
+    let log = h.svc.path_log_at(&at, &a, None, None).await.unwrap();
     assert!(
-        h.svc
-            .history_on("feature", &a)
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.id == edit.id),
+        log.revisions.iter().any(|r| r.commit() == edit.commit),
         "the stranded version stays in history"
     );
 }

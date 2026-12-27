@@ -304,19 +304,10 @@ async fn history_commits_and_the_tree_carry_the_verified_state() {
     );
 
     let tree: api::TreeListing = get(&w, "/v1/repos/alice/game/tree").await;
-    let entry = |name: &str| {
-        tree.entries
-            .iter()
-            .find(|e| e.name == name)
-            .and_then(|e| e.last_change.clone())
-            .unwrap()
-    };
-    assert_eq!(
-        state(&entry("b.txt").verification).0,
-        api::VerificationState::Verified
-    );
-    assert_eq!(
-        state(&entry("a.txt").verification).0,
-        api::VerificationState::Unsigned
-    );
+    // Shared files have no revision to carry a state: each row names its commit, whose state is listed above.
+    let entry = |name: &str| tree.entries.iter().find(|e| e.name == name).unwrap();
+    for (name, commit) in [("a.txt", &unsigned), ("b.txt", &signed)] {
+        assert_eq!(entry(name).last_change, None);
+        assert_eq!(entry(name).last_commit.as_ref(), Some(commit));
+    }
 }

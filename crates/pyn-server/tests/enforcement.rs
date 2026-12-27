@@ -667,11 +667,18 @@ async fn a_changeset_removes_a_path_no_client_can_write() {
     meta.commit_changeset_on(&repo, "main", vec![item], now, None)
         .await
         .unwrap();
+    let head = meta
+        .get_branch(&repo, "main")
+        .await
+        .unwrap()
+        .unwrap()
+        .head
+        .unwrap();
     w.call(
         "POST",
         "/changesets",
         &w.bob,
-        json!({"entries": [], "deletions": [{"path": old.as_str(), "base_revision": 1}], "message": "remove it"}),
+        json!({"entries": [], "deletions": [{"path": old.as_str(), "base_commit": head.to_hex()}], "message": "remove it"}),
     )
     .await
     .ok("removing a path no client can write");

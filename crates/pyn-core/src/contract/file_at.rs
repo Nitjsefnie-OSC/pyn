@@ -30,6 +30,12 @@ pub async fn file_at_matches_revisions(
                     (f.commit, f.mode, f.pushed_by),
                 )
             };
+            // A version without a number has no row to agree with.
+            let found = file.as_ref().or(gone.as_ref());
+            if found.is_some_and(|f| f.number.is_none()) {
+                assert!(row.is_none(), "{path} at commit {n}");
+                continue;
+            }
             let deleted = row.as_ref().map(|r| r.deleted);
             let row = row.map(|r| {
                 (
@@ -185,7 +191,11 @@ pub async fn a_file_at_a_commit_reads_from_trees(store: Store) -> (RepoId, Vec<O
         .await
         .unwrap();
     commits.push(h.svc.head_of("restamp").await.unwrap().unwrap());
-    commits.push(checkin("later", two, Some(RevisionId(1))).await);
+    let later = RepoPath::new("later").unwrap();
+    super::checkin_over(&h.svc, &alice, &later, two, "again".into())
+        .await
+        .unwrap();
+    commits.push(h.svc.head_of("main").await.unwrap().unwrap());
     let merge = MergeRequest {
         source: "restamp".to_string(),
         target: Some("main".to_string()),

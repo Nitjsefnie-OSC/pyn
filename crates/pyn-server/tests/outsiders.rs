@@ -185,12 +185,13 @@ async fn world() -> World {
         let (app, cred, uri) = (app.clone(), cred.clone(), format!("{REPO}/{route}"));
         async move { ok(&app, &cred, Method::POST, &uri, Some(body)).await }
     };
-    post(
+    let first = post(
         &alice,
         "checkin",
         checkin("Source/a.txt", &one, "main", None),
     )
-    .await;
+    .await["commit"]
+        .clone();
     post(&alice, "checkout", json!({"path": "Content/m.umap"})).await;
     post(
         &alice,
@@ -207,12 +208,10 @@ async fn world() -> World {
     .await;
     let m = checkin("Content/m.umap", &two, "topic", Some(1));
     post(&alice, "checkin", m).await;
-    post(
-        &alice,
-        "checkin",
-        checkin("Source/a.txt", &two, "topic", Some(1)),
-    )
-    .await;
+    // A shared file has no revision number: the write names the commit its copy is at.
+    let mut edit = checkin("Source/a.txt", &two, "topic", None);
+    edit["base_commit"] = first;
+    post(&alice, "checkin", edit).await;
     post(&alice, "tags", json!({"name": "v1"})).await;
     post(&alice, "pulls", json!({"title": "Edit", "head": "topic"})).await;
 

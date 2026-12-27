@@ -244,13 +244,10 @@ impl RepoService {
         }
         let line = first_parent_line(&records);
         let records = self.without_stored_sides(records, &line).await?;
-        let beside = records.iter().any(|r| {
-            !line.contains(&r.id) || r.parents.get(1).is_some_and(|second| line.contains(second))
-        });
         let mut pending = Pending::default();
         let mut walk = TreeWalk::new(false);
-        // The rules and policy of each side commit's own branch.
-        let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<PolicyCommit>)> = HashMap::new();
+        // The policy version each side commit holds.
+        let mut side_policies: HashMap<ObjectId, Option<PolicyRevision>> = HashMap::new();
         // The side revisions the branch ends up pointing at.
         let mut taken: HashSet<(ObjectId, RepoPath)> = HashSet::new();
         let created = self.meta.get_branch(&self.repo, branch).await?.is_none() && !on_default;
@@ -308,33 +305,27 @@ impl RepoService {
         let mut landed: Option<Arc<Rules>> = None;
         for record in records {
             if !line.contains(&record.id) {
-                let parent_rules = match record.parents.first() {
-                    Some(parent) => match side_rules.get(parent) {
-                        Some(found) => found.clone(),
-                        None if pending.contains(parent) => (rules.clone(), rules_id),
-                        None => (
-                            self.rules_at(Some(parent)).await?,
-                            self.policy_made_at(parent).await?,
-                        ),
-                    },
-                    None => {
-                        return Err(invalid(format!(
-                            "commit {} has no parent in the repository",
-                            record.id
-                        )));
-                    }
+                let Some(&parent) = record.parents.first() else {
+                    return Err(invalid(format!(
+                        "commit {} has no parent in the repository",
+                        record.id
+                    )));
+                };
+                let held = match side_policies.get(&parent) {
+                    Some(found) => found.clone(),
+                    None => self.policy_in(&pending, &parent, on_default).await?,
                 };
                 let side = self
                     .judge_side(
                         who,
                         &mut pending,
                         record,
-                        parent_rules,
+                        (held, on_default, on_default && has_policy),
                         &pushed_trees,
                         (bounds, total_changes, &mut walk),
                     )
                     .await?;
-                side_rules.insert(side.commit.record.id, side.rules);
+                side_policies.insert(side.commit.record.id, side.policy);
                 total_changes += side.commit.items.len() + side.commit.adopted.len();
                 if total_changes > bounds.changes {
                     return Err(bounds.too_large());
@@ -356,6 +347,9 @@ impl RepoService {
             in_known_prefix = known;
             if known {
                 past.push(record.id);
+                if let Some(chain) = chain.as_mut() {
+                    chain.holds_already(record.id);
+                }
             }
             let parent_tree = match (&previous, record.parents.first()) {
                 (Some(prev), Some(parent)) if parent == &prev.id => Some(prev.tree),
@@ -386,7 +380,7 @@ impl RepoService {
             let mut minted = Vec::new();
             let mut arrived = Vec::new();
             let mut arriving = None;
-            let mut changes = diff.changes;
+            let mut changes = diff.changes.clone();
             if known && on_default && changes.iter().any(|c| c.path == policy_path) {
                 return Err(invalid(format!(
                     "commit {} changes the policy and is already in the repository; commit the change again",
@@ -395,8 +389,7 @@ impl RepoService {
             }
             if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
-                    && let Some((made, theirs)) =
-                        self.policy_revision_beside(&pending, &second).await?
+                    && let Some((made, theirs)) = self.policy_in(&pending, &second, false).await?
                     && Some(made) > rules_id
                 {
                     rules_id = Some(made);
@@ -438,7 +431,7 @@ impl RepoService {
                         }
                     }
                     if on_default {
-                        self.require_replacement_locks(who, &pending, &moves)
+                        self.require_replacement_locks(who, &pending, tip, &moves)
                             .await?;
                     }
                 }
@@ -451,6 +444,16 @@ impl RepoService {
                     }
                     if rules.mode_for(&rev.path) == Mode::Exclusive {
                         exclusive.push(rev.path.clone());
+                    }
+                }
+                for change in &arrived {
+                    if change.removed {
+                        removed.push(change.path.clone());
+                    } else {
+                        present.push(change.path.clone());
+                    }
+                    if rules.mode_for(&change.path) == Mode::Exclusive {
+                        exclusive.push(change.path.clone());
                     }
                 }
                 if !known {
@@ -494,11 +497,6 @@ impl RepoService {
             // A stored commit keeps the revisions it was recorded with.
             if !known {
                 self.mark_restores(who, &record, &mut items).await?;
-            }
-            if record.parents.len() < 2
-                && let Some(chain) = chain.as_mut()
-            {
-                self.note_pushed(&pending, chain, record.id, &items).await?;
             }
             if let Some(rules_in) = arriving {
                 has_policy = true;
@@ -551,8 +549,21 @@ impl RepoService {
                     .filter(|r| pending.made(r))
                     .map(|r| (r.commit, r.path.clone())),
             );
-            if beside && !known {
-                self.add_pending(&mut pending, &record, &items, &adopted)
+            if let Some(second) = record.parents.get(1) {
+                for change in &arrived {
+                    let maker = if change.removed {
+                        pending.removal(second, &change.path)
+                    } else {
+                        let found = self.version_in(&pending, second, &change.path).await?;
+                        found.map(|f| f.1)
+                    };
+                    taken.extend(maker.map(|c| (c, change.path.clone())));
+                }
+            }
+            // Only a merge asks about the commits before it.
+            if !known && chain.is_some() {
+                let merged = (adopted.as_slice(), arrived.as_slice());
+                self.add_pending(&mut pending, &record, &diff.changes, &items, merged)
                     .await?;
             }
             commits.push(PushedCommit {
@@ -692,11 +703,8 @@ impl RepoService {
                 } else {
                     AuditAction::Checkin
                 };
-                let detail = format!(
-                    "r{}: {} (push)",
-                    rev.id,
-                    briefs.get(&rev.commit).map_or("", String::as_str)
-                );
+                let brief = briefs.get(&rev.commit).map_or("", String::as_str);
+                let detail = rev.labelled(format!("{brief} (push)"));
                 events.push(event(action, Some(&rev.path), detail));
                 if let Some(source) = rev.restored_from {
                     let detail = format!("r{} restored from r{source} (push)", rev.id);
@@ -758,7 +766,7 @@ impl RepoService {
         who: &Principal,
         pending: &mut Pending,
         record: Commit,
-        (mut rules, mut rules_id): (Arc<Rules>, Option<PolicyCommit>),
+        (held, on_default, filed): (Option<PolicyRevision>, bool, bool),
         pushed_trees: &HashMap<ObjectId, Vec<u8>>,
         (bounds, total, walk): (Bounds, usize, &mut TreeWalk),
     ) -> Result<Side> {
@@ -781,17 +789,24 @@ impl RepoService {
                 walk,
             )
             .await?;
-        let mut changes = diff.changes;
+        let mut changes = diff.changes.clone();
         let mut adopted = Vec::new();
         let mut unlocked = Vec::new();
         let mut taken = Vec::new();
-        if let (Some(&first), Some(&second)) = (record.parents.first(), record.parents.get(1)) {
-            if let Some((made, theirs)) = self.policy_revision_beside(pending, &second).await?
-                && Some(made) > rules_id
-            {
-                rules_id = Some(made);
-                rules = self.rules_of(&theirs).await?;
+        let mut judged = held.clone();
+        if let Some(second) = record.parents.get(1) {
+            let theirs = self.policy_in(pending, second, on_default).await?;
+            if theirs.as_ref().map(|p| p.0) > judged.as_ref().map(|p| p.0) {
+                judged = theirs;
             }
+        }
+        let rules = match &judged {
+            Some((_, rev)) => self.rules_of(rev).await?,
+            // The push's own first policy file counts as filed.
+            None if filed => self.initial.clone(),
+            None => self.unfiled_rules().await?,
+        };
+        if let (Some(&first), Some(_)) = (record.parents.first(), record.parents.get(1)) {
             let mut chain = Chain::new(Some(first), Some(first), false);
             let out = self
                 .account_merge(who, pending, &mut chain, &record, &changes, &rules)
@@ -813,7 +828,9 @@ impl RepoService {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
-        self.add_pending(pending, &record, &items, &adopted).await?;
+        let merged = (adopted.as_slice(), taken.as_slice());
+        self.add_pending(pending, &record, &diff.changes, &items, merged)
+            .await?;
         let mut record = record;
         if items.len() > 1 {
             record.changeset = Some(changeset_id()?);
@@ -821,9 +838,15 @@ impl RepoService {
         for item in &mut items {
             item.changeset.clone_from(&record.changeset);
         }
+        let policy = match adopted.iter().any(|r| r.path.as_str() == POLICY_PATH) {
+            true => self.policy_in(pending, &record.id, on_default).await?,
+            false => held,
+        };
         let mode_of = adopted
             .iter()
-            .map(|r| (r.path.clone(), rules.mode_for(&r.path)))
+            .map(|r| &r.path)
+            .chain(taken.iter().map(|c| &c.path))
+            .map(|p| (p.clone(), rules.mode_for(p)))
             .collect();
         Ok(Side {
             commit: PushedCommit {
@@ -836,7 +859,7 @@ impl RepoService {
                 known: false,
                 side: true,
             },
-            rules: (rules, rules_id),
+            policy,
             mode_of,
         })
     }
@@ -849,14 +872,39 @@ impl RepoService {
         }
     }
 
-    /// The newest policy of the stored history a side commit builds on; side commits change none.
-    async fn policy_revision_beside(
+    /// The policy version `commit` holds, as it will read once the commits before it are stored. The push's own count
+    /// only on the default branch; otherwise the newest of the stored history it builds on.
+    async fn policy_in(
         &self,
         pending: &Pending,
         commit: &ObjectId,
-    ) -> Result<Option<(PolicyCommit, Revision)>> {
-        let mut newest: Option<(PolicyCommit, Revision)> = None;
-        for stored in pending.stored_roots(commit) {
+        on_default: bool,
+    ) -> Result<Option<PolicyRevision>> {
+        let roots = if pending.contains(commit) {
+            let path = RepoPath::new(POLICY_PATH)?;
+            if let Some(rev) = self.pointer_in(pending, commit, &path).await? {
+                let counts = match pending.made(&rev) {
+                    true => on_default,
+                    false => match self.default_head().await? {
+                        Some(tip) => self.meta.is_ancestor(&self.repo, &rev.commit, &tip).await?,
+                        None => false,
+                    },
+                };
+                if counts {
+                    let seq = self.seq_in(pending, &rev.commit).await?.unwrap_or(0);
+                    let made = PolicyCommit {
+                        seq,
+                        id: rev.commit,
+                    };
+                    return Ok(Some((made, rev)));
+                }
+            }
+            pending.stored_roots(commit)
+        } else {
+            vec![*commit]
+        };
+        let mut newest: Option<PolicyRevision> = None;
+        for stored in roots {
             if let Some(rev) = self.policy_revision_at(&stored).await? {
                 let made = self.policy_commit(rev.commit).await?;
                 if newest.as_ref().is_none_or(|(n, _)| made > *n) {
@@ -1244,10 +1292,13 @@ fn side_policy(commit: ObjectId) -> PynError {
     ))
 }
 
-/// A judged side commit: the rules of its branch and the modes of the paths it adopts.
+/// A version of the policy file and the commit that made it.
+type PolicyRevision = (PolicyCommit, Revision);
+
+/// A judged side commit: the policy it holds and the modes of the paths it adopts.
 struct Side {
     commit: PushedCommit,
-    rules: (Arc<Rules>, Option<PolicyCommit>),
+    policy: Option<PolicyRevision>,
     mode_of: HashMap<RepoPath, Mode>,
 }
 
@@ -1265,7 +1316,11 @@ fn note_paths(
         .adopted
         .iter()
         .map(|r| (&r.path, r.deleted, mode_of.get(&r.path).copied()));
-    for (path, deleted, mode) in written.chain(adopted) {
+    let taken = commit
+        .taken
+        .iter()
+        .map(|c| (&c.path, c.removed, mode_of.get(&c.path).copied()));
+    for (path, deleted, mode) in written.chain(adopted).chain(taken) {
         match deleted {
             true => removed.push(path.clone()),
             false => present.push(path.clone()),

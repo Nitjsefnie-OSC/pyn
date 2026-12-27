@@ -718,7 +718,15 @@ impl Env {
         let dir = self.dir("seed");
         let file = dir.join("upload");
         std::fs::write(&file, text).unwrap();
-        let base = base.map(|b| b.to_string());
+        // A shared path has no number to be based on: the write names the head commit.
+        let numbered = path.starts_with("Content/") || path.starts_with(".pyn/");
+        let base = base.map(|b| match numbered {
+            true => b.to_string(),
+            false => {
+                let log = self.ok(&dir, user, &["log", "--format=%H", "-n", "1"]);
+                log.trim().to_string()
+            }
+        });
         let mut extra: Vec<&str> = Vec::new();
         if let Some(b) = &base {
             extra.extend(["--base", b]);

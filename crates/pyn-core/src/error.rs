@@ -11,6 +11,18 @@ fn revision_text(r: &Option<RevisionId>) -> String {
     r.map_or("none".into(), |r| format!("r{r}"))
 }
 
+// Neither side has a number when both hold shared versions.
+fn stale_text(expected: &Option<RevisionId>, actual: &Option<RevisionId>) -> String {
+    match (expected, actual) {
+        (None, None) => "your copy is not at the head version".into(),
+        _ => format!(
+            "you have {}, head is {}",
+            revision_text(expected),
+            revision_text(actual)
+        ),
+    }
+}
+
 /// A path an operation found locked, as its caller may know it: `agent` only for the account the agent belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldPath {
@@ -178,7 +190,7 @@ pub enum PynError {
     NotExclusive(RepoPath),
     #[error("{0} is a folder, and locks are per file: lock the files inside it instead")]
     PathIsFolder(RepoPath),
-    #[error("stale base for {path}: you have {}, head is {}", revision_text(.expected), revision_text(.actual))]
+    #[error("stale base for {path}: {}", stale_text(.expected, .actual))]
     StaleBase {
         path: RepoPath,
         expected: Option<RevisionId>,

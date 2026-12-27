@@ -3,13 +3,13 @@
 use super::push::{Files, build, build_merge, objects, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness, path, user, who};
+use super::{changes_on, checkin};
 use crate::{
     ChangeEntry, Deletion, FileMode, MergeRequest, ObjectId, PynError, RevisionId, UserId,
 };
 
 async fn put(h: &Harness, p: &str, content: ObjectId) -> crate::Result<()> {
-    h.svc
-        .checkin(&who("alice"), &path(p), content, None, "add".into())
+    checkin(h, &who("alice"), &path(p), content, None, "add".into())
         .await
         .map(drop)
 }
@@ -89,33 +89,31 @@ pub async fn a_lock_stops_writes_to_other_spellings(store: Store) {
         .await
         .unwrap();
     let c2 = blob(&h, "v2").await;
-    let err = h
-        .svc
-        .checkin(
-            &who("alice"),
-            &path(other),
-            c2,
-            Some(RevisionId(1)),
-            "bypass".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = checkin(
+        &h,
+        &who("alice"),
+        &path(other),
+        c2,
+        Some(RevisionId(1)),
+        "bypass".into(),
+    )
+    .await
+    .unwrap_err();
     held_on(err, "Content/Arena.umap", "bob");
     let removal = Deletion {
         path: path(other),
         base: Some(RevisionId(1)),
     };
-    let err = h
-        .svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![removal],
-            "remove".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![removal],
+        "remove".into(),
+    )
+    .await
+    .unwrap_err();
     held_on(err, "Content/Arena.umap", "bob");
 }
 
@@ -159,16 +157,16 @@ pub async fn collisions_are_listed_by_key_in_pages(store: Store) {
         path: path("z/b"),
         base: Some(RevisionId(1)),
     };
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![removal],
-            "rm".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![removal],
+        "rm".into(),
+    )
+    .await
+    .unwrap();
     let at = h.svc.read_at(None, None).await.unwrap();
     let (left, _) = h.svc.collision_page(&at, None, 10).await.unwrap();
     assert_eq!(left.len(), 1);
@@ -205,8 +203,14 @@ pub async fn an_extension_case_rename_needs_the_same_bytes(store: Store) {
             path: path("Art/Hero.PNG"),
             base: Some(RevisionId(1)),
         };
-        h.svc
-            .checkin_changes_on("main", &alice, vec![entry], vec![removal], "rename".into())
+        changes_on(
+            &h,
+            "main",
+            &alice,
+            vec![entry],
+            vec![removal],
+            "rename".into(),
+        )
     };
     let err = rename(b).await.unwrap_err();
     collides(err, "Art/Hero.png", "Art/Hero.PNG", false);

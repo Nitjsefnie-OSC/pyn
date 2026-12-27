@@ -104,9 +104,9 @@ pub async fn a_full_fetch_lists_every_commit_oldest_first_with_the_trees_each_ad
         .iter()
         .map(|r| (r.path.to_string(), r.id.0, r.mode))
         .collect();
-    assert_eq!(
-        pointers,
-        [("Source/a.cpp".to_string(), 2, Some(Mode::Shared))]
+    assert!(
+        pointers.is_empty(),
+        "shared files have no numbers: {pointers:?}"
     );
 }
 

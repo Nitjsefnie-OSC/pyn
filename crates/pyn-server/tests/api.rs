@@ -538,16 +538,19 @@ async fn history_filters_by_author_and_time_and_lists_its_authors() {
 #[tokio::test]
 async fn a_path_history_is_paged_newest_first_by_a_cursor() {
     let app = app().await;
+    let mut base = serde_json::Value::Null;
     for i in 1..=3u64 {
         let content = put_text(&app, &format!("v{i}")).await;
-        let base = (i > 1).then_some(i - 1);
-        let body = serde_json::json!({"path": "Source/a.cpp", "content": content, "base_revision": base, "message": format!("v{i}")});
+        let body = serde_json::json!({"path": "Source/a.cpp", "content": content, "base_commit": base, "message": format!("v{i}")});
         let r = app
             .clone()
             .oneshot(json_post("/v1/repos/owner/game/checkin", "bob", body))
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
+        let made: api::Revision =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        base = serde_json::json!(made.commit);
     }
     let page = |query: String| {
         let app = app.clone();
@@ -702,25 +705,20 @@ async fn tree_and_summary_describe_the_landing_page() {
     let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["entries"][0]["locked_count"], 1);
     assert_eq!(wire["entries"][1]["locked_count"], 0);
-    let source = root.entries[1].last_change.as_ref().unwrap();
-    assert_eq!(
-        (&source.message, &source.created_at, &source.author_identity),
-        (&None, &None, &None),
-        "the commit's, listed once"
-    );
-    let said = root.commits.iter().find(|c| c.id == source.commit).unwrap();
+    // A shared file has no revision number: the folder names its commit.
+    assert_eq!(root.entries[1].last_change, None);
+    let last = root.entries[1].last_commit.as_deref().unwrap();
+    let said = root.commits.iter().find(|c| c.id == last).unwrap();
     assert_eq!(
         (
-            source.path.as_str(),
-            source.author.as_str(),
+            said.author.name.as_str(),
             said.subject.as_str(),
             said.subject_truncated,
             said.has_body
         ),
-        ("Source/a.cpp", "bob", "add a", false, false)
+        ("bob", "add a", false, false)
     );
-    assert_eq!(root.entries[1].last_commit.as_ref(), Some(&source.commit));
-    assert_eq!(wire["entries"][1]["last_commit"], source.commit.as_str());
+    assert_eq!(wire["entries"][1]["last_commit"], last);
     assert_eq!(wire["entries"][1]["file_mode"], serde_json::Value::Null);
     let uri = "/v1/repos/owner/game/tree?path=Source";
     let (_, bytes) = get_as(&app, uri, "alice").await;
@@ -788,7 +786,14 @@ async fn any_revision_can_be_fetched() {
         let r = app.clone().oneshot(put).await.unwrap();
         let obj: api::PutObjectResponse =
             serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        let body = serde_json::json!({"path": "Source/a.cpp", "content": obj.content, "base_revision": base, "message": text});
+        let lock = serde_json::json!({"path": "Content/a.umap", "base_revision": base});
+        let r = app
+            .clone()
+            .oneshot(json_post("/v1/repos/owner/game/checkout", "bob", lock))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = serde_json::json!({"path": "Content/a.umap", "content": obj.content, "base_revision": base, "message": text});
         let r = app
             .clone()
             .oneshot(json_post("/v1/repos/owner/game/checkin", "bob", body))
@@ -811,21 +816,21 @@ async fn any_revision_can_be_fetched() {
             .unwrap()
         }
     };
-    let r = fetch("path=Source/a.cpp&revision=1").await;
+    let r = fetch("path=Content/a.umap&revision=1").await;
     assert_eq!(r.headers()[api::REVISION_HEADER], "1");
     assert_eq!(
         r.into_body().collect().await.unwrap().to_bytes().as_ref(),
         b"v1"
     );
 
-    let r = fetch("path=Source/a.cpp").await;
+    let r = fetch("path=Content/a.umap").await;
     assert_eq!(r.headers()[api::REVISION_HEADER], "2");
     assert_eq!(
         r.into_body().collect().await.unwrap().to_bytes().as_ref(),
         b"v2"
     );
 
-    let r = fetch("path=Source/a.cpp&revision=9").await;
+    let r = fetch("path=Content/a.umap&revision=9").await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     let err: api::ErrorBody =
         serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
@@ -4225,11 +4230,18 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
         "POST",
         uri,
         &alice,
-        Some(serde_json::json!({
-            "entries": [],
-            "deletions": [{"path": "a.txt", "base_revision": 1}],
-            "message": "drop a",
-        })),
+        Some(
+            on_tip(
+                &app,
+                &alice,
+                serde_json::json!({
+                    "entries": [],
+                    "deletions": [{"path": "a.txt", "base_revision": 1}],
+                    "message": "drop a",
+                }),
+            )
+            .await,
+        ),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -4237,7 +4249,7 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
     assert_eq!(done.revisions.len(), 1);
     let gone = &done.revisions[0];
     assert!(
-        (gone.deleted, gone.id, gone.hash_version) == (true, Some(2), Some(5)),
+        (gone.deleted, gone.id, gone.hash_version) == (true, None, None),
         "{gone:?}"
     );
 
@@ -4323,7 +4335,14 @@ async fn commits_and_snapshots_are_served_per_commit() {
             "POST",
             "/v1/repos/alice/game/changesets",
             &alice,
-            Some(serde_json::json!({"entries": entries, "message": message})),
+            Some(
+                on_tip(
+                    &app,
+                    &alice,
+                    serde_json::json!({"entries": entries, "message": message}),
+                )
+                .await,
+            ),
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -4422,12 +4441,12 @@ async fn commits_and_snapshots_are_served_per_commit() {
     let r = send(&app, "GET", &uri, &alice, None).await;
     let at_one: api::SnapshotPage = body_json(r).await;
     assert_eq!(at_one.commit.as_deref(), Some(first_id.as_str()));
-    let shape: Vec<(&str, u64, &str)> = at_one
+    let shape: Vec<(&str, Option<u64>, &str)> = at_one
         .entries
         .iter()
-        .map(|e| (e.path.as_str(), e.revision.unwrap(), e.content.as_str()))
+        .map(|e| (e.path.as_str(), e.revision, e.content.as_str()))
         .collect();
-    assert_eq!(shape, vec![("a.txt", 1, one.as_str())]);
+    assert_eq!(shape, vec![("a.txt", None, one.as_str())]);
 
     let r = send(&app, "GET", "/v1/repos/alice/game/snapshot", &alice, None).await;
     let head: api::SnapshotPage = body_json(r).await;
@@ -4657,7 +4676,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
         "POST",
         &format!("{base}/checkin"),
         &alice,
-        Some(checkin(None, "a.txt", &two, Some(1))),
+        Some(on_tip(&app, &alice, checkin(None, "a.txt", &two, Some(1))).await),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -4685,7 +4704,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
     let paths = |page: api::SnapshotPage| {
         page.entries
             .into_iter()
-            .map(|e| (e.path, e.revision.unwrap()))
+            .map(|e| (e.path, e.revision))
             .collect::<Vec<_>>()
     };
     let r = send(
@@ -4698,10 +4717,10 @@ async fn branches_are_created_committed_on_read_and_deleted() {
     .await;
     assert_eq!(
         paths(body_json(r).await),
-        vec![("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]
+        vec![("a.txt".to_string(), None), ("b.txt".to_string(), None)]
     );
     let r = send(&app, "GET", &format!("{base}/snapshot"), &alice, None).await;
-    assert_eq!(paths(body_json(r).await), vec![("a.txt".to_string(), 2)]);
+    assert_eq!(paths(body_json(r).await), vec![("a.txt".to_string(), None)]);
     let r = send(
         &app,
         "GET",
@@ -4766,7 +4785,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
         None,
     )
     .await;
-    assert_eq!(r.headers()[api::REVISION_HEADER], "1");
+    assert!(!r.headers().contains_key(api::REVISION_HEADER));
     let r = send(
         &app,
         "GET",
@@ -4775,7 +4794,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
         None,
     )
     .await;
-    assert_eq!(r.headers()[api::REVISION_HEADER], "2");
+    assert!(!r.headers().contains_key(api::REVISION_HEADER));
     let r = send(&app, "GET", &format!("{base}/summary"), &alice, None).await;
     let summary: api::RepoSummary = body_json(r).await;
     assert_eq!(
@@ -4875,7 +4894,7 @@ async fn a_diff_returns_hunks_with_mode_lock_and_expandable_lines() {
         "POST",
         &format!("{base}/checkin"),
         &alice,
-        Some(serde_json::json!({"path": "a.txt", "content": new, "base_revision": 1, "message": "m", "branch": "topic"})),
+        Some(on_tip(&app, &alice, serde_json::json!({"path": "a.txt", "content": new, "base_revision": 1, "message": "m", "branch": "topic"})).await),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -4943,7 +4962,7 @@ async fn a_commit_diff_is_against_the_first_parent_and_a_root_is_all_added() {
             "POST",
             &format!("{base}/checkin"),
             &alice,
-            Some(serde_json::json!({"path": "a.txt", "content": content, "base_revision": rev, "message": "m"})),
+            Some(on_tip(&app, &alice, serde_json::json!({"path": "a.txt", "content": content, "base_revision": rev, "message": "m"})).await),
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -5035,7 +5054,7 @@ async fn a_pull_request_is_opened_discussed_and_merged_through_the_api() {
     assert_eq!(r.status(), StatusCode::OK);
     let r = post(
         format!("{base}/checkin"),
-        serde_json::json!({"path": "a.txt", "content": two, "base_revision": 1, "message": "edit a", "branch": "topic"}),
+        on_tip(&app, &alice, serde_json::json!({"path": "a.txt", "content": two, "base_revision": 1, "message": "edit a", "branch": "topic"})).await,
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -5259,6 +5278,7 @@ async fn a_pull_request_is_reviewed_and_the_review_rule_gates_its_merge() {
         } else {
             format!("{base}/checkin")
         };
+        let body = on_tip(&app, &alice, body).await;
         let r = call("POST", uri, &alice, body).await;
         assert_eq!(r.status(), StatusCode::OK);
     }
@@ -5539,7 +5559,7 @@ async fn a_branch_is_compared_summarised_and_dated() {
             .await;
             assert_eq!(r.status(), StatusCode::OK);
         }
-        let body = checkin(branch, path, content, rev);
+        let body = on_tip(&app, &alice, checkin(branch, path, content, rev)).await;
         let r = send(&app, "POST", &format!("{base}/checkin"), &alice, Some(body)).await;
         assert_eq!(r.status(), StatusCode::OK);
     }
@@ -5755,6 +5775,38 @@ async fn a_reader_may_list_branches_but_not_create_them() {
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 }
 
+/// A shared path has no revision numbers, so a write to one names the commit its copy is at.
+async fn on_tip(app: &axum::Router, token: &str, mut body: serde_json::Value) -> serde_json::Value {
+    let branch = body["branch"].as_str().map(str::to_string);
+    if body["base_revision"].is_null() && body["entries"].is_null() {
+        return body;
+    }
+    let at = tip_or_none(app, token, branch.as_deref()).await;
+    let rebase = |v: &mut serde_json::Value| {
+        let shared = v["path"]
+            .as_str()
+            .is_some_and(|p| !p.starts_with("Content/"));
+        if shared && !v["base_revision"].is_null() {
+            v["base_revision"] = serde_json::Value::Null;
+            v["base_commit"] = serde_json::json!(at);
+        }
+    };
+    rebase(&mut body);
+    for list in ["entries", "deletions"] {
+        if let Some(items) = body.get_mut(list).and_then(serde_json::Value::as_array_mut) {
+            items.iter_mut().for_each(rebase);
+        }
+    }
+    body
+}
+
+async fn tip_or_none(app: &axum::Router, token: &str, branch: Option<&str>) -> Option<String> {
+    let branch = branch.map_or_else(String::new, |b| format!("&branch={b}"));
+    let uri = format!("/v1/repos/alice/game/commits?limit=1{branch}");
+    let page: api::CommitPage = body_json(send(app, "GET", &uri, token, None).await).await;
+    page.commits.first().map(|c| c.id.clone())
+}
+
 async fn checkin_json(
     app: &axum::Router,
     token: &str,
@@ -5764,15 +5816,15 @@ async fn checkin_json(
     base_rev: Option<u64>,
 ) {
     let content = put_blob(app, "game", token, text).await;
+    let body = serde_json::json!({"path": path, "content": content, "base_revision": base_rev,
+                                  "message": "m", "branch": branch});
+    let body = on_tip(app, token, body).await;
     let r = send(
         app,
         "POST",
         "/v1/repos/alice/game/checkin",
         token,
-        Some(
-            serde_json::json!({"path": path, "content": content, "base_revision": base_rev,
-                                "message": "m", "branch": branch}),
-        ),
+        Some(body),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK, "{path} on {branch}");
@@ -5940,8 +5992,15 @@ async fn a_merge_is_previewed_written_and_refused_with_stable_codes() {
     let merged = &preview.changes[0];
     assert!(merged.revision.is_none());
     let inputs = merged.inputs.as_ref().unwrap();
-    assert_eq!(inputs.base.as_ref().unwrap().revision, Some(1));
-    assert_eq!(preview.changes[1].revision, Some(1));
+    assert_eq!(inputs.base.as_ref().unwrap().revision, None);
+    // A side's file taken whole has nothing to merge.
+    assert_eq!(
+        (
+            preview.changes[1].revision,
+            preview.changes[1].inputs.is_none()
+        ),
+        (None, true)
+    );
 
     let r = send(
         &app,
@@ -6104,8 +6163,10 @@ async fn a_conflicted_merge_writes_nothing_until_every_conflict_is_resolved() {
         (conflict.path.as_str(), conflict.kind),
         ("a.txt", api::MergeConflictKind::Content)
     );
-    assert_eq!(conflict.inputs.ours.as_ref().unwrap().revision, Some(3));
-    assert_eq!(conflict.inputs.theirs.as_ref().unwrap().revision, Some(2));
+    // Shared versions have no number: the sides are told apart by content.
+    let sides = [&conflict.inputs.ours, &conflict.inputs.theirs].map(|s| s.as_ref().unwrap());
+    assert_eq!([sides[0].revision, sides[1].revision], [None, None]);
+    assert_ne!(sides[0].content, sides[1].content);
 
     let pull = serde_json::json!({"title": "Topic", "head": "topic"});
     let r = send(&app, "POST", &format!("{base}/pulls"), &alice, Some(pull)).await;
@@ -6182,10 +6243,10 @@ async fn a_policy_change_returns_the_stranded_versions_and_a_merge_conflict_carr
     assert_eq!(
         (
             preview.stranded[0].branch.as_str(),
-            preview.stranded[0].revision.unwrap(),
+            preview.stranded[0].revision,
             preview.stranded[0].conversion
         ),
-        ("topic", 2, None)
+        ("topic", None, None)
     );
 
     let content = put_blob(&app, "game", &alice, policy).await;
@@ -6203,7 +6264,7 @@ async fn a_policy_change_returns_the_stranded_versions_and_a_merge_conflict_carr
     assert_eq!(r.status(), StatusCode::OK);
     let rev: api::Revision = body_json(r).await;
     assert_eq!(rev.stranded.len(), 1);
-    assert_eq!(rev.stranded[0].conversion, Some(3));
+    assert_eq!(rev.stranded[0].conversion, Some(1));
     assert_eq!(rev.stranded[0].branch_owner, "alice");
 
     let r = send(
@@ -6218,12 +6279,8 @@ async fn a_policy_change_returns_the_stranded_versions_and_a_merge_conflict_carr
     assert_eq!(report.outcome, api::MergeOutcome::Conflicted);
     let note = report.conflicts[0].conversion.as_ref().unwrap();
     assert_eq!(
-        (
-            note.revision,
-            note.policy_revision,
-            note.diverged_revision.unwrap()
-        ),
-        (3, Some(1), 2)
+        (note.revision, note.policy_revision, note.diverged_revision),
+        (1, Some(1), None)
     );
 
     let r = send(

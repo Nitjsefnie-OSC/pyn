@@ -113,7 +113,7 @@ pub async fn a_file_in_pieces_counts_its_pieces_once_and_a_version_adds_the_chan
     commit(
         &store,
         &repo,
-        vec![item("big.bin", v2, 3 * MIB, true, Some(1))],
+        vec![item("big.bin", v2, 3 * MIB, true, None)],
     )
     .await
     .unwrap();
@@ -327,8 +327,8 @@ pub async fn a_cap_counts_the_new_pieces_and_never_leftovers(store: Store) {
         }
     };
     write("a.bin", v1, None).await.unwrap();
-    write("a.bin", v2, Some(1)).await.unwrap();
-    let err = write("a.bin", v3, Some(2)).await.unwrap_err();
+    write("a.bin", v2, None).await.unwrap();
+    let err = write("a.bin", v3, None).await.unwrap_err();
     assert!(
         matches!(err, PynError::RepoStorageLimitReached { used, .. } if used == 3 * MIB),
         "{err}"

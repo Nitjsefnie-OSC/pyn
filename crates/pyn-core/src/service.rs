@@ -1722,7 +1722,8 @@ impl RepoService {
                     },
                 };
                 if file.shared() {
-                    self.fill_made(&head, &mut file).await?;
+                    self.fill_made(&pending::Pending::default(), &head, &mut file)
+                        .await?;
                     held.push((branch, file));
                 }
             }
@@ -2792,13 +2793,8 @@ impl RepoService {
             )
             .await?;
         let rev = &recorded.revision;
-        self.record(
-            who.into(),
-            AuditAction::Checkin,
-            path,
-            format!("r{}: {}", rev.id, detail),
-        )
-        .await?;
+        self.record(who.into(), AuditAction::Checkin, path, rev.labelled(detail))
+            .await?;
         Ok(recorded)
     }
 
@@ -3038,7 +3034,7 @@ impl RepoService {
                 who.into(),
                 action,
                 &rev.path,
-                format!("r{}: {} (changeset {changeset})", rev.id, detail),
+                rev.labelled(format!("{detail} (changeset {changeset})")),
             )
             .await?;
         }

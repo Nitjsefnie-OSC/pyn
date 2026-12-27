@@ -27,6 +27,7 @@ pub(crate) async fn pointers(
         .filter(|p| !known.contains(p))
         .collect();
     if rest.is_empty() {
+        found.retain(|(_, revision)| *revision > 0);
         return Ok(found);
     }
     // A path without a revision anywhere has no pointer to search for.
@@ -42,6 +43,7 @@ pub(crate) async fn pointers(
     if !versioned.is_empty() {
         found.extend(walk(conn, repo, commit, Some(&versioned)).await?);
     }
+    found.retain(|(_, revision)| *revision > 0);
     Ok(found)
 }
 
@@ -51,7 +53,7 @@ async fn walk(
     commit: &ObjectId,
     only: Option<&[String]>,
 ) -> Result<Vec<(String, i64)>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let mut rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{CHAIN}
          SELECT DISTINCT ON (p.path) p.path, p.revision
          FROM chain JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
@@ -63,7 +65,9 @@ async fn walk(
     .bind(only)
     .fetch_all(conn)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    rows.retain(|(_, revision)| *revision > 0);
+    Ok(rows)
 }
 
 /// A folder of the commit, its index record and the paths still to be found under it.
@@ -73,8 +77,8 @@ struct Folder<'a> {
     wanted: Vec<(&'a str, &'a str)>,
 }
 
-/// The pointers of those of `paths` that are files at `commit` whose last change made a revision; none while the
-/// commit is not indexed.
+/// The pointers of those of `paths` that are files at `commit` whose last change made a revision, and 0 for those it
+/// wrote without a number; none while the commit is not indexed.
 async fn indexed(
     conn: &mut PgConnection,
     repo: &RepoId,
@@ -173,7 +177,11 @@ async fn indexed(
              SELECT r.id, r.commit_id FROM revisions r WHERE r.repo = $1 AND r.path = w.path
              ORDER BY r.id DESC LIMIT 1
          ) n
-         WHERE n.commit_id = c.id",
+         WHERE n.commit_id = c.id
+         UNION ALL
+         SELECT w.path, p.revision FROM unnest($2::text[], $3::bigint[]) AS w(path, seq)
+         JOIN commits c ON c.repo = $1 AND c.seq = w.seq
+         JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = c.id AND p.path = w.path AND p.revision = 0",
     )
     .bind(repo.as_str())
     .bind(paths)

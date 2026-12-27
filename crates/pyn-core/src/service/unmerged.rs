@@ -66,7 +66,9 @@ impl RepoService {
                 }
                 if had {
                     let lost = [path.clone()];
-                    file = self.removals_since(head, &bases, &lost).await?.remove(path);
+                    let none = Pending::default();
+                    let found = self.removals_since(&none, head, &bases, &lost).await?;
+                    file = { found }.remove(path);
                     if let Some(gone) = file.as_mut().filter(|f| f.made.is_none()) {
                         gone.made = self.removed_by(head, path).await.unwrap_or_default();
                     }
@@ -153,7 +155,7 @@ impl RepoService {
             if same {
                 return Ok(false);
             }
-            self.fill_made(theirs, file).await?;
+            self.fill_made(&Pending::default(), theirs, file).await?;
         }
         Ok(match (mine, file.made) {
             (Some(mine), Some(made)) => {

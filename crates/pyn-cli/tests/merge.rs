@@ -457,7 +457,7 @@ fn a_shared_file_that_became_exclusive_while_a_branch_edited_it_is_chosen_by_the
     let (code, out, _) = run(&env, &ws, &["merge", "main"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("CONFLICT (exclusive conversion)"), "{out}");
-    assert!(out.contains("pyn lock --base 2 Source/a.cpp"), "{out}");
+    assert!(out.contains("pyn lock Source/a.cpp"), "{out}");
     assert_eq!(
         read(&ws, "Source/a.cpp"),
         "feature edit\n",
@@ -467,11 +467,11 @@ fn a_shared_file_that_became_exclusive_while_a_branch_edited_it_is_chosen_by_the
     env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
     let err = env.fails(&ws, "alice", &["commit"]);
     assert!(
-        err.contains("lock_required") && err.contains("pyn lock --base 2 Source/a.cpp"),
+        err.contains("lock_required") && err.contains("pyn lock"),
         "{err}"
     );
 
-    env.ok(&ws, "alice", &["lock", "--base", "2", "Source/a.cpp"]);
+    env.ok(&ws, "alice", &["lock", "Source/a.cpp"]);
     let out = env.ok(&ws, "alice", &["commit"]);
     assert!(out.starts_with("Merge made;"), "{out}");
     assert_eq!(read(&ws, "Source/a.cpp"), "feature edit\n");
@@ -496,7 +496,7 @@ fn a_policy_change_reports_the_stranded_branches_and_a_later_merge_tells_the_sto
     write(&ws, "proposed.toml", policy);
     let preview = env.ok(&ws, "alice", &["policy", "preview", "proposed.toml"]);
     assert!(
-        preview.contains("would strand") && preview.contains("feature") && preview.contains("r2"),
+        preview.contains("would strand") && preview.contains("feature"),
         "{preview}"
     );
 
@@ -530,8 +530,8 @@ fn a_policy_change_reports_the_stranded_branches_and_a_later_merge_tells_the_sto
     let (code, out, _) = run(&env, &ws, &["merge", "main"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(
-        out.contains("became exclusive at r3")
-            && out.contains("version r2")
+        out.contains("became exclusive at r1")
+            && out.contains("the shared version ")
             && out.contains("stranded"),
         "{out}"
     );

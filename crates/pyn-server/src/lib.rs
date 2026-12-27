@@ -1275,9 +1275,10 @@ async fn commit_subjects(
 }
 
 fn revision_dto(r: pyn_core::Revision) -> api::Revision {
-    let created_at = r.own_time();
+    let numbered = r.numbered();
+    let created_at = r.own_time().filter(|_| numbered);
     api::Revision {
-        id: Some(r.id.0),
+        id: numbered.then_some(r.id.0),
         path: r.path.to_string(),
         content: r.content.to_hex(),
         legacy_content: r.legacy_content,
@@ -1285,7 +1286,7 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         author_current: None,
         author_public: None,
         author_identity: r.person.map(person_dto),
-        hash_version: Some(r.hash_version),
+        hash_version: numbered.then_some(r.hash_version),
         message: r.legacy_message.map(|m| m.to_string()),
         created_at,
         written_at: r.created_at,
@@ -1295,7 +1296,7 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         deleted: r.deleted,
         changeset: r.changeset,
         commit: r.commit.to_hex(),
-        hash: Some(r.hash.to_string()),
+        hash: numbered.then(|| r.hash.to_string()),
         previous: r.previous.map(|h| h.to_string()),
         base: r.base.map(|b| b.0),
         stranded: Vec::new(),

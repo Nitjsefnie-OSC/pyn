@@ -12,13 +12,31 @@ use pyn_object::ObjectId;
 
 use crate::audit::{AuditEvent, AuditScope, NewAuditEvent};
 use crate::error::{PynError, Result};
+use crate::rules::Mode;
 use crate::types::{NewRevision, RepoPath, Revision, RevisionHash, RevisionId, UserId};
 
 fn micros(at: DateTime<Utc>) -> i64 {
     at.timestamp_micros()
 }
 
+impl RevisionId {
+    /// No number: a version of a shared path, or a pointer marking where a path's numbers end.
+    pub const NONE: Self = Self(0);
+}
+
 impl NewRevision {
+    /// Only a write to an exclusive path or to the policy file makes a revision (decision #2414).
+    pub fn numbered(&self) -> bool {
+        self.mode == Mode::Exclusive || self.path.as_str() == crate::rules::POLICY_PATH
+    }
+
+    /// The version a write to a shared path makes: it has no number or hash, its commit names it.
+    pub fn unnumbered(self, commit: ObjectId) -> Revision {
+        let mut rev = self.create(RevisionId::NONE, None, None, commit);
+        rev.hash = RevisionHash::new("");
+        rev
+    }
+
     /// The revision this becomes as revision `id` of its path after `previous`, in `commit`; v4, or v5 for a deletion.
     pub fn create(
         self,
@@ -57,6 +75,18 @@ impl NewRevision {
 }
 
 impl Revision {
+    pub fn numbered(&self) -> bool {
+        self.id != RevisionId::NONE
+    }
+
+    /// `text` led by the number, if it has one; for audit entries.
+    pub fn labelled(&self, text: impl std::fmt::Display) -> String {
+        match self.numbered() {
+            true => format!("r{}: {text}", self.id),
+            false => text.to_string(),
+        }
+    }
+
     /// The time a version 1 to 3 hash covers; later versions take the commit's.
     pub fn own_time(&self) -> Option<DateTime<Utc>> {
         (self.hash_version < REVISION_V4).then_some(self.created_at)
@@ -166,7 +196,7 @@ impl Revision {
     }
 
     pub fn verify(&self) -> Result<()> {
-        if self.checked_hash()? == self.hash {
+        if !self.numbered() || self.checked_hash()? == self.hash {
             Ok(())
         } else {
             Err(PynError::HistoryCorrupt(format!(

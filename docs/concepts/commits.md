@@ -121,7 +121,7 @@ predates it never sends it.
 The tree of a commit is stored with it, built from its parent's tree by replacing the entries the commit wrote, so only
 the folders on the changed paths are rewritten. A repository's state as of a commit is read from the revisions:
 
-- a path's **revision at a commit** is its highest-numbered revision whose commit is that commit or an ancestor of it
+- an exclusive path's **revision at a commit** is its highest-numbered revision whose commit is that commit or an ancestor of it
   (decision #245 item 9). The server caches it per commit and reads it by walking the commit's first-parent chain; see
   [branches](branches.md#the-revision-of-a-path-at-a-commit);
 - a path's **mode** (`shared` or `exclusive`) is what `.pyn/pyn.toml` says at that commit: the policy file in the

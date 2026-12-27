@@ -162,17 +162,13 @@ async fn text_merges_wait_for_a_free_slot() {
         let (svc, alice, a) = (svc.clone(), alice.clone(), a.clone());
         async move {
             let c = svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
-            svc.checkin_on(
-                branch,
-                &alice,
-                &a,
-                c,
-                FileMode::Regular,
-                base.map(pyn_core::RevisionId),
-                "m".into(),
-            )
-            .await
-            .unwrap();
+            let base = match svc.head_of(branch).await.unwrap() {
+                Some(head) if base.is_some() => pyn_core::Base::Commit(head.to_hex()),
+                _ => pyn_core::Base::Revision(None),
+            };
+            svc.checkin_based(branch, &alice, &a, c, FileMode::Regular, &base, "m".into())
+                .await
+                .unwrap();
         }
     };
     put("1\n2\n3\n", None, "main").await;

@@ -359,6 +359,25 @@ async fn fill_paths_of(pool: &PgPool, repo: &RepoId) -> Result<bool> {
     Ok(marked == 1)
 }
 
+/// Counts what is stored ahead of commit `n`'s own versions and marks the count current.
+pub(crate) async fn count_before_write(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    n: i64,
+) -> Result<()> {
+    count_revisions(tx, repo).await?;
+    sqlx::query(
+        "INSERT INTO derived_filled (repo, kind, at) VALUES ($1, 'path_versions', $2)
+         ON CONFLICT (repo, kind) DO UPDATE SET at = EXCLUDED.at",
+    )
+    .bind(repo.as_str())
+    .bind(n)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 /// Raises each path's count to its number of revisions; never lowers one, as not every version has a revision.
 async fn count_revisions(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
     sqlx::query(
@@ -377,7 +396,8 @@ async fn count_revisions(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> R
 pub(crate) async fn mark_counted(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
     sqlx::query(
         "INSERT INTO derived_filled (repo, kind, at)
-         VALUES ($1, 'path_versions', COALESCE((SELECT last FROM repo_commits WHERE repo = $1), 0))",
+         VALUES ($1, 'path_versions', COALESCE((SELECT last FROM repo_commits WHERE repo = $1), 0))
+         ON CONFLICT (repo, kind) DO UPDATE SET at = EXCLUDED.at",
     )
     .bind(repo.as_str())
     .execute(&mut **tx)

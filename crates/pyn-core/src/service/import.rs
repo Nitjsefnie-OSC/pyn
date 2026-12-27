@@ -709,7 +709,14 @@ impl RepoService {
             line.contains(&r.commit) || judged.taken.contains(&(r.commit, r.path.clone()))
         };
         let made = revisions.iter().filter(|r| on_branch(r)).count();
-        revisions.retain(|r| judged.newest.get(&r.path) == Some(&r.id));
+        // The newest of each path: by number, or without one the last made.
+        let mut seen = HashSet::new();
+        revisions.reverse();
+        revisions.retain(|r| match r.numbered() {
+            true => judged.newest.get(&r.path) == Some(&r.id),
+            false => judged.newest.contains_key(&r.path) && seen.insert(r.path.clone()),
+        });
+        revisions.reverse();
         revisions.shrink_to_fit();
         Ok(Pushed {
             created: false,

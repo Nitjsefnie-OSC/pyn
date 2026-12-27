@@ -99,8 +99,8 @@ revision of an exclusive path, under the merger's lock.
 
 The one exception is a path that was **converted** from shared to exclusive while another branch kept changing it as a
 shared path (decision #195 item 4). A version of it that was made under the shared mode and that the other side's history
-does not contain is a **diverged version**, whether its number is below the conversion revision or above it (a branch that
-had not picked the policy up kept committing the path without a lock). A side that did not change the path since the two split
+does not contain is a **diverged version**, whether it was made before the conversion or after it (a branch that had not
+picked the policy up kept committing the path without a lock). A side that did not change the path since the two split
 takes the other side's result, a removal included, whatever happened to its mode in between. When one side holds a diverged version and the other
 a different one that it changed too, the path is a conflict that is never merged automatically, and it blocks only itself: the rest of the
 merge is computed as usual. On the default branch it is a conflict even when the default branch left the path alone: a shared
@@ -128,7 +128,7 @@ shared path from then on.
   writes no revision; the commit records a **pointer** to that revision, as every commit does ([branches](branches.md#the-revision-of-a-path-at-a-commit)).
   A path whose merged content is new (a text merge, or a resolution) or is not the content of the taken revision gets a
   new **merge revision**, appended to the path's line like any checkin and covered by the commit's id and its own hash. A
-  new revision is based on the target's revision of the path, shared or exclusive.
+  new revision is based on the target's revision of the path, if it has one. A merged shared path makes no revision.
 - **Message**: `Merge branch '<source>' into <target>` unless one is given. The author and committer are the person who
   merged.
 - **Policy**: a merge into the default branch that brings a different `.pyn/pyn.toml` is a policy commit: the file must

@@ -1,6 +1,6 @@
 //! PostgreSQL `MetadataStore`. Every lock and revision operation is one atomic statement or transaction.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -689,6 +689,10 @@ async fn append_revision(
             actual: pointer,
         });
     }
+    folds::record_path(tx, repo, &revision.path).await?;
+    if !revision.numbered() {
+        return Ok(revision.unnumbered(commit.1));
+    }
     let previous: Option<RevisionHash> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT hash FROM revisions WHERE repo = $1 AND path = $2 AND id = $3",
     )
@@ -709,7 +713,6 @@ async fn append_revision(
     let next = line
         .checked_add(1)
         .ok_or_else(|| PynError::Storage(format!("revision line of {path} is full")))?;
-    folds::record_path(tx, repo, &path).await?;
     let created = revision.create(
         RevisionId(stored(next, "revision id")?),
         previous,
@@ -849,6 +852,63 @@ async fn draft_with(
     draft_commit(parents, edit.finish()?, author, message, at, changeset)
 }
 
+/// Those of `paths` with a revision: a commit writing one without a number records that its numbers end there, which
+/// also spares a read the walk for them.
+async fn versioned<'a>(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    paths: impl Iterator<Item = &'a RepoPath>,
+) -> Result<Vec<RepoPath>> {
+    let paths: BTreeSet<&str> = paths.map(RepoPath::as_str).collect();
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held: Vec<String> = sqlx::query_scalar(
+        "SELECT w.path FROM unnest($2::text[]) AS w(path)
+         WHERE EXISTS (SELECT 1 FROM revisions r WHERE r.repo = $1 AND r.path = w.path)",
+    )
+    .bind(repo.as_str())
+    .bind(paths.into_iter().collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    held.into_iter().map(RepoPath::from_stored).collect()
+}
+
+/// Inserts the pointers of `commit`; revision 0 ends the numbers of a path now written without one.
+async fn insert_pointers(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    commit: &ObjectId,
+    pointed: &[Revision],
+    ended: &[RepoPath],
+) -> Result<()> {
+    let mut paths: Vec<&str> = Vec::new();
+    let mut ids = Vec::new();
+    for r in pointed.iter().filter(|r| r.numbered()) {
+        paths.push(r.path.as_str());
+        ids.push(column(r.id.0, "revision id")?);
+    }
+    for path in ended {
+        paths.push(path.as_str());
+        ids.push(0);
+    }
+    for (paths, ids) in paths.chunks(2_000).zip(ids.chunks(2_000)) {
+        sqlx::query(
+            "INSERT INTO commit_pointers (repo, commit_id, path, revision)
+             SELECT $1, $2, * FROM UNNEST($3::text[], $4::bigint[])",
+        )
+        .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .bind(paths)
+        .bind(ids)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
 /// Writes the draft's trees, its commit row as commit number `seq` and the pointers of the revisions it made, and moves
 /// `branch` to it.
 async fn store_commit(
@@ -858,6 +918,7 @@ async fn store_commit(
     branch: Option<&str>,
     draft: &CommitDraft,
     revisions: &[Revision],
+    ended: &[RepoPath],
 ) -> Result<()> {
     for (id, body) in &draft.trees {
         sqlx::query(
@@ -870,18 +931,7 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
-    for r in revisions {
-        sqlx::query(
-            "INSERT INTO commit_pointers (repo, commit_id, path, revision) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(repo.as_str())
-        .bind(draft.record.id.to_hex())
-        .bind(r.path.as_str())
-        .bind(column(r.id.0, "revision id")?)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    }
+    insert_pointers(tx, repo, &draft.record.id, revisions, ended).await?;
     let mut index = tree_index::Indexer::default();
     index.seed(&draft.trees);
     index.pointed(&draft.record.id, revisions);
@@ -1012,15 +1062,19 @@ async fn next_commit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &Repo
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    // The commit's versions are counted in this transaction, so a filled count stays current unless a gap came before.
-    sqlx::query(
-        "UPDATE derived_filled SET at = $2 WHERE repo = $1 AND kind = 'path_versions' AND at = $2 - 1",
+    // The commit's versions are counted in this transaction, so the older ones are counted first.
+    let current = sqlx::query(
+        "UPDATE derived_filled SET at = $2 WHERE repo = $1 AND kind = 'path_versions' AND at >= $2 - 1",
     )
     .bind(repo.as_str())
     .bind(n)
     .execute(&mut **tx)
     .await
-    .map_err(db)?;
+    .map_err(db)?
+    .rows_affected();
+    if current == 0 {
+        object_record::count_before_write(tx, repo, n).await?;
+    }
     stored(n, "commit number")
 }
 
@@ -3014,7 +3068,9 @@ impl MetadataStore for PgMetadataStore {
                 .extend(release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?);
         }
         let by = guard.writer().account();
-        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &out).await?;
+        let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
+        let ended = versioned(&mut tx, repo, unnumbered).await?;
+        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &out, &ended).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         self.queue_moved(
             &mut tx,
@@ -3272,6 +3328,7 @@ impl MetadataStore for PgMetadataStore {
                     .iter()
                     .map(|i| i.path.as_str().to_string())
                     .chain(adopted)
+                    .chain(c.taken.iter().map(|t| t.path.as_str().to_string()))
             })
             .collect();
         // Their other spellings too, so that no commit reads history to compare names.
@@ -3371,20 +3428,31 @@ impl MetadataStore for PgMetadataStore {
                 let revs = progress
                     .revisions(&mut tx, repo, c.items, at, (seq, c.record.id))
                     .await?;
-                let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
+                let unnumbered = revs.iter().chain(&adopted).filter(|r| !r.numbered());
+                let unnumbered = unnumbered.map(|r| &r.path);
+                let unnumbered = unnumbered.chain(c.taken.iter().map(|t| &t.path));
+                let ended = versioned(&mut tx, repo, unnumbered).await?;
+                let ended: Vec<(RepoPath, Option<i64>)> = ended
+                    .into_iter()
+                    .map(|p| {
+                        let prior = at.remove(p.as_str());
+                        (p, prior)
+                    })
+                    .collect();
+                let numbered = adopted.iter().chain(&revs).filter(|r| r.numbered());
+                let pointed: Vec<Revision> = numbered.cloned().collect();
                 let priors: Vec<Option<i64>> = pointed
                     .iter()
                     .map(|r| at.get(r.path.as_str()).copied())
                     .collect();
-                for r in &revs {
+                for r in &pointed {
                     at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
+                }
+                for r in &revs {
                     made.insert((c.record.id, r.path.clone()), r.clone());
                     if held.contains(r.path.as_str()) && last_use.get(r.path.as_str()) == Some(&i) {
                         released.extend(delete_lock(&mut tx, repo, r.path.as_str()).await?);
                     }
-                }
-                for r in &adopted {
-                    at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
                 }
                 let draft = CommitDraft {
                     record: c.record,
@@ -3396,7 +3464,7 @@ impl MetadataStore for PgMetadataStore {
                         repo,
                         (seq, pusher.account()),
                         &draft,
-                        (&pointed, &priors),
+                        (&pointed, &priors, &ended),
                     )
                     .await?;
                 if !c.side {
@@ -3528,7 +3596,9 @@ impl MetadataStore for PgMetadataStore {
         let paths: Vec<String> = merge
             .items
             .iter()
-            .map(|i| i.revision.path.as_str().to_string())
+            .map(|i| &i.revision.path)
+            .chain(merge.taken.iter().map(|c| &c.path))
+            .map(|p| p.as_str().to_string())
             .collect();
         let at_branch: HashMap<String, i64> =
             pointers(&mut tx, repo, &merge.expected_head, Some(&paths))
@@ -3617,7 +3687,19 @@ impl MetadataStore for PgMetadataStore {
         }
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
         let by = guard.writer().account();
-        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &pointed).await?;
+        let unnumbered = made.iter().filter(|r| !r.numbered()).map(|r| &r.path);
+        let unnumbered = unnumbered.chain(merge.taken.iter().map(|c| &c.path));
+        let ended = versioned(&mut tx, repo, unnumbered).await?;
+        store_commit(
+            &mut tx,
+            repo,
+            (seq, by),
+            Some(branch),
+            &draft,
+            &pointed,
+            &ended,
+        )
+        .await?;
         self.queue_moved(
             &mut tx,
             events,
@@ -5580,8 +5662,8 @@ impl MetadataStore for PgMetadataStore {
                     "commit_index" => (format!("{all} AND src.commit_id = ANY($3)"), Some(records)),
                     "commit_pointers" => (
                         format!(
-                            "{all} AND src.commit_id = ANY($3) AND EXISTS (SELECT 1 FROM revisions k
-                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision)"
+                            "{all} AND src.commit_id = ANY($3) AND (src.revision = 0 OR EXISTS (SELECT 1 FROM revisions k
+                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision))"
                         ),
                         Some(records),
                     ),
@@ -6003,11 +6085,15 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn author_appears(&self, author: &UserId) -> Result<bool> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM revisions WHERE lower(author) = $1)")
-            .bind(author.as_str().to_lowercase())
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db)
+        // A write to a shared path is on its commit only.
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM revisions WHERE lower(author) = $1)
+                 OR EXISTS (SELECT 1 FROM commits WHERE lower(pushed_by) = $1)",
+        )
+        .bind(author.as_str().to_lowercase())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)
     }
 
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage> {
@@ -7209,7 +7295,7 @@ mod tests {
                 message: "m".into(),
                 created_at: "2026-01-01T00:00:00.123456789Z".parse().unwrap(),
                 restored_from: None,
-                mode: Mode::Shared,
+                mode: Mode::Exclusive,
                 deleted: false,
                 size: 1,
                 changeset: None,
@@ -7267,7 +7353,7 @@ mod tests {
                 message: "from the commit".into(),
                 created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
                 restored_from: None,
-                mode: Mode::Shared,
+                mode: Mode::Exclusive,
                 deleted: false,
                 size: 1,
                 changeset: None,
@@ -7388,7 +7474,8 @@ mod tests {
     async fn commit_counts_survive_a_rewound_migration_a_backfill_and_a_missing_count() {
         use pyn_core::memory::{MemoryAuditStore, MemoryObjectStore};
         use pyn_core::{
-            Deletion, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig, UserId,
+            Base, Deletion, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig,
+            UserId,
         };
 
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
@@ -7418,35 +7505,47 @@ mod tests {
             RepoPath::new("Source/b.cpp").unwrap(),
             RepoPath::new("Content/m.umap").unwrap(),
         );
+        // A shared path has no number: an edit of one names the commit its copy is at.
+        let head = async || Base::Commit(svc.head_of("main").await.unwrap().unwrap().to_hex());
         for (p, text) in [(&a, "a1"), (&b, "b1"), (&a, "a2")] {
-            let base = svc.head(p).await.unwrap().map(|r| r.id);
+            let base = match text {
+                "a2" => head().await,
+                _ => Base::Revision(None),
+            };
             let c = svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
-            svc.checkin(&who, p, c, base, text.into()).await.unwrap();
+            svc.checkin_based("main", &who, p, c, FileMode::Regular, &base, text.into())
+                .await
+                .unwrap();
         }
         svc.checkout(&map, &who.user, None).await.unwrap();
         let c = svc.upload_blob(b"m".to_vec()).await.unwrap();
         svc.checkin(&who, &map, c, None, "m".into()).await.unwrap();
         svc.create_branch(&who, "feature", None).await.unwrap();
         let c = svc.upload_blob(b"f".to_vec()).await.unwrap();
-        svc.checkin_on(
+        svc.checkin_based(
             "feature",
             &who,
             &a,
             c,
             FileMode::Regular,
-            Some(RevisionId(2)),
+            &head().await,
             "f".into(),
         )
         .await
         .unwrap();
-        svc.checkin_changes_on(
+        let at = BTreeMap::from([(
+            b.clone(),
+            svc.head_of("main").await.unwrap().unwrap().to_hex(),
+        )]);
+        svc.checkin_changes_from(
             "main",
             &who,
             Vec::new(),
             vec![Deletion {
                 path: b.clone(),
-                base: Some(RevisionId(1)),
+                base: None,
             }],
+            &at,
             "rm".into(),
         )
         .await
@@ -7497,6 +7596,52 @@ mod tests {
             "nothing left to count"
         );
 
+        // Migration 36 only meets a database in which every version has a revision: a repository of exclusive files.
+        let old = RepoService::new(
+            RepoId::new("old"),
+            Rules::from_toml("[meta]\ndefault = \"exclusive\"\n").unwrap(),
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            Arc::new(MemoryAuditStore::new()),
+            pyn_core::RepoServiceContext {
+                owner: pyn_core::UserId::new("owner"),
+                owner_id: pyn_core::AccountId::new("uowner"),
+                clock: Arc::new(ManualClock::new(Utc::now())),
+                limit_events: Arc::new(pyn_core::MemoryLimitEvents::new()),
+            },
+            ServiceConfig::default(),
+        );
+        for p in [&a, &b] {
+            old.checkout(p, &who.user, None).await.unwrap();
+            let c = old.upload_blob(b"x".to_vec()).await.unwrap();
+            old.checkin(&who, p, c, None, "x".into()).await.unwrap();
+        }
+        old.checkout(&b, &who.user, Some(RevisionId(1)))
+            .await
+            .unwrap();
+        old.checkin_changes_on(
+            "main",
+            &who,
+            Vec::new(),
+            vec![Deletion {
+                path: b.clone(),
+                base: Some(RevisionId(1)),
+            }],
+            "rm".into(),
+        )
+        .await
+        .unwrap();
+        let old_repo = RepoId::new("old");
+        let old_commits = old.commits(None, None).await.unwrap().commits;
+        let read_old = || async {
+            let mut out = Vec::new();
+            for c in &old_commits {
+                out.push(store.head_counts(&old_repo, &c.id).await.unwrap());
+            }
+            out
+        };
+        let stored = read_old().await;
+
         for stmt in [
             "DROP INDEX commits_uncounted",
             "ALTER TABLE commits DROP COLUMN file_count, DROP COLUMN exclusive_count, DROP COLUMN newest_at",
@@ -7512,7 +7657,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            (uncounted().await, counts(read().await)),
+            (uncounted().await, counts(read_old().await)),
             (0, counts(stored)),
             "the migration counted every commit"
         );

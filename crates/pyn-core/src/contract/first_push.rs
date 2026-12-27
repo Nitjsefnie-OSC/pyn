@@ -240,7 +240,7 @@ pub async fn unrelated_histories_come_in_one_import(store: Store) {
     assert_eq!(pushed.commits, 3);
     assert_eq!(head(&h).await, Some(merge.id));
     h.svc.get_commit(&other.id).await.unwrap();
-    assert_eq!(h.svc.history(&path("Source/b.cpp")).await.unwrap().len(), 1);
+    assert!(h.svc.read(&path("Source/b.cpp"), None).await.is_ok());
     verified(&h).await;
 }
 

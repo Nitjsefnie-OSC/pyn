@@ -23,7 +23,7 @@ pyn commit [OPTIONS] [PATHS]...
 ## Options
 
 - `--file <FILE>`: Local file to upload for a single path; in a workspace, the file at the path by default. On a git repository it is the commit message file, as `-F`.
-- `--base <BASE>`
+- `--base <BASE>`: What your copy is at: a revision, or a commit holding it (a shared file has no revision number).
 - `-m, --message <MESSAGE>`: The commit message; repeat for more paragraphs. A merge in progress has its own.
 - `-a, --all`: Stage every changed tracked file first, as in git; new files are not included.
 - `-u, --untracked`: Stage the untracked files that are not ignored first (a pyn extension; git's `commit -u` is `--untracked-files`).

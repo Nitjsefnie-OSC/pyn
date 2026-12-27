@@ -22,7 +22,7 @@ fn an_intact_repository_prints_nothing_and_exits_zero() {
     let out = env.run(&home, "alice", &["verify", "--verbose"]);
     assert!(out.status.success());
     let err = text(&out.stderr);
-    assert!(err.contains("checked 3 revisions of 2 paths"), "{err}");
+    assert!(err.contains("checked 1 revisions of 1 paths"), "{err}");
     assert!(err.contains(": ok"), "{err}");
 }
 
@@ -105,10 +105,10 @@ fn a_rewritten_commit_is_reported_from_its_recomputed_id() {
 #[test]
 fn a_flipped_hash_version_is_reported_as_a_version_mismatch() {
     let env = start();
-    env.seed("alice", "Source/a.ts", "one", None);
+    env.seed("alice", "Content/a.ts", "one", None);
     env.meta.tamper(
         &RepoId::new("t"),
-        &RepoPath::new("Source/a.ts").unwrap(),
+        &RepoPath::new("Content/a.ts").unwrap(),
         RevisionId(1),
         |r| r.hash_version = 2,
     );
@@ -117,18 +117,18 @@ fn a_flipped_hash_version_is_reported_as_a_version_mismatch() {
     let out = env.run(&home, "alice", &["verify"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let rows = common::cell_rows(&text(&out.stdout));
-    assert_eq!(rows[1], ["version_mismatch", "r1", "Source/a.ts"]);
+    assert_eq!(rows[1], ["version_mismatch", "r1", "Content/a.ts"]);
     assert_eq!(rows.len(), 2, "{rows:?}");
 }
 
 #[test]
 fn a_base_that_is_not_an_older_revision_is_reported() {
     let env = start();
-    env.seed("alice", "Source/a.ts", "one", None);
-    env.seed("alice", "Source/a.ts", "two", Some(1));
+    env.seed("alice", "Content/a.ts", "one", None);
+    env.seed("alice", "Content/a.ts", "two", Some(1));
     env.meta.tamper(
         &RepoId::new("t"),
-        &RepoPath::new("Source/a.ts").unwrap(),
+        &RepoPath::new("Content/a.ts").unwrap(),
         RevisionId(2),
         |r| r.base = Some(RevisionId(7)),
     );
@@ -137,6 +137,6 @@ fn a_base_that_is_not_an_older_revision_is_reported() {
     let out = env.run(&home, "alice", &["verify"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let rows = common::cell_rows(&text(&out.stdout));
-    assert_eq!(rows[1], ["base_mismatch", "r2", "Source/a.ts"]);
+    assert_eq!(rows[1], ["base_mismatch", "r2", "Content/a.ts"]);
     assert_eq!(rows.len(), 2, "{rows:?}");
 }

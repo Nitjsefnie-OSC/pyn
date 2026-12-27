@@ -1,5 +1,6 @@
 //! The counts a store keeps per commit agree with the commit's snapshot.
 
+use super::changes_on;
 use super::{Harness, Store, harness, path, put_on, user, who};
 use crate::{Deletion, FileMode, ObjectId, RevisionId};
 
@@ -23,19 +24,25 @@ pub(super) async fn counts_agree_with_snapshots(h: &Harness) {
         let mut newest = None;
         let mut next: Option<ObjectId> = Some(c.id);
         while let Some(id) = next {
-            for r in h.store.commit_pointers(repo, &id).await.unwrap() {
+            let commit = h.store.get_commit(repo, &id).await.unwrap().unwrap();
+            next = commit.parents.first().copied();
+            let pointers = h.store.commit_pointers(repo, &id).await.unwrap();
+            for r in &pointers {
                 newest = newest.max(Some(r.created_at));
             }
-            next = h
-                .store
-                .get_commit(repo, &id)
-                .await
-                .unwrap()
-                .and_then(|k| k.parents.first().copied());
+            // Without a revision, the commit that changed the tree stands for its files.
+            let before = match next {
+                Some(p) => Some(h.store.get_commit(repo, &p).await.unwrap().unwrap().tree),
+                None => None,
+            };
+            if pointers.is_empty() && before != Some(commit.tree) {
+                newest = newest.max(Some(commit.created_at));
+            }
         }
+        let files = h.svc.snapshot(Some(&c.id)).await.unwrap().entries.len();
         let got = h.store.head_counts(repo, &c.id).await.unwrap();
         let want = (
-            snapshot.len() as u64,
+            files as u64,
             snapshot
                 .iter()
                 .filter(|r| r.mode == Some(crate::Mode::Exclusive))
@@ -96,19 +103,19 @@ pub async fn commit_counts_follow_adds_deletes_modes_branches_and_merges(store: 
         (3, 1),
         "a branch starts with its commit's counts"
     );
-    h.svc
-        .checkin_changes_on(
-            "feature",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: b.clone(),
-                base: Some(RevisionId(1)),
-            }],
-            "remove b".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "feature",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: b.clone(),
+            base: Some(RevisionId(1)),
+        }],
+        "remove b".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(counts(&h, "feature").await, (2, 1));
     assert_eq!(
         counts(&h, "main").await,
@@ -125,19 +132,19 @@ pub async fn commit_counts_follow_adds_deletes_modes_branches_and_merges(store: 
         .checkout_on("feature", &map, &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
-    h.svc
-        .checkin_changes_on(
-            "feature",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: map.clone(),
-                base: Some(RevisionId(1)),
-            }],
-            "remove map".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "feature",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: map.clone(),
+            base: Some(RevisionId(1)),
+        }],
+        "remove map".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         counts(&h, "feature").await,
         (2, 0),
@@ -302,7 +309,7 @@ pub async fn the_summary_counts_exclusive_paths_against_the_live_policy(store: S
     assert_eq!(exclusive(&h).await, 2, "b became shared without a revision");
     set_policy(&h, none, Some(2)).await;
     assert_eq!(exclusive(&h).await, 1);
-    put_on(&h, "main", "alice", &b, "b2\n", Some(2)).await;
+    put_on(&h, "main", "alice", &b, "b2\n", Some(1)).await;
     assert_eq!(exclusive(&h).await, 1, "an edit does not count it twice");
 
     set_policy(&h, both, Some(3)).await;

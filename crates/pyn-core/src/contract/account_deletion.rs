@@ -1,6 +1,7 @@
 //! Account deletion (decision #976) at the store: scheduling and restoring, the lists the timer reads, the purge and
 //! the name reservation, plus the history and audit lookups that decide how long a name stays reserved.
 
+use super::checkin;
 use super::{Access, Audit, Store, at, blob, harness, new_account, ssh_key, token, user, who};
 use crate::access::{
     InviteId, InviteRecord, OrgInvitation, OrgRole, Role, ServerInvitation, SessionRecord,
@@ -710,16 +711,16 @@ pub async fn a_name_appears_in_history_once_a_revision_carries_it(store: Store) 
     let h = harness(store);
     assert!(!h.store.author_appears(&user("alice")).await.unwrap());
     let c = blob(&h, "x").await;
-    h.svc
-        .checkin(
-            &who("alice"),
-            &RepoPath::new("Source/a.cpp").unwrap(),
-            c,
-            None,
-            "first".into(),
-        )
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &RepoPath::new("Source/a.cpp").unwrap(),
+        c,
+        None,
+        "first".into(),
+    )
+    .await
+    .unwrap();
     assert!(h.store.author_appears(&user("alice")).await.unwrap());
     assert!(h.store.author_appears(&user("ALICE")).await.unwrap());
     assert!(!h.store.author_appears(&user("bob")).await.unwrap());

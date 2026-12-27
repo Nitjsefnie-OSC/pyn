@@ -478,7 +478,7 @@ fn shared_files_go_through_add_and_commit() {
     server.ok(&ws, "alice", &["add", "Source/a.cpp", "Source/b.cpp"]);
     let out = server.ok(&ws, "alice", &["commit", "-m", "edit a, add b"]);
     assert!(
-        out.contains("revision 2") || out.contains("committed"),
+        out.contains("now at commit") || out.contains("committed"),
         "{out}"
     );
     assert!(

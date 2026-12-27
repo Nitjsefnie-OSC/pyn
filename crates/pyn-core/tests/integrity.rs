@@ -25,8 +25,10 @@ fn world() -> World {
     let repo = RepoId::new("game");
     let svc = RepoService::new(
         repo.clone(),
-        Rules::from_toml("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n")
-            .unwrap(),
+        Rules::from_toml(
+            "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\", \"Source/\", \"Docs/\"]\n",
+        )
+        .unwrap(),
         meta.clone(),
         objects.clone(),
         audit.clone(),
@@ -54,9 +56,24 @@ fn alice() -> Principal {
     Principal::unrestricted(UserId::new("alice"))
 }
 
+/// Takes the lock in the store, which leaves no audit event.
+async fn lock(w: &World, p: &RepoPath) {
+    if w.svc.mode_for(p) != pyn_core::Mode::Exclusive {
+        return;
+    }
+    let now = Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap();
+    let later = now + chrono::Duration::days(1);
+    let alice = UserId::new("alice");
+    w.meta
+        .acquire_lock(&w.repo, p, &alice, now, later, 100)
+        .await
+        .unwrap();
+}
+
 async fn commit(w: &World, p: &RepoPath, text: &str) {
     let base = w.svc.head(p).await.unwrap().map(|r| r.id);
     let c = w.svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
+    lock(w, p).await;
     w.svc
         .checkin(&alice(), p, c, base, text.into())
         .await
@@ -430,6 +447,7 @@ async fn acted_world() -> World {
     };
     let c = w.svc.upload_blob(b"as admin".to_vec()).await.unwrap();
     let base = w.svc.head(&p).await.unwrap().map(|r| r.id);
+    lock(&w, &p).await;
     w.svc
         .checkin(&acted, &p, c, base, "as admin".into())
         .await
@@ -617,6 +635,7 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
 async fn a_deletion_revision_is_v5_and_its_flag_cannot_be_flipped() {
     let w = world();
     let a = three_revisions(&w).await;
+    lock(&w, &a).await;
     let removed = w
         .svc
         .checkin_changes_on(

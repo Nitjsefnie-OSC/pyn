@@ -1097,7 +1097,8 @@ fn begin(
         );
     }
     for c in &report.conflicts {
-        write_conflict(backend, ws, c, spec, &locks, &me, &mut state)
+        let target = report.target_commit.as_deref();
+        write_conflict(backend, ws, c, (spec, target), &locks, &me, &mut state)
             .map_err(|e| half_done(e, &known, gone, &written))?;
         written.push(c.path.as_str());
         let side = |s: &Option<api::MergeSide>| {
@@ -1354,7 +1355,7 @@ fn write_conflict(
     backend: &dyn Backend,
     ws: &Workspace,
     conflict: &api::MergeConflict,
-    spec: &str,
+    (spec, target): (&str, Option<&str>),
     locks: &[api::Lock],
     me: &str,
     state: &mut BTreeMap<String, FileState>,
@@ -1399,7 +1400,13 @@ fn write_conflict(
             legacy: false,
             mode: mode_name(conflict.mode).to_string(),
             file_mode: ours.file_mode,
-            base: None,
+            // A version without a number is named by the commit a lock is then taken against.
+            base: target.filter(|_| ours.revision.is_none()).map(|commit| {
+                crate::workspace::BaseCommit {
+                    commit: commit.to_string(),
+                    hash: ours.content.clone(),
+                }
+            }),
             exclusive_hash: None,
         },
     );

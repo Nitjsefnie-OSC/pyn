@@ -1,6 +1,7 @@
 //! A path's log as `git log -- <path>` simplifies history, plus the commits holding an exclusive revision of it; the
 //! expected lists were recorded by running git on the same graphs.
 
+use super::checkin;
 use super::push::{Built, Files, build, build_merge, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness, path, put_on, who};
@@ -212,8 +213,7 @@ pub async fn a_path_log_keeps_the_conversion_to_exclusive(store: Store) {
     put_on(&h, "main", "alice", &b, "b", None).await;
     let text = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/a.cpp\"]\n";
     let body = blob(&h, text).await;
-    h.svc
-        .checkin(&who("alice"), &policy, body, None, "exclusive".into())
+    checkin(&h, &who("alice"), &policy, body, None, "exclusive".into())
         .await
         .unwrap();
     let converted = h.svc.history(&a).await.unwrap().pop().unwrap().commit;

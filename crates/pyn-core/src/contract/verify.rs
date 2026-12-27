@@ -32,11 +32,13 @@ async fn stepped(h: &super::Harness, audit: bool, budget: usize) -> (VerifyRepor
 pub async fn verification_in_steps_covers_the_same_ground_at_every_budget(store: Store) {
     let h = harness(store);
     let (a, b, map) = (
-        path("Source/a.cpp"),
-        path("Source/b.cpp"),
+        path("Content/a.cpp"),
+        path("Content/b.cpp"),
         path("Content/a.umap"),
     );
     for i in 1..=4u64 {
+        let held = (i > 1).then(|| RevisionId(i - 1));
+        h.svc.checkout(&a, &user("alice"), held).await.unwrap();
         put_on(
             &h,
             "main",
@@ -47,6 +49,7 @@ pub async fn verification_in_steps_covers_the_same_ground_at_every_budget(store:
         )
         .await;
     }
+    h.svc.checkout(&b, &user("alice"), None).await.unwrap();
     put_on(&h, "main", "alice", &b, "b1", None).await;
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     put_on(&h, "main", "alice", &map, "m1", None).await;
@@ -59,6 +62,10 @@ pub async fn verification_in_steps_covers_the_same_ground_at_every_budget(store:
         .await
         .unwrap();
     put_on(&h, "feature", "bob", &map, "m2", Some(1)).await;
+    h.svc
+        .checkout_on("feature", &b, &user("bob"), Some(RevisionId(1)))
+        .await
+        .unwrap();
     put_on(&h, "feature", "bob", &b, "b2", Some(1)).await;
 
     let whole = h.svc.verify(None, true).await.unwrap();
@@ -95,17 +102,36 @@ pub async fn head_revisions_page_by_path(store: Store) {
     use crate::RepoId;
 
     let h = harness(store.clone());
-    let names = ["Source/a.cpp", "Source/b.cpp", "Source/c.cpp", "Docs/d.md"];
+    let names = [
+        "Content/a.cpp",
+        "Content/b.cpp",
+        "Content/c.cpp",
+        "Content/D/d.md",
+    ];
     for name in names {
+        h.svc
+            .checkout(&path(name), &user("alice"), None)
+            .await
+            .unwrap();
         put_on(&h, "main", "alice", &path(name), name, None).await;
     }
-    put_on(&h, "main", "alice", &path("Source/a.cpp"), "again", Some(1)).await;
+    let a = path("Content/a.cpp");
+    h.svc
+        .checkout(&a, &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    put_on(&h, "main", "alice", &a, "again", Some(1)).await;
     let repo: &RepoId = h.svc.repo();
     let all = store.list_head_revisions(repo, None, 100).await.unwrap();
     let got: Vec<_> = all.iter().map(|r| r.path.to_string()).collect();
     assert_eq!(
         got,
-        ["Docs/d.md", "Source/a.cpp", "Source/b.cpp", "Source/c.cpp"]
+        [
+            "Content/D/d.md",
+            "Content/a.cpp",
+            "Content/b.cpp",
+            "Content/c.cpp"
+        ]
     );
     assert_eq!(all[1].id, RevisionId(2), "the newest revision of the path");
     let exact = store.list_head_revisions(repo, None, 4).await.unwrap();

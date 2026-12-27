@@ -1251,6 +1251,103 @@ fn a_commit_on_a_taken_map_stays_made_on_that_revision_after_a_switch() {
 }
 
 #[test]
+fn a_commit_on_a_taken_file_stays_made_on_that_revision_where_the_branch_has_it_shared() {
+    let path = "map.bin";
+    let rules = |more: &str| {
+        format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"{more}]\n")
+    };
+    let env = start();
+    env.seed("alice", ".pyn/pyn.toml", &rules(""), None);
+    env.seed("bob", path, "first", None);
+    let ws = clone_with(&env, "ws", &[]);
+    let seed = env.dir("seed");
+    env.ok(&seed, "alice", &["lock", ".pyn/pyn.toml"]);
+    env.seed("alice", ".pyn/pyn.toml", &rules(", \"map.bin\""), Some(1));
+    let bob = clone_with(&env, "bob", &[]);
+    env.ok(&bob, "alice", &["lock", path]);
+    commit(&env, &bob, path, "bob");
+    env.ok(&bob, "alice", &["push"]);
+
+    env.ok(&ws, "alice", &["lock", path]);
+    assert_eq!(read(&ws, path), "bob");
+    commit(&env, &ws, path, "bob, then alice");
+    env.ok(&ws, "alice", &["switch", "--detach", "HEAD~1"]);
+    assert_eq!(read(&ws, path), "first");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(read(&ws, path), "bob, then alice");
+    env.ok(&ws, "alice", &["unlock", path]);
+    env.ok(&ws, "alice", &["lock", path]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["push"]);
+    let fresh = clone_with(&env, "check", &[]);
+    assert_eq!(read(&fresh, path), "bob, then alice");
+}
+
+#[test]
+fn a_hard_reset_drops_the_edit_of_a_taken_map_and_keeps_the_map() {
+    let walk = |local: bool, work: &str, to: &str| {
+        let case = format!("local commit {local}, {work}, to {to}");
+        let (env, ws) = taken_map(local);
+        match work {
+            "committed" => commit(&env, &ws, MAP, "dropped"),
+            _ => write(&ws, MAP, "dropped"),
+        }
+        if work == "staged" {
+            env.ok(&ws, "alice", &["add", MAP]);
+        }
+        env.ok(&ws, "alice", &["reset", "--hard", "--yes", to]);
+        assert_eq!(read(&ws, MAP), "bob", "{case}");
+        assert_eq!(map_status(&env, &ws), (2, false), "{case}");
+
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        assert_eq!(read(&ws, MAP), "bob", "{case}");
+        commit(&env, &ws, MAP, "bob, then alice");
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, MAP), "bob, then alice", "{case}");
+        assert_eq!(read(&fresh, "Source/a.cpp"), "from bob\n", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for local in [false, true] {
+            for work in ["edited", "staged"] {
+                scope.spawn(move || walk(local, work, "HEAD"));
+            }
+            scope.spawn(move || walk(local, "committed", "HEAD~1"));
+        }
+        scope.spawn(move || walk(true, "edited", "HEAD~1"));
+    });
+}
+
+#[test]
+fn a_commit_on_a_taken_map_that_is_reset_stays_an_edit_of_that_revision() {
+    let walk = |local: bool, how: &str| {
+        let case = format!("local commit {local}, {how}");
+        let (env, ws) = taken_map(local);
+        commit(&env, &ws, MAP, "bob, then alice");
+        env.ok(&ws, "alice", &["reset", how, "HEAD~1"]);
+        assert_eq!(read(&ws, MAP), "bob, then alice", "{case}");
+        // A pull wants staged changes committed first.
+        if how == "--mixed" {
+            env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+            assert_eq!(read(&ws, MAP), "bob, then alice", "{case}");
+        }
+        env.ok(&ws, "alice", &["commit", "-am", "again"]);
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, MAP), "bob, then alice", "{case}");
+        assert_eq!(read(&fresh, "Source/a.cpp"), "from bob\n", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for local in [false, true] {
+            for how in ["--mixed", "--soft"] {
+                scope.spawn(move || walk(local, how));
+            }
+        }
+    });
+}
+
+#[test]
 fn a_lock_taken_while_a_pull_is_stopped_outlives_its_end() {
     for end in [&["pull", "--abort"][..], &["commit", "-m", "merge"][..]] {
         let env = start();

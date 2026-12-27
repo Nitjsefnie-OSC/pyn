@@ -1617,7 +1617,7 @@ fn integrate(
              hint: Set it with `pyn branch --set-upstream-to=origin/<branch> {branch}`, or publish the branch with `pyn push -u origin {branch}`"
         );
     };
-    let (Some(local), Some(theirs)) = (store.tip(branch)?, store.published(branch)?) else {
+    let (Some(local), Some(theirs)) = (store.tip(branch)?, store.compared_to(branch)?) else {
         let plan = Plan::make(
             backend,
             ws,

@@ -56,8 +56,9 @@ const BASES: &str = "state/edit_bases.toml";
 /// The revision each local commit's content of an exclusive path was edited from.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Bases {
-    /// By path, then blob id (or `deleted`): the revision for every commit that `commits` does not name, the lowest where
-    /// they differ. An older pyn reads only this table and drops the other, and so refuses rather than overwrites.
+    /// By path, then blob id (or `deleted`): the revision for every commit that `commits` does not name. It never goes up
+    /// while the content is recorded. An older pyn reads only this table and drops the other, and so refuses rather than
+    /// overwrites.
     #[serde(default)]
     files: BTreeMap<String, BTreeMap<String, u64>>,
     /// By path, blob id and commit id: the higher revisions, where commits have the same content made on several.
@@ -167,7 +168,9 @@ impl Bases {
                 .filter_map(|id| Some((id.to_hex(), self.of(path, blob, id)?)))
                 .collect();
             each.insert(edit.commit.to_hex(), edit.base);
-            let lowest = each.values().copied().min().unwrap_or(edit.base);
+            // A commit that no branch reaches, as on a detached HEAD, is not among them: what counts for it must not go up.
+            let all = each.values().copied().chain(self.get(path, blob));
+            let lowest = all.min().unwrap_or(edit.base);
             each.retain(|_, base| *base != lowest);
             self.forget(path, blob);
             self.put(path, blob, lowest);

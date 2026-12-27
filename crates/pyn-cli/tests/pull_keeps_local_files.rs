@@ -1159,6 +1159,8 @@ fn a_commit_on_no_branch_keeps_its_revision_when_the_same_map_is_rebased_on_a_br
     env.seed("bob", "Source/b.cpp", "from bob\n", Some(1));
     env.ok(&ws, "alice", &["switch", "main"]);
     env.ok(&ws, "alice", &["pull", "--rebase"]);
+    // An amend records the map again, and only commits that a branch reaches keep a record of their own.
+    env.ok(&ws, "alice", &["commit", "--amend", "-m", "again"]);
     env.ok(&ws, "alice", &["switch", "-c", "other", older.trim()]);
     let follow = ["branch", "--set-upstream-to=origin/main"];
     env.ok(&ws, "alice", &follow);
@@ -1288,6 +1290,10 @@ fn a_hard_reset_drops_the_edit_of_a_taken_map_and_keeps_the_map() {
     let walk = |local: bool, work: &str, to: &str| {
         let case = format!("local commit {local}, {work}, to {to}");
         let (env, ws) = taken_map(local);
+        // The branch does not have this one at all.
+        env.seed("bob", NEW_MAP, "new", None);
+        env.ok(&ws, "alice", &["update", NEW_MAP]);
+        write(&ws, NEW_MAP, "dropped");
         match work {
             "committed" => commit(&env, &ws, MAP, "dropped"),
             "deleted" => {
@@ -1301,6 +1307,7 @@ fn a_hard_reset_drops_the_edit_of_a_taken_map_and_keeps_the_map() {
         }
         env.ok(&ws, "alice", &["reset", "--hard", "--yes", to]);
         assert_eq!(read(&ws, MAP), "bob", "{case}");
+        assert_eq!(read(&ws, NEW_MAP), "new", "{case}");
         assert_eq!(map_status(&env, &ws), (2, false), "{case}");
 
         env.ok(&ws, "alice", &["pull", "--no-rebase"]);
@@ -1892,6 +1899,19 @@ fn a_plain_lock_on_a_number_given_out_again_refuses_the_edit_until_a_side_is_kep
     env.ok(&ws, "alice", &["commit", "-am", "mine"]);
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "mine");
+}
+
+#[test]
+fn a_staged_edit_of_a_number_given_out_again_stays_refused_when_the_mark_is_deleted() {
+    let (env, ws) = restored_server(2);
+    write(&ws, MAP, "mine");
+    env.ok(&ws, "alice", &["add", MAP]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    // As the message for a damaged one tells the person to do.
+    std::fs::remove_file(ws.join(".pyn/local_only/state/needs_resolve.toml")).unwrap();
+    let err = env.fails(&ws, "alice", &["commit", "-m", "mine"]);
+    assert!(err.contains("--keep-mine"), "{err}");
+    assert_eq!(read(&ws, MAP), "mine");
 }
 
 #[test]

@@ -76,10 +76,12 @@ esac
 query=(--dbname "$PYN_DATABASE_URL" --no-psqlrc --quiet --set ON_ERROR_STOP=1)
 ask() { "${psql[@]}" "${query[@]}" --tuples-only --no-align --command "$1"; }
 
-sessions=$(ask "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user
-	AND pid <> pg_backend_pid() AND backend_type = 'client backend'")
+# An unprivileged caller sees no backend_type for another role's session. Autovacuum workers have no usesysid.
+sessions=$(ask "SELECT count(*) || coalesce(' (' || string_agg(DISTINCT coalesce(usename::text, 'dropped role ' || usesysid::text), ', ') || ')', '')
+	FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+	AND usesysid IS NOT NULL AND coalesce(backend_type, 'client backend') = 'client backend'")
 if [ "$sessions" != 0 ] && [ "${RESTORE_IGNORE_SESSIONS:-}" != 1 ]; then
-	echo "$sessions other connection(s) to the database are open; stop every copy of the server (RESTORE_IGNORE_SESSIONS=1 runs anyway)" >&2
+	echo "other connections to the database are open: $sessions; stop every copy of the server (RESTORE_IGNORE_SESSIONS=1 runs anyway)" >&2
 	exit 1
 fi
 # Assigned, so that a failed query ends the script instead of reading as an answer.

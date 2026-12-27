@@ -138,9 +138,13 @@ expect "replace with missing objects: puts the old schema back" has "$LOG" "ALTE
 BAD_DUMP=1 restore --replace "$from"
 expect "unreadable dump: fails" bad_rc
 expect "unreadable dump: writes nothing" lacks "$LOG" "restore-objects"
-SESSIONS=3 restore --replace "$from"
+SESSIONS="3 (monitoring, pyn)" restore --replace "$from"
 expect "server connected: refuses" bad_rc
 expect "server connected: writes nothing" lacks "$LOG" "restore-objects"
+expect "server connected: names the roles" has "$work/err" "are open: 3 (monitoring, pyn);"
+expect "server connected: counts every role's sessions" lacks "$LOG" "usename = current_user"
+SESSIONS="3 (monitoring, pyn)" RESTORE_IGNORE_SESSIONS=1 restore "$from"
+expect "sessions ignored: succeeds" ok_rc
 ASIDE=1 restore --replace "$from"
 expect "interrupted restore: refuses" bad_rc
 expect "interrupted restore: writes nothing" lacks "$LOG" "restore-objects"

@@ -234,8 +234,9 @@ new `PYN_S3_PREFIX`), with `PYN_BACKUP_S3_*` set if the objects went to a backup
 scripts/restore-bucket.sh /srv/pyn-backups/pyn-20260101T040000Z
 ```
 
-It checks `SHA256SUMS`, reads the dump to the end, refuses while another connection of the same database user is open
-(`RESTORE_IGNORE_SESSIONS=1` skips that check, for example behind a connection pooler), refuses a database that holds
+It checks `SHA256SUMS`, reads the dump to the end, refuses while any other connection to the database is open, whichever
+role it belongs to, and names the roles (`RESTORE_IGNORE_SESSIONS=1` skips that check, for example behind a connection
+pooler or when only a provider's monitoring role is listed), refuses a database that holds
 tables or a store that holds objects, copies the objects first, restores the dump in one transaction, and runs
 `pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects nothing names rather than rows
 without their content. With `--replace` it adds to the store, overwriting nothing, and renames the database's `public`

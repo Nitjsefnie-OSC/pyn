@@ -427,6 +427,28 @@ fn on_a_deleted_branch(env: &Env, ws: &Path, direct: &Path, name: &str) {
     env.ok(direct, "alice", &["push", "origin", "--delete", name]);
 }
 
+/// A teammate commits `path` on the server's `feature`.
+fn teammate_on_feature(env: &Env, path: &str) {
+    let other = clone_with(env, "other", &[]);
+    env.ok(&other, "alice", &["switch", "feature"]);
+    commit(env, &other, path, "theirs\n");
+    env.ok(&other, "alice", &["push"]);
+}
+
+/// The merge or pull `command` cannot be concluded or published: its refusal names neither a lock nor a push, and after the
+/// abort a push is refused with `why`.
+fn can_only_be_given_up(env: &Env, ws: &Path, command: &str, why: &str) {
+    let refused = env.fails(ws, "alice", &["commit", "-m", "merged"]);
+    for named in ["pyn lock", "pyn push"] {
+        assert!(!refused.contains(named), "{refused}");
+    }
+    let abort = format!("`pyn {command} --abort`");
+    assert!(refused.contains(&abort), "{refused}");
+    env.ok(ws, "alice", &[command, "--abort"]);
+    let push = env.fails(ws, "alice", &["push"]);
+    assert!(push.contains(why), "{push}");
+}
+
 fn in_a_fresh_clone(env: &Env, branch: &str, path: &str) -> String {
     let fresh = clone_with(env, "fresh", &[]);
     env.ok(&fresh, "alice", &["switch", branch]);
@@ -591,17 +613,38 @@ fn what_the_server_does_not_have_is_published_before_the_merge_is_concluded() {
     }
 }
 
-/// The local branch lacks the commits that the pull fetched, so a push would be refused.
+#[test]
+fn a_merge_on_a_deleted_branch_that_a_push_cannot_bring_back_names_no_push() {
+    let path = "Content/new.obj";
+    for (from_here, why) in [
+        (true, "must be a child of a commit"),
+        (false, "non-fast-forward"),
+    ] {
+        let (env, ws, direct) = seeded();
+        env.server_branch(&ws, "alice", "feature");
+        if !from_here {
+            teammate_on_feature(&env, "Source/b.cpp");
+            env.ok(&ws, "alice", &["fetch"]);
+        }
+        let deletes = if from_here { &ws } else { &direct };
+        env.ok(deletes, "alice", &["push", "origin", "--delete", "feature"]);
+        env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+        add_on_topic(&env, &ws, "feature", path);
+        commit(&env, &ws, path, "ours\n");
+        stop_and_choose(&env, &ws, path, "--ours");
+
+        can_only_be_given_up(&env, &ws, "merge", why);
+        assert_eq!(read(&ws, path), "ours\n", "{why}");
+    }
+}
+
 #[test]
 fn a_pull_whose_branch_was_deleted_meanwhile_names_neither_a_lock_nor_a_push() {
     let (env, ws, direct) = seeded();
     let path = "Content/new.obj";
     env.server_branch(&ws, "alice", "feature");
     commit(&env, &ws, path, "ours\n");
-    let other = clone_with(&env, "other", &[]);
-    env.ok(&other, "alice", &["switch", "feature"]);
-    commit(&env, &other, path, "theirs\n");
-    env.ok(&other, "alice", &["push"]);
+    teammate_on_feature(&env, path);
     env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
     env.ok(&direct, "alice", &["update"]);
     env.ok(&direct, "alice", &["merge", "feature"]);
@@ -612,16 +655,9 @@ fn a_pull_whose_branch_was_deleted_meanwhile_names_neither_a_lock_nor_a_push() {
     env.ok(&direct, "alice", &["push", "origin", "--delete", "feature"]);
     env.ok(&ws, "alice", &["checkout", "--ours", "--", path]);
     env.ok(&ws, "alice", &["add", path]);
-    let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
-    for command in ["pyn lock", "pyn push"] {
-        assert!(!refused.contains(command), "{refused}");
-    }
-    assert!(refused.contains("`pyn pull --abort`"), "{refused}");
 
-    env.ok(&ws, "alice", &["pull", "--abort"]);
+    can_only_be_given_up(&env, &ws, "pull", "non-fast-forward");
     assert_eq!(read(&ws, path), "ours\n");
-    let over = env.fails(&ws, "alice", &["pull", "--abort"]);
-    assert!(over.contains("no pull"), "{over}");
 }
 
 #[test]

@@ -1261,6 +1261,7 @@ fn a_commit_on_a_taken_file_stays_made_on_that_revision_where_the_branch_has_it_
     let env = start();
     env.seed("alice", ".pyn/pyn.toml", &rules(""), None);
     env.seed("bob", path, "first", None);
+    env.seed("alice", "Source/a.cpp", "one\n", None);
     let ws = clone_with(&env, "ws", &[]);
     let seed = env.dir("seed");
     env.ok(&seed, "alice", &["lock", ".pyn/pyn.toml"]);
@@ -1268,11 +1269,16 @@ fn a_commit_on_a_taken_file_stays_made_on_that_revision_where_the_branch_has_it_
     let bob = clone_with(&env, "bob", &[]);
     env.ok(&bob, "alice", &["lock", path]);
     commit(&env, &bob, path, "bob");
+    // Only a shared file that is behind keeps a lock from moving the branch to the server's last commit.
+    commit(&env, &bob, "Source/a.cpp", "from bob\n");
     env.ok(&bob, "alice", &["push"]);
 
     env.ok(&ws, "alice", &["lock", path]);
     assert_eq!(read(&ws, path), "bob");
     commit(&env, &ws, path, "bob, then alice");
+    let below = |file: &str| env.ok(&ws, "alice", &["show", &format!("HEAD~1:{file}")]);
+    assert_eq!(below(path), "first", "her branch stayed behind");
+    assert_eq!(below(".pyn/pyn.toml"), rules(""), "with its older policy");
     env.ok(&ws, "alice", &["switch", "--detach", "HEAD~1"]);
     assert_eq!(read(&ws, path), "first");
     env.ok(&ws, "alice", &["switch", "main"]);
@@ -1283,6 +1289,7 @@ fn a_commit_on_a_taken_file_stays_made_on_that_revision_where_the_branch_has_it_
     env.ok(&ws, "alice", &["push"]);
     let fresh = clone_with(&env, "check", &[]);
     assert_eq!(read(&fresh, path), "bob, then alice");
+    assert_eq!(read(&fresh, "Source/a.cpp"), "from bob\n");
 }
 
 #[test]

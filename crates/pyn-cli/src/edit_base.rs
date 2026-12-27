@@ -402,7 +402,7 @@ pub fn changed_locally(store: &LocalStore, heads: &[ObjectId]) -> Result<BTreeSe
 
 /// Records, for the staged paths a new local commit changed, the revision each was edited from (0 for a new file). A path
 /// a commit the server lacks already changed, below it or in the `replaced` commit it amends, keeps that commit's record,
-/// or none.
+/// or none; so does what an amend leaves as it was, staged or not.
 pub fn record_commit(
     ws: &Workspace,
     store: &LocalStore,
@@ -413,7 +413,7 @@ pub fn record_commit(
     let state = ws.load_state()?;
     let commit = store.repo().commit(made)?;
     let mut changes = written(store, made)?;
-    changes.retain(|path, _| index.entries.contains_key(path));
+    changes.retain(|path, _| replaced.is_some() || index.entries.contains_key(path));
     let below = match replaced.or(commit.parents.first().copied()) {
         Some(start) => Lineage::new(store)?.origins(start, changes.keys().cloned().collect())?,
         None => BTreeMap::new(),
@@ -421,31 +421,21 @@ pub fn record_commit(
     Bases::edit(ws, |bases| {
         let mut edits = Vec::new();
         for (path, blob) in changes {
-            let Some(staged) = index.entries.get(&path) else {
-                continue;
-            };
             let known = state.get(&path);
             let base = match below.get(&path) {
-                Some(Origin::Local(under, content)) => match bases.of(&path, content, under) {
-                    Some(base) => base,
-                    None => continue,
-                },
-                // A shared version has no number to record.
-                _ => match staged
-                    .base_revision
-                    .or(known.and_then(|k| k.revision))
-                    .or(known.is_none().then_some(0))
-                {
-                    Some(base) => base,
-                    None => continue,
-                },
+                Some(Origin::Local(under, content)) => bases.of(&path, content, under),
+                // A shared version has no number to record, and what is not staged is the server's own.
+                _ => index.entries.get(&path).and_then(|staged| {
+                    let base = staged.base_revision.or(known.and_then(|k| k.revision));
+                    base.or(known.is_none().then_some(0))
+                }),
             };
-            edits.push(Edit {
+            edits.extend(base.map(|base| Edit {
                 commit: *made,
                 path,
                 blob,
                 base,
-            });
+            }));
         }
         bases.record(store, edits)
     })

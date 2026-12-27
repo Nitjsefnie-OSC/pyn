@@ -440,13 +440,17 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             here(true),
             &removed.collect(),
         )?;
-        // Content that cannot be had stops the reset before a file changes.
-        let ids: Vec<ObjectId> = (paths.values())
-            .filter_map(|(old, _)| old.map(|entry| entry.id))
-            .collect();
-        store
-            .fetch_blobs(backend, &ids)
-            .context("reading the files' content; nothing was changed")?;
+        // Content that cannot be had stops the reset before a file changes. One file at a time, as together they may not
+        // fit in memory.
+        for (path, (old, _)) in &paths {
+            if let Some(entry) = old
+                && !store.has(&entry.id)?
+            {
+                store.blob(backend, &entry.id.to_hex()).with_context(|| {
+                    format!("reading the content of {path}; nothing was changed")
+                })?;
+            }
+        }
     }
     for path in &in_the_way {
         let file = ws.dest(path)?;

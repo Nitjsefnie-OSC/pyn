@@ -591,11 +591,10 @@ impl LocalStore {
 
     /// Stores the blobs `ids` name that are missing, fetched side by side from `backend`.
     pub fn fetch_blobs(&self, backend: &dyn Backend, ids: &[ObjectId]) -> Result<()> {
-        // Files with the same content name one blob.
-        let mut absent = HashSet::new();
+        let mut absent = Vec::new();
         for id in ids {
             if !self.repo.objects().contains(id)? {
-                absent.insert(*id);
+                absent.push(*id);
             }
         }
         let hexes: Vec<String> = absent.iter().map(ObjectId::to_hex).collect();

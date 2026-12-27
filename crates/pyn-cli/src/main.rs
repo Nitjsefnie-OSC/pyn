@@ -4002,10 +4002,8 @@ fn run(cli: Cli) -> Result<()> {
                     let updated =
                         unmodified && sync::fast_forward_unmodified(&backend, w, head, &l)?;
                     sync::after_lock(w, &path)?;
-                    let state = w.load_state()?;
-                    let mut known = state.get(&path).and_then(|k| k.revision);
-                    let there = (head.id, head.content.as_str());
-                    if !updated && lines::is_replaced(w, &path, state.get(&path), there)? {
+                    let mut known = w.load_state()?.get(&path).and_then(|k| k.revision);
+                    if replaced && !updated {
                         stale_edit::forget_revision(w, &path)?;
                         known = Some(0);
                     }

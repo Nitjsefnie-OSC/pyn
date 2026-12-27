@@ -1177,7 +1177,21 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         }
         let builds_on = match (suspect, e.revision) {
             (Some(base), Some(head)) => {
-                known.includes(&e.path, base, (head, Some(e.content.as_str())))?
+                let there = (head, Some(e.content.as_str()));
+                known.includes(&e.path, base, there)? || {
+                    // The history lists a version from before the path was exclusive by its commit, not by its number.
+                    let mine = known.of(&e.path, base)?.filter(|l| l.content == k.hash);
+                    let mine = mine.map(|l| l.commit.clone());
+                    let mut earlier = false;
+                    for at in &under {
+                        if let Some(mine) = &mine
+                            && content_at(&store, at, &e.path).as_ref() == Some(&e.content)
+                        {
+                            earlier = earlier || known.older(&e.path, &at.to_hex(), mine)?;
+                        }
+                    }
+                    earlier
+                }
             }
             // With no number to order them, the copy is older if what is below has had it.
             (_, None) => {

@@ -205,8 +205,9 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
   server; unless it says that it shares the file, the lock stays required.
 - Concluding a merge or pull of such a file is refused while the server lacks what decides about the lock: the local branch
   follows no server branch or one that the server has deleted, or it follows the default branch and has unpublished changes
-  to `.pyn/pyn.toml`. Give the merge up, publish the branch and merge again. A pull from a branch that the server has
-  deleted can only be given up (`pyn pull --abort`): publishing is refused while the local branch lacks the fetched commits.
+  to `.pyn/pyn.toml`. Give the merge up, publish the branch and merge again. A deleted branch can be published again only
+  while the local branch has every commit fetched from it. When it lacks some, as in a pull that brings them in, the refusal
+  names only the command that gives the merge or pull up.
 - A file the server has takes the mode it lists at the newest server commits of both sides, also those that an earlier
   merge brought in, by the later policy where they differ.
 - A file the server does not have yet takes its mode from the local branch's policy file; when only the other side has

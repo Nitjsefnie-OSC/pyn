@@ -1682,13 +1682,13 @@ fn concludes_unlocked(
     Ok(same)
 }
 
-/// Refuses to conclude `op`, whose local tip was `orig`, without the locks of `missing`. A file the server shares needs
-/// none, unless the push of a merge commit is judged by what the server lacks: the branch itself, or a policy change on
-/// the default branch.
+/// Refuses to conclude `op` on the branch `local`, whose tip was `orig`, without the locks of `missing`. A file the
+/// server shares needs none, unless the push of a merge commit is judged by what the server lacks: the branch itself, or
+/// a policy change on the default branch.
 fn require_locks<'a>(
     backend: &dyn Backend,
     store: &LocalStore,
-    (op, orig): (&LocalOp, ObjectId),
+    (op, local, orig): (&LocalOp, &str, ObjectId),
     missing: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
     let api = backend.pyn_server("commit")?;
@@ -1724,10 +1724,12 @@ fn require_locks<'a>(
         true => "pyn merge",
         false => "pyn pull",
     };
-    // The branch lacks what a pull fetched from a deleted one, so a push would be refused.
-    let publish = match deleted && !op.by_merge {
-        true => "",
-        false => ", publish the branch with `pyn push`, then start again",
+    // A deleted branch is pushed again only on top of the last commit fetched from it.
+    let holds_fetched = |at| store.reaches(orig, &at);
+    let pushable = !deleted || store.published(local)?.map_or(Ok(false), holds_fetched)?;
+    let publish = match pushable {
+        true => ", publish the branch with `pyn push`, then start again",
+        false => "",
     };
     bail!(
         "the server does not have {lacks}, which decides whether an exclusive file that both sides changed needs your \
@@ -1757,7 +1759,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
     if !exclusive.is_empty() {
         let mine = my_locks(backend)?;
         let missing = exclusive.into_iter().filter(|p| !mine.contains(*p));
-        require_locks(backend, &store, (&op, orig), missing)?;
+        require_locks(backend, &store, (&op, &state.branch, orig), missing)?;
     }
     let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
     let landing = (state.branch.as_str(), &[orig, theirs][..]);

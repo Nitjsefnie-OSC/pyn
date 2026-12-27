@@ -512,6 +512,22 @@ fn a_server_that_cannot_say_whether_it_shares_a_file_does_not_waive_its_lock() {
     assert!(!parents(&env, &ws, "HEAD"), "nothing was concluded");
 }
 
+#[test]
+fn an_unpublished_policy_change_decides_nothing_on_a_branch_that_is_not_the_default() {
+    let (env, ws, _direct) = seeded();
+    let path = "Source/new.cpp";
+    env.server_branch(&ws, "alice", "feature");
+    add_on_topic(&env, &ws, "feature", path);
+    let rules = SHARE_ALL.to_string() + "[exclusive]\npaths = [\"Source/new.cpp\"]\n";
+    commit(&env, &ws, ".pyn/pyn.toml", &rules);
+    commit(&env, &ws, path, "ours\n");
+    stop_and_choose(&env, &ws, path, "--ours");
+
+    env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(in_a_fresh_clone(&env, "feature", path), "ours\n");
+}
+
 /// The server judges the push of a new branch by the policy at the commit it starts from, and one that changes the policy
 /// by that change; it can grant the lock those ask for only once it has them.
 #[test]

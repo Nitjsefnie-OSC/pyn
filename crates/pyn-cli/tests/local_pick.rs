@@ -397,6 +397,44 @@ fn a_file_that_only_the_servers_policy_file_shares_is_picked_without_a_lock() {
     assert_eq!(read(&fresh, path), "ONE\ntwo\nthree\n");
 }
 
+/// A new branch is judged by the policy at the commit it starts from, here one that has the map exclusive: no lock is to
+/// be had for it once `main` shares it, so the branch has to go onto the newer policy first.
+#[test]
+fn a_pick_onto_an_older_policy_of_a_file_the_server_shares_by_now_names_the_rebase() {
+    let (env, ws) = seeded();
+    let path = "Content/m.umap";
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, path, "topic\n", "topic edits it");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    commit_local(&env, &ws, path, "feature\n", "feature edits it");
+    env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+
+    let pick = ["cherry-pick", "topic"];
+    stops_on_exclusive(&env, &ws, &pick, (path, "feature\n"));
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", path]);
+    env.ok(&ws, "alice", &["add", path]);
+    let refused = env.fails(&ws, "alice", &["cherry-pick", "--continue"]);
+    assert!(refused.contains("pyn rebase origin/main"), "{refused}");
+
+    env.ok(&ws, "alice", &["cherry-pick", "--abort"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["rebase", "origin/main"]);
+    let err = env.fails(&ws, "alice", &pick);
+    assert!(err.contains("CONFLICT (content)"), "{err}");
+    write(&ws, path, "both\n");
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    env.ok(
+        &ws,
+        "alice",
+        &["push", "--set-upstream", "origin", "feature"],
+    );
+    let fresh = clone_with(&env, "third", &[]);
+    env.ok(&fresh, "alice", &["switch", "feature"]);
+    assert_eq!(read(&fresh, path), "both\n");
+}
+
 #[test]
 fn a_new_file_is_exclusive_when_only_the_picked_commit_has_a_policy_file() {
     let (env, ws) = seeded();

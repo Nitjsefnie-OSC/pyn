@@ -1045,9 +1045,14 @@ fn a_rewritten_commit_stays_made_on_its_revision_beside_the_same_map_on_another_
         commit(env, &bob, "n.txt", "n\n");
         env.ok(&bob, "alice", &["push"]);
     };
-    let ways: [Way; 5] = [
+    let ways: [Way; 6] = [
         ("amend", |env, ws| {
             env.ok(ws, "alice", &["commit", "--amend", "-m", "again"]);
+        }),
+        ("amend with another file", |env, ws| {
+            write(ws, "Source/b.cpp", "more\n");
+            env.ok(ws, "alice", &["add", "Source/b.cpp"]);
+            env.ok(ws, "alice", &["commit", "--amend", "--no-edit"]);
         }),
         ("pull --rebase", |env, ws| {
             env.ok(ws, "alice", &["pull", "--rebase"]);
@@ -1137,6 +1142,34 @@ fn a_map_edited_on_an_older_revision_stays_refused_when_another_branch_has_it_ma
             }
         }
     });
+}
+
+#[test]
+fn a_commit_on_no_branch_keeps_its_revision_when_the_same_map_is_rebased_on_a_branch() {
+    let (env, ws) = taken_map(false);
+    env.ok(&ws, "alice", &["pull"]);
+    commit(&env, &ws, MAP, "mine");
+    // The server's commit with the first map: Bob made two since, and Alice the one above.
+    env.ok(&ws, "alice", &["switch", "--detach", "HEAD~3"]);
+    assert_eq!(read(&ws, MAP), "first");
+    commit(&env, &ws, MAP, "mine");
+    let older = ["show", "--no-patch", "--format=%H", "HEAD"];
+    let older = env.ok(&ws, "alice", &older);
+
+    env.seed("bob", "Source/b.cpp", "from bob\n", Some(1));
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["pull", "--rebase"]);
+    env.ok(&ws, "alice", &["switch", "-c", "other", older.trim()]);
+    let follow = ["branch", "--set-upstream-to=origin/main"];
+    env.ok(&ws, "alice", &follow);
+    let err = refused(&env, &ws, &["pull", "--no-rebase"]);
+    assert!(err.contains(MAP), "{err}");
+    env.ok(&ws, "alice", &["pull", "--abort"]);
+    assert_eq!(read(&clone_with(&env, "before", &[]), MAP), "bob");
+
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "mine");
 }
 
 #[test]

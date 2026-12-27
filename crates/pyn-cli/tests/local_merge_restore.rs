@@ -399,6 +399,154 @@ fn a_new_file_is_exclusive_when_only_the_server_has_a_policy_file() {
     assert!(said.contains(&line), "{said}");
 }
 
+const CONTENT_EXCLUSIVE: &str =
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+const SHARE_ALL: &str = "[meta]\ndefault = \"shared\"\n";
+
+/// Adds `path` on a new local branch `topic` and goes back to `here`.
+fn add_on_topic(env: &Env, ws: &Path, here: &str, path: &str) {
+    env.ok(ws, "alice", &["switch", "-c", "topic"]);
+    commit(env, ws, path, "topic\n");
+    env.ok(ws, "alice", &["switch", here]);
+}
+
+/// Merges `topic`, which must stop on `path` as an exclusive file, and stages one side of it.
+fn stop_and_choose(env: &Env, ws: &Path, path: &str, side: &str) {
+    let out = env.run(ws, "alice", &["merge", "topic"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let line = format!("CONFLICT (exclusive): {path} is exclusive");
+    assert!(said.contains(&line), "{said}");
+    env.ok(ws, "alice", &["checkout", side, "--", path]);
+    env.ok(ws, "alice", &["add", path]);
+}
+
+fn in_a_fresh_clone(env: &Env, branch: &str, path: &str) -> String {
+    let fresh = clone_with(env, "fresh", &[]);
+    env.ok(&fresh, "alice", &["switch", branch]);
+    read(&fresh, path)
+}
+
+#[test]
+fn a_file_that_only_the_servers_policy_file_shares_is_concluded_without_a_lock() {
+    let path = "Source/new.cpp";
+    for (side, conclude, chosen) in [
+        (
+            "--ours",
+            &["commit", "-m", "merged"][..],
+            "one\ntwo\nTHREE\n",
+        ),
+        (
+            "--theirs",
+            &["merge", "--continue"][..],
+            "ONE\ntwo\nthree\n",
+        ),
+    ] {
+        let (env, ws, _direct) = seeded();
+        new_file_edited_on_two_branches(&env, &ws, path);
+        env.seed("alice", ".pyn/pyn.toml", CONTENT_EXCLUSIVE, None);
+        stop_and_choose(&env, &ws, path, side);
+
+        env.ok(&ws, "alice", conclude);
+        assert_eq!(read(&ws, path), chosen, "{side}");
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(in_a_fresh_clone(&env, "main", path), chosen, "{side}");
+    }
+}
+
+#[test]
+fn a_merge_that_brings_the_first_policy_file_is_judged_by_the_policy_before_it() {
+    let (env, ws, _direct) = seeded();
+    let path = "Source/new.cpp";
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit(&env, &ws, ".pyn/pyn.toml", CONTENT_EXCLUSIVE);
+    commit(&env, &ws, path, "topic\n");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit(&env, &ws, path, "ours\n");
+    stop_and_choose(&env, &ws, path, "--theirs");
+
+    env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+    env.ok(&ws, "alice", &["push", "origin", "topic"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(in_a_fresh_clone(&env, "main", path), "topic\n");
+}
+
+/// Under the server's policy file on `main`, and under the initial policy on `feature`, which never got that file.
+#[test]
+fn a_file_that_the_server_has_exclusive_on_either_branch_needs_its_lock_to_conclude() {
+    let path = "Content/new.obj";
+    for (here, policy) in [("main", CONTENT_EXCLUSIVE), ("feature", SHARE_ALL)] {
+        let (env, ws, direct) = seeded();
+        if here == "feature" {
+            env.server_branch(&ws, "alice", here);
+        }
+        add_on_topic(&env, &ws, here, path);
+        commit(&env, &ws, path, "ours\n");
+        env.seed("alice", ".pyn/pyn.toml", policy, None);
+        stop_and_choose(&env, &ws, path, "--ours");
+
+        let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+        assert!(refused.contains(&format!("pyn lock {path}")), "{refused}");
+        let locks = env.ok(&direct, "alice", &["locks"]);
+        assert!(!locks.contains(path), "a refusal takes no lock: {locks}");
+        env.ok(&ws, "alice", &["lock", path]);
+        env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(in_a_fresh_clone(&env, here, path), "ours\n", "{here}");
+    }
+}
+
+#[test]
+fn a_server_that_cannot_say_whether_it_shares_a_file_does_not_waive_its_lock() {
+    let (env, ws, _direct) = seeded();
+    let path = "Source/new.cpp";
+    new_file_edited_on_two_branches(&env, &ws, path);
+    env.seed("alice", ".pyn/pyn.toml", CONTENT_EXCLUSIVE, None);
+    stop_and_choose(&env, &ws, path, "--ours");
+
+    env.front.fail("/checkout", 0, usize::MAX);
+    let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+    assert!(refused.contains(&format!("pyn lock {path}")), "{refused}");
+    assert!(!parents(&env, &ws, "HEAD"), "nothing was concluded");
+}
+
+/// The server judges the push of a new branch by the policy at the commit it starts from, and one that changes the policy
+/// by that change; it can grant the lock those ask for only once it has them.
+#[test]
+fn what_the_server_does_not_have_yet_is_published_before_the_merge_is_concluded() {
+    for new_branch in [true, false] {
+        let (env, ws, _direct) = seeded();
+        let (here, path) = match new_branch {
+            true => ("feature", "Content/new.obj"),
+            false => ("main", "Source/new.cpp"),
+        };
+        if new_branch {
+            env.ok(&ws, "alice", &["switch", "-c", here]);
+            env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+        }
+        add_on_topic(&env, &ws, here, path);
+        if !new_branch {
+            let rules = SHARE_ALL.to_string() + "[exclusive]\npaths = [\"Source/new.cpp\"]\n";
+            commit(&env, &ws, ".pyn/pyn.toml", &rules);
+        }
+        commit(&env, &ws, path, "ours\n");
+        stop_and_choose(&env, &ws, path, "--theirs");
+        let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+        assert!(refused.contains("publish the branch"), "{refused}");
+        assert!(!refused.contains("pyn lock"), "{refused}");
+
+        env.ok(&ws, "alice", &["merge", "--abort"]);
+        env.ok(&ws, "alice", &["push", "--set-upstream", "origin", here]);
+        stop_and_choose(&env, &ws, path, "--theirs");
+        env.ok(&ws, "alice", &["lock", path]);
+        env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(in_a_fresh_clone(&env, here, path), "topic\n", "{here}");
+    }
+}
+
 #[test]
 fn no_commit_stops_before_the_merge_commit() {
     let (env, ws, direct) = seeded();

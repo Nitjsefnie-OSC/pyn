@@ -233,33 +233,50 @@ impl<'a> MadeOn<'a> {
 
     /// What the `content` that `path` has at the commit `at` was made on, by whichever commit under it made it.
     pub(crate) fn of(&mut self, at: ObjectId, path: &str, content: &str) -> Result<Option<u64>> {
-        let bases = match &mut self.bases {
+        let bases = self.bases()?;
+        let any = bases.get(path, content);
+        if bases.named(path, content).is_none() {
+            return Ok(any);
+        }
+        Ok(match self.origin(at, path)? {
+            Some(Origin::Local(commit, blob)) if blob == content => {
+                self.bases()?.of(path, content, &commit)
+            }
+            _ => any,
+        })
+    }
+
+    /// What the local commit that left `path` as it is at the commit `at`, also without a file, made that on; `None`
+    /// where the server's own commits left it so, or the commit has no record.
+    pub(crate) fn of_local(&mut self, at: ObjectId, path: &str) -> Result<Option<u64>> {
+        Ok(match self.origin(at, path)? {
+            Some(Origin::Local(commit, blob)) => self.bases()?.of(path, &blob, &commit),
+            _ => None,
+        })
+    }
+
+    fn bases(&mut self) -> Result<&Bases> {
+        Ok(match &mut self.bases {
             Some(bases) => bases,
-            None => {
+            unread => {
                 let shared = self.store.repo().objects().dir().ancestors().nth(2);
                 let file = shared.context("the folder of the store")?.join(BASES);
-                self.bases.insert(Bases::read(&file)?)
+                unread.insert(Bases::read(&file)?)
             }
-        };
-        if bases.named(path, content).is_none() {
-            return Ok(bases.get(path, content));
-        }
+        })
+    }
+
+    fn origin(&mut self, at: ObjectId, path: &str) -> Result<Option<Origin>> {
         let lineage = match &mut self.lineage {
             Some(lineage) => lineage,
             unread => unread.insert(Lineage::new(self.store)?),
         };
         let mut origins = lineage.origins(at, BTreeSet::from([path.to_string()]))?;
-        Ok(match origins.remove(path) {
-            Some(Origin::Local(commit, blob)) if blob == content => {
-                bases.of(path, content, &commit)
-            }
-            _ => bases.get(path, content),
-        })
+        Ok(origins.remove(path))
     }
 }
 
-/// The content key that records and [`MadeOn::of`] take: the blob id, or `deleted` for none.
-pub(crate) fn key(blob: Option<&ObjectId>) -> String {
+fn key(blob: Option<&ObjectId>) -> String {
     blob.map_or_else(|| DELETED.to_string(), ObjectId::to_hex)
 }
 

@@ -9,7 +9,7 @@ use pyn_object::ObjectId;
 use pyn_proto as api;
 
 use crate::backend::Backend;
-use crate::edit_base::{self, MadeOn};
+use crate::edit_base::MadeOn;
 use crate::git_home::Exits;
 use crate::lines::Lines;
 use crate::local_merge::flat;
@@ -238,36 +238,20 @@ fn brought_in(
     (wanted, revisions): (&Files, &BTreeMap<String, Option<u64>>),
     paths: &[&str],
 ) -> Result<(State, Vec<(String, u64)>)> {
-    let mut unknown = Vec::new();
+    let (mut kept, mut unknown) = (State::new(), Vec::new());
     if paths.is_empty() {
-        return Ok((State::new(), unknown));
+        return Ok((kept, unknown));
     }
     let own = flat(store, Some(tip))?;
-    let mut under = Vec::new();
-    for id in local_switch::newest_known(store, &tip, &store.on_server()?)? {
-        under.push((id, flat(store, Some(id))?));
-    }
-    let (mut made_on, mut here, mut committed) = (MadeOn::new(store), State::new(), Vec::new());
+    let (mut made_on, mut committed) = (MadeOn::new(store), Vec::new());
     for path in paths {
-        let entry = own.get(path.as_bytes());
         let known = state.get(*path);
-        // The copy is not of the version the commits have, so what they were made on says nothing about it.
-        if let Some(known) = known.filter(|k| !taken::is_at(k, entry)) {
-            here.insert(path.to_string(), known.clone());
+        if let Some(known) = known.filter(|k| !taken::is_at(k, own.get(path.as_bytes()))) {
+            kept.insert(path.to_string(), known.clone());
             continue;
         }
-        // What a merge took from the server goes with the merge.
-        let of_server = |(_, files): &(ObjectId, Files)| files.get(path.as_bytes()) == entry;
-        if under.iter().any(of_server) {
-            continue;
-        }
-        let base = match known {
-            Some(known) => known.revision,
-            None => {
-                let content = edit_base::key(entry.map(|e| &e.id));
-                made_on.of(tip, path, &content)?
-            }
-        };
+        // The record of the copy may be newer: a merge that kept the local side raises it.
+        let base = made_on.of_local(tip, path)?;
         let there = revisions.get(*path).copied().flatten();
         if let Some(base) = base.filter(|b| *b > there.unwrap_or(0)) {
             committed.push((path.to_string(), base));
@@ -275,7 +259,6 @@ fn brought_in(
     }
     let mut lines = Lines::new(backend, ws, Some(store));
     lines.find(&committed, &[])?;
-    let mut bases = State::new();
     for (path, base) in committed {
         let Some(line) = lines.of(&path, base)? else {
             unknown.push((path, base));
@@ -290,20 +273,23 @@ fn brought_in(
             base: None,
             exclusive_hash: None,
         };
-        bases.insert(path, version);
+        kept.insert(path, version);
     }
     let carried = |taken: &Taken, path: &str| {
         let content = wanted.get(path.as_bytes()).map(|e| e.id.to_hex());
         taken.fate(path, content.as_deref()) == Some(Fate::Carried)
     };
-    let taken = Taken::find((backend, ws), store, &here, (tip, &own), &[target], true)?;
-    here.retain(|path, _| carried(&taken, path));
-    for (id, files) in &under {
-        let taken = Taken::find((backend, ws), store, &bases, (*id, files), &[target], true)?;
-        bases.retain(|path, _| carried(&taken, path));
+    // With no server commit under the branch there is none to be newer than.
+    let under = local_switch::newest_known(store, &tip, &store.on_server()?)?;
+    if under.is_empty() {
+        return Ok((State::new(), unknown));
     }
-    here.extend(bases);
-    Ok((here, unknown))
+    for id in under {
+        let files = flat(store, Some(id))?;
+        let taken = Taken::find((backend, ws), store, &kept, (id, &files), &[target], true)?;
+        kept.retain(|path, _| carried(&taken, path));
+    }
+    Ok((kept, unknown))
 }
 
 pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<()> {
@@ -502,16 +488,10 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         );
         if kind == Kind::Soft {
             let known = previous.as_ref().and_then(|k| k.revision);
-            let at_tip = previous
-                .as_ref()
-                .is_some_and(|k| taken::is_at(k, new.as_ref()));
-            // The copy here may be of another revision than the one the commits changed.
-            let base_revision = match at_tip || store.standalone() {
+            // The copy here may be recorded at another revision than the one the commits changed.
+            let base_revision = match store.standalone() {
                 true => known,
-                false => {
-                    let content = edit_base::key(new.as_ref().map(|e| &e.id));
-                    made_on.of(tip, &path, &content)?.or(known)
-                }
+                false => made_on.of_local(tip, &path)?.or(known),
             };
             let entry = match new {
                 Some(n) => {
@@ -584,7 +564,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     for (path, revision) in unknown {
         eprintln!(
             "warning: revision {revision} of {path}, which your commit was made on, could not be read from the server, \
-             so the file is recorded at the older version that {typed} has; `pyn pull` brings the newest"
+             so the file is recorded at the older version that {typed} has, and the next pull may stop on it"
         );
     }
     let at = short(&target.to_hex()).to_string();

@@ -136,3 +136,51 @@ fn a_path_limit_follows_a_merge_into_the_excluded_commit() {
         assert_eq!(env.ok(&ws, "alice", &args), "after\n", "{range:?}");
     }
 }
+
+// The subjects are what git 2.56 lists on an equal repository, recorded by hand.
+#[test]
+fn log_takes_a_remote_tracking_name_at_the_fetched_tip() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    commit(&env, &ws, "Source/b.cpp", "bee", "mine");
+    let other = env.dir("other");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), other.to_str().unwrap()],
+    );
+    commit(&env, &other, "Source/a.cpp", "three", "theirs");
+    env.ok(&other, "alice", &["push"]);
+
+    let subjects: &[&str] = &["log", "--format=%s"];
+    let log = |args: &[&str]| env.ok(&ws, "alice", &[subjects, args].concat());
+    let table: [(&[&str], &str); 9] = [
+        (&["origin/main"], "pushed\nseed\nseed\n"),
+        (&["origin/main~1"], "seed\nseed\n"),
+        (&["origin/main^"], "seed\nseed\n"),
+        (&["origin/main..HEAD"], "mine\n"),
+        (&["origin/main~1.."], "mine\npushed\n"),
+        (&["origin/main~1..origin/main"], "pushed\n"),
+        (&["HEAD..origin/main"], ""),
+        (&["^origin/main", "HEAD"], "mine\n"),
+        (&["origin/main", "--", "Source/a.cpp"], "pushed\nseed\n"),
+    ];
+    for (args, listed) in table {
+        assert_eq!(log(args), listed, "{args:?}");
+    }
+
+    let ids = env.ok(&ws, "alice", &["log", "--format=%H", "HEAD"]);
+    let tip = ids.lines().nth(1).unwrap();
+    assert_eq!(log(&["^origin/main"]), log(&[&format!("^{tip}")]));
+
+    let nowhere = [("PYN_SERVER", "http://127.0.0.1:1")];
+    for (range, listed) in [
+        ("origin/main..HEAD", "mine\n"),
+        ("origin/main~1..origin/main", "pushed\n"),
+    ] {
+        let args = [subjects, &[range]].concat();
+        let out = env.run_with_vars(&ws, "alice", &args, "UTC", &nowhere);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), listed, "{out:?}");
+    }
+}

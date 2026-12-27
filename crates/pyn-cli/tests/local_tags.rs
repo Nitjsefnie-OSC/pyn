@@ -222,3 +222,157 @@ fn a_tag_on_an_unpublished_commit_is_refused_by_log_with_a_reason() {
         "local work\nthree\ntwo\none\n"
     );
 }
+
+/// Files (path, text, message) committed and pushed by a second workspace, which the first does not fetch.
+fn push_from_another(env: &Env, files: &[(&str, &str, &str)]) {
+    let other = clone_with(env, "other", &["--local-store"]);
+    for (path, text, message) in files {
+        commit_local(env, &other, path, text, message);
+    }
+    env.ok(&other, "alice", &["push"]);
+}
+
+fn diffed(env: &Env, ws: &Path, args: &[&str]) -> String {
+    env.ok(ws, "alice", &[&["diff"], args].concat())
+}
+
+// What git 2.56 prints on an equal repository, recorded by hand.
+#[test]
+fn diff_reads_a_remote_tracking_name_at_the_fetched_tip() {
+    let env = start();
+    published(&env, "Source/a.cpp", "a\n", "one");
+    published(&env, "Source/b.cpp", "b\n", "two");
+    let ws = clone_with(&env, "ws", &["--local-store"]);
+    commit_local(&env, &ws, "Source/a.cpp", "mine\n", "mine");
+    push_from_another(&env, &[("Source/c.cpp", "c\n", "theirs")]);
+
+    let forward = "diff --git a/Source/a.cpp b/Source/a.cpp\nindex f8625e4..0a6527e 100644\n\
+                   --- a/Source/a.cpp\n+++ b/Source/a.cpp\n@@ -1 +1 @@\n-a\n+mine\n";
+    let back = "diff --git a/Source/a.cpp b/Source/a.cpp\nindex 0a6527e..f8625e4 100644\n\
+                --- a/Source/a.cpp\n+++ b/Source/a.cpp\n@@ -1 +1 @@\n-mine\n+a\n";
+    let added = "diff --git a/Source/b.cpp b/Source/b.cpp\nnew file mode 100644\n\
+                 index 0000000..9b69d30\n--- /dev/null\n+++ b/Source/b.cpp\n@@ -0,0 +1 @@\n+b\n";
+    let table: [(&[&str], &str); 6] = [
+        (&["origin/main"], forward),
+        (&["origin/main..HEAD"], forward),
+        (&["HEAD", "origin/main"], back),
+        (&["HEAD..origin/main"], back),
+        (&["origin/main~1", "--", "Source/b.cpp"], added),
+        (
+            &["--name-status", "origin/main^", "HEAD"],
+            "M\tSource/a.cpp\nA\tSource/b.cpp\n",
+        ),
+    ];
+    for (args, printed) in table {
+        assert_eq!(diffed(&env, &ws, args), printed, "{args:?}");
+    }
+}
+
+#[test]
+fn a_tag_named_like_a_remote_tracking_branch_is_read_first() {
+    let env = start();
+    published(&env, "Source/a.cpp", "a\n", "one");
+    published(&env, "Source/b.cpp", "b\n", "two");
+    let ws = clone_with(&env, "ws", &["--local-store"]);
+    env.ok(&ws, "alice", &["tag", "origin/main", "HEAD~1"]);
+    let read = || {
+        [
+            subjects(&env, &ws, &["origin/main"]),
+            env.ok(&ws, "alice", &["show", "-s", "--format=%s", "origin/main"]),
+            diffed(&env, &ws, &["--name-only", "origin/main", "HEAD"]),
+        ]
+    };
+    assert_eq!(read(), ["one\n", "one\n", "Source/b.cpp\n"]);
+    env.ok(&ws, "alice", &["tag", "-d", "origin/main"]);
+    assert_eq!(read(), ["two\none\n", "two\n", ""]);
+}
+
+#[test]
+fn a_path_named_like_a_remote_tracking_branch_stays_a_path() {
+    let env = start();
+    published(&env, "Source/a.cpp", "a\n", "one");
+    published(&env, "origin/main", "x\n", "two");
+    published(&env, "origin/old/f.txt", "f\n", "three");
+    let ws = clone_with(&env, "ws", &["--local-store"]);
+    commit_local(&env, &ws, "Source/a.cpp", "mine\n", "mine");
+
+    std::fs::write(ws.join("origin/main"), "y\n").unwrap();
+    assert_eq!(
+        diffed(&env, &ws, &["--name-only", "origin/main"]),
+        "origin/main\n"
+    );
+    assert_eq!(subjects(&env, &ws, &["origin/main"]), "two\n");
+    assert_eq!(
+        diffed(&env, &ws.join("Source"), &["--name-only", "origin/main"]),
+        "Source/a.cpp\norigin/main\n",
+        "no such path in this folder"
+    );
+
+    std::fs::write(ws.join("origin/new"), "n\n").unwrap();
+    env.ok(&ws, "alice", &["add", "origin/new"]);
+    std::fs::remove_dir_all(ws.join("origin")).unwrap();
+    for args in [&["origin/main"][..], &["--", "origin/main"]] {
+        let gone = diffed(&env, &ws, &[&["--name-status"], args].concat());
+        assert_eq!(gone, "D\torigin/main\n", "{args:?}");
+        assert_eq!(subjects(&env, &ws, args), "two\n", "{args:?}");
+    }
+    for (path, gone) in [
+        ("origin/old", "D\torigin/old/f.txt\n"),
+        ("origin/new", "D\torigin/new\n"),
+    ] {
+        assert_eq!(diffed(&env, &ws, &["--name-status", path]), gone);
+    }
+    assert_eq!(
+        diffed(&env, &ws, &["--name-only", "origin/main..HEAD"]),
+        "Source/a.cpp\n"
+    );
+    assert_eq!(
+        subjects(&env, &ws, &["origin/main", "--", "Source/a.cpp"]),
+        "one\n"
+    );
+}
+
+#[test]
+fn diff_refuses_an_origin_name_that_was_never_fetched() {
+    let (env, ws) = seeded();
+    let bare = clone_with(&env, "bare", &["--no-local-store"]);
+    let table: [(&Path, &[&str], &str); 6] = [
+        (&ws, &["origin/nope"], "origin/nope"),
+        (&ws, &["HEAD", "origin/nope"], "origin/nope"),
+        (&ws, &["origin/nope..HEAD"], "origin/nope..HEAD"),
+        (&ws, &["HEAD..origin/nope~1"], "HEAD..origin/nope~1"),
+        (&bare, &["origin/main"], "origin/main"),
+        (&bare, &["HEAD", "origin/main"], "origin/main"),
+    ];
+    for (at, args, named) in table {
+        let out = env.run(at, "alice", &[&["diff"], args].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(128), "{args:?}: {err}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let why = format!("fatal: ambiguous argument '{named}': unknown revision or path");
+        assert!(err.starts_with(&why), "{args:?}: {err}");
+    }
+    for args in [&["nope"][..], &["--", "origin/nope"]] {
+        assert_eq!(diffed(&env, &ws, args), "", "{args:?}");
+    }
+}
+
+// The subjects are git's.
+#[test]
+fn a_merge_records_a_remote_tracking_name_as_a_branch_and_with_steps_as_a_commit() {
+    let (env, ws) = seeded();
+    commit_local(&env, &ws, "Source/a.cpp", "mine", "mine");
+    let theirs = [("Source/c.cpp", "c", "t1"), ("Source/d.cpp", "d", "t2")];
+    push_from_another(&env, &theirs);
+    env.ok(&ws, "alice", &["fetch"]);
+    for (name, subject) in [
+        ("origin/main~1", "Merge commit 'origin/main~1'\n"),
+        (
+            "origin/main",
+            "Merge remote-tracking branch 'origin/main'\n",
+        ),
+    ] {
+        env.ok(&ws, "alice", &["merge", name]);
+        assert_eq!(subjects(&env, &ws, &["-n", "1", "HEAD"]), subject);
+    }
+}

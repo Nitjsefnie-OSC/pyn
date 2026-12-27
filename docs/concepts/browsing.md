@@ -206,5 +206,5 @@ contains; it does not combine with a revision range, and leaves out the unpublis
 shows the commit the name points at, and `pyn show <rev>:<path>` (or `pyn get <path> --commit <rev>`) prints a file's bytes at a
 branch, tag or commit (`HEAD` is the workspace's branch, and `HEAD~N` and other commit forms resolve first). With the local store,
 `HEAD` over unpublished commits and the hash of an unpublished commit are read from the store first ([local
-commits](workspace.md#local-commits)). A git home reads at a revision with git's own syntax, so
-`pyn log --ref` is refused there.
+commits](workspace.md#local-commits)), and `origin/<branch>` is the server's branch as last fetched, also for `pyn log` and
+`pyn diff`. A git home reads at a revision with git's own syntax, so `pyn log --ref` is refused there.

@@ -1,5 +1,7 @@
 //! `pyn tag` on a pyn server workspace: tags are refs in the local store, never pushed, and `show` and `diff` resolve them.
 
+use std::path::Path;
+
 use anyhow::{Result, bail};
 use pyn_git::Expect;
 use pyn_object::{Kind, ObjectId, Tag};
@@ -9,6 +11,9 @@ use crate::branch;
 use crate::git_home::{self, TagArgs};
 use crate::local_commit::signature;
 use crate::local_store::LocalStore;
+use crate::log_list::is_under;
+use crate::snapshot;
+use crate::staging::Index;
 use crate::time;
 use crate::workspace::Workspace;
 
@@ -178,6 +183,51 @@ pub fn expand(store: &LocalStore, text: &str) -> Result<Option<Named>> {
     }))
 }
 
+/// `text` split into the branch of an `origin/<branch>` name and the steps after it; none for anything else.
+fn fetched_name(text: &str) -> Option<(&str, &str)> {
+    let (base, steps) = text.split_at(text.find(['~', '^']).unwrap_or(text.len()));
+    let branch = base.strip_prefix("origin/")?;
+    git_home::check_name(base)
+        .is_ok()
+        .then_some((branch, steps))
+}
+
+/// The commit `origin/<branch>` leads to as last fetched, any `~` and `^` steps kept; none with no such branch.
+pub fn fetched(store: &LocalStore, text: &str) -> Result<Option<String>> {
+    let Some((branch, steps)) = fetched_name(text) else {
+        return Ok(None);
+    };
+    let tip = store.remote_tip(branch)?;
+    let rev = tip.map(|tip| format!("{}{steps}", tip.to_hex()));
+    Ok(rev.filter(|rev| snapshot::parse_commit(rev).is_some()))
+}
+
+/// The commit of [`expand`], else of [`fetched`]: a tag comes before a remote-tracking branch, as in git.
+pub fn revision(store: &LocalStore, text: &str) -> Result<Option<String>> {
+    match expand(store, text)? {
+        Some(named) => Ok(Some(named.rev)),
+        None => fetched(store, text),
+    }
+}
+
+/// Whether `text` is a file or folder in `cwd`, or one the workspace tracks that is gone from the disk.
+fn is_path(ws: &Workspace, cwd: &Path, text: &str) -> Result<bool> {
+    if cwd.join(text).exists() {
+        return Ok(true);
+    }
+    let path = ws.repo_prefix(cwd, text)?;
+    let under = |known: &String| is_under(known, &path);
+    Ok(ws.load_state()?.keys().any(under) || Index::load(ws)?.entries.keys().any(under))
+}
+
+/// Whether `text` starts with a remote-tracking branch and is no path of the workspace around `cwd`.
+pub fn is_fetched(cwd: &Path, text: &str) -> bool {
+    Workspace::discover(cwd).is_some_and(|ws| {
+        LocalStore::open(&ws).is_some_and(|s| matches!(fetched(&s, text), Ok(Some(_))))
+            && !matches!(is_path(&ws, cwd, text), Ok(true))
+    })
+}
+
 fn describe(name: &str, tag: &Tag) -> String {
     let mut out = format!("tag {name}\n");
     if let Some(t) = &tag.tagger {
@@ -195,21 +245,43 @@ fn describe(name: &str, tag: &Tag) -> String {
     out
 }
 
-/// Each commit argument of `diff` with a leading tag name replaced by its commit, for `a..b` both sides.
+/// Each commit argument of `diff` with a leading tag or `origin/<branch>` name replaced by its commit, for `a..b` both
+/// sides. An `origin/` name that is neither a branch as last fetched nor a path is refused, as git does.
 pub fn expand_args(ws: Option<&Workspace>, args: &[String]) -> Result<Vec<String>> {
-    let Some(store) = ws.and_then(LocalStore::open) else {
+    let Some(ws) = ws else {
         return Ok(args.to_vec());
     };
-    let one = |text: &str| -> Result<String> {
-        if std::path::Path::new(text).exists() {
+    let store = LocalStore::open(ws);
+    let cwd = std::env::current_dir()?;
+    let one = |arg: &str, text: &str| -> Result<String> {
+        if Path::new(text).exists() {
             return Ok(text.to_string());
         }
-        Ok(expand(&store, text)?.map_or_else(|| text.to_string(), |n| n.rev))
+        if let Some(store) = &store
+            && let Some(named) = expand(store, text)?
+        {
+            return Ok(named.rev);
+        }
+        if fetched_name(text).is_none() || is_path(ws, &cwd, arg)? {
+            return Ok(text.to_string());
+        }
+        if let Some(store) = &store
+            && let Some(rev) = fetched(store, text)?
+        {
+            return Ok(rev);
+        }
+        bail!(
+            "ambiguous argument '{arg}': unknown revision or path not in the working tree.\n\
+             Use '--' to separate paths from revisions, like this:\n\
+             'git <command> [<revision>...] -- [<file>...]'"
+        )
     };
     args.iter()
         .map(|a| match a.split_once("..") {
-            Some((x, y)) => Ok(format!("{}..{}", one(x)?, one(y)?)),
-            None => one(a),
+            // `a...b` is refused by the name it was given.
+            Some((_, y)) if y.starts_with('.') => Ok(a.clone()),
+            Some((x, y)) => Ok(format!("{}..{}", one(a, x)?, one(a, y)?)),
+            None => one(a, a),
         })
         .collect()
 }
@@ -218,7 +290,7 @@ fn store_at(cwd: &std::path::Path) -> Option<LocalStore> {
     Workspace::discover(cwd).as_ref().and_then(LocalStore::open)
 }
 
-/// The names `expand_at` takes: the tags of the workspace around `cwd` and, with no server, its branches.
+/// The names `expand` takes: the tags of the workspace around `cwd` and, with no server, its branches.
 pub fn names(cwd: &std::path::Path) -> Vec<String> {
     let Some(store) = store_at(cwd) else {
         return Vec::new();
@@ -257,10 +329,10 @@ pub fn listed_at(backend: &dyn Backend, cwd: &std::path::Path, id: &str) -> Resu
     }
 }
 
-/// [`expand`] for the workspace around `cwd`.
-pub fn expand_at(cwd: &std::path::Path, text: &str) -> Result<Option<Named>> {
+/// [`revision`] for the workspace around `cwd`.
+pub fn revision_at(cwd: &Path, text: &str) -> Result<Option<String>> {
     match store_at(cwd) {
-        Some(store) => expand(&store, text),
+        Some(store) => revision(&store, text),
         None => Ok(None),
     }
 }

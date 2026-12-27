@@ -60,7 +60,8 @@ fn is_rev(arg: &str, cwd: &Path, tags: &[String]) -> bool {
         || arg.contains("..")
         || ((snapshot::parse_commit(arg).is_some()
             || tags.iter().any(|t| t == base)
-            || local_tags::is_marked(cwd, arg))
+            || local_tags::is_marked(cwd, arg)
+            || local_tags::is_fetched(cwd, arg))
             && !cwd.join(arg).exists())
 }
 
@@ -103,8 +104,8 @@ fn resolve(
 }
 
 fn resolve_online(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<(String, bool)> {
-    let rev = match local_tags::expand_at(cwd, text)? {
-        Some(named) => named.rev,
+    let rev = match local_tags::revision_at(cwd, text)? {
+        Some(rev) => rev,
         None if text.is_empty() => "HEAD".to_string(),
         None => text.to_string(),
     };

@@ -1,4 +1,5 @@
-//! `pyn log` while the server cannot be reached: the local store answers alone, as git does.
+//! `pyn log`, and `pyn show` of a remote-tracking branch, while the server cannot be reached: the local store answers
+//! alone, as git does.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -27,7 +28,7 @@ pub fn or_stored<T>(
                 let Some(cause) = e.downcast_ref::<Unreachable>().and_then(|u| u.offline) else {
                     return Err(e);
                 };
-                eprintln!("warning: {e}: {cause}; listing what the local store has");
+                eprintln!("warning: {e}: {cause}; using what the local store has");
                 OFFLINE.store(true, Ordering::Relaxed);
             }
             done => return done,
@@ -43,10 +44,9 @@ pub fn commit(store: &LocalStore, text: &str) -> Result<ObjectId> {
     {
         return Ok(tip);
     }
-    let named = local_tags::expand(store, text)?;
-    let rev = named.as_ref().map_or(text, |n| n.rev.as_str());
+    let named = local_tags::revision(store, text)?;
     store
         .repo()
-        .resolve(rev)
+        .resolve(named.as_deref().unwrap_or(text))
         .map_err(|_| anyhow!("not a valid object name: '{text}'"))
 }

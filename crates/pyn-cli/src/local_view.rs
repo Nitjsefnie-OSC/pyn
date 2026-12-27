@@ -1,4 +1,4 @@
-//! `pyn show` for the unpublished commits of a `local_store` workspace.
+//! `pyn show` for the unpublished commits and the remote-tracking branches of a `local_store` workspace.
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -10,6 +10,8 @@ use crate::backend::Backend;
 use crate::diff::{self, Blob, Source, Tree};
 use crate::local_store::{LocalStore, file_mode};
 use crate::local_sync::api_mode;
+use crate::local_tags;
+use crate::log_offline;
 use crate::snapshot::{self, Base, short};
 
 fn person(s: &Signature) -> api::Person {
@@ -118,18 +120,20 @@ fn on_no_branch(store: &LocalStore, hash: &str) -> Result<Option<ObjectId>> {
     })
 }
 
-/// The commit `text` names when it starts at an unpublished commit: `HEAD` while the branch has local commits, or a
-/// hash of one on any local branch. `None` leaves it to the server.
+/// The commit `text` names when it starts at an unpublished commit (`HEAD` while the branch has local commits, or a hash
+/// of one on any local branch) or at a remote-tracking branch. `None` leaves it to the server.
 pub fn resolve(store: &LocalStore, branch: &str, text: &str) -> Result<Option<ObjectId>> {
     if store.standalone() {
-        return crate::local_tags::resolve_target(store, branch, text)
+        return local_tags::resolve_target(store, branch, text)
             .map(Some)
             .map_err(|_| anyhow::anyhow!("not a valid object name: '{text}'"));
     }
-    let Some(found) = snapshot::parse_commit(text) else {
+    let fetched = local_tags::fetched(store, text)?;
+    let Some(found) = snapshot::parse_commit(fetched.as_deref().unwrap_or(text)) else {
         return Ok(None);
     };
     let start = match &found.base {
+        Base::Hash(tip) if fetched.is_some() => Some(crate::local_store::parse_id(tip)?),
         Base::Head => unpublished_chain(store, branch)?.first().copied(),
         Base::Hash(h) => {
             let mut names = vec![branch.to_string()];
@@ -193,7 +197,7 @@ pub fn read_file(
     Err(missing())
 }
 
-/// Prints the unpublished commit `text` names (HEAD by default) and returns true; false if it names none.
+/// Prints the commit [`resolve`] finds for `text` (HEAD by default) and returns true; false if it finds none.
 pub fn show(
     backend: &dyn Backend,
     store: &LocalStore,
@@ -201,10 +205,23 @@ pub fn show(
     text: Option<&str>,
     opts: &crate::ShowOpts,
 ) -> Result<bool> {
-    let Some(cur) = resolve(store, branch, text.unwrap_or("HEAD"))? else {
+    let text = text.unwrap_or("HEAD");
+    let Some(cur) = resolve(store, branch, text)? else {
         return Ok(false);
     };
-    let commit = api_commit(store, &cur)?;
+    let stored = |store: &LocalStore| -> Result<(api::Commit, bool)> {
+        Ok((api_commit(store, &cur)?, false))
+    };
+    // A fetched commit is the server's to describe: it adds the signature's verification and the authors' current names.
+    let (commit, served) = match !store.standalone() && local_tags::fetched(store, text)?.is_some()
+    {
+        true => log_offline::or_stored(
+            Some(store),
+            || Ok((backend.commit(&cur.to_hex())?, true)),
+            stored,
+        )?,
+        false => stored(store)?,
+    };
     if opts.no_patch {
         print!("{}", opts.head(&commit)?.0);
         return Ok(true);
@@ -213,7 +230,10 @@ pub fn show(
     let mut body = String::new();
     let mut differs = false;
     for n in 0..commit.parents.len().max(1) {
-        let (old, new, only) = commit_trees(store, &commit, n)?;
+        let (old, new, only) = match served {
+            true => crate::server_trees(backend, &commit, n)?,
+            false => commit_trees(store, &commit, n)?,
+        };
         let only = if commit.parents.len() > 1 {
             vec![]
         } else {

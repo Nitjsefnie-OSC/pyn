@@ -25,7 +25,7 @@ use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
 use crate::local_branch_merge::unfiled_policy;
-use crate::local_branches::{DELETED, DETACHED};
+use crate::local_branches::{DETACHED, deleted_refs};
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -356,10 +356,13 @@ impl LocalStore {
         })
     }
 
-    /// Every commit of a remote-tracking branch, or of one deleted from here, which the server therefore holds.
+    /// Every commit of a remote-tracking branch, or of one deleted from here in the repository of this run, which
+    /// therefore holds it.
     pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
         let mut tips = self.remote_heads()?;
-        tips.extend(self.repo().refs().list(DELETED)?);
+        if let Some(deleted) = deleted_refs()? {
+            tips.extend(self.repo().refs().list(&deleted)?);
+        }
         self.reach(tips.into_iter().map(|(_, id)| id).collect())
     }
 
@@ -1439,8 +1442,9 @@ pub(crate) fn publish_start(
     current: bool,
     start: &ObjectId,
 ) -> Result<String> {
+    let helper = store.free_name(&format!("{branch}-start"))?;
     let mut steps = format!(
-        "`pyn branch {branch}-start {}`, `pyn push origin {branch}-start:{branch}`, `pyn branch -D {branch}-start`",
+        "`pyn branch {helper} {}`, `pyn push origin {helper}:{branch}`, `pyn branch -D {helper}`",
         short(&start.to_hex())
     );
     if store.upstream(local)?.as_deref() != Some(branch) {
@@ -2127,7 +2131,9 @@ pub fn delete_remote(
                 .query(&[("force", true)]),
         )?;
         if let (Some(store), Some(at)) = (store, fetched) {
-            store.put_quietly(&format!("{DELETED}{at}"), Expect::Any, &at)?;
+            if let Some(deleted) = deleted_refs()? {
+                store.put_quietly(&format!("{deleted}{at}"), Expect::Any, &at)?;
+            }
             store
                 .repo()
                 .refs()

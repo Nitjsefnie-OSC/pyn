@@ -2838,6 +2838,9 @@ fn run(cli: Cli) -> Result<()> {
     };
     let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
+    if let Some(repo) = &repo {
+        local_branches::set_connected(&base, repo);
+    }
     let token = match alone {
         true => None,
         false => credentials::token_for(cli.token, &base)?,

@@ -740,8 +740,9 @@ store/
   refs/remotes/origin/<branch> the server's tip of each branch as of the last fetch or update
   refs/heads/<branch>          the local branches, as in git; the one the workspace is on is moved to the server's tip
                                while it has no local commits
-  refs/deleted/<commit>        the last fetched tip of a branch that `pyn push --delete` removed from the server, which
-                               keeps its commits
+  refs/deleted/<repo>/<commit> the last fetched tip of a branch that `pyn push --delete` removed from the server, which
+                               keeps its commits; `<repo>` is a hash of the server's address and the repository's name,
+                               and only a command on that repository reads it
 ```
 
 What it holds:

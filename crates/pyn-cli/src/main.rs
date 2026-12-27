@@ -6846,7 +6846,16 @@ fn local_base(
     if !store.unpublished(&branch)?.paths.contains_key(path) {
         return Ok((LockBase::at_revision(backend, path, known)?, false));
     }
-    let (Some(tip), Some(server)) = (store.tip(&branch)?, store.published(&branch)?) else {
+    let Some(tip) = store.tip(&branch)? else {
+        return Ok((LockBase::at_revision(backend, path, known)?, true));
+    };
+    let api = backend.pyn_server("lock")?;
+    let server = match store.base_on_server(api, api.branch.as_deref(), tip) {
+        Ok((_, at)) => at,
+        // A token for locks alone may not read the branches.
+        Err(_) => store.published(&branch)?,
+    };
+    let Some(server) = server else {
         return Ok((LockBase::at_revision(backend, path, known)?, true));
     };
     let mut heads = vec![tip];

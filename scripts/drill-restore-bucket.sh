@@ -97,6 +97,32 @@ psql --dbname "$base/pyn" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE fresh' >/dev/nu
 PYN_DATABASE_URL="$base/fresh" PYN_S3_PREFIX=fresh "$root/scripts/restore-bucket.sh" "$backup"
 PYN_DATABASE_URL="$base/fresh" expect_state backed-up
 
+step "a session of another role is refused, for an unprivileged owner of the target too"
+sql "CREATE ROLE restorer LOGIN PASSWORD 'drill'" >/dev/null
+sql "CREATE ROLE monitoring LOGIN PASSWORD 'drill'" >/dev/null
+sql 'CREATE DATABASE owned OWNER restorer' >/dev/null
+restore_owned() {
+	PYN_DATABASE_URL=postgres://restorer:drill@127.0.0.1:55432/owned PYN_S3_PREFIX=owned "$root/scripts/restore-bucket.sh" "$backup"
+}
+psql --dbname postgres://monitoring:drill@127.0.0.1:55432/owned --no-psqlrc -c 'SELECT pg_sleep(600)' >"$work/monitoring.log" 2>&1 &
+holder=$!
+held=
+for _ in $(seq 60); do
+	held=$(sql "SELECT count(*) FROM pg_stat_activity WHERE usename = 'monitoring' AND datname = 'owned' AND state = 'active'")
+	[ "$held" = 0 ] || break
+	sleep 0.5
+done
+[ "$held" = 1 ] || fail "the other role's session did not open: $(cat "$work/monitoring.log")"
+if restore_owned 2>"$work/refused"; then fail "another role's session was not refused"; fi
+grep -qF 'are open: 1 (monitoring);' "$work/refused" || fail "the refusal does not name the role: $(cat "$work/refused")"
+# Its timeout makes it wait until the session is gone.
+[ "$(sql "SELECT pg_terminate_backend(pid, 30000) FROM pg_stat_activity WHERE usename = 'monitoring'")" = t ] ||
+	fail "the other role's session is still open"
+wait "$holder" || true
+# Without --replace this passes only if the refused run left the database and the prefix empty.
+restore_owned
+PYN_DATABASE_URL="$base/owned" expect_state backed-up
+
 mark current
 # The server binary with one subcommand failing, after recording the schemas present then.
 cat >"$work/failing-server" <<SHIM

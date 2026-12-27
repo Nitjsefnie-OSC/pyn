@@ -193,9 +193,11 @@ receive `PYN_DATABASE_URL` on their command line; on a host other users can insp
 file instead of the URL.
 
 The release image sets `PYN_DATA_DIR=/data`, which is refused beside a bucket, so a containerised `SERVER_BIN` for a
-bucket deployment must unset it, for example
-`SERVER_BIN="docker run --rm --env-file /etc/pyn/backup.env -v /srv/pyn-backups:/srv/pyn-backups --entrypoint env <image> -u PYN_DATA_DIR pyn-server"`.
-The container writes as uid 10001, so that user needs write access to a directory copy.
+bucket deployment needs the empty line `PYN_DATA_DIR=` in its environment file, next to `PYN_S3_*`, for example
+`SERVER_BIN="docker run --rm --env-file /etc/pyn/backup.env -v /srv/pyn-backups:/srv/pyn-backups <image>"`. The images of
+v0.4.7 and earlier refuse the empty value too: for them, end the command with
+`--entrypoint env <image> -u PYN_DATA_DIR pyn-server` instead of `<image>`. The container writes as uid 10001, so that
+user needs write access to a directory copy.
 
 A containerised `SERVER_BIN` also connects to the database: `prune-backup-objects` at the end of each backup,
 `check-objects` and `prune-deleted-objects` during a restore. Give the container `PYN_DATABASE_URL`, any
@@ -232,26 +234,45 @@ new `PYN_S3_PREFIX`), with `PYN_BACKUP_S3_*` set if the objects went to a backup
 scripts/restore-bucket.sh /srv/pyn-backups/pyn-20260101T040000Z
 ```
 
-It checks `SHA256SUMS`, reads the dump to the end, refuses while another connection of the same database user is open
-(`RESTORE_IGNORE_SESSIONS=1` skips that check, for example behind a connection pooler), refuses a database that holds
+It checks `SHA256SUMS`, reads the dump to the end, refuses while any other connection to the database is open, whichever
+role it belongs to, and names the roles (`RESTORE_IGNORE_SESSIONS=1` skips that check, for example behind a connection
+pooler or when only a provider's monitoring role is listed), refuses a database that holds
 tables or a store that holds objects, copies the objects first, restores the dump in one transaction, and runs
 `pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects nothing names rather than rows
 without their content. With `--replace` it adds to the store, overwriting nothing, and renames the database's `public`
 schema to `pyn_before_restore` before loading the dump: it is dropped only after the check passes, and renamed back if
-loading or checking fails. Into an empty database a failed check leaves the loaded rows in place. Then start the server and run `pyn verify` on each repository
-([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
-[restore drill](#restore-drills) is the same run into a throwaway database and bucket.
+loading or checking fails. Into an empty database a failed check leaves the loaded rows in place.
+
+When the check fails, the script exits with an error, and what to do depends on what the check printed:
+
+- **`migration N is not applied`**: the dump is of an older release than `SERVER_BIN`. The check never migrates the
+  database, so the dump stays usable by the release that wrote it. With `--replace`, run the same command again with
+  `SERVER_BIN` set to that release's `pyn-server`. Into an empty database, run `check-objects` and, once it passes,
+  `prune-deleted-objects` with that release's `pyn-server`, or start a server of the newer release once, which migrates
+  the database, and then run both. Read [what a restored server does](#what-a-restored-server-does) before starting it:
+  it delivers pending webhooks, and access revoked since the dump works again.
+- **Lines ending in `: missing`**: the copy lacks content this dump names. Restore another backup, with `--replace` when
+  the rows of this one are loaded.
+- **Anything else**, such as a bucket or database that did not answer: the backup may be good. `missing: K` also counts
+  objects the check could not read, listed with the reason. Fix the cause. With `--replace`, run the same command again;
+  into an empty database, where the loaded rows make a second run refuse, run `pyn-server check-objects` and, once it
+  passes, `pyn-server prune-deleted-objects`.
+
+After a restore that passed, start the server and run `pyn verify` on each repository ([integrity](../concepts/integrity.md)):
+`check-objects` proves the content is there, `pyn verify` that the history is intact. A [restore drill](#restore-drills) is
+the same run into a throwaway database and bucket.
 
 #### With the bundled database
 
 Provisional: not yet run against a Docker deployment. The Compose files' database publishes no port, so the dump and the
-server commands run inside the Compose project. From the folder that holds the Compose file and `.env`, with the `PYN_S3_*` settings in `.env` and the override that
-[unsets `PYN_DATA_DIR`](several-copies.md#several-copies-on-a-bucket) in place:
+server commands run inside the Compose project. From the folder that holds the Compose file and `.env`, with the
+[bucket settings](several-copies.md#several-copies-on-a-bucket) in `.env`, the empty `PYN_DATA_DIR=` included (or the
+override that page gives for v0.4.7 and earlier, which these commands use too):
 
 ```bash
 export PYN_DATABASE_URL="postgres://pyn:$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt"
 export PG_DUMP="docker compose exec -T db pg_dump"
-export SERVER_BIN="docker compose run --rm --no-deps -T --user $(id -u):$(id -g) -v /srv/pyn-backups:/srv/pyn-backups --entrypoint env server -u PYN_DATA_DIR pyn-server"
+export SERVER_BIN="docker compose run --rm --no-deps -T --user $(id -u):$(id -g) -v /srv/pyn-backups:/srv/pyn-backups server"
 mkdir -p /srv/pyn-backups
 /path/to/pyn/scripts/backup-bucket.sh /srv/pyn-backups
 ```
@@ -299,7 +320,9 @@ pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--rem
   where there is none, after the chunks it names are at the destination and hash to its key; otherwise it is listed under
   `failed`. A differing manifest already there is counted as `kept` when it is intact, and is a failure when it is not:
   remove that file or key there and run again.
-- `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
+- `check-objects` reads `PYN_DATABASE_URL` and never migrates that database: while a migration of its own release is not
+  applied it checks nothing and exits with status 1. Use the `pyn-server` of the release that wrote the database or its
+  dump, or start a server of this release on it once. Migrations of a newer release do not stop it. It lists every object
   the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
   avatars. It checks that the store has each one in the repository's (or owner's) own prefix, and every chunk its manifest
   names, with `HEAD` and the manifest `GET` only, without reading content. An object that only another repository holds

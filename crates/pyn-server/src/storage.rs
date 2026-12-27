@@ -45,7 +45,6 @@ impl ObjectStoreSetting {
         get: impl Fn(&str) -> Option<String>,
         read: impl Fn(&str) -> std::io::Result<String>,
     ) -> Result<Self, String> {
-        let data_dir = get("PYN_DATA_DIR");
         let set = |name: &str| get(name).filter(|v| !v.is_empty());
         if set("PYN_S3_BUCKET").is_none() {
             if let Some(stray) = S3_VARIABLES.iter().find(|n| set(n).is_some()) {
@@ -53,9 +52,16 @@ impl ObjectStoreSetting {
                     "{stray} is set without PYN_S3_BUCKET; set the bucket to use the S3 store, or remove the PYN_S3_* settings"
                 ));
             }
-            return Ok(data_dir.map_or(Self::Memory, |d| Self::Filesystem(d.into())));
+            return match get("PYN_DATA_DIR") {
+                None => Ok(Self::Memory),
+                Some(dir) if dir.is_empty() => Err(
+                    "PYN_DATA_DIR is empty and PYN_S3_BUCKET is not set; name the data directory, or set the bucket to keep file content there"
+                        .into(),
+                ),
+                Some(dir) => Ok(Self::Filesystem(dir.into())),
+            };
         }
-        if data_dir.is_some() {
+        if set("PYN_DATA_DIR").is_some() {
             return Err(
                 "PYN_S3_BUCKET and PYN_DATA_DIR are both set; file content lives in the bucket or in the data directory, not both (the server keeps nothing else in the data directory)"
                     .into(),
@@ -402,6 +408,16 @@ mod tests {
         let err = parse(&[("PYN_DATA_DIR", "/data")]).unwrap_err();
         assert!(err.contains("PYN_S3_BUCKET") && err.contains("PYN_DATA_DIR"));
         assert!(!err.contains("s3cret-value"));
+    }
+
+    #[test]
+    fn an_empty_data_directory_is_unset_beside_a_bucket_and_refused_without_one() {
+        assert_eq!(s3(&[("PYN_DATA_DIR", "")]).bucket, "pyn-prod");
+        let err = ObjectStoreSetting::from_env(env(&[("PYN_DATA_DIR", "")]), no_files).unwrap_err();
+        assert!(
+            err.contains("PYN_DATA_DIR") && err.contains("PYN_S3_BUCKET"),
+            "{err}"
+        );
     }
 
     #[test]

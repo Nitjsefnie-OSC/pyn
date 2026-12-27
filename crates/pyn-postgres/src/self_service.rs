@@ -12,7 +12,7 @@ use crate::tls::{self, DatabaseTls};
 use sqlx::{PgPool, Row};
 
 use crate::agents::hold_account_locks;
-use crate::{PgMetadataStore, db, hold_deletions};
+use crate::{PgMetadataStore, PoolSettings, db, hold_deletions, migrate, pool_options};
 
 /// The migration that added the deletion records pruning reads.
 const DELETION_TIMES: i64 = 94;
@@ -39,7 +39,31 @@ async fn require_deletion_records(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+async fn require_every_migration(pool: &PgPool) -> Result<()> {
+    if let Some(version) = migrate::first_pending(pool).await? {
+        return Err(PynError::Storage(format!(
+            "the database schema is older than this release (migration {version} is not applied); nothing was checked or changed. \
+             Use the pyn-server of the release that wrote the database or its dump, or start a server of this release on it \
+             once, then run the command again"
+        )));
+    }
+    Ok(())
+}
+
 impl PgMetadataStore {
+    /// Connects without applying migrations or backfills, for checking the object store; refused while a migration of
+    /// this build is not applied. The check reads one listing while it looks up rows, so it needs several connections.
+    pub async fn connect_for_checking(url: &str, settings: PoolSettings) -> Result<Self> {
+        let url = &tls::secured_url(url, settings.tls).await?;
+        let pool = pool_options(&settings, settings.max_connections.max(1))
+            .acquire_timeout(settings.acquire_timeout)
+            .connect(url)
+            .await
+            .map_err(db)?;
+        require_every_migration(&pool).await?;
+        Ok(Self::with_pool(pool))
+    }
+
     /// Connects without applying migrations or backfills, for pruning; refused when the schema predates the records.
     pub async fn connect_for_pruning(url: &str, tls: DatabaseTls) -> Result<Self> {
         let url = &tls::secured_url(url, tls).await?;
@@ -699,6 +723,31 @@ mod tests {
         for _ in 0..2 {
             let error = require_deletion_records(store.pool()).await.unwrap_err();
             assert!(error.to_string().contains("too old to prune"), "{error}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn checking_refuses_a_schema_that_lacks_a_migration() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        require_every_migration(store.pool()).await.unwrap();
+        for (change, lacking) in [
+            (
+                "UPDATE _sqlx_migrations SET success = false WHERE version = 125",
+                "migration 125 is not applied",
+            ),
+            (
+                "DELETE FROM _sqlx_migrations WHERE version = 125",
+                "migration 125 is not applied",
+            ),
+            ("DROP TABLE _sqlx_migrations", "migration 1 is not applied"),
+        ] {
+            sqlx::query(change).execute(store.pool()).await.unwrap();
+            let error = require_every_migration(store.pool()).await.unwrap_err();
+            assert!(error.to_string().contains(lacking), "{change}: {error}");
         }
     }
 }

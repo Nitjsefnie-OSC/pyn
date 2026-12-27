@@ -249,6 +249,8 @@ check("the database refuses unencrypted TCP, and a command can replace the rules
       and shipped[full]["services"]["db"]["command"] == ["postgres"])
 for name, doc in shipped.items():
     db, srv = doc["services"]["db"], doc["services"]["server"]
+    check(f"{name}: the server keeps content in /data, and an empty PYN_DATA_DIR reaches it empty",
+          srv["environment"]["PYN_DATA_DIR"] == "/data" and load(name, dict(base, PYN_DATA_DIR=""))["services"]["server"]["environment"]["PYN_DATA_DIR"] == "")
     check(f"{name}: the server gets longer to stop than its 30s shutdown grace", srv.get("stop_grace_period") == "45s")
     check(f"{name}: the database service is the source's, image and logging aside", database(doc) == database(shipped[full]))
     check(f"{name}: the server's database URL is the source's", database_url(doc) == database_url(shipped[full]))

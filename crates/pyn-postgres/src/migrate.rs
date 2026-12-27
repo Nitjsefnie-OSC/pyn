@@ -19,6 +19,32 @@ const REPLACED: &[(i64, &str)] = &[
     ),
 ];
 
+/// The migrations of this build.
+fn embedded() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("./migrations")
+}
+
+/// The first migration of this build the database does not record as applied; those of a newer release do not matter.
+pub(crate) async fn first_pending(pool: &PgPool) -> Result<Option<i64>> {
+    let tracked: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    let applied: Vec<i64> = if tracked {
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+            .fetch_all(pool)
+            .await
+            .map_err(db)?
+    } else {
+        Vec::new()
+    };
+    let pending = embedded()
+        .iter()
+        .map(|m| m.version)
+        .find(|v| !applied.contains(v));
+    Ok(pending)
+}
+
 async fn accept_replaced(
     conn: &mut PgConnection,
     migrator: &sqlx::migrate::Migrator,
@@ -102,7 +128,7 @@ async fn set_timeouts(
 
 /// Applies the pending migrations and returns the applied ones this build lacks. A known one's checksum must still match.
 pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
-    let mut migrator = sqlx::migrate!("./migrations");
+    let mut migrator = embedded();
     migrator.set_ignore_missing(true).set_locking(false);
     let mut guard = lock(pool).await?;
     let unknown = async {

@@ -134,6 +134,10 @@ expect "failed load: puts the old schema back" has "$LOG" "ALTER SCHEMA pyn_befo
 expect "failed load: keeps the old schema" lacks "$LOG" "DROP SCHEMA pyn_before_restore"
 FAIL_ON="pyn-server check-objects" TABLES=42 restore --replace "$from"
 expect "replace with missing objects: puts the old schema back" has "$LOG" "ALTER SCHEMA pyn_before_restore RENAME TO public"
+expect "replace with a failed check: names the retry for an older dump" has "$work/err" "is not applied: the dump is of an older release; run this command again with SERVER_BIN"
+expect "replace with a failed check: another backup only for lines that say missing" has "$work/err" "lines ending in \": missing\": the copy lacks content this dump names; restore another backup"
+expect "replace with a failed check: any other cause is fixed and the command run again" has "$work/err" "anything else: fix the cause and run this command again"
+expect "replace with a failed check: claims no rows are left" lacks "$work/err" "the loaded rows stay"
 
 BAD_DUMP=1 restore --replace "$from"
 expect "unreadable dump: fails" bad_rc
@@ -155,6 +159,13 @@ expect "failed guard query: does not claim an interrupted restore" lacks "$work/
 
 FAIL_ON="pyn-server check-objects" restore "$from"
 expect "missing objects: the restore fails" bad_rc
+expect "failed check: says the loaded rows stay" has "$work/err" "the loaded rows stay"
+expect "failed check: names both ways on for an older dump" has "$work/err" "with that release's pyn-server, or start a server of this release once"
+expect "failed check: warns what a started server does" has "$work/err" "delivers pending webhooks unless PYN_WEBHOOK_WORKER=false, and access revoked"
+expect "failed check: another backup only for lines that say missing" has "$work/err" "lines ending in \": missing\": the copy lacks content this dump names; restore another backup with --replace"
+expect "failed check: any other cause is fixed and only the check and the pruning run again" has "$work/err" "anything else: fix the cause, then run pyn-server check-objects and, once it passes, prune-deleted-objects"
+expect "failed check: does not send the operator into the refused second run" lacks "$work/err" "run this command again"
+expect "failed check: prunes nothing" lacks "$LOG" "prune-deleted-objects"
 
 FAIL_ON="pyn-server restore-objects" restore "$from"
 expect "failed object restore: fails" bad_rc

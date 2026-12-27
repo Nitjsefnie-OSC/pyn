@@ -408,6 +408,55 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn check_objects_refuses_an_older_schema_and_never_migrates_it() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let meta = pyn_postgres::PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let raw = FsObjectStore::open(dir.path()).await.unwrap();
+    pyn_core::ensure_layout(&raw).await.unwrap();
+    let vars: Vec<(String, String)> = vec![
+        (
+            "PYN_DATABASE_URL".into(),
+            scoped(&url, meta.scratch_schema().unwrap()),
+        ),
+        ("PYN_DATABASE_ALLOW_UNVERIFIED".into(), "true".into()),
+        ("PYN_DATA_DIR".into(), dir.path().to_str().unwrap().into()),
+    ];
+
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (999999, 'from a newer release', true, '\\x00', 0)",
+    )
+    .execute(meta.pool())
+    .await
+    .unwrap();
+    let newer = run(&["check-objects"], &vars);
+    assert!(newer.status.success(), "{}", err(&newer));
+
+    // An index built IF NOT EXISTS, so a build that migrates applies it again without an error.
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 125")
+        .execute(meta.pool())
+        .await
+        .unwrap();
+    let older = run(&["check-objects"], &vars);
+    assert_eq!(older.status.code(), Some(1), "{}", err(&older));
+    assert!(
+        err(&older).contains("migration 125 is not applied"),
+        "{}",
+        err(&older)
+    );
+    let applied: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = 125)")
+            .fetch_one(meta.pool())
+            .await
+            .unwrap();
+    assert!(!applied, "the check applied the migration");
+}
+
 #[cfg(unix)]
 fn modes(dir: &std::path::Path, seen: &mut (u32, u32)) {
     use std::os::unix::fs::PermissionsExt;

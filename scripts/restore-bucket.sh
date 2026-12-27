@@ -116,12 +116,28 @@ if [ "$replace" = 1 ]; then
 	aside=1
 fi
 unseal "$src/db.dump$sealed" | "${pg_restore[@]}" --dbname "$PYN_DATABASE_URL" --no-owner --exit-on-error --single-transaction
+started="a started server delivers pending webhooks unless PYN_WEBHOOK_WORKER=false, and access revoked since the dump works again"
 # Status 2 is a fault in the object record only: every object is there, so the restore stands.
 checked=0
 "${server[@]}" check-objects || checked=$?
 if [ "$checked" = 2 ]; then
 	echo "warning: check-objects reports faults in the object record; report them, the restored data is complete" >&2
 elif [ "$checked" != 0 ]; then
+	echo "check-objects failed; what to do depends on its output above:" >&2
+	if [ "$replace" = 1 ]; then
+		cat >&2 <<'MSG'
+- lines ending in ": missing": the copy lacks content this dump names; restore another backup
+- a migration is not applied: the dump is of an older release; run this command again with SERVER_BIN set to that release's pyn-server
+- anything else: fix the cause and run this command again
+MSG
+	else
+		cat >&2 <<MSG
+- lines ending in ": missing": the copy lacks content this dump names; restore another backup with --replace
+- a migration is not applied: the dump is of an older release; run check-objects and, once it passes, prune-deleted-objects with that release's pyn-server, or start a server of this release once and then run both
+- anything else: fix the cause, then run pyn-server check-objects and, once it passes, prune-deleted-objects
+the loaded rows stay in the database; $started
+MSG
+	fi
 	exit "$checked"
 fi
 if [ "$replace" = 1 ]; then
@@ -133,4 +149,4 @@ fi
 "${server[@]}" prune-deleted-objects ||
 	echo "warning: deleted content may still be in the store; run pyn-server prune-deleted-objects again" >&2
 echo "restored from $src; start the server, then run pyn verify on each repository"
-echo "a started server delivers pending webhooks unless PYN_WEBHOOK_WORKER=false, and access revoked since the dump works again" >&2
+echo "$started" >&2

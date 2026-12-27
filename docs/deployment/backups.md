@@ -241,9 +241,26 @@ tables or a store that holds objects, copies the objects first, restores the dum
 `pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects nothing names rather than rows
 without their content. With `--replace` it adds to the store, overwriting nothing, and renames the database's `public`
 schema to `pyn_before_restore` before loading the dump: it is dropped only after the check passes, and renamed back if
-loading or checking fails. Into an empty database a failed check leaves the loaded rows in place. Then start the server and run `pyn verify` on each repository
-([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
-[restore drill](#restore-drills) is the same run into a throwaway database and bucket.
+loading or checking fails. Into an empty database a failed check leaves the loaded rows in place.
+
+When the check fails, the script exits with an error, and what to do depends on what the check printed:
+
+- **`migration N is not applied`**: the dump is of an older release than `SERVER_BIN`. The check never migrates the
+  database, so the dump stays usable by the release that wrote it. With `--replace`, run the same command again with
+  `SERVER_BIN` set to that release's `pyn-server`. Into an empty database, run `check-objects` and, once it passes,
+  `prune-deleted-objects` with that release's `pyn-server`, or start a server of the newer release once, which migrates
+  the database, and then run both. Read [what a restored server does](#what-a-restored-server-does) before starting it:
+  it delivers pending webhooks, and access revoked since the dump works again.
+- **Lines ending in `: missing`**: the copy lacks content this dump names. Restore another backup, with `--replace` when
+  the rows of this one are loaded.
+- **Anything else**, such as a bucket or database that did not answer: the backup may be good. `missing: K` also counts
+  objects the check could not read, listed with the reason. Fix the cause. With `--replace`, run the same command again;
+  into an empty database, where the loaded rows make a second run refuse, run `pyn-server check-objects` and, once it
+  passes, `pyn-server prune-deleted-objects`.
+
+After a restore that passed, start the server and run `pyn verify` on each repository ([integrity](../concepts/integrity.md)):
+`check-objects` proves the content is there, `pyn verify` that the history is intact. A [restore drill](#restore-drills) is
+the same run into a throwaway database and bucket.
 
 #### With the bundled database
 
@@ -303,7 +320,9 @@ pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--rem
   where there is none, after the chunks it names are at the destination and hash to its key; otherwise it is listed under
   `failed`. A differing manifest already there is counted as `kept` when it is intact, and is a failure when it is not:
   remove that file or key there and run again.
-- `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
+- `check-objects` reads `PYN_DATABASE_URL` and never migrates that database: while a migration of its own release is not
+  applied it checks nothing and exits with status 1. Use the `pyn-server` of the release that wrote the database or its
+  dump, or start a server of this release on it once. Migrations of a newer release do not stop it. It lists every object
   the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
   avatars. It checks that the store has each one in the repository's (or owner's) own prefix, and every chunk its manifest
   names, with `HEAD` and the manifest `GET` only, without reading content. An object that only another repository holds

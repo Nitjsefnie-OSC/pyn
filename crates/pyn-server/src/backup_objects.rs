@@ -958,17 +958,23 @@ pub async fn prune_live() -> anyhow::Result<()> {
 }
 
 pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
-    let meta = crate::host_admin::connect().await?;
+    // Never migrates: a restored dump must stay usable by the release that wrote it.
+    let url = crate::host_admin::database_url()?;
+    let pool = pyn_postgres::PoolSettings {
+        tls: crate::settings::database_tls().map_err(anyhow::Error::msg)?,
+        ..Default::default()
+    };
+    let meta = pyn_postgres::PgMetadataStore::connect_for_checking(&url, pool).await?;
     let live = Live::from_env()?;
     let backend = ChunkedBackend::new(live.open(false).await?);
     eprintln!("checking {} against the database", live.name());
     let mut report = check_against(
-        meta.as_ref(),
-        meta.as_ref(),
+        &meta,
+        &meta,
         &backend,
         args.jobs,
         &|line| eprintln!("{line}"),
-        Some(meta.as_ref()),
+        Some(&meta),
     )
     .await?;
     let (faults, unread) = meta.record_faults().await?;

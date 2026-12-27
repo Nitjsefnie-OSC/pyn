@@ -124,24 +124,6 @@ pub(crate) fn unfiled_policy(api: &Api) -> Result<Option<Policy>> {
     })
 }
 
-/// Per path whether the newest server commits under `tips` list it as shared, by the later policy where they differ; of
-/// one policy the last tip decides.
-pub(crate) fn listed_modes(
-    backend: &dyn Backend,
-    store: &LocalStore,
-    tips: &[ObjectId],
-) -> Result<HashMap<String, bool>> {
-    let stored = store.on_server()?;
-    let mut sides = Vec::new();
-    for tip in tips {
-        for at in newest_known(store, tip, &stored)? {
-            sides.push(listing(backend, &at)?);
-        }
-    }
-    sides.sort_by_key(|(policy, _)| *policy);
-    Ok(sides.into_iter().flat_map(|(_, modes)| modes).collect())
-}
-
 /// Per path whether it is shared, under the later policy of the two sides' newest server commits; a path neither has
 /// takes the mode [`LocalStore::unlisted_policy`] gives it. A path left out is exclusive, or has its old name's mode
 /// when only its case changed.
@@ -151,7 +133,15 @@ fn modes(
     store: &LocalStore,
     (ours, theirs): (ObjectId, ObjectId),
 ) -> Result<HashMap<String, bool>> {
-    let mut modes = listed_modes(backend, store, &[theirs, ours])?;
+    let stored = store.on_server()?;
+    let mut sides = Vec::new();
+    for tip in [theirs, ours] {
+        for at in newest_known(store, &tip, &stored)? {
+            sides.push(listing(backend, &at)?);
+        }
+    }
+    sides.sort_by_key(|(policy, _)| *policy);
+    let mut modes: HashMap<String, bool> = sides.into_iter().flat_map(|(_, modes)| modes).collect();
     let (mine, other) = (files_of(store, Some(ours))?, files_of(store, Some(theirs))?);
     let unlisted: Vec<String> = mine
         .keys()

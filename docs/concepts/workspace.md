@@ -740,6 +740,8 @@ store/
   refs/remotes/origin/<branch> the server's tip of each branch as of the last fetch or update
   refs/heads/<branch>          the local branches, as in git; the one the workspace is on is moved to the server's tip
                                while it has no local commits
+  refs/deleted/<commit>        the last fetched tip of a branch that `pyn push --delete` removed from the server, which
+                               keeps its commits
 ```
 
 What it holds:
@@ -934,8 +936,9 @@ some branches exist only here, some only on the server, and the remote-tracking 
 - When the server branch a local one follows is deleted, `pyn status` says the upstream is gone, as git does (`[gone]` with
   `-sb`), and reports the local state with the default branch's modes and locks. Other reads and `pyn lock` answer from the
   default branch in the same way, and `pyn update` refuses. `pyn push` publishes the branch again, with the commits it had, which
-  need no new lock, and the unpublished ones; it is refused as `non-fast-forward` while the local branch lacks commits last fetched
-  from the deleted one. `pyn rebase`, `cherry-pick` and `revert` go on working on it, and `pyn pull` has nothing to bring in.
+  need no new lock, and the unpublished ones. After a deletion made elsewhere it is refused as `non-fast-forward` while the local
+  branch lacks commits last fetched from the deleted one; a deletion from here forgets `origin/<branch>`, so it is not.
+  `pyn rebase`, `cherry-pick` and `revert` go on working on it, and `pyn pull` has nothing to bring in.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### The reflog

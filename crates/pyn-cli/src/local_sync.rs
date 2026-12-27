@@ -917,7 +917,7 @@ impl LocalStore {
         let name = String::from_utf8_lossy(path).into_owned();
         if !self.standalone() && !judge.shared(self, &name)? {
             let mine = if mine_is_theirs { their } else { our };
-            return Ok(if judge.kept(&name, &mine.id)? {
+            return Ok(if judge.kept(self, &name, (&mine.id, mine_is_theirs))? {
                 Step::Kept(Some(mine))
             } else {
                 conflict("both modified", true, None, ours)
@@ -1300,16 +1300,24 @@ impl<'a> Judge<'a> {
         Ok(listed(name).or_else(|| listed(self.old_names.get(name)?)))
     }
 
-    /// Whether the person's version `mine` of the exclusive path `name` wins.
-    fn kept(&mut self, name: &str, mine: &ObjectId) -> Result<bool> {
+    /// Whether the person's version `mine` of the exclusive path `name` wins; `is_theirs` says which side has it.
+    fn kept(
+        &mut self,
+        store: &LocalStore,
+        name: &str,
+        (mine, is_theirs): (&ObjectId, bool),
+    ) -> Result<bool> {
         let (Some(ws), Some((head, content))) = (self.records, self.revisions.get(name)) else {
             return Ok(false);
         };
-        let Some(base) = crate::edit_base::made_on(ws, name, mine)? else {
+        let Some(side) = self.sides.get(usize::from(is_theirs)) else {
             return Ok(false);
         };
-        let store = LocalStore::open(ws);
-        let mut lines = Lines::new(self.remote, ws, store.as_ref());
+        let made_on = crate::edit_base::MadeOn::new(store).of(*side, name, &mine.to_hex())?;
+        let Some(base) = made_on else {
+            return Ok(false);
+        };
+        let mut lines = Lines::new(self.remote, ws, Some(store));
         if !lines.includes(name, base, (*head, Some(content)))? {
             return Ok(false);
         }
@@ -1623,12 +1631,7 @@ fn integrate(
     let merge = Reason::new(&tip, "pull: Merge made by the 'ort' strategy.");
     store.move_branch((branch, "pulling"), Expect::Id(local), &tip, merge)?;
     // Keeping one's own version under the lock is a choice made against the fetched one.
-    let kept: BTreeMap<String, Option<String>> = joined
-        .kept
-        .iter()
-        .filter_map(|p| Some((p.clone(), Some(joined.files.get(p.as_bytes())?.id.to_hex()))))
-        .collect();
-    crate::edit_base::record_kept(backend, ws, &theirs.to_hex(), &kept)?;
+    crate::edit_base::record_kept(backend, ws, store, (tip, &theirs), &joined.kept)?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }

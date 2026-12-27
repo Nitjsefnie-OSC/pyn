@@ -1743,14 +1743,6 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             },
         );
     }
-    let sides = match op.op {
-        Op::Merge => (orig, Some(theirs)),
-        _ => (
-            id_of(op.tip.as_deref().context("the rebase has no tip")?)?,
-            None,
-        ),
-    };
-    crate::edit_base::record_choices(backend, ws, &store, sides, at, &resolved)?;
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
     let repo = store.repo();
@@ -1767,6 +1759,15 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             let tip = repo
                 .objects()
                 .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
+            crate::edit_base::record_choices(
+                backend,
+                ws,
+                &store,
+                (orig, Some(theirs)),
+                at,
+                (tip, [orig, theirs]),
+                &resolved,
+            )?;
             let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
             store.move_branch((&state.branch, "pulling"), Expect::Id(orig), &tip, reason)?;
             adopt(ws, &index)?;
@@ -1878,6 +1879,15 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 &state.branch,
                 &run.tip,
                 (tip, &[tip, current]),
+            )?;
+            crate::edit_base::record_choices(
+                backend,
+                ws,
+                &store,
+                (tip, None),
+                at,
+                (run.tip, [tip, current]),
+                &resolved,
             )?;
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);

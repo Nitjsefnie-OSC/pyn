@@ -521,7 +521,7 @@ pub(crate) fn entries_checked(
         };
         let edited = mode == api::Mode::Exclusive && known.is_none_or(|s| s.content != content);
         let revision = match edited && !store.standalone() {
-            true => made_on.of(&path, &content)?.or(revision),
+            true => made_on.of(*tip, &path, &content)?.or(revision),
             false => revision,
         };
         out.push(api::SnapshotEntry {

@@ -474,8 +474,7 @@ pub(crate) fn is_replaced(
     let Some(known) = known.filter(same_number) else {
         return Ok(false);
     };
-    Ok(known.hash != content
-        && crate::edit_base::made_on(ws, path, &parse_id(&known.hash)?)?.is_none())
+    Ok(known.hash != content && !crate::edit_base::is_recorded(ws, path, &parse_id(&known.hash)?)?)
 }
 
 /// Drops the lines of revisions whose number now records other content, as the server gave it out again.

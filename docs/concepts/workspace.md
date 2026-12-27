@@ -797,16 +797,17 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   it is staged), run `pyn update <path>` and make the changes again.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
   from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
-  a repository share. The record is kept by path and content, not in the commit, so commit ids do not change and it
-  follows the content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
-  raises it. A commit, or an amend, of a path that a commit the server lacks already changed keeps that commit's record,
-  or none; what a merge took from a commit the server has is no local change, so an edit after it is one of the revision the
-  merge brought. A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records,
-  for a conflict the person resolved, the server's revision if one side was the server's; in a conflict between two local
-  commits the result keeps the record of the commit below, or none. A successful push forgets what it
-  sent, except content that another local commit the server lacks, on any branch, still has. A damaged file stops
-  `pyn commit` before it changes anything and names the file; deleting it makes the commits made before then count as
-  edits of an unknown revision.
+  a repository share. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
+  commit's content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
+  raises it. The same content committed on two branches keeps the revision it was edited from on each. A commit, or an
+  amend, of a path that a commit the server lacks already changed keeps that commit's record, or none; what a merge
+  took from a commit the server has is no local change, so an edit after it is one of the revision the merge brought.
+  A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records, for a
+  conflict the person resolved, the server's revision if one side was the server's; in a conflict between two local
+  commits the result keeps the record of the commit below, or none. A successful push forgets what it sent, except
+  content that another local commit the server lacks, on any branch, still has. A damaged file stops `pyn commit`
+  before it changes anything and names the file; deleting it makes the commits made before then count as edits of an
+  unknown revision.
 - `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
   file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
   paths are named with both revisions, exit `128`, nothing sent. The hint is to undo every unpushed commit

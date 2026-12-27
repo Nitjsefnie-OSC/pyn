@@ -14,6 +14,7 @@ use crate::backend::Backend;
 use crate::commit_format::{shown_name, signed_mark, subject_and_body};
 use crate::local_branches::DETACHED;
 use crate::local_store::{LocalStore, parse_id};
+use crate::local_tags;
 use crate::local_view::{api_commit, changed_paths};
 use crate::log_filter::{CommitFilter, reads_store};
 use crate::log_offline;
@@ -58,7 +59,7 @@ pub enum Row {
     Server(Box<api::Revision>, bool),
 }
 
-fn is_under(path: &str, folder: &str) -> bool {
+pub(crate) fn is_under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder.trim_end_matches('/'))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -248,11 +249,14 @@ impl<'a> Walk<'a> {
             None => store.tip(branch)?,
             from => from,
         };
-        let hidden = store.ancestors(resolve(&narrow.to)?)?;
+        let excluded = resolve(&narrow.to)?;
+        let hidden = store.ancestors(excluded)?;
         let spec = match &narrow.path {
             Some(path) if alone => Pathspec::new([path.as_str()]),
             _ => Pathspec::default(),
         };
+        let mut log = store.repo().log_hiding(head.as_slice(), hidden, spec)?;
+        log.excluding(excluded);
         let tips = match store.standalone() {
             true => Vec::new(),
             false => store.remote_heads()?.into_iter().map(|h| h.1).collect(),
@@ -262,7 +266,7 @@ impl<'a> Walk<'a> {
             store,
             narrow,
             scope,
-            log: store.repo().log_hiding(head.as_slice(), hidden, spec)?,
+            log,
             given: HashSet::new(),
             head,
             alone,
@@ -772,15 +776,6 @@ fn walked_before(
     Ok(leading)
 }
 
-/// The store `log` reads `branch` from; `None` leaves the listing to the server.
-fn source<'a>(
-    store: Option<&'a LocalStore>,
-    branch: &str,
-    narrow: &CommitFilter,
-) -> Option<&'a LocalStore> {
-    store.filter(|s| reads_store(s, branch, narrow))
-}
-
 /// Up to `limit` commits that `narrow` keeps, newest first.
 pub fn commits(
     backend: &dyn Backend,
@@ -803,13 +798,13 @@ pub fn commits(
         }
         Ok(out)
     };
-    let online = || match source(store, branch, narrow) {
+    let online = || match store {
         // The server cannot be asked to exclude a commit it does not have.
-        Some(store) => read(
+        Some(store) if reads_store(backend, store, branch, narrow)? => read(
             store,
             store.standalone() || branch == DETACHED || narrow.local_to,
         ),
-        None => commits_from_server(backend, narrow, limit),
+        _ => commits_from_server(backend, narrow, limit),
     };
     log_offline::or_stored(store, online, |store| read(store, true))
 }
@@ -934,7 +929,7 @@ fn server_revisions(
 }
 
 /// Up to `limit` changed paths that `scope` selects, newest commit first. `at` is a branch, tag or commit to read
-/// instead of HEAD: a commit of the store with no server, otherwise left to the server.
+/// instead of HEAD. The server reads it, unless there is none or only the store knows the name.
 pub fn revisions(
     backend: &dyn Backend,
     store: Option<&LocalStore>,
@@ -977,12 +972,21 @@ pub fn revisions(
         out.truncate(limit);
         Ok(out)
     };
-    let online = || match store.filter(|s| at.is_none() || s.standalone()) {
-        Some(store) => {
-            let alone = store.standalone() || branch == DETACHED;
-            read(store, at.map(str::to_string), alone)
-        }
-        None => from_server(backend, scope, at, limit),
+    let own = |store: &LocalStore, at: Option<String>| {
+        read(store, at, store.standalone() || branch == DETACHED)
+    };
+    let online = || match (store, at) {
+        (Some(s), at) if at.is_none() || s.standalone() => own(s, at.map(str::to_string)),
+        (_, None) => from_server(backend, scope, None, limit),
+        (_, Some(at)) => log_offline::or_unknown(
+            store,
+            at,
+            || from_server(backend, scope, Some(at), limit),
+            |store, id| match local_tags::listed(backend, store, &id)? {
+                true => from_server(backend, scope, Some(&id.to_hex()), limit),
+                false => own(store, Some(id.to_hex())),
+            },
+        ),
     };
     log_offline::or_stored(store, online, |store| {
         let at = at.map(|at| log_offline::commit(store, at)).transpose()?;

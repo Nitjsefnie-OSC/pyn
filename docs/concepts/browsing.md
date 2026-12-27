@@ -202,9 +202,11 @@ The `MESSAGE` column holds the message's subject (its first paragraph on one lin
 
 On a pyn server, `--ref <ref>` reads at a branch, tag or commit as the `ref` parameter does: `pyn ls [path] --ref v1.0` lists a
 folder at a tag, and `pyn log [path] --ref v1.0` lists the revisions it contains (with `--commits` or a format, the commits it
-contains; it does not combine with a revision range, and leaves out the unpublished local commits). `pyn show <branch or tag>`
-shows the commit the name points at, and `pyn show <rev>:<path>` (or `pyn get <path> --commit <rev>`) prints a file's bytes at a
-branch, tag or commit (`HEAD` is the workspace's branch, and `HEAD~N` and other commit forms resolve first). With the local store,
-`HEAD` over unpublished commits and the hash of an unpublished commit are read from the store first ([local
-commits](workspace.md#local-commits)). A git home reads at a revision with git's own syntax, so
-`pyn log --ref` is refused there.
+contains; it does not combine with a revision range, and leaves out the unpublished local commits). With the local store,
+`pyn log --ref` reads a name the server does not know as it does [when no server answers](workspace.md#local-commits): a branch
+never pushed with its unpublished commits, a local tag, or a name with `~N` and `^` steps (`main~1` counts from the local `main`).
+`pyn show <branch or tag>` shows the commit the name points at, and `pyn show <rev>:<path>` (or `pyn get <path> --commit <rev>`)
+prints a file's bytes at a branch, tag or commit (`HEAD` is the workspace's branch, and `HEAD~N` and other commit forms resolve
+first). With the local store, `HEAD` over unpublished commits and the hash of an unpublished commit are read from the store first
+([local commits](workspace.md#local-commits)), and `origin/<branch>` is the server's branch as last fetched, also for `pyn log` and
+`pyn diff`. A git home reads at a revision with git's own syntax, so `pyn log --ref` is refused there.

@@ -1,6 +1,6 @@
 //! `pyn log` on a git repository compared with the real `git log` on the same repository: formats, revision
 //! ranges, filters and diff output, on SHA-1 and SHA-256 repositories with merges, several authors and fixed dates.
-//! Real git is the oracle in these tests only.
+//! Real git is the oracle in these tests only; the tests on [`side_merge`] start no git.
 
 use crate::gitsrv;
 use crate::oracle;
@@ -535,6 +535,90 @@ fn ranges_with_a_path_match_git_without_merges_on_the_excluded_side() {
             f.same(args);
         }
     });
+}
+
+/// A repository made by pyn alone: from `root`, `side` sets `p` to 1 (`side one`) and back to 0 (`side two`); `main`
+/// has `main one` (tagged `noted`) and `main two`, which leave `p` alone; `topic` merges `side` into `main one`, then
+/// sets `p` to 2.
+fn side_merge() -> Fixture {
+    let tmp = tempdir().unwrap();
+    let repo = pyn_git::canonicalize(tmp.path()).unwrap().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let f = Fixture {
+        _tmp: tmp,
+        repo,
+        format: "sha1",
+    };
+    let at = |tick: u32, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pyn"));
+        c.current_dir(&f.repo)
+            .args(args)
+            .env_clear()
+            .env("PATH", path_env())
+            .env("HOME", f.repo.parent().unwrap());
+        let date = format!("17000000{tick:02} +0000");
+        identity(&mut c, ("Ann", "ann@example.com"), &date);
+        let out = c.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "pyn {args:?}: {stderr}");
+    };
+    let commit = |tick: u32, path: &str, text: &str, message: &str| {
+        f.write(path, text.as_bytes());
+        at(tick, &["add", path]);
+        at(tick, &["commit", "-q", "-m", message]);
+    };
+    at(0, &["init-git", "-q", "-b", "main"]);
+    commit(0, "p", "0\n", "root");
+    at(0, &["switch", "-q", "-c", "side"]);
+    commit(10, "p", "1\n", "side one");
+    commit(20, "p", "0\n", "side two");
+    at(20, &["switch", "-q", "main"]);
+    commit(30, "q", "1\n", "main one");
+    at(30, &["tag", "-a", "noted", "-m", "note"]);
+    at(30, &["switch", "-q", "-c", "topic"]);
+    at(40, &["merge", "--no-ff", "-m", "merge side", "side"]);
+    commit(50, "p", "2\n", "topic");
+    at(50, &["switch", "-q", "main"]);
+    commit(60, "q", "2\n", "main two");
+    f
+}
+
+// The logs of [`side_merge`], recorded by hand with git 2.56.0 on the same history.
+const TOPIC: &str = "32677177b0a4adc4af23181bf7881feea88fd19f topic\n";
+const SIDE: &str = "a532d2584820c2a17f98dd97dd04660d33232989 side two\n\
+                    edabe9e32d2ea9ec8f246e9e0f8aa4368f64aa25 side one\n";
+
+#[test]
+fn a_path_limit_follows_a_merge_into_an_excluded_commit_the_range_names() {
+    let f = side_merge();
+    for range in [
+        &["^main~1", "topic"][..],
+        &["main~1..topic"],
+        &["^noted", "topic"],
+        &["^main", "^main~1", "topic"],
+        &["main...topic"],
+    ] {
+        let run = |cmd: &str, flags: &[&str]| {
+            let (code, out, err) = f.pyn_cmd(cmd, &f.repo, &[flags, range, &["--", "p"]].concat());
+            assert_eq!(code, 0, "{cmd} {range:?}: {err}");
+            out
+        };
+        assert_eq!(run("log", &["--format=%H %s"]), TOPIC, "{range:?}");
+        let graph = run("log", &["--graph", "--format=%H %s"]);
+        assert_eq!(graph, format!("* {TOPIC}"), "{range:?}");
+        assert_eq!(run("shortlog", &["-s"]), "     1\tAnn\n", "{range:?}");
+    }
+}
+
+#[test]
+fn a_path_limit_follows_no_merge_into_an_unnamed_ancestor_of_the_excluded_commit() {
+    let f = side_merge();
+    for range in [&["^main", "topic"][..], &["main..topic"]] {
+        let args = [&["--format=%H %s"][..], range, &["--", "p"]].concat();
+        let (code, out, err) = f.pyn(&f.repo, &args);
+        assert_eq!(code, 0, "{range:?}: {err}");
+        assert_eq!(out, format!("{TOPIC}{SIDE}"), "{range:?}");
+    }
 }
 
 #[test]

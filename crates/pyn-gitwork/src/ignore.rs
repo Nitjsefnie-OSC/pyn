@@ -70,15 +70,7 @@ impl Rule {
         } else {
             rel
         };
-        if fold {
-            wildmatch::matches(
-                &self.pattern.to_ascii_lowercase(),
-                &text.to_ascii_lowercase(),
-                !self.basename,
-            )
-        } else {
-            wildmatch::matches(&self.pattern, text, !self.basename)
-        }
+        wildmatch::matches_fold(&self.pattern, text, !self.basename, fold)
     }
 }
 
@@ -237,6 +229,32 @@ mod tests {
         let rules = vec![Level::new(b"", parse_rules(b"README\n"))];
         assert!(!Ignore::default().is_ignored(&rules, b"readme", false));
         assert!(Ignore::new(vec![], vec![], true).is_ignored(&rules, b"readme", false));
+    }
+
+    // Recorded by hand with git 2.56.0, `git -c core.ignoreCase=true check-ignore`.
+    #[test]
+    fn case_folding_lowercases_the_name_and_keeps_brackets_as_written() {
+        let ignore = Ignore::new(vec![], vec![], true);
+        for (rule, path, want) in [
+            ("[[:upper:]]x", "ax", true),
+            ("[[:upper:]]x", "Ax", true),
+            ("[[:upper:]]x", "1x", false),
+            ("[ABC]x", "ax", false),
+            ("[ABC]x", "Ax", false),
+            ("[abc]x", "Ax", true),
+            ("[[:DIGIT:]]x", "1x", false),
+            ("[A-C]x", "ax", true),
+            ("[A-C]x", "Bx", true),
+            ("[A-C]x", "dx", false),
+            ("[!ABC]x", "Ax", true),
+            ("[!A-C]x", "Bx", false),
+            ("[!a]x", "Ax", false),
+            ("Out/*.LOG", "OUT/a.Log", true),
+        ] {
+            let rules = [Level::new(b"", parse_rules(rule.as_bytes()))];
+            let got = ignore.is_ignored(&rules, path.as_bytes(), false);
+            assert_eq!(got, want, "{rule} on {path}");
+        }
     }
 
     #[test]

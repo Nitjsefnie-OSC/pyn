@@ -49,6 +49,7 @@ pub struct Log<'a> {
     queue: BinaryHeap<Queued>,
     seen: HashSet<ObjectId>,
     hidden: HashSet<ObjectId>,
+    excluded: HashSet<ObjectId>,
     next_seq: u64,
     first_parent: bool,
     skipped_to: HashMap<ObjectId, ObjectId>,
@@ -59,7 +60,8 @@ impl Repo {
         self.log_hiding(start, HashSet::new(), spec)
     }
 
-    /// Like [`Repo::log`], skipping `hidden`, which must be closed under ancestry.
+    /// Like [`Repo::log`], skipping `hidden`, which must be closed under ancestry. With a path limit, also name the
+    /// excluded commits with [`Log::excluding`].
     pub fn log_hiding(
         &self,
         start: &[ObjectId],
@@ -72,6 +74,7 @@ impl Repo {
             queue: BinaryHeap::new(),
             seen: HashSet::new(),
             hidden,
+            excluded: HashSet::new(),
             next_seq: 0,
             first_parent: false,
             skipped_to: HashMap::new(),
@@ -87,6 +90,12 @@ impl Log<'_> {
     /// Follows only the first parent of each commit, as `--first-parent`.
     pub fn first_parent_only(&mut self) {
         self.first_parent = true;
+    }
+
+    /// Names the hidden commits the range excludes itself (`X` of `^X`, the merge bases of `A...B`), not their ancestors:
+    /// path simplification follows a merge into one of these, as in git, and into no other hidden commit.
+    pub fn excluding(&mut self, named: impl IntoIterator<Item = ObjectId>) {
+        self.excluded.extend(named);
     }
 
     /// The commit a parent link stands for once path simplification has skipped the commits that changed nothing.
@@ -165,7 +174,7 @@ impl Log<'_> {
         for p in &parents {
             if self.touches(&entry.commit.tree, Some(p))? {
                 all_same = false;
-            } else if !self.hidden.contains(p) {
+            } else if !self.hidden.contains(p) || self.excluded.contains(p) {
                 same_as = Some(*p);
                 break;
             }

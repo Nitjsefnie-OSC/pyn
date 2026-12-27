@@ -6,10 +6,13 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{Env, REPO, start};
+use common::{Env, REPO, start, start_with_repo_and_accounts};
 
 fn seeded() -> (Env, PathBuf) {
-    let env = start();
+    seeded_in(start())
+}
+
+fn seeded_in(env: Env) -> (Env, PathBuf) {
     env.seed("alice", "Source/a.cpp", "one", None);
     let ws = env.dir("ws");
     let source = env.source(REPO);
@@ -317,4 +320,69 @@ fn log_from_head_lists_the_unpushed_commits() {
     assert_eq!(short.lines().count(), 3, "{short}");
     let table = env.ok(&ws, "alice", &["log", "HEAD"]);
     assert_eq!(table.matches("(local)").count(), 2, "{table}");
+}
+
+/// `pushed` as last fetched, `mine` on top of it here, and `theirs` pushed since from another workspace.
+fn behind_the_server() -> (Env, PathBuf) {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    commit(&env, &ws, "Source/a.cpp", "three", "mine");
+    let other = env.dir("other");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), other.to_str().unwrap()],
+    );
+    commit(&env, &other, "Source/a.cpp", "four", "theirs");
+    env.ok(&other, "alice", &["push"]);
+    (env, ws)
+}
+
+// What git 2.56 prints on an equal repository, recorded by hand, with the server and without it.
+#[test]
+fn show_reads_a_remote_tracking_name_at_the_fetched_tip() {
+    let (env, ws) = behind_the_server();
+    let table: [(&[&str], &str); 4] = [
+        (
+            &["--format=%s", "--name-status", "origin/main"],
+            "pushed\n\nM\tSource/a.cpp\n",
+        ),
+        (
+            &["--format=%s", "--name-status", "origin/main~1"],
+            "seed\n\nA\tSource/a.cpp\n",
+        ),
+        (&["origin/main:Source/a.cpp"], "two"),
+        (&["origin/main~1:Source/a.cpp"], "one"),
+    ];
+    for server in [env.url.as_str(), "http://127.0.0.1:1"] {
+        for (args, printed) in table {
+            let args = [&["show"], args].concat();
+            let out = env.run_with_vars(&ws, "alice", &args, "UTC", &[("PYN_SERVER", server)]);
+            assert!(out.status.success(), "{server} {args:?}: {out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), printed, "{args:?}");
+        }
+    }
+    let get = ["get", "Source/a.cpp", "--commit", "origin/main"];
+    assert_eq!(env.ok(&ws, "alice", &get), "two");
+}
+
+#[test]
+fn show_of_a_remote_tracking_name_keeps_what_the_server_adds() {
+    let (env, ws) = seeded_in(start_with_repo_and_accounts(&["alice"]));
+    let renamed = env.run_stdin(
+        &env.dir("home"),
+        "alice",
+        &["account", "rename", "alicia", "--yes", "--password-stdin"],
+        "correct horse battery\n",
+    );
+    assert!(renamed.status.success(), "{renamed:?}");
+    let show = |rev: &str| env.ok(&ws, "alicia", &["show", "--show-signature", rev]);
+    let ids = env.ok(&ws, "alicia", &["log", "--format=%H", "HEAD"]);
+    let by_name = show("origin/main");
+    assert!(
+        by_name.contains("Author: alicia (written as alice) <"),
+        "{by_name}"
+    );
+    assert_eq!(by_name, show(ids.trim()));
 }

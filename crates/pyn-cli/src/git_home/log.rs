@@ -312,6 +312,8 @@ fn parse_rev(git: &GitHome, arg: &str) -> Result<Option<Rev>> {
 struct Selection {
     include: Vec<ObjectId>,
     hidden: HashSet<ObjectId>,
+    /// The commits of `hidden` the range names, for a path limit.
+    excluded: Vec<ObjectId>,
     paths: Vec<String>,
 }
 
@@ -372,18 +374,25 @@ fn select(
     }
     paths.extend(dashed);
     let given = !revs.is_empty();
-    let (mut include, mut hidden) = (Vec::new(), HashSet::new());
+    let (mut include, mut hidden, mut excluded) = (Vec::new(), HashSet::new(), Vec::new());
     for rev in revs {
         match rev {
             Rev::Include(id) => include.push(id),
-            Rev::Hide(id) => hidden.extend(git.reachable(&id)?),
+            Rev::Hide(id) => {
+                hidden.extend(git.reachable(&id)?);
+                excluded.push(id);
+            }
             Rev::Range(a, b) => {
                 hidden.extend(git.reachable(&a)?);
+                excluded.push(a);
                 include.push(b);
             }
             Rev::Symmetric(a, b) => {
                 let (from_a, from_b) = (git.reachable(&a)?, git.reachable(&b)?);
                 hidden.extend(from_a.intersection(&from_b).copied());
+                if !paths.is_empty() {
+                    excluded.extend(git.merge_bases(&a, &b)?);
+                }
                 include.extend([a, b]);
             }
         }
@@ -396,6 +405,7 @@ fn select(
     Ok(Selection {
         include,
         hidden,
+        excluded,
         paths,
     })
 }
@@ -672,6 +682,7 @@ pub(super) fn log(
     let mut walk = git
         .repo
         .log_hiding(&selection.include, selection.hidden, walk_spec)?;
+    walk.excluding(selection.excluded);
     if args.first_parent {
         walk.first_parent_only();
     }

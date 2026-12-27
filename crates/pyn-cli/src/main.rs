@@ -3889,6 +3889,7 @@ fn run(cli: Cli) -> Result<()> {
                     base.commit = recorded;
                 }
                 let history = base.history.take();
+                let found = base.found.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
                         take_over,
@@ -3915,6 +3916,14 @@ fn run(cli: Cli) -> Result<()> {
                     _ => false,
                 };
                 let edited = ws.is_some() && !explicit && !committed && tracked && !unmodified;
+                // The server grants the lock at once by the number alone, whatever content the copy is of.
+                let replaced = match (&ws, &found) {
+                    (Some(w), Some(r)) if unmodified || edited => {
+                        let there = (r.id, r.content.as_str());
+                        lines::is_replaced(w, &path, w.load_state()?.get(&path), there)?
+                    }
+                    _ => false,
+                };
                 let (taken, forwarded) = match take(base) {
                     Err(e) if (unmodified || edited) && is_stale_base(&e) => {
                         match server_head_revision(&backend, &path)?
@@ -3941,6 +3950,7 @@ fn run(cli: Cli) -> Result<()> {
                         };
                         (Ok(lock), head.filter(|_| differs))
                     }
+                    Ok(lock) if replaced => (Ok(lock), found.filter(|r| !r.deleted)),
                     taken => (taken, None),
                 };
                 let l = taken
@@ -3991,7 +4001,13 @@ fn run(cli: Cli) -> Result<()> {
                     let updated =
                         unmodified && sync::fast_forward_unmodified(&backend, w, head, &l)?;
                     sync::after_lock(w, &path)?;
-                    let known = w.load_state()?.get(&path).and_then(|k| k.revision);
+                    let state = w.load_state()?;
+                    let mut known = state.get(&path).and_then(|k| k.revision);
+                    let there = (head.id, head.content.as_str());
+                    if !updated && lines::is_replaced(w, &path, state.get(&path), there)? {
+                        stale_edit::forget_revision(w, &path)?;
+                        known = Some(0);
+                    }
                     if updated {
                         if !json_out::on() {
                             println!(
@@ -6782,6 +6798,8 @@ struct LockBase {
     revision: Option<u64>,
     /// The history of the path on the branch, when finding the commit read it whole.
     history: Option<Vec<api::Revision>>,
+    /// The revision that `commit` made, when it was looked up by its number.
+    found: Option<api::Revision>,
 }
 
 impl LockBase {
@@ -6799,14 +6817,16 @@ impl LockBase {
         };
         Ok(match found {
             Some(r) => Self {
-                commit: Some(r.commit),
+                commit: Some(r.commit.clone()),
                 revision: None,
                 history,
+                found: Some(r),
             },
             None => Self {
                 commit: None,
                 revision: Some(rev),
                 history,
+                found: None,
             },
         })
     }

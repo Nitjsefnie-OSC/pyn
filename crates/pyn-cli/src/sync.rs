@@ -1035,9 +1035,13 @@ pub fn status(
         }
         if let Some(m) = resolve.get(path).filter(|_| changed) {
             needs_resolve += 1;
+            let base = match m.base {
+                0 => "no server revision".to_string(),
+                base => format!("r{base}"),
+            };
             notes.push(format!(
-                "needs resolve: edited on r{}, locked at r{}",
-                m.base, m.head
+                "needs resolve: edited on {base}, locked at r{}",
+                m.head
             ));
             states.push("needs_resolve");
         }

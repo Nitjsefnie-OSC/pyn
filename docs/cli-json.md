@@ -127,16 +127,17 @@ without `--check` has no `--json` document.
 
 ### `lock` on a copy edited on an older revision
 
-When the workspace copy has changes and the server has a newer revision, `lock` takes the lock at the head and never asks
-with `--json`. Without `--keep-mine` or `--take-theirs` it leaves the changes in place and adds `needs_resolve`, exit `0`:
+When the workspace copy has changes and the server has a newer revision, or other content under the copy's own number
+(a server restored from a backup gives numbers out again), `lock` takes the lock at the head and never asks with `--json`.
+Without `--keep-mine` or `--take-theirs` it leaves the changes in place and adds `needs_resolve`, exit `0`:
 
 ```json
 {"version": 1, "lock": {"path": "Content/m.umap", "owner": "alice", "acquired_at": "...", "expires_at": "..."}, "needs_resolve": {"base": 3, "head": 4}}
 ```
 
-`base` is the revision the changes build on and `head` the one the lock was taken at. `lock --keep-mine <path>` adds
-`"kept": "mine"` (the copy is recorded at the head and stays modified); `lock --take-theirs <path>` adds `"kept": "theirs"` and
-`"set_aside"`, the repository path the changes were moved to (`<path>.mine`). An unchanged copy that is behind is brought
+`base` is the revision the changes build on, `0` for none of the server's, and `head` the one the lock was taken at.
+`lock --keep-mine <path>` adds `"kept": "mine"` (the copy is recorded at the head and stays modified);
+`lock --take-theirs <path>` adds `"kept": "theirs"` and `"set_aside"`, the repository path the changes were moved to (`<path>.mine`). An unchanged copy that is behind is brought
 up to date and gets none of these fields.
 
 ### `branch`

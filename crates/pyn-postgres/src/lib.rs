@@ -58,6 +58,7 @@ mod history;
 mod history_migration;
 mod import;
 mod listing;
+mod merge_bases;
 mod migrate;
 mod newer_values;
 mod num;
@@ -235,6 +236,17 @@ const ANCESTORS: &str = "WITH RECURSIVE anc(id) AS (
         SELECT $1::text WHERE $1::text IS NOT NULL
         UNION
         SELECT p FROM anc JOIN commits c ON c.repo = $2 AND c.id = anc.id CROSS JOIN LATERAL unnest(c.parents) AS p
+    )";
+
+/// `ANCESTORS` not walked below the oldest of the commits `$3`: a parent's number is lower than its child's.
+const ANCESTORS_DOWN_TO: &str = "WITH RECURSIVE low(seq) AS (
+        SELECT COALESCE(min(seq), 0) FROM commits WHERE repo = $2 AND id = ANY($3)
+    ),
+    anc(id) AS (
+        SELECT $1::text
+        UNION
+        SELECT p FROM anc JOIN commits c ON c.repo = $2 AND c.id = anc.id AND c.seq > (SELECT seq FROM low)
+            CROSS JOIN LATERAL unnest(c.parents) AS p
     )";
 
 pub(crate) fn object_id(hex: &str, what: &str) -> Result<ObjectId> {
@@ -1677,11 +1689,11 @@ async fn is_ancestor_in(
     descendant: &ObjectId,
 ) -> Result<bool> {
     sqlx::query_scalar(AssertSqlSafe(format!(
-        "{ANCESTORS} SELECT EXISTS (SELECT 1 FROM anc WHERE id = $3)"
+        "{ANCESTORS_DOWN_TO} SELECT EXISTS (SELECT 1 FROM anc WHERE id = ANY($3))"
     )))
     .bind(descendant.to_hex())
     .bind(repo.as_str())
-    .bind(ancestor.to_hex())
+    .bind(vec![ancestor.to_hex()])
     .fetch_one(&mut **tx)
     .await
     .map_err(db)
@@ -3711,33 +3723,7 @@ impl MetadataStore for PgMetadataStore {
         a: &ObjectId,
         b: &ObjectId,
     ) -> Result<Vec<ObjectId>> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "WITH RECURSIVE
-             from_a(id) AS (
-                 SELECT $1::text
-                 UNION
-                 SELECT p FROM from_a JOIN commits c ON c.repo = $3 AND c.id = from_a.id CROSS JOIN LATERAL unnest(c.parents) AS p
-             ),
-             from_b(id) AS (
-                 SELECT $2::text
-                 UNION
-                 SELECT p FROM from_b JOIN commits c ON c.repo = $3 AND c.id = from_b.id CROSS JOIN LATERAL unnest(c.parents) AS p
-             ),
-             common(id) AS (SELECT id FROM from_a INTERSECT SELECT id FROM from_b),
-             shadowed(id) AS (
-                 SELECT p FROM common JOIN commits c ON c.repo = $3 AND c.id = common.id CROSS JOIN LATERAL unnest(c.parents) AS p
-                 UNION
-                 SELECT p FROM shadowed JOIN commits c ON c.repo = $3 AND c.id = shadowed.id CROSS JOIN LATERAL unnest(c.parents) AS p
-             )
-             SELECT id FROM common WHERE id NOT IN (SELECT id FROM shadowed) ORDER BY id COLLATE \"C\"",
-        )
-        .bind(a.to_hex())
-        .bind(b.to_hex())
-        .bind(repo.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
-        ids.iter().map(|i| object_id(i, "commit id")).collect()
+        merge_bases::merge_bases(&self.pool, repo, a, b).await
     }
 
     async fn list_branches(&self, repo: &RepoId) -> Result<Vec<Branch>> {
@@ -4302,11 +4288,11 @@ impl MetadataStore for PgMetadataStore {
         descendant: &ObjectId,
     ) -> Result<bool> {
         sqlx::query_scalar(AssertSqlSafe(format!(
-            "{ANCESTORS} SELECT EXISTS (SELECT 1 FROM anc WHERE id = $3)"
+            "{ANCESTORS_DOWN_TO} SELECT EXISTS (SELECT 1 FROM anc WHERE id = ANY($3))"
         )))
         .bind(descendant.to_hex())
         .bind(repo.as_str())
-        .bind(ancestor.to_hex())
+        .bind(vec![ancestor.to_hex()])
         .fetch_one(&self.pool)
         .await
         .map_err(db)
@@ -4320,7 +4306,7 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<HashSet<ObjectId>> {
         let wanted: Vec<String> = commits.iter().map(ObjectId::to_hex).collect();
         let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
-            "{ANCESTORS} SELECT id FROM anc WHERE id = ANY($3) LIMIT $4"
+            "{ANCESTORS_DOWN_TO} SELECT id FROM anc WHERE id = ANY($3) LIMIT $4"
         )))
         .bind(descendant.to_hex())
         .bind(repo.as_str())

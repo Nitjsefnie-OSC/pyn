@@ -33,9 +33,11 @@ pub(crate) async fn read(
         out.unindexed.insert(object_id(&id, "commit id")?);
     }
 
+    let never = never_written(conn, repo, &spellings).await?;
     let prefixes: HashSet<String> = spellings
         .values()
         .flatten()
+        .filter(|p| !never.contains(p.as_str()))
         .flat_map(|p| tree_index::prefixes(p.as_str()))
         .collect();
     let rows: Vec<(String, i64)> =
@@ -169,6 +171,27 @@ pub(crate) async fn read(
         }
     }
     Ok(out)
+}
+
+/// Those of the paths that no commit has a version of; none while the version counts are behind the last commit.
+async fn never_written(
+    conn: &mut PgConnection,
+    repo: &RepoId,
+    spellings: &BTreeMap<String, Vec<RepoPath>>,
+) -> Result<HashSet<String>> {
+    let paths: Vec<&str> = spellings.values().flatten().map(RepoPath::as_str).collect();
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT t.path FROM UNNEST($2::text[]) AS t(path)
+         WHERE EXISTS (SELECT 1 FROM derived_filled f WHERE f.repo = $1 AND f.kind = 'path_versions'
+                       AND f.at >= COALESCE((SELECT last FROM repo_commits WHERE repo = $1), 0))
+           AND NOT EXISTS (SELECT 1 FROM path_versions v WHERE v.repo = $1 AND v.path = t.path)",
+    )
+    .bind(repo.as_str())
+    .bind(paths)
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    Ok(found.into_iter().collect())
 }
 
 /// Those of the `(root tree, path)` in `wanted` that name a file, with a query for each level of folders.

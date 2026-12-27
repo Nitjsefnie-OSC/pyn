@@ -39,22 +39,20 @@ impl RepoService {
         {
             return Ok(Vec::new());
         }
-        let contained: HashSet<RevisionId> = self
-            .history_on(branch, path)
-            .await?
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
         let mine = self.head_of(branch).await?;
         let held = match &mine {
             Some(head) => self.head_file(head, path).await?,
             None => None,
         };
+        let held_revision = held.as_ref().and_then(|h| h.revision.as_ref());
         let mut branches = self.meta.list_branches(&self.repo).await?;
         branches.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut found = Vec::new();
+        let mut theirs = Vec::new();
         for other in branches.iter().filter(|b| b.name != branch) {
             let Some(head) = &other.head else { continue };
+            if Some(head) == mine.as_ref() {
+                continue;
+            }
             let mut file = self.file_state(head, path).await?;
             // A removal no revision records is one the two branches split over.
             if file.is_none()
@@ -74,7 +72,30 @@ impl RepoService {
                     }
                 }
             }
-            let Some(mut file) = file else { continue };
+            let Some(file) = file else { continue };
+            // The version this branch is at needs no history read.
+            if !file.deleted
+                && file.number().is_some()
+                && file.number() == held_revision.map(|r| r.id)
+            {
+                continue;
+            }
+            theirs.push((other, head, file));
+        }
+        let numbered: Vec<ObjectId> = theirs
+            .iter()
+            .filter_map(|(_, _, f)| f.revision.as_ref().map(|r| r.commit))
+            .collect();
+        let contained = match &mine {
+            Some(mine) if !numbered.is_empty() => {
+                self.meta
+                    .ancestors_among(&self.repo, &numbered, mine)
+                    .await?
+            }
+            _ => HashSet::new(),
+        };
+        let mut found = Vec::new();
+        for (other, head, mut file) in theirs {
             if !self
                 .lacks(&mine, &held, &contained, head, &mut file)
                 .await?
@@ -118,12 +139,12 @@ impl RepoService {
         &self,
         mine: &Option<ObjectId>,
         held: &Option<crate::types::HeadFile>,
-        contained: &HashSet<RevisionId>,
+        contained: &HashSet<ObjectId>,
         theirs: &ObjectId,
         file: &mut FileAt,
     ) -> Result<bool> {
-        if let Some(id) = file.number() {
-            return Ok(!contained.contains(&id));
+        if let Some(r) = &file.revision {
+            return Ok(!contained.contains(&r.commit));
         }
         if !file.deleted {
             let same = held

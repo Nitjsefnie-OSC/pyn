@@ -392,6 +392,22 @@ impl World {
                 .await;
                 took
             }
+            Op::PushNew => {
+                let mut batch = Batch::new();
+                let id = self.blob(&mut batch, format!("new {}", self.made));
+                self.files
+                    .insert(format!("Content/new{}.umap", self.made), id);
+                self.commit(&mut batch);
+                self.push(batch).await
+            }
+            Op::LockBehind => {
+                if sample == 0 {
+                    let branch = json!({"name": "behind", "start": self.deep.unwrap().to_hex()});
+                    self.json("POST", &format!("{REPO}/branches"), Some(&branch))
+                        .await;
+                }
+                Box::pin(self.run(Op::Lock, sample)).await
+            }
             Op::Upload => {
                 let body = format!("uploaded {} {sample}", self.made).into_bytes();
                 let uri = format!("{REPO}/objects");
@@ -415,6 +431,10 @@ enum Op {
     Authors,
     Push,
     Lock,
+    /// A lock while another branch is at the far back commit.
+    LockBehind,
+    /// A push adding an exclusive file, without a lock, to a folder as old as the history.
+    PushNew,
     Upload,
 }
 
@@ -444,7 +464,7 @@ fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> C
 }
 
 fn cases() -> Vec<Case> {
-    use Op::{Authors, Get, Lock, Push, Upload};
+    use Op::{Authors, Get, Lock, LockBehind, Push, PushNew, Upload};
     vec![
         case("open the root folder", Get("/tree"), None),
         case("open a folder", Get("/tree?path=Source/m00"), None),
@@ -502,6 +522,9 @@ fn cases() -> Vec<Case> {
         case("list files", Get("/files?limit=200"), None),
         case("snapshot page", Get("/snapshot?limit=200"), None),
         case("repository summary", Get("/summary"), None),
+        case("push a new exclusive file without a lock", PushNew, None),
+        // Last, as the branch it makes stays.
+        case("lock a file with a branch behind", LockBehind, None),
     ]
 }
 

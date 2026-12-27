@@ -616,25 +616,69 @@ fn what_the_server_does_not_have_is_published_before_the_merge_is_concluded() {
 #[test]
 fn a_merge_on_a_deleted_branch_that_a_push_cannot_bring_back_names_no_push() {
     let path = "Content/new.obj";
-    for (from_here, why) in [
-        (true, "must be a child of a commit"),
-        (false, "non-fast-forward"),
+    let (env, ws, direct) = seeded();
+    env.server_branch(&ws, "alice", "feature");
+    teammate_on_feature(&env, "Source/b.cpp");
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&direct, "alice", &["push", "origin", "--delete", "feature"]);
+    env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+    add_on_topic(&env, &ws, "feature", path);
+    commit(&env, &ws, path, "ours\n");
+    stop_and_choose(&env, &ws, path, "--ours");
+
+    can_only_be_given_up(&env, &ws, "merge", "non-fast-forward");
+    assert_eq!(read(&ws, path), "ours\n");
+}
+
+#[test]
+fn a_merge_on_a_branch_the_server_lacks_is_concluded_after_the_commands_the_refusal_names() {
+    let path = "Content/new.obj";
+    // Whether this workspace deletes `feature`, where it had one, and whether its commit was pushed before.
+    for (deleted_here, pushed) in [
+        (None, false),
+        (Some(true), false),
+        (Some(true), true),
+        (Some(false), false),
+        (Some(false), true),
     ] {
+        let state = format!("{deleted_here:?}, {pushed}");
         let (env, ws, direct) = seeded();
-        env.server_branch(&ws, "alice", "feature");
-        if !from_here {
-            teammate_on_feature(&env, "Source/b.cpp");
-            env.ok(&ws, "alice", &["fetch"]);
+        match deleted_here {
+            None => drop(env.ok(&ws, "alice", &["switch", "-c", "feature"])),
+            Some(_) => env.server_branch(&ws, "alice", "feature"),
         }
-        let deletes = if from_here { &ws } else { &direct };
-        env.ok(deletes, "alice", &["push", "origin", "--delete", "feature"]);
-        env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
         add_on_topic(&env, &ws, "feature", path);
         commit(&env, &ws, path, "ours\n");
-        stop_and_choose(&env, &ws, path, "--ours");
+        if pushed {
+            env.ok(&ws, "alice", &["push"]);
+        }
+        if let Some(here) = deleted_here {
+            let deletes = if here { &ws } else { &direct };
+            env.ok(deletes, "alice", &["push", "origin", "--delete", "feature"]);
+        }
+        env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+        stop_and_choose(&env, &ws, path, "--theirs");
 
-        can_only_be_given_up(&env, &ws, "merge", why);
-        assert_eq!(read(&ws, path), "ours\n", "{why}");
+        let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+        let named = refused.split('`').skip(1).step_by(2);
+        for command in named.filter(|c| c.starts_with("pyn ")) {
+            let args: Vec<&str> = command.split(' ').skip(1).collect();
+            let out = env.run(&ws, "alice", &args);
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "{state}: {refused}\n`{command}`: {why}"
+            );
+        }
+        stop_and_choose(&env, &ws, path, "--theirs");
+        env.ok(&ws, "alice", &["lock", path]);
+        env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(
+            in_a_fresh_clone(&env, "feature", path),
+            "topic\n",
+            "{state}"
+        );
     }
 }
 

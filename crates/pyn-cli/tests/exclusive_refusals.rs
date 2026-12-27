@@ -797,3 +797,268 @@ fn a_server_commit_at_a_deleted_path_names_pyn_lock() {
     env.ok(&ws, "alice", &["commit", "-m", "x"]);
     assert_eq!(env.ok(&ws, "alice", &["get", MAP]), "unrelated");
 }
+
+const POLICY: &str = ".pyn/pyn.toml";
+const SHARED: &str = "[meta]\ndefault = \"shared\"\n";
+
+/// A server whose policy makes `exclusive` so, with the map at r1, and a workspace of it.
+fn with_policy(exclusive: Option<&str>) -> (Env, PathBuf) {
+    let env = start();
+    let rules = match exclusive {
+        Some(folder) => format!("{SHARED}[exclusive]\npaths = [\"{folder}\"]\n"),
+        None => SHARED.to_string(),
+    };
+    env.seed("alice", POLICY, &rules, None);
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "ws", &[]);
+    (env, ws)
+}
+
+fn change_policy(env: &Env, rules: &str) {
+    env.ok(&env.dir("seed"), "alice", &["lock", POLICY]);
+    env.seed("alice", POLICY, rules, Some(1));
+}
+
+/// Why the server lacks the branch `work` that the workspace is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lacks {
+    NeverPushed,
+    DeletedHere,
+    DeletedElsewhere,
+}
+
+const LACKS: [Lacks; 3] = [
+    Lacks::NeverPushed,
+    Lacks::DeletedHere,
+    Lacks::DeletedElsewhere,
+];
+
+impl Lacks {
+    /// Puts `ws` on `work`; `change` is what it does before the server loses the branch.
+    fn begin(self, env: &Env, ws: &Path, change: impl FnOnce()) {
+        match self {
+            Lacks::NeverPushed => drop(env.ok(ws, "alice", &["switch", "-c", "work"])),
+            _ => env.server_branch(ws, "alice", "work"),
+        }
+        change();
+        match self {
+            Lacks::NeverPushed => {}
+            Lacks::DeletedHere => {
+                env.ok(ws, "alice", &["push", "origin", "--delete", "work"]);
+            }
+            Lacks::DeletedElsewhere => {
+                env.ok(&env.dir("seed"), "alice", &["branch", "-D", "work"]);
+            }
+        }
+    }
+
+    fn push(self) -> &'static [&'static str] {
+        match self {
+            Lacks::NeverPushed => &["push", "--set-upstream", "origin", "work"],
+            _ => &["push"],
+        }
+    }
+}
+
+/// Runs every command that a refusal names, in order; each has to work.
+fn follow(env: &Env, ws: &Path, refused: &str) {
+    let named: Vec<&str> = (refused.split('`').skip(1).step_by(2))
+        .filter(|s| s.starts_with("pyn "))
+        .collect();
+    assert!(!named.is_empty(), "{refused}");
+    for command in named {
+        let words = command.split(' ').skip(1);
+        let args: Vec<&str> = words.map(|w| if w == "<path>" { MAP } else { w }).collect();
+        let out = env.run(ws, "alice", &args);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{refused}\n`{command}`: {why}");
+    }
+}
+
+fn commit_map(env: &Env, ws: &Path, text: &str) {
+    write(ws, MAP, text);
+    env.ok(ws, "alice", &["add", MAP]);
+    env.ok(ws, "alice", &["commit", "-m", text]);
+}
+
+fn map_on_work(env: &Env) -> String {
+    let fresh = clone_with(env, "fresh", &[]);
+    env.ok(&fresh, "alice", &["switch", "work"]);
+    read(&fresh, MAP)
+}
+
+/// The server judges the push of a branch it lacks by the policy at the commit it starts from, and grants locks by the
+/// default branch's.
+#[test]
+fn a_branch_from_before_its_file_was_shared_is_pushed_by_the_commands_the_refusal_names() {
+    for lacks in LACKS {
+        let (env, ws) = with_policy(Some("Content/"));
+        env.seed("alice", MAP, "map one", None);
+        env.ok(&ws, "alice", &["pull"]);
+        lacks.begin(&env, &ws, || {});
+        change_policy(&env, SHARED);
+        env.ok(&ws, "alice", &["fetch"]);
+        commit_map(&env, &ws, "map edited");
+
+        let refused = env.fails(&ws, "alice", lacks.push());
+        assert!(refused.contains("lock required"), "{lacks:?}: {refused}");
+        follow(&env, &ws, &refused);
+        env.ok(&ws, "alice", lacks.push());
+        assert_eq!(map_on_work(&env), "map edited", "{lacks:?}");
+    }
+}
+
+#[test]
+fn a_branch_pushed_from_another_one_is_published_by_the_commands_the_refusal_names() {
+    let (env, ws) = with_policy(Some("Content/"));
+    env.seed("alice", MAP, "map one", None);
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["switch", "-c", "work"]);
+    commit_map(&env, &ws, "map edited");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    change_policy(&env, SHARED);
+
+    let push = ["push", "origin", "work"];
+    let refused = env.fails(&ws, "alice", &push);
+    follow(&env, &ws, &refused);
+    env.ok(&ws, "alice", &push);
+    assert_eq!(map_on_work(&env), "map edited");
+}
+
+/// The server grants the lock only for the default branch's version until it has the branch.
+#[test]
+fn a_branch_with_another_version_than_the_default_one_is_pushed_by_the_commands_the_refusal_names()
+{
+    for lacks in LACKS {
+        let (env, ws) = with_policy(Some("Content/"));
+        env.seed("alice", MAP, "map one", None);
+        env.ok(&ws, "alice", &["pull"]);
+        lacks.begin(&env, &ws, || {
+            if lacks != Lacks::NeverPushed {
+                env.ok(&ws, "alice", &["lock", MAP]);
+                commit_map(&env, &ws, "map pushed");
+                env.ok(&ws, "alice", &["push"]);
+            }
+        });
+        if lacks == Lacks::NeverPushed {
+            env.seed("alice", MAP, "map two", Some(1));
+            env.ok(&ws, "alice", &["fetch"]);
+        }
+        commit_map(&env, &ws, "map edited");
+
+        let refused = env.fails(&ws, "alice", lacks.push());
+        follow(&env, &ws, &refused);
+        env.ok(&ws, "alice", lacks.push());
+        assert_eq!(map_on_work(&env), "map edited", "{lacks:?}");
+    }
+}
+
+#[test]
+fn a_deleted_branch_needs_no_lock_for_what_was_pushed_under_one() {
+    for lacks in [Lacks::DeletedHere, Lacks::DeletedElsewhere] {
+        for more in [false, true] {
+            let (env, ws) = with_policy(Some("Content/"));
+            env.seed("alice", MAP, "map one", None);
+            env.ok(&ws, "alice", &["pull"]);
+            lacks.begin(&env, &ws, || {
+                env.ok(&ws, "alice", &["lock", MAP]);
+                commit_map(&env, &ws, "map edited");
+                env.ok(&ws, "alice", &["push"]);
+            });
+            if more {
+                write(&ws, "Source/a.cpp", "two");
+                env.ok(&ws, "alice", &["commit", "-a", "-m", "two"]);
+            }
+            let held = env.ok(&ws, "alice", &["locks"]);
+            assert!(!held.contains(MAP), "{held}");
+
+            env.ok(&ws, "alice", &["push"]);
+            assert_eq!(map_on_work(&env), "map edited", "{lacks:?}, {more}");
+        }
+    }
+}
+
+#[test]
+fn a_deleted_branch_moved_to_the_default_one_locks_its_version() {
+    let (env, ws) = with_policy(Some("Content/"));
+    env.seed("alice", MAP, "map one", None);
+    env.ok(&ws, "alice", &["pull"]);
+    Lacks::DeletedElsewhere.begin(&env, &ws, || {});
+    env.seed("alice", MAP, "map two", Some(1));
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    commit_map(&env, &ws, "map three");
+
+    let refused = env.fails(&ws, "alice", &["push"]);
+    follow(&env, &ws, &refused);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(map_on_work(&env), "map three");
+}
+
+#[test]
+fn a_new_branch_from_before_its_file_was_exclusive_is_pushed_without_the_lock() {
+    let (env, ws) = with_policy(None);
+    env.ok(&ws, "alice", &["switch", "-c", "work"]);
+    change_policy(
+        &env,
+        &format!("{SHARED}[exclusive]\npaths = [\"Source/\"]\n"),
+    );
+    write(&ws, "Source/a.cpp", "two");
+    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+    env.ok(&ws, "alice", &["commit", "-m", "two"]);
+    env.ok(&ws, "alice", Lacks::NeverPushed.push());
+}
+
+/// The map is exclusive where `work` starts and shared on the default branch, so its lock can be had only on `work`.
+#[test]
+fn a_replay_on_a_branch_the_server_lacks_is_not_concluded_without_the_lock_its_push_needs() {
+    for lacks in LACKS {
+        for (replay, of) in [
+            ("cherry-pick", "topic"),
+            ("revert", "HEAD~1"),
+            ("rebase", "topic"),
+        ] {
+            let state = format!("{lacks:?}, {replay}");
+            let (env, ws) = with_policy(Some("Content/"));
+            env.seed("alice", MAP, "map one", None);
+            env.ok(&ws, "alice", &["pull"]);
+            env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+            commit_map(&env, &ws, "map of topic");
+            env.ok(&ws, "alice", &["switch", "main"]);
+            lacks.begin(&env, &ws, || {});
+            commit_map(&env, &ws, "map mine");
+            if replay == "revert" {
+                commit_map(&env, &ws, "map mine again");
+            }
+            change_policy(&env, SHARED);
+            env.ok(&ws, "alice", &["fetch"]);
+
+            let stop_and_choose = || {
+                let out = env.run(&ws, "alice", &[replay, of]);
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(1), "{state}: {said}");
+                assert!(said.contains("CONFLICT (exclusive)"), "{state}: {said}");
+                env.ok(&ws, "alice", &["checkout", "--theirs", "--", MAP]);
+                env.ok(&ws, "alice", &["add", MAP]);
+            };
+            stop_and_choose();
+            let refused = env.fails(&ws, "alice", &[replay, "--continue"]);
+            follow(&env, &ws, &refused);
+            stop_and_choose();
+            let refused = env.fails(&ws, "alice", &[replay, "--continue"]);
+            assert!(
+                refused.contains(&format!("`pyn lock {MAP}`")),
+                "{state}: {refused}"
+            );
+            env.ok(&ws, "alice", &["lock", MAP]);
+            env.ok(&ws, "alice", &[replay, "--continue"]);
+            env.ok(&ws, "alice", &["push"]);
+            let chosen = match replay {
+                "cherry-pick" => "map of topic",
+                "revert" => "map one",
+                _ => "map mine",
+            };
+            assert_eq!(map_on_work(&env), chosen, "{state}");
+        }
+    }
+}

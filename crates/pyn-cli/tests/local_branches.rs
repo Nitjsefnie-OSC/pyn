@@ -393,11 +393,13 @@ fn a_branch_can_be_published_under_another_name() {
 }
 
 #[test]
-fn a_new_branch_with_no_commit_of_its_own_is_not_pushed() {
+fn a_new_branch_with_no_commit_of_its_own_is_made_on_the_server() {
     let (env, ws) = seeded();
     env.ok(&ws, "alice", &["branch", "empty"]);
-    let err = env.fails(&ws, "alice", &["push", "origin", "empty"]);
-    assert!(err.contains("would create nothing"), "{err}");
+    let out = env.ok(&ws, "alice", &["push", "origin", "empty"]);
+    assert!(out.contains(" * [new branch]      empty -> empty"), "{out}");
+    let out = env.ok(&ws, "alice", &["push", "origin", "empty"]);
+    assert_eq!(out, "Everything up-to-date\n");
 }
 
 #[test]
@@ -425,6 +427,106 @@ fn a_published_branch_can_be_fetched_by_another_clone_and_deleted_again() {
         !env.ok(&env.dir("seed"), "alice", &["branch"])
             .contains("shared")
     );
+}
+
+/// Deletes the server's `feature` from the workspace `ws`, or from another one.
+fn delete_feature(env: &Env, ws: &Path, from_here: bool) {
+    let args: &[&str] = match from_here {
+        true => &["push", "origin", "--delete", "feature"],
+        false => &["branch", "-D", "feature"],
+    };
+    let seed = env.dir("seed");
+    let from: &Path = if from_here { ws } else { &seed };
+    env.ok(from, "alice", args);
+}
+
+/// The head of the server's `feature`.
+fn head_of_feature(env: &Env) -> String {
+    let listed = env.ok(&env.dir("seed"), "alice", &["branch", "--json"]);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    let mut branches = listed["branches"].as_array().unwrap().iter();
+    let feature = branches.find(|b| b["name"] == "feature").unwrap();
+    feature["head"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_deleted_branch_is_published_again_by_push() {
+    for from_here in [true, false] {
+        for (pushed, unpushed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (env, ws) = seeded();
+            env.server_branch(&ws, "alice", "feature");
+            if pushed {
+                commit(&env, &ws, "Source/a.cpp", "pushed", "pushed");
+                env.ok(&ws, "alice", &["push"]);
+            }
+            delete_feature(&env, &ws, from_here);
+            if unpushed {
+                commit(&env, &ws, "Source/b.cpp", "mine", "mine");
+            }
+
+            let state = format!("here: {from_here}, {pushed}, {unpushed}");
+            let said = env.ok(&ws, "alice", &["push"]);
+            let made = " * [new branch]      feature -> feature";
+            assert!(said.contains(made), "{state}: {said}");
+            let tip = env.ok(&ws, "alice", &["log", "--format=%H", "-n", "1"]);
+            assert_eq!(head_of_feature(&env), tip.trim(), "{state}");
+            let again = env.ok(&ws, "alice", &["push"]);
+            assert_eq!(again, "Everything up-to-date\n", "{state}");
+        }
+    }
+}
+
+#[test]
+fn a_deleted_branch_with_fetched_commits_the_local_one_lacks_is_not_published_without_them() {
+    let (env, ws) = seeded();
+    env.server_branch(&ws, "alice", "feature");
+    commit(&env, &ws, "Source/a.cpp", "pushed", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["branch", "older", "HEAD~1"]);
+    delete_feature(&env, &ws, false);
+
+    let refused = env.fails(&ws, "alice", &["push", "origin", "older:feature"]);
+    assert!(refused.contains("non-fast-forward"), "{refused}");
+    assert!(!refused.contains("pyn push"), "{refused}");
+    let listed = env.ok(&env.dir("seed"), "alice", &["branch"]);
+    assert_eq!(listed, "* main\n");
+}
+
+#[test]
+fn commits_are_replayed_on_a_branch_deleted_from_this_workspace() {
+    for (replay, of) in [
+        ("rebase", "topic"),
+        ("cherry-pick", "topic"),
+        ("revert", "HEAD~1"),
+    ] {
+        let (env, ws) = seeded();
+        env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+        commit(&env, &ws, "Source/c.cpp", "topic", "topic");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.server_branch(&ws, "alice", "feature");
+        commit(&env, &ws, "Source/a.cpp", "mine", "mine");
+        commit(&env, &ws, "Source/b.cpp", "mine", "mine too");
+        delete_feature(&env, &ws, true);
+        env.ok(&ws, "alice", &["fetch"]);
+
+        env.ok(&ws, "alice", &[replay, of]);
+        assert_eq!(read(&ws, "Source/b.cpp"), "mine", "{replay}");
+        if replay == "revert" {
+            assert_eq!(read(&ws, "Source/a.cpp"), "one");
+        } else {
+            assert_eq!(read(&ws, "Source/c.cpp"), "topic", "{replay}");
+        }
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+#[test]
+fn a_push_with_nothing_to_send_asks_the_server_once() {
+    let (env, ws) = seeded();
+    env.take_requests();
+    assert_eq!(env.ok(&ws, "alice", &["push"]), "Everything up-to-date\n");
+    let asked = env.take_requests();
+    assert_eq!(asked, [format!("GET /v1/repos/{REPO}/branches/main")]);
 }
 
 #[test]

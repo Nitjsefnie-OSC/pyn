@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 
 use crate::backend::Backend;
 use crate::git_home::GitLogArgs;
-use crate::local_store::LocalStore;
+use crate::local_store::{LocalStore, parse_id};
 use crate::local_tags;
 use crate::log_offline;
 use crate::snapshot;
@@ -21,8 +21,9 @@ pub struct CommitFilter {
     pub path: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
-    /// `from` or `to` is an unpublished commit reached from HEAD, which only the store can list.
-    pub local_from: bool,
+    /// Whether `from` is an unpublished commit, which only the store can list; `None` until someone has looked.
+    pub local_from: Option<bool>,
+    /// `to` is an unpublished commit reached from HEAD, which only the store can exclude.
     pub local_to: bool,
 }
 
@@ -44,13 +45,26 @@ impl CommitFilter {
 }
 
 /// Whether the store decides what is listed: always with no server, otherwise for HEAD's own history, unpublished
-/// commits included. Another named start is the server's to read, as is an exclusion where the upstream is listed too.
-pub fn reads_store(store: &LocalStore, branch: &str, narrow: &CommitFilter) -> bool {
-    store.standalone()
-        || narrow.local_from
-        || narrow.local_to
-        || (narrow.from.is_none()
-            && (narrow.to.is_none() || matches!(store.upstream(branch), Ok(None))))
+/// commits included, and from an unpublished start. Another named start is the server's to read, as is an exclusion
+/// where the upstream is listed too.
+pub fn reads_store(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    branch: &str,
+    narrow: &CommitFilter,
+) -> Result<bool> {
+    if store.standalone() || narrow.local_to {
+        return Ok(true);
+    }
+    let Some(from) = &narrow.from else {
+        return Ok(narrow.to.is_none() || matches!(store.upstream(branch), Ok(None)));
+    };
+    if let Some(local) = narrow.local_from {
+        return Ok(local);
+    }
+    let from = parse_id(from)?;
+    // A commit the store lacks came from the server.
+    Ok(store.has(&from)? && !local_tags::listed(backend, store, &from)?)
 }
 
 /// Whether `arg` reads as a revision (a range, `^rev` or a commit reference that is not a file here).
@@ -141,53 +155,29 @@ pub fn build(
         paths = items.split_off(revs);
     }
     let (mut from, mut to) = (None, None);
-    let set = |slot: &mut Option<String>,
-               local: &mut bool,
-               (id, unpublished): (String, bool),
-               what: &str|
-     -> Result<()> {
-        if slot.replace(id).is_some() {
-            bail!("`pyn log` takes one {what} revision on a pyn server");
-        }
-        *local = unpublished;
-        Ok(())
-    };
-    let (mut local_from, mut local_to) = (false, false);
+    let set =
+        |slot: &mut Option<(String, bool)>, found: (String, bool), what: &str| -> Result<()> {
+            if slot.replace(found).is_some() {
+                bail!("`pyn log` takes one {what} revision on a pyn server");
+            }
+            Ok(())
+        };
     for item in items {
         if item.contains("...") {
             bail!("`pyn log {item}` (symmetric difference) is not available on a pyn server");
         } else if let Some((a, b)) = item.split_once("..") {
-            set(
-                &mut to,
-                &mut local_to,
-                resolve(backend, store, cwd, a)?,
-                "excluded",
-            )?;
-            set(
-                &mut from,
-                &mut local_from,
-                resolve(backend, store, cwd, b)?,
-                "starting",
-            )?;
+            set(&mut to, resolve(backend, store, cwd, a)?, "excluded")?;
+            set(&mut from, resolve(backend, store, cwd, b)?, "starting")?;
         } else if let Some(rest) = item.strip_prefix('^') {
-            set(
-                &mut to,
-                &mut local_to,
-                resolve(backend, store, cwd, rest)?,
-                "excluded",
-            )?;
+            set(&mut to, resolve(backend, store, cwd, rest)?, "excluded")?;
         } else {
-            set(
-                &mut from,
-                &mut local_from,
-                resolve(backend, store, cwd, item)?,
-                "starting",
-            )?;
+            set(&mut from, resolve(backend, store, cwd, item)?, "starting")?;
         }
     }
-    filter.from = from;
+    (filter.from, filter.local_from) = from.unzip();
+    let (to, local_to) = to.unzip();
     filter.to = to;
-    (filter.local_from, filter.local_to) = (local_from, local_to);
+    filter.local_to = local_to.unwrap_or_default();
     filter.path = paths.first().map(|p| repo_path(p)).transpose()?;
     Ok(filter)
 }

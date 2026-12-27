@@ -158,10 +158,10 @@ commit rather than a branch; the detached HEAD is not listed in `branches`. Only
 
 `pyn log --json [<path>] [-n <n>] [--ref <ref>]`, newest first in both forms. `-n` (also `--max-count`, `--limit`)
 defaults to 50 without a path and to all revisions with one. `--ref` reads the history a branch, tag or commit contains
-and then lists no unpublished commits. Any other option with `--json` (`--filter`, formats, diff output, revisions,
-`--author` and the other commit filters) is a usage error (exit 129). While HEAD is detached, the entries are the whole
-history reachable from the detached commit, with `published` true for the commits the server has, and no
-server pages follow.
+and then lists no unpublished commits, unless only the local store knows the name (a branch never pushed). Any other
+option with `--json` (`--filter`, formats, diff output, revisions, `--author` and the other commit filters) is a usage
+error (exit 129). While HEAD is detached, the entries are the whole history reachable from the detached commit, with
+`published` true for the commits the server has, and no server pages follow.
 
 Without a path the entries are the branch's commits, not the per-path revisions of the table (like `log --commits`):
 

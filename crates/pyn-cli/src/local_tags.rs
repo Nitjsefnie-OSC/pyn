@@ -308,18 +308,23 @@ pub fn names(cwd: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether the server has the commit `id`, or none is needed. It is asked about one that no remote-tracking branch
-/// leads to: its branch may have been deleted there.
+/// [`listed`] for the workspace around `cwd`; true where no server is needed.
 pub fn listed_at(backend: &dyn Backend, cwd: &std::path::Path, id: &str) -> Result<bool> {
-    let Some(store) = store_at(cwd).filter(|s| !s.standalone()) else {
-        return Ok(true);
-    };
-    let commit = crate::local_store::parse_id(id)?;
-    if store.on_server()?.contains(&commit) {
+    match store_at(cwd).filter(|s| !s.standalone()) {
+        Some(store) => listed(backend, &store, &crate::local_store::parse_id(id)?),
+        None => Ok(true),
+    }
+}
+
+/// Whether the server has the commit `id`. It is asked about one that no remote-tracking branch leads to: its branch
+/// may have been deleted there.
+pub fn listed(backend: &dyn Backend, store: &LocalStore, id: &ObjectId) -> Result<bool> {
+    // The tips come first, as the rest reads their whole history.
+    if store.remote_heads()?.iter().any(|(_, tip)| tip == id) || store.on_server()?.contains(id) {
         return Ok(true);
     }
     let api = backend.pyn_server("log")?;
-    let route = api.repo_route(crate::route::route("/commits/{}", &[&id]))?;
+    let route = api.repo_route(crate::route::route("/commits/{}", &[&id.to_hex()]))?;
     match api.send(api.get(&route)) {
         Ok(_) => Ok(true),
         Err(e) => match e.downcast_ref::<crate::client::ApiError>() {

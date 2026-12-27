@@ -66,13 +66,14 @@ pub fn commit_at(backend: &dyn Backend, store: Option<&LocalStore>, at: &str) ->
             .map_err(|_| anyhow::anyhow!("not a valid object name: '{at}'"))?
             .to_hex());
     }
-    let online = || {
+    let named = || {
         let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
         match target.commit {
             Some(commit) => Ok(commit),
             None => bail!("{at} has no commits yet"),
         }
     };
+    let online = || log_offline::or_unknown(store, at, named, |_, id| Ok(id.to_hex()));
     log_offline::or_stored(store, online, |store| {
         Ok(log_offline::commit(store, at)?.to_hex())
     })

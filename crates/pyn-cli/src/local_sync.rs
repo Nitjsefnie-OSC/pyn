@@ -2253,8 +2253,7 @@ fn push_branch(
         let start = published.context("the push builds on no commit of the server")?;
         Ok(format!(
             "This push is judged by the commit where '{local}' starts, but until the server has '{branch}' it grants locks \
-             by its default branch. Publish that commit with {}, then run `pyn lock <path>` for each path named above and \
-             push again.",
+             by its default branch. Publish that commit first with {}.",
             publish_start(store, (local, branch), current, &start)?
         ))
     };
@@ -2348,7 +2347,7 @@ fn push_branch(
         }
         Ok(Some(format!(
             " ! [rejected]        {branch} -> {branch} (lock required)\nerror: failed to push some refs: {}\nhint: {}\n\
-             nothing was pushed; the server is unchanged",
+             hint: {RUN_LOCK}\nnothing was pushed; the server is unchanged",
             e.message,
             publish()?
         )))
@@ -2779,6 +2778,8 @@ fn check_resolved(
     }
 }
 
+const RUN_LOCK: &str = "Run `pyn lock <path>` for each path named above, then push again.";
+
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server
 /// makes the same check, onto its commit `at`. A push that changes the policy is left to the server. `publish` is the
 /// hint for a lock that the server grants only once it has the branch.
@@ -2870,11 +2871,12 @@ fn check_locks(
     let withheld = begun.is_some_and(|u| gaps.iter().any(|g| u.withholds(&g.path)));
     if withheld {
         hints.push(publish()?);
-    } else if gaps.iter().any(|g| !spared(&g.path)) {
+    }
+    if gaps.iter().any(|g| !spared(&g.path)) {
         hints.push(match lock_limit(backend) {
             Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
             _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
-            _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
+            _ => RUN_LOCK.into(),
         });
     }
     if !undone.is_empty() {

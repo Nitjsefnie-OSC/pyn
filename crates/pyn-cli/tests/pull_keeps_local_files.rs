@@ -1379,6 +1379,62 @@ fn an_edit_of_the_older_map_stays_one_when_the_merge_that_kept_it_and_its_commit
 }
 
 #[test]
+fn a_side_kept_in_a_merge_is_published_as_one_commit_after_a_reset_to_the_server() {
+    let walk = |older: bool, then: &str, how: &str| {
+        let case = format!("made on an older map {older}, {then}, {how}");
+        // Her map is made on one before the server's, or on one of another branch.
+        let ((env, ws), theirs) = match older {
+            true => (taken_map(true), "bob"),
+            false => (map_on_two_lines(), "on main"),
+        };
+        match older {
+            true => env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]),
+            false => env.ok(&ws, "alice", &["switch", "main"]),
+        };
+        commit(&env, &ws, MAP, "mine");
+        refused(&env, &ws, &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["checkout", "--ours", "--", MAP]);
+        env.ok(&ws, "alice", &["add", MAP]);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+        let mut text = "mine";
+        match then {
+            "amended" => drop(env.ok(&ws, "alice", &["commit", "--amend", "-m", "again"])),
+            "edited" => {
+                text = "mine, and more";
+                commit(&env, &ws, MAP, text);
+            }
+            "left and back" => {
+                env.ok(&ws, "alice", &["switch", "--detach", "HEAD~1"]);
+                env.ok(&ws, "alice", &["switch", "main"]);
+                assert_eq!(map_status(&env, &ws), (2, false), "{case}");
+            }
+            _ => {}
+        }
+        env.ok(&ws, "alice", &["reset", how, "--yes", "origin/main"]);
+        if how == "--hard" {
+            assert_eq!(read(&ws, MAP), theirs, "{case}");
+            write(&ws, MAP, text);
+        }
+        assert_eq!(read(&ws, MAP), text, "{case}");
+        env.ok(&ws, "alice", &["commit", "-am", "one"]);
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, MAP), text, "{case}");
+    };
+    std::thread::scope(|scope| {
+        for older in [true, false] {
+            for how in ["--soft", "--mixed", "--hard"] {
+                scope.spawn(move || walk(older, "concluded", how));
+            }
+            for then in ["amended", "edited", "left and back"] {
+                scope.spawn(move || walk(older, then, "--soft"));
+            }
+        }
+    });
+}
+
+#[test]
 fn a_deletion_of_the_older_map_that_a_soft_reset_leaves_staged_is_refused_on_the_newer_one() {
     let (env, ws) = taken_map(true);
     env.ok(&ws, "alice", &["update", "--revision", "HEAD~1", MAP]);

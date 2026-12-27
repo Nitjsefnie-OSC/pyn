@@ -429,6 +429,40 @@ fn a_published_branch_can_be_fetched_by_another_clone_and_deleted_again() {
     );
 }
 
+/// As after a push that was killed once the server had made the branch.
+#[test]
+fn a_branch_the_server_made_already_is_up_to_date_only_at_the_same_commit() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["branch", "made"]);
+    env.ok(&ws, "alice", &["branch", "other"]);
+    server_branch(&env, "made");
+    env.seed("alice", "Source/a.cpp", "newer", Some(1));
+    server_branch(&env, "other");
+
+    let out = env.ok(&ws, "alice", &["push", "origin", "made"]);
+    assert_eq!(out, "Everything up-to-date\n");
+    let fetched = env.ok(&ws, "alice", &["branch", "-r"]);
+    assert!(fetched.contains("origin/made"), "{fetched}");
+    let refused = env.fails(&ws, "alice", &["push", "origin", "other"]);
+    assert!(refused.contains("branch_exists"), "{refused}");
+}
+
+/// What the store keeps of a deleted branch is no branch that leads to its commits.
+#[test]
+fn leaving_a_commit_of_a_branch_deleted_from_here_warns_that_nothing_leads_to_it() {
+    let (env, ws) = seeded();
+    env.server_branch(&ws, "alice", "feature");
+    commit(&env, &ws, "Source/a.cpp", "pushed", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    delete_feature(&env, &ws, true);
+    env.ok(&ws, "alice", &["switch", "--detach"]);
+    env.ok(&ws, "alice", &["branch", "-D", "feature"]);
+
+    let left = env.run(&ws, "alice", &["switch", "main"]);
+    let said = String::from_utf8_lossy(&left.stderr);
+    assert!(said.contains("leaving 1 commit(s) behind"), "{said}");
+}
+
 /// Deletes the server's `feature` from the workspace `ws`, or from another one.
 fn delete_feature(env: &Env, ws: &Path, from_here: bool) {
     let args: &[&str] = match from_here {

@@ -954,6 +954,29 @@ fn a_branch_with_another_version_than_the_default_one_is_pushed_by_the_commands_
 }
 
 #[test]
+fn a_lock_held_by_someone_else_is_waited_for_after_the_branch_is_published() {
+    let (env, ws) = with_policy(Some("Content/"));
+    env.seed("alice", MAP, "map one", None);
+    env.ok(&ws, "alice", &["pull"]);
+    Lacks::NeverPushed.begin(&env, &ws, || {});
+    env.seed("alice", MAP, "map two", Some(1));
+    env.ok(&ws, "alice", &["fetch"]);
+    commit_map(&env, &ws, "map edited");
+    let seed = env.dir("seed");
+    env.ok(&seed, "bob", &["lock", MAP]);
+
+    let push = Lacks::NeverPushed.push();
+    let refused = env.fails(&ws, "alice", push);
+    let publish = refused.find("`pyn push origin work-start:work`");
+    let wait = refused.find("Wait for the holder");
+    assert!(publish.is_some() && publish < wait, "{refused}");
+    env.ok(&seed, "bob", &["unlock", MAP]);
+    follow(&env, &ws, &refused);
+    env.ok(&ws, "alice", push);
+    assert_eq!(map_on_work(&env), "map edited");
+}
+
+#[test]
 fn a_deleted_branch_needs_no_lock_for_what_was_pushed_under_one() {
     for lacks in [Lacks::DeletedHere, Lacks::DeletedElsewhere] {
         for more in [false, true] {
@@ -1083,6 +1106,31 @@ fn a_lock_that_only_the_branch_gives_names_the_commands_that_publish_it() {
             env.ok(&ws, "alice", &["push"]);
             assert_eq!(map_on_work(&env), "map edited", "{state}");
         }
+    }
+}
+
+/// The branch has the version where it starts, and none of its commits changes the map.
+#[test]
+fn a_replay_that_leaves_the_file_as_the_branch_starts_with_it_needs_no_lock() {
+    for lacks in LACKS {
+        let (env, ws) = with_policy(Some("Content/"));
+        env.seed("alice", MAP, "map one", None);
+        env.ok(&ws, "alice", &["pull"]);
+        env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+        commit_map(&env, &ws, "map of topic");
+        commit_map(&env, &ws, "map of topic again");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        lacks.begin(&env, &ws, || {});
+        change_policy(&env, SHARED);
+        env.ok(&ws, "alice", &["fetch"]);
+
+        let out = env.run(&ws, "alice", &["cherry-pick", "topic"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("CONFLICT (exclusive)"), "{lacks:?}: {said}");
+        env.ok(&ws, "alice", &["checkout", "--ours", "--", MAP]);
+        env.ok(&ws, "alice", &["add", MAP]);
+        env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+        assert_eq!(read(&ws, MAP), "map one", "{lacks:?}");
     }
 }
 

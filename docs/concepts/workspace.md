@@ -303,7 +303,10 @@ you are inside the workspace and take paths relative to your current directory.
   the lock on the head revision, so nobody else publishes meanwhile, and leaves the changes in place. The copy is then an
   edit of an older revision: the workspace records the path, the revision the edit builds on and the head the lock was
   taken at in `.pyn/local_only/state/needs_resolve.toml`, and `pyn commit` (every form) and `pyn push` refuse the path, exit
-  `128`, until one side is kept. A binary file cannot be merged, so resolving it means choosing:
+  `128`, until one side is kept. A server restored from a backup gives revision numbers out again, so a copy can have the
+  number of the head and other content. `pyn lock` compares both: it writes the head over such a copy when it has no
+  changes, and otherwise records it as based on no revision (0), which needs one side kept too; `pyn stash` of the file
+  waits for that as well. A binary file cannot be merged, so resolving it means choosing:
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
     still modified, and the next commit publishes it as the revision after the head.
   - `pyn lock --take-theirs <path>` moves the copy to `<path>.mine` (refused if that file exists), takes it out of the
@@ -313,19 +316,22 @@ you are inside the workspace and take paths relative to your current directory.
   On a terminal `pyn lock` asks which side to keep (`m`, `t`, or `l` to decide later); otherwise, and always with `--json`,
   it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag
   later renews the lock at the head and resolves. `pyn status` shows the path as `needs resolve: edited on rN, locked at
-  rM`, with a line under the counts. The mark lapses by itself once the copy is recorded at another revision (an update
-  after the changes are undone, for example). In a workspace without local commits, `pyn commit <path> --base N` and `--file`
-  are left to the server, which refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
+  rM` (`no server revision` instead of `rN` for a copy based on none), with a line under the counts. The mark lapses by
+  itself once the copy is recorded at another revision (an update after the changes are undone, for example). In a
+  workspace without local commits, `pyn commit <path> --base N` and `--file` are left to the server, which refuses a stale
+  base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
 - **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
   local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
   `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit
-  on top of it too, as git carries a local change. A shared file that differs from `HEAD` this way is always a newer one
-  (see [`pyn update`](#working-in-a-workspace) below), and `pyn stash` keeps it as it is. A later version in the target, one that builds on the file taken, replaces
-  it as an update does; with an edit on top the command is refused, as in git. Revision numbers are given across all
-  branches, so a higher one is not always the later version: where the target's version was made apart from the one taken, as on
-  two branches, the command is refused, changes nothing and names the `pyn update --revision <commit> <path>` that puts the
-  branch's own version back. `pyn pull` takes the version of the branch it pulls, and `pyn status` shows the file as `behind`
-  until then. If the branch deleted the file while you hold its lock, the pull is refused and names the same command.
+  on top of it too, as git carries a local change. `pyn reset` leaves it at its revision too, unless the target has a later
+  version or one made apart, which it then goes by; `--hard` discards only the edit. A shared file that differs from `HEAD`
+  this way is always a newer one (see [`pyn update`](#working-in-a-workspace) below), and `pyn stash` keeps it as it is. A
+  later version in the target, one that builds on the file taken, replaces it as an update does; with an edit on top the
+  command is refused, as in git. Revision numbers are given across all branches, so a higher one is not always the later
+  version: where the target's version was made apart from the one taken, as on two branches, the command is refused, changes
+  nothing and names the `pyn update --revision <commit> <path>` that puts the branch's own version back. `pyn pull` takes
+  the version of the branch it pulls, and `pyn status` shows the file as `behind` until then. If the branch deleted the file
+  while you hold its lock, the pull is refused and names the same command.
   Which revisions a taken file builds on is asked from the server once, when the file is taken, and kept in
   `.pyn/local_only/state/lines.json`, which can be deleted. An answer counts only while the
   server still has the same content under that number: one restored from a backup gives numbers out again. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
@@ -794,16 +800,17 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   it is staged), run `pyn update <path>` and make the changes again.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
   from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
-  a repository share. The record is kept by path and content, not in the commit, so commit ids do not change and it
-  follows the content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
-  raises it. A commit, or an amend, of a path that a commit the server lacks already changed keeps that commit's record,
-  or none; what a merge took from a commit the server has is no local change, so an edit after it is one of the revision the
-  merge brought. A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records,
-  for a conflict the person resolved, the server's revision if one side was the server's; in a conflict between two local
-  commits the result keeps the record of the commit below, or none. A successful push forgets what it
-  sent, except content that another local commit the server lacks, on any branch, still has. A damaged file stops
-  `pyn commit` before it changes anything and names the file; deleting it makes the commits made before then count as
-  edits of an unknown revision.
+  a repository share. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
+  commit's content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
+  raises it. The same content committed on two branches keeps the revision it was edited from on each. A commit, or an
+  amend, of a path that a commit the server lacks already changed keeps that commit's record, or none; what a merge
+  took from a commit the server has is no local change, so an edit after it is one of the revision the merge brought.
+  A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records, for a
+  conflict the person resolved, the server's revision if one side was the server's, also when the person kept the content
+  of an older local commit; what is built on that merge goes by it. In a conflict between two local commits the result
+  keeps the record of the commit below, or none. A successful push forgets what it sent, except content that another
+  local commit the server lacks, on any branch, still has. A damaged file stops `pyn commit` before it changes anything
+  and names the file; deleting it makes the commits made before then count as edits of an unknown revision.
 - `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
   file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
   paths are named with both revisions, exit `128`, nothing sent. The hint is to undo every unpushed commit
@@ -866,7 +873,14 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   them). A commit that is on no branch any more but builds on the published one, such as `HEAD@{1}` after an amend
   ([the reflog](#the-reflog)), can be gone back to as well. Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
   dropped changes staged, `--mixed` (the default) keeps them in the files unstaged and clears the staging area, `--hard` puts
-  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
+  the files back to the commit and asks you to type the branch name. `--yes` skips that; without a terminal and without
+  `--yes` it refuses and changes nothing, so a script passes `--yes`. A file whose content at the commit is a server revision
+  is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. An exclusive file that is
+  [newer than the branch](#working-in-a-workspace) stays at its revision, also when a dropped commit changed it: its
+  changes stay an edit of that revision, and `--hard` discards them and puts that revision back. When the server does not
+  say what a dropped commit was made on, the file is recorded at the commit's version, with a warning. Untracked files are
+  left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked
+  files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
   name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the

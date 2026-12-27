@@ -22,7 +22,7 @@ use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
     CaseMove, Conflict, Joined, Judge, Rejected, Sides as Entries, Step, api_mode, case_moves,
-    dirty_paths, my_locks,
+    dirty_paths, has_no_lock, my_locks,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::policy::POLICY_PATH;
@@ -649,7 +649,7 @@ fn conflict_lines(conflicts: &BTreeMap<Vec<u8>, Conflict>, kept: &[String]) -> (
 
 const RESOLVE: &str = "fix conflicts, stage each with `pyn add <path>` (a file you deleted is staged the same way), then run `pyn commit`";
 const SIDES: &str = "hint: To keep the version of a file on one side, use `pyn checkout --ours|--theirs -- <path>`.";
-const LOCKS: &str = "hint: An exclusive file needs its lock to be concluded: choose a side, then `pyn lock <path>`.";
+const LOCKS: &str = "hint: An exclusive file needs its lock to be concluded, unless the server shares it: choose a side, then `pyn lock <path>`.";
 
 fn sides_of(conflicts: &BTreeMap<Vec<u8>, Conflict>) -> Result<BTreeMap<String, Sides>> {
     conflicts
@@ -1682,6 +1682,62 @@ fn concludes_unlocked(
     Ok(same)
 }
 
+/// Refuses to conclude `op` on the branch `local`, whose tip was `orig`, without the locks of `missing`. A file the
+/// server shares needs none, unless the push of a merge commit is judged by what the server lacks: the branch itself, or
+/// a policy change on the default branch.
+fn require_locks<'a>(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    (op, local, orig): (&LocalOp, &str, ObjectId),
+    missing: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let api = backend.pyn_server("commit")?;
+    let mut branch = api.branch.as_deref();
+    let (mut shared, mut unlocked) = (Vec::new(), Vec::new());
+    for path in missing {
+        match has_no_lock(api, &mut branch, path)? {
+            true => shared.push(format!("\t{path}")),
+            false => unlocked.push(format!("\t`pyn lock {path}`")),
+        }
+    }
+    if !unlocked.is_empty() {
+        bail!(
+            "an exclusive file that both sides changed needs your lock to be concluded; take it with:\n{}\nthen commit again",
+            unlocked.join("\n")
+        );
+    }
+    if shared.is_empty() || !op.merges() {
+        return Ok(());
+    }
+    let deleted = branch.is_none() && api.branch.is_some();
+    let lacks = match branch {
+        None => "this branch".to_string(),
+        Some(branch) => {
+            let changed = crate::edit_base::changed_locally(store, &[orig])?;
+            if !changed.contains(POLICY_PATH) || branch != crate::branch::server_default(api)? {
+                return Ok(());
+            }
+            format!("this branch's change of {POLICY_PATH}")
+        }
+    };
+    let command = match op.by_merge {
+        true => "pyn merge",
+        false => "pyn pull",
+    };
+    // A deleted branch is pushed again only on top of the last commit fetched from it.
+    let holds_fetched = |at| store.reaches(orig, &at);
+    let pushable = !deleted || store.published(local)?.map_or(Ok(false), holds_fetched)?;
+    let publish = match pushable {
+        true => ", publish the branch with `pyn push`, then start again",
+        false => "",
+    };
+    bail!(
+        "the server does not have {lacks}, which decides whether an exclusive file that both sides changed needs your \
+         lock to be concluded:\n{}\ngive this up with `{command} --abort`{publish}",
+        shared.join("\n")
+    )
+}
+
 fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
@@ -1702,17 +1758,8 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
         .collect();
     if !exclusive.is_empty() {
         let mine = my_locks(backend)?;
-        let missing: Vec<String> = exclusive
-            .iter()
-            .filter(|p| !mine.contains(**p))
-            .map(|p| format!("\t`pyn lock {p}`"))
-            .collect();
-        if !missing.is_empty() {
-            bail!(
-                "an exclusive file that both sides changed needs your lock to be concluded; take it with:\n{}\nthen commit again",
-                missing.join("\n")
-            );
-        }
+        let missing = exclusive.into_iter().filter(|p| !mine.contains(*p));
+        require_locks(backend, &store, (&op, &state.branch, orig), missing)?;
     }
     let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
     let landing = (state.branch.as_str(), &[orig, theirs][..]);
@@ -1743,14 +1790,6 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             },
         );
     }
-    let sides = match op.op {
-        Op::Merge => (orig, Some(theirs)),
-        _ => (
-            id_of(op.tip.as_deref().context("the rebase has no tip")?)?,
-            None,
-        ),
-    };
-    crate::edit_base::record_choices(backend, ws, &store, sides, at, &resolved)?;
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
     let repo = store.repo();
@@ -1767,6 +1806,14 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             let tip = repo
                 .objects()
                 .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
+            crate::edit_base::record_choices(
+                backend,
+                ws,
+                &store,
+                (tip, [orig, theirs]),
+                (true, at),
+                &resolved,
+            )?;
             let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
             store.move_branch((&state.branch, "pulling"), Expect::Id(orig), &tip, reason)?;
             adopt(ws, &index)?;
@@ -1827,9 +1874,6 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 run.step(run.tip, logged("rebase (continue)", &record.message));
-                if !more_melds(&run) {
-                    let _ = std::fs::remove_dir_all(meld_dir(ws));
-                }
             } else if tree == repo.commit(&tip)?.tree {
                 run.dropped += 1;
             } else {
@@ -1879,6 +1923,18 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 &run.tip,
                 (tip, &[tip, current]),
             )?;
+            crate::edit_base::record_choices(
+                backend,
+                ws,
+                &store,
+                (run.tip, [tip, current]),
+                (false, at),
+                &resolved,
+            )?;
+            // Last: until here a failure leaves the squash chain to be continued.
+            if cmd.melds() && !more_melds(&run) {
+                let _ = std::fs::remove_dir_all(meld_dir(ws));
+            }
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);
             start.halt = cmd == Cmd::Edit;

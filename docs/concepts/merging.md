@@ -200,6 +200,14 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
   from a local commit; push then asks for the lock, because that commit and the merge each make a revision, and names
   [the way to leave the change out](workspace.md#local-commits). When both versions are the server's, as in a merge of
   another server branch, either choice needs the lock to conclude.
+- A file that conflicts as exclusive but that the server shares, on the branch the local one follows and on the default
+  branch, is concluded without a lock, also in a pull, a cherry-pick, a revert or a rebase. `pyn commit` asks the
+  server; unless it says that it shares the file, the lock stays required.
+- Concluding a merge or pull of such a file is refused while the server lacks what decides about the lock: the local branch
+  follows no server branch or one that the server has deleted, or it follows the default branch and has unpublished changes
+  to `.pyn/pyn.toml`. Give the merge up, publish the branch and merge again. A deleted branch can be published again only
+  while the local branch has every commit fetched from it. When it lacks some, as in a pull that brings them in, the refusal
+  names only the command that gives the merge or pull up.
 - A file the server has takes the mode it lists at the newest server commits of both sides, also those that an earlier
   merge brought in, by the later policy where they differ.
 - A file the server does not have yet takes its mode from the local branch's policy file; when only the other side has

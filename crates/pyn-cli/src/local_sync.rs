@@ -917,7 +917,7 @@ impl LocalStore {
         let name = String::from_utf8_lossy(path).into_owned();
         if !self.standalone() && !judge.shared(self, &name)? {
             let mine = if mine_is_theirs { their } else { our };
-            return Ok(if judge.kept(&name, &mine.id)? {
+            return Ok(if judge.kept(self, &name, (&mine.id, mine_is_theirs))? {
                 Step::Kept(Some(mine))
             } else {
                 conflict("both modified", true, None, ours)
@@ -1300,16 +1300,24 @@ impl<'a> Judge<'a> {
         Ok(listed(name).or_else(|| listed(self.old_names.get(name)?)))
     }
 
-    /// Whether the person's version `mine` of the exclusive path `name` wins.
-    fn kept(&mut self, name: &str, mine: &ObjectId) -> Result<bool> {
+    /// Whether the person's version `mine` of the exclusive path `name` wins; `is_theirs` says which side has it.
+    fn kept(
+        &mut self,
+        store: &LocalStore,
+        name: &str,
+        (mine, is_theirs): (&ObjectId, bool),
+    ) -> Result<bool> {
         let (Some(ws), Some((head, content))) = (self.records, self.revisions.get(name)) else {
             return Ok(false);
         };
-        let Some(base) = crate::edit_base::made_on(ws, name, mine)? else {
+        let Some(side) = self.sides.get(usize::from(is_theirs)) else {
             return Ok(false);
         };
-        let store = LocalStore::open(ws);
-        let mut lines = Lines::new(self.remote, ws, store.as_ref());
+        let made_on = crate::edit_base::MadeOn::new(store).of(*side, name, &mine.to_hex())?;
+        let Some(base) = made_on else {
+            return Ok(false);
+        };
+        let mut lines = Lines::new(self.remote, ws, Some(store));
         if !lines.includes(name, base, (*head, Some(content)))? {
             return Ok(false);
         }
@@ -1330,6 +1338,32 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
         .filter(|l| l.held_by(&me))
         .map(|l| l.path)
         .collect())
+}
+
+/// Whether the server has no lock for `path` because it is shared, by the policy of `branch` and by the default
+/// branch's. It says so only when asked for one: the base here is no file's, so asking never takes the lock. Any other
+/// answer, or none, is a no. An upstream that the server has deleted becomes `None`, which asks by the default branch's
+/// policy alone.
+pub(crate) fn has_no_lock(api: &Api, branch: &mut Option<&str>, path: &str) -> Result<bool> {
+    let route = api.repo_route("/checkout")?;
+    let ask = |branch: Option<&str>| {
+        let body = api::CheckoutRequest {
+            path: path.to_string(),
+            base_commit: None,
+            base_revision: Some(0),
+            branch: branch.map(str::to_string),
+            take_over: false,
+        };
+        api.send(api.request(Method::POST, &route).json(&body))
+    };
+    let answer = match ask(*branch) {
+        Err(e) if api.follows_upstream && is_code(&e, "branch_not_found") => {
+            *branch = None;
+            ask(None)
+        }
+        answer => answer,
+    };
+    Ok(answer.is_err_and(|e| is_code(&e, "not_exclusive")))
 }
 
 /// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.
@@ -1623,12 +1657,7 @@ fn integrate(
     let merge = Reason::new(&tip, "pull: Merge made by the 'ort' strategy.");
     store.move_branch((branch, "pulling"), Expect::Id(local), &tip, merge)?;
     // Keeping one's own version under the lock is a choice made against the fetched one.
-    let kept: BTreeMap<String, Option<String>> = joined
-        .kept
-        .iter()
-        .filter_map(|p| Some((p.clone(), Some(joined.files.get(p.as_bytes())?.id.to_hex()))))
-        .collect();
-    crate::edit_base::record_kept(backend, ws, &theirs.to_hex(), &kept)?;
+    crate::edit_base::record_kept(backend, ws, store, (tip, &theirs), &joined.kept)?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }

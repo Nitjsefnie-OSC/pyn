@@ -13,7 +13,7 @@ use crate::backend::Backend;
 use crate::staging::Index;
 use crate::workspace::{FileState, Workspace};
 
-/// The revision the local edit builds on and the head the lock was taken at.
+/// The revision the local edit builds on (0 for none of the server's) and the head the lock was taken at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     pub base: u64,
@@ -63,8 +63,8 @@ fn save_all(ws: &Workspace, files: BTreeMap<String, Pending>) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// The marked paths whose copy is still recorded at the revision the edit builds on (0 for an untracked file); an update
-/// or resolve that moved the copy on drops the mark.
+/// The marked paths whose copy is still recorded at the revision the edit builds on (0 for an untracked file, or as
+/// [`forget_revision`] leaves it); an update or resolve that moved the copy on drops the mark.
 pub fn pending(ws: &Workspace) -> Result<BTreeMap<String, Pending>> {
     let state = ws.load_state()?;
     Ok(load_all(ws)?
@@ -78,6 +78,24 @@ pub fn mark(ws: &Workspace, path: &str, pending: Pending) -> Result<()> {
     let mut all = self::pending(ws)?;
     all.insert(path.to_string(), pending);
     save_all(ws, all)
+}
+
+/// Records the copy as based on no revision, once the server has other content under its number: the number would make
+/// the edit pass for one of that content.
+pub fn forget_revision(ws: &Workspace, path: &str) -> Result<()> {
+    crate::workspace_lock::take_for_locked(ws)?;
+    let mut state = ws.load_state()?;
+    if let Some(known) = state.get_mut(path) {
+        known.revision = Some(0);
+        ws.save_state(&state)?;
+    }
+    let mut index = Index::load(ws)?;
+    if let Some(staged) = index.entries.get_mut(path) {
+        staged.base_revision = Some(0);
+        staged.base_commit = None;
+        index.save(ws)?;
+    }
+    Ok(())
 }
 
 fn clear(ws: &Workspace, path: &str) -> Result<()> {

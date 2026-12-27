@@ -19,7 +19,10 @@ use crate::workspace::{FileState, Workspace};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Line {
     pub(crate) commit: String,
-    content: String,
+    pub(crate) content: String,
+    /// Regular for one that an older pyn kept.
+    #[serde(default)]
+    pub(crate) file_mode: api::FileMode,
     /// The revisions in the history of its commit, by number, with their content.
     upto: BTreeMap<u64, String>,
 }
@@ -235,6 +238,7 @@ impl<'a> Lines<'a> {
         Ok(Some(Line {
             commit: own.commit,
             content: own.content,
+            file_mode: own.file_mode,
             upto,
         }))
     }
@@ -462,8 +466,22 @@ fn keep(backend: &dyn Backend, ws: &Workspace, found: Files) -> Result<()> {
     )?)
 }
 
-/// Drops the lines of revisions whose number now records other content, as the server gave it out again. A record of
-/// local committed content says nothing about its revision's own.
+/// Whether the server has `content` under the `revision` that `known` records with other content: one restored from a
+/// backup gives its numbers out again. A record of local committed content says nothing about its revision's own.
+pub(crate) fn is_replaced(
+    ws: &Workspace,
+    path: &str,
+    known: Option<&FileState>,
+    (revision, content): (Option<u64>, &str),
+) -> Result<bool> {
+    let same_number = |k: &&FileState| !k.legacy && revision.is_some() && k.revision == revision;
+    let Some(known) = known.filter(same_number) else {
+        return Ok(false);
+    };
+    Ok(known.hash != content && !crate::edit_base::is_recorded(ws, path, &parse_id(&known.hash)?)?)
+}
+
+/// Drops the lines of revisions whose number now records other content, as the server gave it out again.
 pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
     let text = std::fs::read(cache_path(ws)).unwrap_or_default();
     let Ok(mut cache) = serde_json::from_slice::<Cache>(&text) else {
@@ -472,14 +490,14 @@ pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
     let state = ws.load_state()?;
     let mut dropped = false;
     for (path, lines) in &mut cache.files {
-        let Some(known) = state.get(path).filter(|k| !k.legacy) else {
+        let known = state.get(path);
+        let Some(mine) = known.and_then(|k| k.revision) else {
             continue;
         };
-        let Some(mine) = known.revision else {
+        let Some(line) = lines.get(&mine) else {
             continue;
         };
-        let other = (lines.get(&mine)).is_some_and(|l| l.content != known.hash);
-        if other && crate::edit_base::made_on(ws, path, &parse_id(&known.hash)?)?.is_none() {
+        if is_replaced(ws, path, known, (Some(mine), &line.content))? {
             lines.remove(&mine);
             dropped = true;
         }

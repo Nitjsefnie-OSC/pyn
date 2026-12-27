@@ -376,6 +376,28 @@ fn with_no_policy_file_the_initial_policy_gives_new_files_their_mode() {
 }
 
 #[test]
+fn a_file_that_only_the_servers_policy_file_shares_is_picked_without_a_lock() {
+    let (env, ws) = seeded();
+    let path = "Source/new.cpp";
+    commit_local(&env, &ws, path, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, path, "ONE\ntwo\nthree\n", "first line");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, path, "one\ntwo\nTHREE\n", "last line");
+    env.seed("alice", ".pyn/pyn.toml", POLICY, None);
+
+    let pick = ["cherry-pick", "topic"];
+    stops_on_exclusive(&env, &ws, &pick, (path, "one\ntwo\nTHREE\n"));
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", path]);
+    env.ok(&ws, "alice", &["add", path]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["push"]);
+    let fresh = clone_with(&env, "third", &[]);
+    assert_eq!(read(&fresh, path), "ONE\ntwo\nthree\n");
+}
+
+#[test]
 fn a_new_file_is_exclusive_when_only_the_picked_commit_has_a_policy_file() {
     let (env, ws) = seeded();
     let path = "Source/new.cpp";

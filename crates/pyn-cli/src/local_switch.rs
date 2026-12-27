@@ -519,9 +519,17 @@ pub(crate) fn entries_checked(
             (Some(s), None) => (s.revision, s.mode),
             (None, None) => (Some(0), api::Mode::Shared),
         };
-        let edited = mode == api::Mode::Exclusive && known.is_none_or(|s| s.content != content);
+        let edited = known.is_none_or(|s| s.content != content);
         let revision = match edited && !store.standalone() {
-            true => made_on.of(&path, &content)?.or(revision),
+            true => {
+                let made = made_on.of(*tip, &path, &content)?;
+                match mode {
+                    api::Mode::Exclusive => made.or(revision),
+                    // Where the policy at `tip` is older than the server's, a lock may have brought in the revision it was
+                    // made on. A new file has none.
+                    api::Mode::Shared => made.filter(|r| *r > 0).max(revision),
+                }
+            }
             false => revision,
         };
         out.push(api::SnapshotEntry {

@@ -1376,3 +1376,114 @@ fn a_map_whose_number_a_restored_server_gave_out_again_is_not_replaced_unasked()
         }
     });
 }
+
+#[test]
+fn the_side_a_pull_asks_for_is_kept_when_a_restored_server_gave_the_number_out_again() {
+    let walk = |revision: u64, side: &str, staged: bool| {
+        let case = format!("r{revision}, {side}, staged {staged}");
+        let (env, ws) = restored_server(revision);
+        write(&ws, MAP, "mine");
+        let err = refused(&env, &ws, &["pull", "--no-rebase"]);
+        assert!(
+            err.contains(&format!("pyn lock {side} <path>")),
+            "{case}: {err}"
+        );
+        if staged {
+            env.ok(&ws, "alice", &["add", MAP]);
+        }
+        let out = env.ok(&ws, "alice", &["lock", side, MAP]);
+        let keeps_mine = side == "--keep-mine";
+        let text = if keeps_mine {
+            assert!(out.contains("kept your changes"), "{case}: {out}");
+            assert_eq!(read(&ws, MAP), "mine", "{case}");
+            "mine"
+        } else {
+            let aside = format!("{MAP}.mine");
+            assert!(out.contains(&aside), "{case}: {out}");
+            assert_eq!(read(&ws, &aside), "mine", "{case}");
+            assert_eq!(read(&ws, MAP), "bob", "{case}");
+            "bob, then mine"
+        };
+        // A pull wants staged changes committed first.
+        let commit_first = staged && keeps_mine;
+        if !commit_first {
+            env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        }
+        write(&ws, MAP, text);
+        env.ok(&ws, "alice", &["commit", "-am", "chosen"]);
+        if commit_first {
+            env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        }
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, MAP), text, "{case}");
+        assert_eq!(read(&fresh, "Source/a.cpp"), "from bob\n", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for revision in [2, 3] {
+            for side in ["--keep-mine", "--take-theirs"] {
+                for staged in [false, true] {
+                    scope.spawn(move || walk(revision, side, staged));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_plain_lock_on_a_number_given_out_again_refuses_the_edit_until_a_side_is_kept() {
+    let (env, ws) = restored_server(2);
+    write(&ws, MAP, "mine");
+    for time in ["first", "again"] {
+        let out = env.ok(&ws, "alice", &["lock", MAP]);
+        assert!(
+            out.contains("--keep-mine") && out.contains("--take-theirs"),
+            "{time}: {out}"
+        );
+        assert_eq!(read(&ws, MAP), "mine", "{time}");
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(status.contains("needs resolve"), "{time}: {status}");
+        let err = env.fails(&ws, "alice", &["commit", "-am", "mine"]);
+        assert!(err.contains("--keep-mine"), "{time}: {err}");
+        refused(&env, &ws, &["pull", "--no-rebase"]);
+    }
+    assert_eq!(read(&clone_with(&env, "before", &[]), MAP), "bob");
+    env.ok(&ws, "alice", &["lock", "--keep-mine", MAP]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "mine");
+}
+
+#[test]
+fn a_plain_lock_brings_the_new_map_of_a_number_given_out_again_over_an_unedited_one() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    assert_eq!(read(&ws, MAP), "bob");
+    commit(&env, &ws, MAP, "bob, then mine");
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+}
+
+#[test]
+fn an_edit_of_the_content_the_server_has_is_locked_with_no_side_to_choose() {
+    for committed in [false, true] {
+        let (env, ws) = taken_map(false);
+        if committed {
+            commit(&env, &ws, MAP, "bob, then alice");
+        }
+        write(&ws, MAP, "mine");
+        for flag in [None, Some("--keep-mine"), Some("--take-theirs")] {
+            let mut args = vec!["lock", MAP];
+            args.extend(flag);
+            let out = env.ok(&ws, "alice", &args);
+            assert!(out.contains("locked"), "{committed}, {flag:?}: {out}");
+            assert!(
+                !out.contains("--keep-mine") && !out.contains("kept") && !out.contains(".mine"),
+                "{committed}, {flag:?}: {out}"
+            );
+            assert_eq!(read(&ws, MAP), "mine", "{committed}, {flag:?}");
+        }
+    }
+}

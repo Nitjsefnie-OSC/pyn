@@ -1668,7 +1668,16 @@ fn concludes_unlocked(
     op: &LocalOp,
     heads: &[ObjectId],
 ) -> Result<BTreeSet<String>> {
-    let Some(published) = store.published(branch)? else {
+    let api = backend.pyn_server("commit")?;
+    let on = |tip: &ObjectId| store.base_on_server(api, api.branch.as_deref(), *tip);
+    let mut published = store.published(branch)?;
+    // As after a deletion of the branch from here.
+    if published.is_none()
+        && let Some(tip) = heads.first()
+    {
+        published = on(tip)?.1;
+    }
+    let Some(published) = published else {
         return Ok(BTreeSet::new());
     };
     let head = flat(store, Some(published))?;
@@ -1691,12 +1700,10 @@ fn concludes_unlocked(
     } else if !same.is_empty() && branch != DETACHED {
         let changed = crate::edit_base::changed_locally(store, heads)?;
         let sent = |path: &String| changed.contains(path) && head.contains_key(path.as_bytes());
-        let api = backend.pyn_server("commit")?;
-        let on = |tip| store.base_on_server(api, api.branch.as_deref(), tip);
         // Without the server the push is what tells.
         if same.iter().any(sent)
             && let Some(tip) = heads.first()
-            && on(*tip).is_ok_and(|(has_branch, _)| !has_branch)
+            && on(tip).is_ok_and(|(has_branch, _)| !has_branch)
         {
             same.retain(|path| !sent(path));
         }

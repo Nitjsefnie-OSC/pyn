@@ -1440,7 +1440,7 @@ pub(crate) fn publish_start(
     start: &ObjectId,
 ) -> Result<String> {
     let mut steps = format!(
-        "`pyn branch {branch}-start {}`, `pyn push origin {branch}-start:{branch}`",
+        "`pyn branch {branch}-start {}`, `pyn push origin {branch}-start:{branch}`, `pyn branch -D {branch}-start`",
         short(&start.to_hex())
     );
     if store.upstream(local)?.as_deref() != Some(branch) {

@@ -206,7 +206,8 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
 - Concluding a merge or pull of such a file is refused while the server lacks what decides about the lock: the local branch
   follows no server branch or one that the server has deleted, or it follows the default branch and has unpublished changes
   to `.pyn/pyn.toml`. Concluding a cherry-pick, a revert or a rebase on a branch the server lacks is refused too when the file is
-  exclusive at the server's commit the branch starts from, since the push will need the lock. Give the operation up, publish the
+  exclusive at the server's commit the branch starts from, since the push will need the lock, also when the file is taken as that
+  commit has it but another commit of the push changes it. Give the operation up, publish the
   branch and start again: the refusal names the commands, which publish a branch the server lacks
   [at the commit it starts from](workspace.md#local-branches). A deleted branch can be published again only while the local branch
   has every commit fetched from it. When it lacks some, as in a pull that brings them in, the refusal names only the command that

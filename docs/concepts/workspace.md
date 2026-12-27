@@ -927,7 +927,7 @@ some branches exist only here, some only on the server, and the remote-tracking 
 - The server judges the push of a branch it does not have by the policy and the versions at the commit the branch starts from,
   but it grants locks by the default branch's until it has the branch. When the push needs a lock that can only be had then,
   because the default branch shares the file by now or has another version of it, the refusal names the commands that publish the
-  branch at that commit; after them `pyn lock` works and the push goes through.
+  branch at that commit; after them `pyn lock` works and the push goes through. A `pyn lock` refused for that reason names them too.
 - A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update`
   refuses on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
   `pyn merge <branch>` is still the server's merge of two server branches.
@@ -935,7 +935,7 @@ some branches exist only here, some only on the server, and the remote-tracking 
   `-sb`), and reports the local state with the default branch's modes and locks. Other reads and `pyn lock` answer from the
   default branch in the same way, and `pyn update` refuses. `pyn push` publishes the branch again, with the commits it had, which
   need no new lock, and the unpublished ones; it is refused as `non-fast-forward` while the local branch lacks commits last fetched
-  from the deleted one. `pyn rebase`, `cherry-pick` and `revert` go on working on it.
+  from the deleted one. `pyn rebase`, `cherry-pick` and `revert` go on working on it, and `pyn pull` has nothing to bring in.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### The reflog

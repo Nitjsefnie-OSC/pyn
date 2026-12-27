@@ -3988,10 +3988,11 @@ fn run(cli: Cli) -> Result<()> {
                          the lock does not change that, and push refuses the commit: \
                          undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then commit the file again to keep your changes as the next revision, or `pyn checkout -- {path}` \
                          to take the server's",
-                        b.base.map_or_else(
-                            || "an unrecorded revision".to_string(),
-                            |r| format!("revision {r}")
-                        ),
+                        match b.base {
+                            None => "an unrecorded revision".to_string(),
+                            Some(0) => "no revision of the server".to_string(),
+                            Some(r) => format!("revision {r}"),
+                        },
                         b.head
                     ));
                 }

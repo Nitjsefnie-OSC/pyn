@@ -3,8 +3,8 @@
 //! only sees a commit on its head. So commit and push refuse it until one side is kept.
 //!
 //! Each local commit's exclusive content is recorded with the revision it was edited from, in the workspace state keyed
-//! by path and blob id, so no commit id changes. Where commits have the same content made on different revisions, each
-//! is recorded by its id too, and whatever rewrites a commit records the new one. Push compares it with the server's.
+//! by path and blob id, so no commit id changes. Where commits have the same content made on different revisions, they
+//! are recorded by their ids too, and whatever rewrites a commit records the new one. Push compares it with the server's.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -61,8 +61,8 @@ struct Bases {
     /// overwrites.
     #[serde(default)]
     files: BTreeMap<String, BTreeMap<String, u64>>,
-    /// By path, blob id and commit id: the revision for each recorded commit, where they have the same content made on
-    /// several.
+    /// By path, blob id and commit id: the revision of commits that have the same content made on several. A commit not
+    /// listed counts by `files`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     commits: BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>>,
 }
@@ -417,7 +417,7 @@ impl<'a> Lineage<'a> {
         paths: BTreeSet<String>,
     ) -> Result<BTreeMap<String, Origin>> {
         let mut found = BTreeMap::new();
-        let mut named: BTreeMap<String, Origin> = BTreeMap::new();
+        let mut named: BTreeMap<String, ObjectId> = BTreeMap::new();
         let mut todo = vec![(start, paths)];
         while let Some((id, mut paths)) = todo.pop() {
             if paths.is_empty() {
@@ -427,12 +427,8 @@ impl<'a> Lineage<'a> {
                 found.extend(paths.into_iter().map(|p| (p, Origin::Server(id))));
                 continue;
             }
-            for path in &paths {
-                if let Some((blob, _)) = bases.own(path, &id)
-                    && !named.contains_key(path)
-                {
-                    named.insert(path.clone(), Origin::Local(id, blob.clone()));
-                }
+            for path in paths.iter().filter(|p| bases.own(p, &id).is_some()) {
+                named.entry(path.clone()).or_insert(id);
             }
             let mut left = BTreeMap::new();
             for (parent, changed) in self.links(id)? {
@@ -447,8 +443,9 @@ impl<'a> Lineage<'a> {
             found.append(&mut left);
         }
         for (path, first) in named {
-            if matches!(found.get(&path), Some(Origin::Local(..))) {
-                found.insert(path, first);
+            // The content is the same all along the way.
+            if let Some(Origin::Local(commit, _)) = found.get_mut(&path) {
+                *commit = first;
             }
         }
         Ok(found)

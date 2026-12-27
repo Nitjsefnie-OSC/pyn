@@ -323,15 +323,15 @@ you are inside the workspace and take paths relative to your current directory.
 - **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
   local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
   `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit
-  on top of it too, as git carries a local change. `pyn reset` leaves it at its revision too, and with `--hard` discards only
-  the edit. A shared file that differs from `HEAD` this way is always a newer one
-  (see [`pyn update`](#working-in-a-workspace) below), and `pyn stash` keeps it as it is. A later version in the target, one
-  that builds on the file taken, replaces it as an update does; with an edit on top the command is refused, as in git, except
-  `pyn reset`, which goes by the target's version then. Revision numbers are given across all
-  branches, so a higher one is not always the later version: where the target's version was made apart from the one taken, as on
-  two branches, the command is refused, changes nothing and names the `pyn update --revision <commit> <path>` that puts the
-  branch's own version back; `pyn reset` goes by the target's version here too. `pyn pull` takes the version of the branch it pulls, and `pyn status` shows the file as `behind`
-  until then. If the branch deleted the file while you hold its lock, the pull is refused and names the same command.
+  on top of it too, as git carries a local change. `pyn reset` leaves it at its revision too, unless the target has a later
+  version or one made apart, which it then goes by; `--hard` discards only the edit. A shared file that differs from `HEAD`
+  this way is always a newer one (see [`pyn update`](#working-in-a-workspace) below), and `pyn stash` keeps it as it is. A
+  later version in the target, one that builds on the file taken, replaces it as an update does; with an edit on top the
+  command is refused, as in git. Revision numbers are given across all branches, so a higher one is not always the later
+  version: where the target's version was made apart from the one taken, as on two branches, the command is refused, changes
+  nothing and names the `pyn update --revision <commit> <path>` that puts the branch's own version back. `pyn pull` takes
+  the version of the branch it pulls, and `pyn status` shows the file as `behind` until then. If the branch deleted the file
+  while you hold its lock, the pull is refused and names the same command.
   Which revisions a taken file builds on is asked from the server once, when the file is taken, and kept in
   `.pyn/local_only/state/lines.json`, which can be deleted. An answer counts only while the
   server still has the same content under that number: one restored from a backup gives numbers out again. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a

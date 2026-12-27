@@ -2366,54 +2366,6 @@ name = "pyn-chunk"
 version = "0.4.7"
 
 [[package]]
-name = "pyn-cli"
-version = "0.4.7"
-dependencies = [
- "anstyle-query",
- "anyhow",
- "axum",
- "base64 0.23.1",
- "chrono",
- "clap",
- "flate2",
- "globset",
- "hex",
- "hmac",
- "pyn-chunk",
- "pyn-core",
- "pyn-diff",
- "pyn-git",
- "pyn-gitattr",
- "pyn-gittransport",
- "pyn-gitwire",
- "pyn-gitwork",
- "pyn-hash",
- "pyn-merge",
- "pyn-object",
- "pyn-pack",
- "pyn-postgres",
- "pyn-proto",
- "pyn-s3",
- "pyn-server",
- "pyn-testkit",
- "pyn-tls",
- "regex",
- "reqwest",
- "rpassword",
- "rustix",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2",
- "shutdown_hooks",
- "tar",
- "tempfile",
- "tokio",
- "toml",
- "zstd",
-]
-
-[[package]]
 name = "pyn-core"
 version = "0.4.7"
 dependencies = [
@@ -2732,6 +2684,54 @@ name = "pyn-tls"
 version = "0.4.7"
 dependencies = [
  "rustls",
+]
+
+[[package]]
+name = "pyn-vcs"
+version = "0.4.7"
+dependencies = [
+ "anstyle-query",
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "flate2",
+ "globset",
+ "hex",
+ "hmac",
+ "pyn-chunk",
+ "pyn-core",
+ "pyn-diff",
+ "pyn-git",
+ "pyn-gitattr",
+ "pyn-gittransport",
+ "pyn-gitwire",
+ "pyn-gitwork",
+ "pyn-hash",
+ "pyn-merge",
+ "pyn-object",
+ "pyn-pack",
+ "pyn-postgres",
+ "pyn-proto",
+ "pyn-s3",
+ "pyn-server",
+ "pyn-testkit",
+ "pyn-tls",
+ "regex",
+ "reqwest",
+ "rpassword",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "shutdown_hooks",
+ "tar",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zstd",
 ]
 
 [[package]]

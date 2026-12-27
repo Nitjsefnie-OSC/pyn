@@ -145,7 +145,7 @@ Pick tests by module path through the test filter, not by `--test <file>`:
 cargo test -p pyn-core --test it -- locks::                       # one former file
 cargo test -p pyn-core -- racing                                 # every test whose path contains `racing`
 cargo test -p pyn-postgres --test it -- --ignored contract::      # the Postgres contract (needs PYN_DATABASE_URL)
-cargo nextest run -p pyn-cli -E 'test(/^e2e::/)'                  # one former file, with nextest
+cargo nextest run -p pyn-vcs -E 'test(/^e2e::/)'                  # one former file, with nextest
 ```
 
 Under nextest every test is its own process, as before. Plain `cargo test` runs a crate's tests as threads of one process,
@@ -211,7 +211,7 @@ A run that skipped the code jobs does not let a release [skip its gate](releasin
 
 ## Windows
 
-The `windows` job (part of the required `ci` check) runs in two shards, clippy in the first. It covers clippy and the tests of `pyn-cli` and the crates it is built from
+The `windows` job (part of the required `ci` check) runs in two shards, clippy in the first. It covers clippy and the tests of `pyn-vcs` and the crates it is built from
 on `windows-latest`, so a change that breaks the `pyn` command on Windows fails the pull request. The server is not
 supported there; it is only built for the end-to-end tests (`E2E_SERVER_PREBUILT=1`). The job uses the runner's own git,
 not the pinned one: the tests that compare pyn with git are Unix only. Tests that need a Unix tool or file system feature

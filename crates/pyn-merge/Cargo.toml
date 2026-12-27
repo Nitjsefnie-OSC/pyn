@@ -2,11 +2,15 @@
 name = "pyn-merge"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Three-way merge used by PYN"
+exclude = ["tests/**"]
 
 [dependencies]
-pyn-diff = { path = "../pyn-diff" }
+pyn-diff = { version = "=0.4.7", path = "../pyn-diff" }
 
 [lints]
 workspace = true

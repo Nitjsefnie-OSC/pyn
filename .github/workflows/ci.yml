@@ -178,7 +178,7 @@ jobs:
       run:
         shell: bash
     env:
-      PACKAGES: -p pyn-cli -p pyn-chunk -p pyn-diff -p pyn-git -p pyn-gitattr -p pyn-gittransport -p pyn-gitwire -p pyn-gitwork -p pyn-hash -p pyn-merge -p pyn-object -p pyn-pack -p pyn-proto
+      PACKAGES: -p pyn-vcs -p pyn-chunk -p pyn-diff -p pyn-git -p pyn-gitattr -p pyn-gittransport -p pyn-gitwire -p pyn-gitwork -p pyn-hash -p pyn-merge -p pyn-object -p pyn-pack -p pyn-proto
       # aws-lc-sys uses its prebuilt NASM objects; the runner has no NASM.
       AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
@@ -351,7 +351,7 @@ jobs:
           save-if: false
 
       - name: Build the server and CLI
-        run: cargo build --locked -p pyn-server -p pyn-cli
+        run: cargo build --locked -p pyn-server -p pyn-vcs
 
       - name: Bucket restore drill
         run: scripts/drill-restore-bucket.sh

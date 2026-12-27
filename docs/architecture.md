@@ -29,7 +29,7 @@ git, LFS   ─┘   (axum, translates)   (policy)  ├─ pyn-oidc      (OidcPro
 | `pyn-core` | The domain: types, `Rules` (parsing and matching `pyn.toml`), `RepoService` (every policy decision) and the access, audit, webhook, review and limit services, plus the seam traits and in-memory reference implementations (`memory`). No database, HTTP or filesystem crate, and no `pyn-proto`: it raises plain domain facts and the server builds the wire events. |
 | `pyn-proto` | The wire types (serde and utoipa schemas), independent of core. The OpenAPI document generated from them, `docs/generated/openapi.json`, is the contract the web app generates its client from. |
 | `pyn-server` | The axum server. Handlers translate between HTTP and `pyn-core` and hold no policy. `routes.rs` is the one table of routes, each with its declared credential reach; `caller.rs` identifies the caller and applies the server access mode. |
-| `pyn-cli` | The `pyn` command. Depends on `pyn-proto` and leaf crates, never on `pyn-core`. |
+| `pyn-vcs` | The `pyn` command (in `crates/pyn-cli`). Depends on `pyn-proto` and leaf crates, never on `pyn-core`. |
 | `pyn-postgres` | The PostgreSQL stores: `MetadataStore`, `AccessStore`, `AuditStore`, `WebhookStore`, `RateLimitStore`, `ReviewStore` and `PullStore`, with the migrations. |
 | `pyn-fs`, `pyn-s3` | `ObjectBackend` (an `ObjectStore` per owner and repository) on a local folder and on an S3-compatible bucket. |
 | `pyn-oidc`, `pyn-smtp` | `OidcProvider` over HTTP and `EmailSender` over SMTP. |

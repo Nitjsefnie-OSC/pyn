@@ -2,11 +2,15 @@
 name = "pyn-pack"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "PYN's packed transfer format: many objects in one zstd stream"
+exclude = ["tests/**"]
 
 [dependencies]
-pyn-object = { version = "0.4.7", path = "../pyn-object" }
+pyn-object = { version = "=0.4.7", path = "../pyn-object" }
 sha2 = "0.11.0"
 thiserror = "2.0.21"
 zstd = "0.14.3"

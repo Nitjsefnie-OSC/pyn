@@ -102,6 +102,9 @@ pyn config set --global allow_plaintext true   # no TLS yet: only on a network y
 pyn login <name>
 ```
 
+With a Rust toolchain, `cargo install pyn-vcs` or `cargo binstall pyn-vcs` installs the `pyn` command alone
+([With Cargo](https://docs.pynlab.cloud/server/latest/install-cli#with-cargo)).
+
 Every answer is also a flag, so it runs unattended (`./install.sh --help`). The steps by hand are in
 [Getting started](https://docs.pynlab.cloud/server/latest/getting-started).
 

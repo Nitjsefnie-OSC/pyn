@@ -195,7 +195,7 @@ fn every_scenario_leaves_what_git_left() {
 }
 
 /// Needs a git binary: has git check and continue what pyn wrote (`fsck --strict`, `status`, `log`, `merge --abort`)
-/// and pyn continue what git started. Run with `cargo test -p pyn-cli --test it -- --ignored git_writes::`.
+/// and pyn continue what git started. Run with `cargo test -p pyn-vcs --test it -- --ignored git_writes::`.
 #[test]
 #[ignore = "runs the real git binary"]
 fn git_accepts_what_pyn_wrote_and_pyn_accepts_what_git_wrote() {

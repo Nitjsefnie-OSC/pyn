@@ -275,7 +275,7 @@ quickstart_pass() { # quickstart_pass URL ANA_PASSWORD PYN
 
 quickstart_local() {
   local addr
-  [[ -x $bin_dir/pyn-server && -x $bin_dir/pyn ]] || fail "no pyn-server and pyn in $bin_dir; run cargo build -p pyn-server -p pyn-cli first"
+  [[ -x $bin_dir/pyn-server && -x $bin_dir/pyn ]] || fail "no pyn-server and pyn in $bin_dir; run cargo build -p pyn-server -p pyn-vcs first"
   setup_token=$(openssl rand -hex 16)
   step "starting $bin_dir/pyn-server (in-memory)"
   env -i PATH="$PATH" HOME="$work" PYN_ADDR=127.0.0.1:0 PYN_SETUP_TOKEN="$setup_token" "$bin_dir/pyn-server" >"$work/server.log" 2>&1 &

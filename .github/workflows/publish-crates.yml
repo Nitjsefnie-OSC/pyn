@@ -1,0 +1,54 @@
+name: Publish crates
+
+# Publishes the pyn-vcs crate and the crates it needs from a release tag. Called by the Release workflow, or started by
+# hand; versions already on crates.io are skipped, so it is safe to rerun. See docs/releasing.md.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      CARGO_REGISTRY_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v1.2.3
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Require a release tag on main
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          scripts/verify-release-version.sh "$TAG"
+          git fetch origin main
+          git merge-base --is-ancestor HEAD origin/main || { echo "Tag $TAG is not on main; refusing to publish."; exit 1; }
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Publish the crates of the pyn command
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: scripts/publish-crates.sh

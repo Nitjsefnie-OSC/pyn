@@ -1,10 +1,35 @@
 [package]
-name = "pyn-cli"
+name = "pyn-vcs"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The pyn command: version control that merges shared files and locks exclusive ones"
+exclude = ["tests/**"]
 autotests = false
+
+# Release archives for cargo-binstall; scripts/release.sh sets the tag.
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v0.4.7/pyn-cli-v0.4.7-linux-x86_64.tar.gz"
+bin-dir = "pyn-cli-v0.4.7-linux-x86_64/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v0.4.7/pyn-cli-v0.4.7-linux-arm64.tar.gz"
+bin-dir = "pyn-cli-v0.4.7-linux-arm64/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v0.4.7/pyn-cli-v0.4.7-macos-arm64.tar.gz"
+bin-dir = "pyn-cli-v0.4.7-macos-arm64/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v0.4.7/pyn-cli-v0.4.7-windows-x86_64.zip"
+bin-dir = "pyn-cli-v0.4.7-windows-x86_64/{ bin }{ binary-ext }"
+pkg-fmt = "zip"
 
 [[bin]]
 name = "pyn"
@@ -18,19 +43,19 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 flate2 = "1.1.10"
 globset = "0.4.20"
 hex = "0.4.3"
-pyn-chunk = { version = "0.4.7", path = "../pyn-chunk" }
-pyn-diff = { version = "0.4.7", path = "../pyn-diff" }
-pyn-git = { version = "0.4.7", path = "../pyn-git" }
-pyn-gittransport = { version = "0.4.7", path = "../pyn-gittransport" }
-pyn-gitattr = { version = "0.4.7", path = "../pyn-gitattr" }
-pyn-gitwork = { version = "0.4.7", path = "../pyn-gitwork" }
-pyn-gitwire = { version = "0.4.7", path = "../pyn-gitwire" }
-pyn-hash = { version = "0.4.7", path = "../pyn-hash" }
-pyn-merge = { version = "0.4.7", path = "../pyn-merge" }
-pyn-object = { version = "0.4.7", path = "../pyn-object" }
-pyn-pack = { version = "0.4.7", path = "../pyn-pack" }
-pyn-proto = { version = "0.4.7", path = "../pyn-proto" }
-pyn-tls = { version = "0.4.7", path = "../pyn-tls" }
+pyn-chunk = { version = "=0.4.7", path = "../pyn-chunk" }
+pyn-diff = { version = "=0.4.7", path = "../pyn-diff" }
+pyn-git = { version = "=0.4.7", path = "../pyn-git" }
+pyn-gittransport = { version = "=0.4.7", path = "../pyn-gittransport" }
+pyn-gitattr = { version = "=0.4.7", path = "../pyn-gitattr" }
+pyn-gitwork = { version = "=0.4.7", path = "../pyn-gitwork" }
+pyn-gitwire = { version = "=0.4.7", path = "../pyn-gitwire" }
+pyn-hash = { version = "=0.4.7", path = "../pyn-hash" }
+pyn-merge = { version = "=0.4.7", path = "../pyn-merge" }
+pyn-object = { version = "=0.4.7", path = "../pyn-object" }
+pyn-pack = { version = "=0.4.7", path = "../pyn-pack" }
+pyn-proto = { version = "=0.4.7", path = "../pyn-proto" }
+pyn-tls = { version = "=0.4.7", path = "../pyn-tls" }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "query", "rustls"] }
 rpassword = "7.5.4"

@@ -33,7 +33,7 @@ jobs:
 
       # The CLI of the checked-out tree runs the quickstart against the published images.
       - name: Build the pyn command
-        run: cargo build --locked -p pyn-cli
+        run: cargo build --locked -p pyn-vcs
 
       - name: Smoke-test the release
         env:

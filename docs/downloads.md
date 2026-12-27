@@ -39,6 +39,9 @@ Each archive holds one folder, `pyn-cli-<tag>-<os>-<arch>/`, with the `pyn` bina
 build there.
 [Install the `pyn` command](install-cli.md) covers installing, updating and removing it and pointing it at a server.
 
+With a Rust toolchain, Cargo installs it too: `cargo install pyn-vcs` builds it from source, and `cargo binstall pyn-vcs`
+downloads the archive above ([With Cargo](install-cli.md#with-cargo)).
+
 ## The server
 
 | Way to run it | What to get |
@@ -65,7 +68,7 @@ With a Rust toolchain (the version the `Dockerfile`'s build stage names) on Linu
 TAG=v0.4.2   # a release tag
 curl -fsSL https://github.com/avalon-initiative/pyn/archive/refs/tags/$TAG.tar.gz | tar xz
 cd pyn-${TAG#v}
-cargo build --locked --release -p pyn-server -p pyn-cli
+cargo build --locked --release -p pyn-server -p pyn-vcs
 ls target/release/pyn-server target/release/pyn
 ```
 

@@ -2,12 +2,16 @@
 name = "pyn-gitwire"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Git wire protocol client used by PYN"
+exclude = ["tests/**"]
 autotests = false
 
 [dependencies]
-pyn-object = { version = "0.4.7", path = "../pyn-object" }
+pyn-object = { version = "=0.4.7", path = "../pyn-object" }
 thiserror = "2.0.21"
 
 [dev-dependencies]

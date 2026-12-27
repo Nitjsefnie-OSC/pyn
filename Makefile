@@ -108,7 +108,7 @@ docker-build-cli:
 	docker build --target cli -t pyn-cli:$(DOCKER_TAG) .
 
 e2e:
-	cargo test -p pyn-cli --test it -- e2e:: e2e_second:: e2e_day_one::
+	cargo test -p pyn-vcs --test it -- e2e:: e2e_second:: e2e_day_one::
 
 fmt:
 	cargo fmt --all
@@ -148,7 +148,7 @@ dev: build
 	@echo "web      cd ../pyn-web && npm run dev"
 
 demo:
-	cargo build -p pyn-cli
+	cargo build -p pyn-vcs
 	scripts/demo.sh
 
 docs-check:
@@ -182,7 +182,7 @@ openapi:
 	PYN_UPDATE_OPENAPI=1 cargo test -p pyn-server --test it -- openapi::
 
 cli-docs:
-	PYN_UPDATE_CLI_DOCS=1 cargo test -p pyn-cli --bin pyn -- cli_docs::
+	PYN_UPDATE_CLI_DOCS=1 cargo test -p pyn-vcs --bin pyn -- cli_docs::
 
 check-fast: fmt-check lint test
 
@@ -204,6 +204,7 @@ release-all:
 release-test:
 	@scripts/test-release.sh
 	@scripts/test-smoke-token.sh
+	@scripts/test-publish-crates.sh
 
 install-test:
 	@scripts/test-install.sh
@@ -215,12 +216,12 @@ release-smoke:
 	@scripts/smoke-release.sh "$(VER)" $(WEB_VER)
 
 quickstart-smoke:
-	cargo build -p pyn-server -p pyn-cli
+	cargo build -p pyn-server -p pyn-vcs
 	@scripts/smoke-release.sh --quickstart
 
 # Not part of check: builds release binaries and moves gigabytes through a local server (issue #1546).
 bench-transfer:
-	cargo build --release -p pyn-cli -p pyn-server
+	cargo build --release -p pyn-vcs -p pyn-server
 	@scripts/bench/transfer.sh
 
 clean:

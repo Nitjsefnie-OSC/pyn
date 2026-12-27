@@ -24,8 +24,8 @@ takes Latest from a higher version.
    or `SKIP_CHECKS=1` skips the gate, `FORCE_CHECKS=1` always runs it). [`scripts/release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release.sh)
    requires `gh` to be logged in, runs `make check` unless [CI already passed on this tree](#when-the-gate-is-skipped), asks for the version (it must be greater than the current one) and an optional title, and refuses a tag
    that already exists locally or on origin, and any existing tag for the same `X.Y.Z`, whatever its title, since the image tag would be overwritten.
-2. It creates `release-v<version>`, bumps the workspace version and the intra-workspace requirements, refreshes
-   `Cargo.lock`, regenerates `docs/generated/openapi.json` (it embeds the version), sets the Helm chart's `version` and `appVersion` (`deploy/helm/pyn/Chart.yaml`, checked by `scripts/check-helm-versions.sh`), sets the chart's default `web.image.tag` to the newest pyn-web release (or to `WEB_VER`, which `make release-all` passes on) and commits
+2. It creates `release-v<version>`, bumps the workspace version and the intra-workspace requirements (exact, `=X.Y.Z`, so an installed release never takes newer PYN libraries), refreshes
+   `Cargo.lock`, regenerates `docs/generated/openapi.json` (it embeds the version), writes the tag into the `cargo binstall` URLs in `crates/pyn-cli/Cargo.toml`, sets the Helm chart's `version` and `appVersion` (`deploy/helm/pyn/Chart.yaml`, checked by `scripts/check-helm-versions.sh`), sets the chart's default `web.image.tag` to the newest pyn-web release (or to `WEB_VER`, which `make release-all` passes on) and commits
    `[RELEASE] - v<version>[-slug]`, which is also the pull request title. After a confirmation it pushes the branch and opens the pull request; declining
    prints the two commands to run later. Nothing is pushed to `main`, and a failure after the branch exists prints how to
    remove it. The pull request description has an empty `## TLDR` section and the script reminds you to fill it in before merging.
@@ -93,6 +93,21 @@ for the gate.
    by comparing `X.Y.Z` with the existing release tags.
 6. In parallel with step 5, after step 4, runs the [smoke test](#smoke-test) against the published images. It is not a dependency of the
    GitHub Release and never blocks it.
+
+7. After step 5, the `crates` job
+   ([`publish-crates.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/publish-crates.yml))
+   publishes the `pyn-vcs` crate and the workspace crates it needs to [crates.io](https://crates.io/crates/pyn-vcs), with
+   the repository secret `CARGO_REGISTRY_TOKEN`. The server crates are not published, and the published libraries carry no
+   API promise. Nothing waits for this job.
+
+[`scripts/publish-crates.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/publish-crates.sh) publishes in
+dependency order, building each package without the token (`cargo publish --dry-run`) before uploading it, and skips
+what crates.io already has, so a failed or timed-out run is simply repeated: "Re-run failed
+jobs", `gh workflow run publish-crates.yml -f tag=v<version>`, or the script itself in a checkout of the tag with
+`CARGO_REGISTRY_TOKEN` set. crates.io limits new crates to 5 at once and then one every 10 minutes, so the first publish
+of 14 new crates takes about 90 minutes; new versions of existing crates are limited to 30 at once and then one a minute.
+The script waits out each refusal and continues. A published version cannot be replaced, only yanked (`cargo yank`). A
+crate published for the first time needs a token; once it exists it can be switched to trusted publishing.
 
 Between the TLDR and the generated list, a "Special thanks" section names every outside author in that list. To also thank
 people who reported, tested or reviewed, write a line under `## Thanks` in the release pull request. The section is left out

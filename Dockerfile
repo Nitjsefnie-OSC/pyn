@@ -11,7 +11,7 @@ ENV PYN_REVISION=${REVISION}
 ENV RUSTFLAGS="--remap-path-prefix=/src=/pyn --remap-path-prefix=/usr/local/cargo=/cargo"
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release -p pyn-server -p pyn-cli \
+    cargo build --locked --release -p pyn-server -p pyn-vcs \
     && install -D target/release/pyn-server /out/pyn-server \
     && install -D target/release/pyn /out/pyn
 

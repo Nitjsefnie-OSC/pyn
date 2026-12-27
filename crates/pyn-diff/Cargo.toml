@@ -2,8 +2,12 @@
 name = "pyn-diff"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Myers line diff used by PYN"
+exclude = ["tests/**"]
 
 [lints]
 workspace = true

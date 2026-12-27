@@ -148,10 +148,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, label: linux-x86_64, packages: "-p pyn-server -p pyn-cli", server: true, required: true }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, label: linux-arm64, packages: "-p pyn-server -p pyn-cli", server: true, required: true }
-          - { os: macos-15, target: aarch64-apple-darwin, label: macos-arm64, packages: "-p pyn-cli", server: false, required: true }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, label: windows-x86_64, packages: "-p pyn-cli", server: false, required: true }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, label: linux-x86_64, packages: "-p pyn-server -p pyn-vcs", server: true, required: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, label: linux-arm64, packages: "-p pyn-server -p pyn-vcs", server: true, required: true }
+          - { os: macos-15, target: aarch64-apple-darwin, label: macos-arm64, packages: "-p pyn-vcs", server: false, required: true }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, label: windows-x86_64, packages: "-p pyn-vcs", server: false, required: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     continue-on-error: ${{ !matrix.required }}
@@ -356,6 +356,18 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/body.md" "$latest"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Last, and needed by nothing: the first publish of new crates is rate limited to one every ten minutes.
+  crates:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-crates.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   announce:
     needs: release

@@ -2,8 +2,12 @@
 name = "pyn-object"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Git object ids and encodings used by PYN"
+exclude = ["tests/**"]
 
 [dependencies]
 caseless = "0.2.2"

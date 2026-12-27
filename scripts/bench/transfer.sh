@@ -15,7 +15,7 @@ TARGET=${CARGO_TARGET_DIR:-$HERE/../../target}
 PYN=${PYN:-$TARGET/release/pyn}
 PYN_SERVER_BIN=${PYN_SERVER_BIN:-$TARGET/release/pyn-server}
 for bin in "$PYN" "$PYN_SERVER_BIN"; do
-  [ -x "$bin" ] || { echo "missing $bin; build with cargo build --release -p pyn-cli -p pyn-server" >&2; exit 1; }
+  [ -x "$bin" ] || { echo "missing $bin; build with cargo build --release -p pyn-vcs -p pyn-server" >&2; exit 1; }
 done
 command -v git >/dev/null || { echo "git is needed as the reference" >&2; exit 1; }
 

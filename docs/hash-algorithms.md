@@ -31,7 +31,7 @@ A new `pyn_object::Algorithm` variant fails the build until each of these has an
 | `pyn-git` | `digest` and `Hasher` (`util.rs`); `init` (`init.rs`); the multi-pack-index hash number (`pack.rs`) |
 | `pyn-core` | `signature_header` (`signing.rs`) |
 | `pyn-server` | the id refusal message (`parse_object_id`) |
-| `pyn-cli` | the signature header (`git_home/signing.rs`); the bundle version (`git_home/bundle.rs`) |
+| `pyn-vcs` | the signature header (`git_home/signing.rs`); the bundle version (`git_home/bundle.rs`) |
 
 ## Places it does not
 

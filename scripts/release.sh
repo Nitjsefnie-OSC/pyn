@@ -38,6 +38,8 @@ tag_exists() {
   [ -n "$(git ls-remote --tags origin "refs/tags/$v" "refs/tags/$v-*")" ]
 }
 
+cli=crates/pyn-cli/Cargo.toml
+
 workspace_version() { sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml; }
 
 # The release branch is cut from HEAD, which preconditions made equal to origin/main, so the tree check is on that commit.
@@ -96,13 +98,18 @@ release() {
   trap 'echo "release: failed after creating the branch; clean up with: git switch main && git branch -D $branch" >&2' ERR
   git switch --quiet -c "$branch"
 
-  # The members pin their intra-workspace dependencies at the workspace version.
+  # The members require each other at exactly the workspace version, so an installed release gets no newer library.
   sed -i "s/^version = \"$current\"/version = \"$ver\"/" Cargo.toml
-  sed -i "s/^\\(pyn-[a-z0-9-]* = { version = \"\\)$current/\\1$ver/" crates/*/Cargo.toml
+  sed -i "s/^\\(pyn-[a-z0-9-]* = { version = \"=\\)$current\"/\\1$ver\"/" crates/*/Cargo.toml
   # The lock pins the member versions, so metadata re-resolves and rewrites it.
   cargo metadata --format-version 1 >/dev/null
   # The published OpenAPI document embeds the workspace version.
   make openapi
+  # cargo-binstall finds the archives by the full tag, title included.
+  if [ -f "$cli" ]; then
+    sed -i -E -e "s#releases/download/v[^/]+/#releases/download/$tag/#" \
+      -e "s#pyn-cli-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?-(linux|macos|windows)-#pyn-cli-$tag-\2-#g" "$cli"
+  fi
   git add Cargo.toml Cargo.lock crates/*/Cargo.toml docs/generated/openapi.json
   # The Helm chart follows the release: its version and the server image tag it deploys.
   if [ -f deploy/helm/pyn/Chart.yaml ]; then
@@ -142,8 +149,9 @@ publish() {
   tag="${BASH_REMATCH[2]}"
   ver="${BASH_REMATCH[3]}"
   scripts/verify-release-version.sh "$tag" >/dev/null || die "the workspace version at HEAD is not $ver"
-  bad=$(grep -Hn "^pyn-[a-z0-9-]* = { version = " crates/*/Cargo.toml | grep -v "version = \"$ver\"" || true)
-  [ -z "$bad" ] || die "intra-workspace pins are not $ver:"$'\n'"$bad"
+  bad=$(grep -Hn "^pyn-[a-z0-9-]* = { version = " crates/*/Cargo.toml | grep -v "version = \"=$ver\"" || true)
+  [ -z "$bad" ] || die "intra-workspace pins are not =$ver:"$'\n'"$bad"
+  [ ! -f "$cli" ] || ! grep '^pkg-url = ' "$cli" | grep -qv "/$tag/pyn-cli-$tag-" || die "the binstall URLs in $cli are not for $tag"
   grep -q "^    \"version\": \"$ver\"" docs/generated/openapi.json || die "docs/generated/openapi.json is not at $ver"
   tag_exists "$tag" && die "tag '$tag' already exists"
   confirm "Create tag $tag on $(git rev-parse --short HEAD) and push it? This starts the release pipeline." || die "aborted"

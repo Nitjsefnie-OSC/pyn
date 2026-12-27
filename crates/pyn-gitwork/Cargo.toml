@@ -2,16 +2,20 @@
 name = "pyn-gitwork"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Ignore rules, revisions, history, tree diff and status on a git work tree, for PYN"
+exclude = ["tests/**"]
 
 [features]
 test-support = []
 
 [dependencies]
-pyn-git = { version = "0.4.7", path = "../pyn-git" }
-pyn-gitattr = { version = "0.4.7", path = "../pyn-gitattr" }
-pyn-object = { version = "0.4.7", path = "../pyn-object" }
+pyn-git = { version = "=0.4.7", path = "../pyn-git" }
+pyn-gitattr = { version = "=0.4.7", path = "../pyn-gitattr" }
+pyn-object = { version = "=0.4.7", path = "../pyn-object" }
 sha2 = "0.11.0"
 thiserror = "2.0.21"
 

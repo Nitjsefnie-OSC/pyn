@@ -2,15 +2,19 @@
 name = "pyn-git"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Reader and writer for a .git directory, used by PYN"
+exclude = ["tests/**"]
 autotests = false
 
 [dependencies]
 crc32fast = "1.5.2"
 flate2 = "1.1.10"
-pyn-gitattr = { path = "../pyn-gitattr" }
-pyn-object = { path = "../pyn-object" }
+pyn-gitattr = { version = "=0.4.7", path = "../pyn-gitattr" }
+pyn-object = { version = "=0.4.7", path = "../pyn-object" }
 sha1-checked = { version = "0.10.0", default-features = false, features = ["std"] }
 sha2 = "0.11.0"
 thiserror = "2.0.21"

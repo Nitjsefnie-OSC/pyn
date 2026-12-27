@@ -7,6 +7,8 @@ version = "0.4.7"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
+repository = "https://github.com/avalon-initiative/pyn"
+homepage = "https://docs.pynlab.cloud"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -29,10 +31,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# clap's derive output keeps every temporary in its own stack slot when unoptimized, so building the pyn-cli command
+# clap's derive output keeps every temporary in its own stack slot when unoptimized, so building the pyn-vcs command
 # tree took about 900 KB of stack (three nested frames of 200 to 300 KB), which overflows Windows' 1 MiB main thread.
 # At opt-level 1 the same work takes about 100 KB.
-[profile.dev.package.pyn-cli]
+[profile.dev.package.pyn-vcs]
 opt-level = 1
 
 # Hashing and compression optimized even in debug builds: unoptimized, a password hash takes about a second

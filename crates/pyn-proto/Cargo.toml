@@ -2,8 +2,12 @@
 name = "pyn-proto"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Wire types of the PYN HTTP API"
+exclude = ["tests/**"]
 
 [dependencies]
 chrono = { version = "0.4.45", features = ["serde"] }

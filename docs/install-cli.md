@@ -34,6 +34,22 @@ To read the script before running it, download
 [`scripts/install.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/install.sh) and run
 `bash install.sh --shape cli`. It needs `curl`, `tar` and `sha256sum` (`shasum` on macOS).
 
+## With Cargo
+
+With a [Rust toolchain](https://rustup.rs) (current stable):
+
+```bash
+cargo install pyn-vcs     # builds from source
+cargo binstall pyn-vcs    # downloads the release build instead, with cargo-binstall
+```
+
+Both install a program named `pyn`, on Linux, macOS and Windows; the crate is `pyn-vcs` because the name `pyn` belongs to
+another project on crates.io. `cargo install` compiles on your computer, so it takes a few minutes and needs a C compiler;
+add `--locked` to build with the exact dependency versions of the release. On Windows it needs the Visual Studio C++ build
+tools and either [NASM](https://www.nasm.us) or the environment variable `AWS_LC_SYS_PREBUILT_NASM=1`.
+[`cargo binstall`](https://github.com/cargo-bins/cargo-binstall) takes the same archives as
+[Downloads](downloads.md#the-pyn-command) for the platforms listed there. Releases up to v0.4.7 are not on crates.io.
+
 ## By hand
 
 1. Open the [latest release](https://github.com/avalon-initiative/pyn/releases/latest) and download `SHA256SUMS` and the

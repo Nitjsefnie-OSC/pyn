@@ -477,6 +477,7 @@ pub fn record_commit(
     let state = ws.load_state()?;
     let commit = store.repo().commit(made)?;
     let mut changes = written(store, made)?;
+    // Of a killed amend `index` may lack a file whose new content another commit has a record of (`record_missed`).
     changes.retain(|path, _| replaced.is_some() || index.entries.contains_key(path));
     let below = match replaced.or(commit.parents.first().copied()) {
         Some(start) => {

@@ -1175,6 +1175,47 @@ fn a_commit_on_no_branch_keeps_its_revision_when_the_same_map_is_rebased_on_a_br
 }
 
 #[test]
+fn an_amend_killed_before_it_recorded_does_not_count_by_the_same_map_on_another_branch() {
+    let (env, ws) = taken_map(true);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "-c", "topic", "origin/main"]);
+    commit(&env, &ws, MAP, "mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(read(&ws, MAP), "first");
+    commit(&env, &ws, MAP, "first, then alice");
+    write(&ws, MAP, "mine");
+    write(&ws, "Source/b.cpp", "more\n");
+    env.ok(&ws, "alice", &["add", MAP, "Source/b.cpp"]);
+
+    // The branch has moved, and the workspace is as it was before.
+    let local = ws.join(".pyn/local_only");
+    let staged = std::fs::read_dir(local.join("staged")).unwrap();
+    let mut files: Vec<PathBuf> = staged.map(|file| file.unwrap().path()).collect();
+    for name in ["files.toml", "index.toml", "edit_bases.toml"] {
+        files.push(local.join("state").join(name));
+    }
+    let before = files.into_iter().map(|file| {
+        let bytes = std::fs::read(&file).unwrap();
+        (file, bytes)
+    });
+    let before: Vec<(PathBuf, Vec<u8>)> = before.collect();
+    env.ok(&ws, "alice", &["commit", "--amend", "--no-edit"]);
+    for (file, bytes) in before {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    let err = env.fails(&ws, "alice", &["commit", "-m", "again"]);
+    assert!(err.contains("nothing to commit"), "{err}");
+    let err = refused(&env, &ws, &["pull", "--no-rebase"]);
+    let conflict = format!("CONFLICT (exclusive): {MAP}");
+    assert!(err.contains(&conflict), "{err}");
+    env.ok(&ws, "alice", &["pull", "--abort"]);
+    env.fails(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob");
+}
+
+#[test]
 fn a_record_written_before_commits_were_told_apart_still_counts_for_its_commit() {
     for recorded in [2, 1] {
         let (env, ws) = map_on_two_lines();

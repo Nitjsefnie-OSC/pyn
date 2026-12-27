@@ -228,9 +228,9 @@ fn file_above(ws: &Workspace, path: &str) -> Option<String> {
 type State = BTreeMap<String, FileState>;
 
 /// The exclusive files among `paths` that are at a version that `pyn lock` or `pyn update` brought in, newer than the
-/// branch, when it goes from `tip` to `target`, whose files and revisions are given: what the local commits changed was
-/// made on that version. `target`'s own replaces it unless it is an earlier one. Second, the files whose version the
-/// server did not tell.
+/// branch, when it goes from `tip` to `target`, whose files and revisions are given: the copy here is of that version, or
+/// what the local commits changed was made on it. `target`'s own replaces it unless it is an earlier one. Second, the
+/// files whose version the server did not tell.
 fn brought_in(
     (backend, ws, store): (&dyn Backend, &Workspace, &LocalStore),
     state: &State,
@@ -247,12 +247,13 @@ fn brought_in(
     for id in local_switch::newest_known(store, &tip, &store.on_server()?)? {
         under.push((id, flat(store, Some(id))?));
     }
-    let (mut made_on, mut committed) = (MadeOn::new(store), Vec::new());
+    let (mut made_on, mut here, mut committed) = (MadeOn::new(store), State::new(), Vec::new());
     for path in paths {
         let entry = own.get(path.as_bytes());
         let known = state.get(*path);
         // The copy is not of the version the commits have, so what they were made on says nothing about it.
-        if known.is_some_and(|k| !taken::is_at(k, entry)) {
+        if let Some(known) = known.filter(|k| !taken::is_at(k, entry)) {
+            here.insert(path.to_string(), known.clone());
             continue;
         }
         // What a merge took from the server goes with the merge.
@@ -295,11 +296,14 @@ fn brought_in(
         let content = wanted.get(path.as_bytes()).map(|e| e.id.to_hex());
         taken.fate(path, content.as_deref()) == Some(Fate::Carried)
     };
+    let taken = Taken::find((backend, ws), store, &here, (tip, &own), &[target], true)?;
+    here.retain(|path, _| carried(&taken, path));
     for (id, files) in &under {
         let taken = Taken::find((backend, ws), store, &bases, (*id, files), &[target], true)?;
         bases.retain(|path, _| carried(&taken, path));
     }
-    Ok((bases, unknown))
+    here.extend(bases);
+    Ok((here, unknown))
 }
 
 pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<()> {

@@ -683,27 +683,6 @@ impl Backend for GitHome {
         Ok(self.repo.head_commit()?.map(|id| id.to_hex()))
     }
 
-    fn commit_page(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {
-        let start: Vec<ObjectId> = match before {
-            Some(b) => self.repo.commit(&self.repo.resolve(b)?)?.parents,
-            None => self.repo.head_commit()?.into_iter().collect(),
-        };
-        let mut log = self.repo.log(&start, Pathspec::default())?;
-        let mut commits = Vec::new();
-        while commits.len() < limit {
-            let Some(entry) = log.next_entry()? else {
-                break;
-            };
-            commits.push(self.api_commit(&entry.id)?);
-        }
-        let more = commits.len() == limit && log.next_entry()?.is_some();
-        let next_before = more.then(|| commits.last().map(|c| c.id.clone())).flatten();
-        Ok(api::CommitPage {
-            commits,
-            next_before,
-        })
-    }
-
     fn commit(&self, id: &str) -> Result<api::Commit> {
         self.api_commit(&self.repo.resolve(id)?)
     }

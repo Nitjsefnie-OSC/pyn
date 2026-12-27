@@ -45,7 +45,7 @@ pub trait Remote {
 
 impl<T: Backend + ?Sized> Remote for T {
     fn fetch_commits(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {
-        // Not `commit_page`, which reads the default branch once the server has deleted the upstream.
+        // Not `send`, which reads the default branch once the server has deleted the upstream.
         let api = self.pyn_server("fetch")?;
         let mut call = api.on_branch(api.get(&api.repo_route("/commits")?));
         call = call.query(&[("limit", limit)]);

@@ -996,6 +996,172 @@ fn a_map_of_another_branch_does_not_pass_for_newer_than_the_one_a_pull_brings() 
     });
 }
 
+/// [`map_on_two_lines`], where Alice then brought each branch up in this order and committed the same map on it: an edit
+/// of revision 2 on main and of 3 on feature.
+fn same_map_on_two_lines(order: [&str; 2]) -> (Env, PathBuf) {
+    let (env, ws) = map_on_two_lines();
+    for branch in order {
+        env.ok(&ws, "alice", &["switch", branch]);
+        env.ok(&ws, "alice", &["pull"]);
+        assert_eq!(read(&ws, MAP), format!("on {branch}"));
+        commit(&env, &ws, MAP, "mine");
+    }
+    (env, ws)
+}
+
+/// Pushes `branch`, whose last commit has the map as "mine", and looks at it in a fresh clone.
+fn publish_mine(env: &Env, ws: &Path, branch: &str) {
+    env.ok(ws, "alice", &["switch", branch]);
+    // The push of another branch released it.
+    env.ok(ws, "alice", &["lock", MAP]);
+    env.ok(ws, "alice", &["push"]);
+    let fresh = clone_with(env, &format!("check {branch}"), &[]);
+    env.ok(&fresh, "alice", &["switch", branch]);
+    assert_eq!(read(&fresh, MAP), "mine", "{branch}");
+}
+
+#[test]
+fn the_same_map_committed_on_two_branches_is_pushed_on_both() {
+    std::thread::scope(|scope| {
+        for order in [["main", "feature"], ["feature", "main"]] {
+            for pushes in [["main", "feature"], ["feature", "main"]] {
+                scope.spawn(move || {
+                    let (env, ws) = same_map_on_two_lines(order);
+                    for branch in pushes {
+                        publish_mine(&env, &ws, branch);
+                    }
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn a_rewritten_commit_stays_made_on_its_revision_beside_the_same_map_on_another_branch() {
+    type Way = (&'static str, fn(&Env, &Path));
+    // Somebody else's commit on the server's feature.
+    let ahead = |env: &Env| {
+        let bob = env.dir("bob");
+        commit(env, &bob, "n.txt", "n\n");
+        env.ok(&bob, "alice", &["push"]);
+    };
+    let ways: [Way; 5] = [
+        ("amend", |env, ws| {
+            env.ok(ws, "alice", &["commit", "--amend", "-m", "again"]);
+        }),
+        ("pull --rebase", |env, ws| {
+            env.ok(ws, "alice", &["pull", "--rebase"]);
+        }),
+        ("pull --no-rebase", |env, ws| {
+            env.ok(ws, "alice", &["pull", "--no-rebase"]);
+        }),
+        ("cherry-pick", |env, ws| {
+            env.ok(ws, "alice", &["branch", "keep"]);
+            env.ok(ws, "alice", &["reset", "--hard", "--yes", "origin/feature"]);
+            commit(env, ws, "w.txt", "w\n");
+            env.ok(ws, "alice", &["cherry-pick", "keep"]);
+        }),
+        ("squash", |env, ws| {
+            write(ws, "Source/b.cpp", "more\n");
+            env.ok(ws, "alice", &["add", "Source/b.cpp"]);
+            let message = format!("fixup! {MAP}");
+            env.ok(ws, "alice", &["commit", "-m", &message]);
+            env.ok(ws, "alice", &["rebase", "--autosquash"]);
+        }),
+    ];
+    let walk = |(name, way): Way| {
+        let (env, ws) = same_map_on_two_lines(["feature", "main"]);
+        env.ok(&ws, "alice", &["switch", "feature"]);
+        if name.starts_with("pull") {
+            ahead(&env);
+        }
+        way(&env, &ws);
+        assert_eq!(read(&ws, MAP), "mine", "{name}");
+        publish_mine(&env, &ws, "feature");
+        publish_mine(&env, &ws, "main");
+    };
+    std::thread::scope(|scope| {
+        for way in ways {
+            scope.spawn(move || walk(way));
+        }
+    });
+}
+
+#[test]
+fn a_pull_keeps_the_locked_map_when_another_branch_has_it_made_on_another_revision() {
+    for how in ["--no-rebase", "--rebase"] {
+        let (env, ws) = map_on_two_lines();
+        // Made on revision 3 while the branch itself is still at 1.
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["pull"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "feature"]);
+        env.ok(&ws, "alice", &["pull", how]);
+        assert_eq!(read(&ws, MAP), "mine", "{how}");
+        publish_mine(&env, &ws, "feature");
+        publish_mine(&env, &ws, "main");
+    }
+}
+
+#[test]
+fn a_map_edited_on_an_older_revision_stays_refused_when_another_branch_has_it_made_on_the_newest() {
+    let walk = |order: [&str; 2], how: &str| {
+        let case = format!("{order:?}, {how}");
+        // Main is at revision 1 and the lock has brought in 2.
+        let (env, ws) = taken_map(true);
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["switch", "-c", "other", "origin/main"]);
+        for branch in order {
+            env.ok(&ws, "alice", &["switch", branch]);
+            let there = if branch == "main" { "first" } else { "bob" };
+            assert_eq!(read(&ws, MAP), there, "{case}");
+            commit(&env, &ws, MAP, "mine");
+        }
+        env.ok(&ws, "alice", &["switch", "main"]);
+        let err = refused(&env, &ws, &["pull", how]);
+        assert!(err.contains(MAP), "{case}: {err}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        env.fails(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "before", &[]), MAP), "bob", "{case}");
+
+        // The other commit is one of the newest revision whatever main has.
+        env.ok(&ws, "alice", &["reset", "--hard", "--yes", "other"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "mine", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for order in [["main", "other"], ["other", "main"]] {
+            for how in ["--no-rebase", "--rebase"] {
+                scope.spawn(move || walk(order, how));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_record_written_before_commits_were_told_apart_still_counts_for_its_commit() {
+    for recorded in [2, 1] {
+        let (env, ws) = map_on_two_lines();
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["pull"]);
+        commit(&env, &ws, MAP, "mine");
+        let text = format!("[files.\"{MAP}\"]\n{} = {recorded}\n", blob("mine"));
+        write(&ws, ".pyn/local_only/state/edit_bases.toml", &text);
+        env.ok(&ws, "alice", &["switch", "feature"]);
+        env.ok(&ws, "alice", &["pull"]);
+        commit(&env, &ws, MAP, "mine");
+        if recorded == 2 {
+            publish_mine(&env, &ws, "main");
+        } else {
+            env.ok(&ws, "alice", &["switch", "main"]);
+            let err = env.fails(&ws, "alice", &["push"]);
+            assert!(err.contains("your changes are on revision 1"), "{err}");
+        }
+        publish_mine(&env, &ws, "feature");
+    }
+}
+
 #[test]
 fn a_branch_with_a_map_of_another_line_is_refused_until_the_map_is_put_back() {
     for (from, command) in [
@@ -1350,14 +1516,15 @@ fn a_merge_that_kept_the_other_map_does_not_make_the_older_one_build_on_it() {
     }
 }
 
+fn blob(text: &str) -> String {
+    let kind = pyn_object::Kind::Blob;
+    let id = pyn_object::hash_object(pyn_object::Algorithm::Sha256, kind, text.as_bytes());
+    id.unwrap().to_hex()
+}
+
 /// Alice's workspace from before the server was restored from a backup: it records the map at `revision` and knows which
 /// ones that builds on. Bob's map got number 2 again since, and she holds the lock.
 fn restored_server(revision: u64) -> (Env, PathBuf) {
-    let blob = |text: &str| {
-        let kind = pyn_object::Kind::Blob;
-        let id = pyn_object::hash_object(pyn_object::Algorithm::Sha256, kind, text.as_bytes());
-        id.unwrap().to_hex()
-    };
     let (env, ws) = taken_map(false);
     let state = ws.join(".pyn/local_only/state");
     let (files, lines) = (state.join("files.toml"), state.join("lines.json"));

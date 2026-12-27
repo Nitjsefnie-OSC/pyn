@@ -571,6 +571,52 @@ fn a_pull_on_a_deleted_branch_leaves_it_as_it_is() {
     }
 }
 
+/// The other repository has nothing of a branch that was pushed to the first one and deleted there again.
+#[test]
+fn a_branch_deleted_in_one_repository_is_published_whole_in_another() {
+    const COPY: &str = "alice/copy";
+    for (more, merged) in [(false, false), (true, false), (false, true)] {
+        let state = format!("{more}, {merged}");
+        let (env, ws) = seeded();
+        let allow = ["repo", "edit", REPO, "--allow-private-forks", "true"];
+        env.ok(&ws, "alice", &allow);
+        env.ok(&ws, "alice", &["repo", "fork", REPO, "--name", "copy"]);
+        let in_copy = |args: &[&str]| {
+            let out = env.run_with_vars(&ws, "alice", args, "UTC", &[("PYN_REPO", COPY)]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{state}: {args:?}: {said}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+        commit(&env, &ws, "Source/a.cpp", "first", "first");
+        commit(&env, &ws, "Source/b.cpp", "second", "second");
+        env.ok(&ws, "alice", &["push", "origin", "feature"]);
+        env.ok(&ws, "alice", &["push", "origin", "--delete", "feature"]);
+
+        in_copy(&["config", "set", "repo", COPY]);
+        if more {
+            std::fs::write(ws.join("Source/a.cpp"), "third").unwrap();
+            in_copy(&["commit", "-a", "-m", "third"]);
+        }
+        let pushed = if merged { "main" } else { "feature" };
+        if merged {
+            in_copy(&["switch", "main"]);
+            in_copy(&["merge", "--no-ff", "feature", "-m", "merged"]);
+        }
+        in_copy(&["push", "origin", pushed]);
+        let tip = in_copy(&["log", "--format=%H", "-n", "1"]);
+        let listed: serde_json::Value = serde_json::from_str(&env.ok(
+            &env.dir("seed"),
+            "alice",
+            &["--repo", COPY, "branch", "--json"],
+        ))
+        .unwrap();
+        let mut branches = listed["branches"].as_array().unwrap().iter();
+        let there = branches.find(|b| b["name"] == pushed).unwrap();
+        assert_eq!(there["head"], tip.trim(), "{state}");
+    }
+}
+
 #[test]
 fn a_push_with_nothing_to_send_asks_the_server_once() {
     let (env, ws) = seeded();

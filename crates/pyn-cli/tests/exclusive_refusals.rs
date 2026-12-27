@@ -954,6 +954,31 @@ fn a_branch_with_another_version_than_the_default_one_is_pushed_by_the_commands_
 }
 
 #[test]
+fn the_commands_that_publish_a_branch_leave_one_with_the_name_of_their_helper_alone() {
+    let (env, ws) = with_policy(Some("Content/"));
+    env.seed("alice", MAP, "map one", None);
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["switch", "-c", "work-start"]);
+    write(&ws, "Source/a.cpp", "other work");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "other work"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["branch", "work-start-2/more"]);
+    Lacks::NeverPushed.begin(&env, &ws, || {});
+    change_policy(&env, SHARED);
+    env.ok(&ws, "alice", &["fetch"]);
+    commit_map(&env, &ws, "map edited");
+
+    let push = Lacks::NeverPushed.push();
+    let refused = env.fails(&ws, "alice", push);
+    assert!(refused.contains("`pyn branch work-start-3 "), "{refused}");
+    follow(&env, &ws, &refused);
+    env.ok(&ws, "alice", push);
+    assert_eq!(map_on_work(&env), "map edited");
+    env.ok(&ws, "alice", &["switch", "work-start"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "other work");
+}
+
+#[test]
 fn a_lock_held_by_someone_else_is_waited_for_after_the_branch_is_published() {
     let (env, ws) = with_policy(Some("Content/"));
     env.seed("alice", MAP, "map one", None);

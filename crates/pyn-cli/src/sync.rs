@@ -772,6 +772,7 @@ pub fn status(
         store: status_store.as_ref(),
         lines: Lines::new(backend, ws, status_store.as_ref()),
         committed: None,
+        published_in_tip: Default::default(),
         listed: (backend, commit),
         contents: None,
     };
@@ -1256,6 +1257,7 @@ struct Apart<'a> {
     listed: (&'a dyn Backend, Option<&'a str>),
     /// Their revisions and content ids, asked for when a file may be ahead of them.
     contents: Option<BTreeMap<String, (Option<u64>, String)>>,
+    published_in_tip: std::cell::Cell<Option<bool>>,
 }
 
 impl Apart<'_> {
@@ -1274,9 +1276,28 @@ impl Apart<'_> {
         if committed_here && let Some(store) = self.store {
             let branch = crate::branch::name(Some(self.ws));
             let under = versions_under_head(store, &branch, None, path)?;
-            return Ok(!is_under(&under, theirs));
+            if is_under(&under, theirs) {
+                return Ok(false);
+            }
+            // A merge can bring newer server commits, which leaves this branch's published version further back.
+            if let Some(published) = store.published(&branch)?
+                && let Some(version) = version_at(store, &published, path)
+                && is_under(std::slice::from_ref(&version), theirs)
+            {
+                return Ok(!self.in_tip(store, &branch, published)?);
+            }
         }
         Ok(true)
+    }
+
+    /// Whether the branch's tip contains its published commit, walked once.
+    fn in_tip(&self, store: &LocalStore, branch: &str, published: ObjectId) -> Result<bool> {
+        if let Some(found) = self.published_in_tip.get() {
+            return Ok(found);
+        }
+        let found = store.ancestors(store.tip(branch)?)?.contains(&published);
+        self.published_in_tip.set(Some(found));
+        Ok(found)
     }
 
     /// The commit whose version of `path` the copy builds on: the recorded one, else the last commit if it has it.

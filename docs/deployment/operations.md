@@ -215,11 +215,14 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 
 - [Back up](backups.md#backups). Going back means [restoring](backups.md#restore) that backup onto v0.4.7, which loses
   everything written since it was taken.
-- Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone and pull, but `log`, `show`, `diff` between
-  commits, `ls`, `lock` and `verify` fail with `error decoding response body`, so does a commit or push that writes a
-  shared file, although the server has made it, and `repo create --policy` reports that the policy was not accepted
-  although it was. Push a v0.4.7 workspace's commits before running the v0.4.8 `pyn` in it
+- Before the server is upgraded, push the commits in every v0.4.7 workspace
   ([unpushed commits](#unpushed-commits-made-by-v047)).
+- Upgrade every `pyn` with the server. Against a v0.4.8 server a v0.4.7 `pyn` can still push commits that change only
+  exclusive files. A commit or push that writes a shared file ends with `error decoding response body` although the
+  server has made it, and a push keeps the commit as unpublished until `pyn pull`. A pull that needs a merge fails, and
+  so does the next push. `log` of a branch, `show`, `diff` between commits and `verify` fail with the same error, as
+  `ls`, `lock` and `log -- <path>` can. A clone leaves out shared files first written after the upgrade, and
+  `repo create --policy` reports that the policy was not accepted although it was.
 - Check organization tokens after the upgrade. One that cannot be tied to the organization it was made for, such as
   a token left by a deleted organization, is revoked and has to be created again.
 - Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
@@ -244,14 +247,14 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 
 #### Unpushed commits made by v0.4.7
 
-In every work tree and on every branch, push with the v0.4.7 `pyn` before running a v0.4.8 `pyn` there, best before
-the server is upgraded: against an upgraded server, a push that writes a shared file ends with
-`error decoding response body` although the server has made it. The v0.4.8 `pyn` refuses an unpushed v0.4.7 commit
-that changes or deletes an existing exclusive file (`edited on an older revision`), because v0.4.7 did not record
-which revision the file was edited from.
+In every work tree and on every branch, push with the v0.4.7 `pyn` before the server is upgraded and before running a
+v0.4.8 `pyn` there. Against an upgraded server, a push that writes a shared file ends with
+`error decoding response body` although the server has made it; `pyn pull` then clears the commit. The v0.4.8 `pyn`
+refuses an unpushed v0.4.7 commit that changes or deletes an existing exclusive file (`edited on an older revision`),
+because v0.4.7 did not record which revision the file was edited from.
 
-If it does, or the v0.4.7 `pyn` cannot push or lock any more, recover with the v0.4.8 `pyn`. Do not go back to v0.4.7
-in that workspace.
+If it refuses one, or the v0.4.7 `pyn` cannot push or lock any more, recover with the v0.4.8 `pyn`. Do not go back to
+v0.4.7 in that workspace.
 
 1. `pyn status` gives the number of local commits not yet published. Undo all of them with `pyn reset HEAD~<that number>`;
    your changes stay in the files.
@@ -260,7 +263,8 @@ in that workspace.
    older, so this comparison is the check against overwriting their work.
 3. `pyn lock <path>` each exclusive file, deleted ones too. If it asks for `--keep-mine` or `--take-theirs`, use
    `--keep-mine` only once their changes are in your file.
-4. `pyn add` the changed, new and deleted files, then `pyn commit` and `pyn push`.
+4. `pyn add` the changed, new and deleted files, then `pyn commit`, `pyn pull` and `pyn push`. Without the pull, the
+   push is rejected when the server has commits that the workspace lacks.
 
 ### Forwarded addresses
 

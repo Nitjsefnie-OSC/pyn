@@ -119,6 +119,35 @@ fn a_fast_forward_brings_the_files_and_makes_no_commit() {
 }
 
 #[test]
+fn a_shared_file_a_merge_brought_from_main_is_not_behind() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one\n", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &source, ws.to_str().unwrap()],
+    );
+    let merges = [("ff", None), ("no-ff", Some("--no-ff"))];
+    for (branch, _) in merges {
+        env.ok(&ws, "alice", &["switch", "-c", branch]);
+        env.ok(&ws, "alice", &["push", "-u", "origin", branch]);
+        env.ok(&ws, "alice", &["switch", "main"]);
+    }
+    local_commit(&env, &ws, "Source/a.cpp", "two\n");
+    env.ok(&ws, "alice", &["push"]);
+
+    for (branch, flag) in merges {
+        env.ok(&ws, "alice", &["switch", branch]);
+        let args: Vec<&str> = ["merge"].into_iter().chain(flag).chain(["main"]).collect();
+        env.ok(&ws, "alice", &args);
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(status.contains(" 0 behind"), "{branch}\n{status}");
+    }
+}
+
+#[test]
 fn diverged_branches_merge_into_a_commit_with_two_parents() {
     let env = common::start_without_shared_numbers();
     env.seed("alice", "Source/a.cpp", "a\n", None);

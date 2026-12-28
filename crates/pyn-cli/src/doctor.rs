@@ -149,7 +149,8 @@ impl Report {
         }
     }
 
-    /// Text from the server or an error, without the address and its path.
+    /// Text from the server or an error, without the address and its path. Not for text that names a file, where a
+    /// folder can be called as that path is.
     fn foreign(&self, text: &str) -> String {
         let Address { raw, shown, path } = &self.address;
         let mut out = flat(text);
@@ -941,7 +942,7 @@ fn repository(report: &mut Report, api: &Api) {
             Some(warning) => report.fix(
                 "policy",
                 Status::Problem,
-                report.foreign(&warning),
+                warning,
                 "commit a valid .pyn/pyn.toml to the default branch",
             ),
             None => report.add(
@@ -989,8 +990,7 @@ fn locks(report: &mut Report, api: &Api) {
         .iter()
         .map(|l| {
             let at = time::local(l.expires_at);
-            let [path, owner, name] = [&l.path, &l.owner, &l.name].map(|t| report.foreign(t));
-            format!("{path} in {owner}/{name} ({at})")
+            format!("{} in {}/{} ({at})", l.path, l.owner, l.name)
         })
         .collect();
     report.fix(

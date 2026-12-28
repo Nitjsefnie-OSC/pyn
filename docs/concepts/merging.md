@@ -7,7 +7,7 @@ audience: user
 # Merging
 
 Merging brings the commits of one [branch](branches.md) (or any commit) into another. It follows git's model, extended only
-where exclusive files need it: shared paths are merged by content, exclusive paths take the pointer that descends from the other and conflict when both sides changed, and a mode conversion that met parallel work is a conflict the person decides.
+where exclusive files need it: shared paths are merged by content, exclusive paths take the side that changed the file since the merge base and conflict when both did, and a mode conversion that met parallel work is a conflict the person decides.
 A [pull request](pull-requests.md) proposes a merge and carries the discussion. Remotes are separate work, see [Remotes](git/remotes.md). In a git repository `pyn merge` follows git instead, see [Merging on a git home](git/merge.md#merging).
 
 ## The operation
@@ -22,6 +22,10 @@ reports it, and a **preview** reports the same without changing anything:
 | `fast_forward` | the target's head is an ancestor of the source | the target moves to the source's commit, no new commit |
 | `merge` | the histories diverged, or a merge commit was asked for | one new commit with two parents, the target's head first, and the target moves to it |
 | `conflicted` | some paths cannot be merged without a decision | nothing (preview only; a merge that is asked for is refused with `merge_conflict`) |
+
+A fast-forward gives the branch the source commit's revision numbers, also for an exclusive file with equal content. Such
+a file needs no lock, and a live lock on it, anyone's, stays and does not refuse the fast-forward (`.pyn/pyn.toml` is not
+skipped this way).
 
 A fast-forward can be refused (`not_fast_forward`) or a merge commit insisted on (a no-fast-forward merge) with the
 request's `fast_forward` setting: `allow` (the default), `never` or `only`. A merge into a branch with no commits yet (only
@@ -79,18 +83,32 @@ Three-way by content, on the base, ours and theirs versions of the path:
 ### Exclusive paths
 
 An exclusive path has no content merge. Its revisions form a tree: each records the revision it was based on, and a
-branch's pointer is its revision at the branch head (decision #299, #245 item 9). The merge compares the two pointers:
+branch's pointer is its revision at the branch head (decision #299, #245 item 9). The merge compares what the two sides
+hold (content, file mode, removal) with what the [merge base](#the-merge-base) holds, as git does (decision #2784):
 
-- the same content, or one pointer **descends** from the other (through the recorded bases, or because the commit that
-  made it has the other's commit in its history, as a merge's choice has): the merge takes the descendant. It needs no
-  lock and writes no revision, but is refused with `lock_held` while another account holds a live lock on the path
-  ([write rules](enforcement.md#the-rules)). A removal is such a revision, so removing a file on one branch merges
-  into a branch that left it alone;
-- **diverged** pointers, each branch having changed the file since they split: no automatic pick. The path is a conflict
-  that is never merged (reported as `binary`, the whole-file conflict kind, or `delete_modify` when one side removed the
-  file, with mode `exclusive`; the base and the revisions present are given) and blocks only itself. A person chooses a side, or new content, and takes the lock; the choice is
-  always recorded as a new revision based on the target's pointer, so it follows both sides and later merges between
-  the branches do not conflict again.
+- **equal on both sides**: the target keeps its revision, and nothing is asked of any lock;
+- **changed on the source alone**: the source's revision is taken. It writes no revision, but is refused with `lock_held`
+  while another account holds a live lock on the path ([write rules](enforcement.md#the-rules)). A removal is a change,
+  so removing a file on one branch merges into a branch that left it alone;
+- **changed on the target alone**: the target's stays. A change that a side made and then put back is no change;
+- **changed on both, differently**: no automatic pick. The path is a conflict that is never merged (reported as
+  `binary`, the whole-file conflict kind, or `delete_modify` when one side removed the file, with mode `exclusive`; the
+  base and the revisions present are given) and blocks only itself. A person chooses a side, or new content, and takes
+  the lock; the choice, also of what the target already holds, is recorded as a new revision based on the target's
+  pointer.
+
+A resolution for a path with no conflict that replaces what the merge would have kept needs the lock too
+(`lock_required`), unless it takes the source's version along its recorded line.
+
+Where the two sides have several merge bases, those are merged first. A path the bases themselves changed differently
+conflicts unless both sides hold the same.
+
+The revision a branch **shows** for a path need not be the one its version came from: merging an equal file keeps the
+target's number. The server records that second revision, the **line revision**, where it differs. A take of a version
+whose line revision does not descend from the target's (through the recorded bases, or because the commit that made it
+has the other's commit in its history) needs the merger's lock (`lock_required`). This happens where two branches added a
+file apart, one then edited it, and the target holds the higher number. The other lock rules, the one for
+[adding a file back](enforcement.md#the-rules) included, judge the line revision too.
 
 A version written while the path was shared may have no revision number: the files of the two commits say what each side
 holds, and it counts as a shared version below. A side that removed the path that way has no removal revision: a path the
@@ -222,8 +240,9 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
 
 The server judges the merge when it is pushed, with the rules above:
 
-- A merge commit is pushed like any commit ([merge commits in a push](commits.md#merge-commits-in-a-push)): the descendant
-  pointer of an exclusive path is adopted without a lock, a diverged one needs a new revision under the pusher's live lease,
+- A merge commit is pushed like any commit ([merge commits in a push](commits.md#merge-commits-in-a-push)): the side of an
+  exclusive path that [alone changed it](#exclusive-paths) is adopted, a path both changed needs a new revision under the
+  pusher's live lease,
   also when the merge takes the version the branch's head has. An exclusive change in another commit of the push needs the
   lock and makes its revision too, also when the merge drops it.
 - A fast-forward `pyn merge` (or a `pyn rebase` with nothing to replay) made onto commits the server already has is published by the server's own fast-forward

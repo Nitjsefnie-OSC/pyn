@@ -8,11 +8,12 @@ use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
 use super::file_states::FileAt;
-use super::merging::{Held, Settled, settle_exclusive};
+use super::merging::{Held, Settled, higher, line_row, settle_exclusive};
 use super::pending::Pending;
 use crate::access::Principal;
 use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
+use crate::merge::{BasePlan, BaseVersion, ExclusivePick, pick_exclusive};
 use crate::rules::{Mode, Rules};
 use crate::types::{Commit, RepoPath, Revision};
 
@@ -20,6 +21,10 @@ type Version = Option<(ObjectId, FileMode)>;
 
 fn version_of(r: &FileAt) -> Version {
     (!r.deleted).then_some((r.content, r.file_mode))
+}
+
+fn version((content, file_mode): (ObjectId, FileMode)) -> crate::merge::Version {
+    crate::merge::Version { content, file_mode }
 }
 
 /// What the merges of one push share: the default branch's head for a push to it, and the stored snapshots.
@@ -53,6 +58,7 @@ pub(super) struct MergeOutcome {
     pub adopted: Vec<Revision>,
     pub minted: Vec<FileAt>,
     pub taken: Vec<TreeChange>,
+    pub lines: Vec<Revision>,
 }
 
 /// A path the two sides of a merge commit have to settle.
@@ -70,6 +76,28 @@ enum Verdict {
     /// A new revision following both sides, with no conflict to settle.
     Revive,
     Conflict,
+}
+
+/// A verdict with the line revision the result has and whether it is a take that needs the pusher's lock.
+struct Judged {
+    verdict: Verdict,
+    merged: Option<Revision>,
+    unfollowed: bool,
+}
+
+impl Judged {
+    fn of(verdict: Verdict, ours: &FileAt, theirs: &FileAt) -> Self {
+        let merged = match verdict {
+            Verdict::Keep => ours.line(),
+            Verdict::Adopt => theirs.line(),
+            Verdict::Revive | Verdict::Conflict => None,
+        };
+        Self {
+            merged: merged.cloned(),
+            verdict,
+            unfollowed: false,
+        }
+    }
 }
 
 impl Chain {
@@ -179,7 +207,7 @@ impl RepoService {
     }
 
     async fn follows(&self, pending: &Pending, ours: &FileAt, theirs: &FileAt) -> Result<bool> {
-        match (&ours.revision, &theirs.revision) {
+        match (ours.line(), theirs.line()) {
             (Some(o), Some(t)) => self.descends(pending, o, t).await,
             _ => Ok(false),
         }
@@ -202,16 +230,20 @@ impl RepoService {
         pending: &Pending,
         (known, bases): (&Known, &mut Option<Vec<ObjectId>>),
         (chain, sides): (&Chain, (&ObjectId, &ObjectId)),
+        base: BaseVersion,
         ours: &FileAt,
         theirs: &FileAt,
-    ) -> Result<Verdict> {
+    ) -> Result<Judged> {
         if version_of(ours) == version_of(theirs) {
-            return Ok(
-                match theirs.number().is_some() && ours.number() <= theirs.number() {
+            let adopts = ours.number().is_none() && theirs.number().is_some();
+            return Ok(Judged {
+                verdict: match adopts {
                     true => Verdict::Adopt,
                     false => Verdict::Keep,
                 },
-            );
+                merged: higher(ours.line(), theirs.line()).cloned(),
+                unfollowed: false,
+            });
         }
         let on_default = chain.default.is_some();
         let has = |set: &HashSet<ObjectId>, commit: Option<ObjectId>| {
@@ -251,29 +283,42 @@ impl RepoService {
                 .await?
         {
             // A removal of what the other side never had, so its side holds nothing at the path.
-            return Ok(if gone_ours {
+            let verdict = if gone_ours {
                 Verdict::Adopt
             } else {
                 Verdict::Keep
-            });
+            };
+            return Ok(Judged::of(verdict, ours, theirs));
         }
-        Ok(match settled {
+        let mut unfollowed = false;
+        let verdict = match settled {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => Verdict::Adopt,
             Settled::Conversion if revived => Verdict::Revive,
             Settled::Conversion => Verdict::Conflict,
             Settled::Line => {
-                if self.follows(pending, ours, theirs).await? {
-                    Verdict::Keep
-                } else if self.follows(pending, theirs, ours).await? {
-                    Verdict::Adopt
-                } else if revived {
-                    Verdict::Revive
-                } else {
-                    Verdict::Conflict
+                let pick = match (ours.line(), theirs.line()) {
+                    (Some(_), Some(_)) => pick_exclusive(
+                        base,
+                        version_of(ours).map(version),
+                        version_of(theirs).map(version),
+                    ),
+                    _ => ExclusivePick::Conflict,
+                };
+                match pick {
+                    ExclusivePick::Equal | ExclusivePick::Ours => Verdict::Keep,
+                    ExclusivePick::Theirs => {
+                        unfollowed = !self.follows(pending, theirs, ours).await?;
+                        Verdict::Adopt
+                    }
+                    ExclusivePick::Conflict if revived => Verdict::Revive,
+                    ExclusivePick::Conflict => Verdict::Conflict,
                 }
             }
-        })
+        };
+        let mut judged = Judged::of(verdict, ours, theirs);
+        judged.unfollowed = unfollowed;
+        Ok(judged)
     }
 
     /// Gives an exclusive path one side removed since the split its removal, where no revision is at hand for it.
@@ -330,6 +375,7 @@ impl RepoService {
 
     /// Which paths of merge commit `record` get a new revision and which point at an existing one; a diverged
     /// exclusive path without a resolution is `MergeConflict`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn account_merge(
         &self,
         who: &Principal,
@@ -338,6 +384,8 @@ impl RepoService {
         record: &Commit,
         changes: &[TreeChange],
         rules: &Rules,
+        // Already in the repository: the push only moves a branch over it.
+        stored: bool,
     ) -> Result<MergeOutcome> {
         let Some(&second) = record.parents.get(1) else {
             return Err(PynError::PushInvalid(format!(
@@ -366,7 +414,7 @@ impl RepoService {
             .chain(diff.keys().copied())
             .collect();
 
-        let mut met = Vec::new();
+        let mut sides = Vec::new();
         for path in paths {
             let ours = match snap_ours.get(path) {
                 Some(r) => Some(r.clone()),
@@ -376,10 +424,19 @@ impl RepoService {
                 Some(r) => Some(r.clone()),
                 None => self.removal_in(pending, &second, path).await?,
             };
+            sides.push((path, ours, theirs));
+        }
+        let ours = sides.iter_mut().filter_map(|s| s.1.as_mut());
+        self.fill_lines(pending, &first, ours).await?;
+        let theirs = sides.iter_mut().filter_map(|s| s.2.as_mut());
+        self.fill_lines(pending, &second, theirs).await?;
+        let mut met = Vec::new();
+        for (path, ours, theirs) in sides {
             let change = diff.get(path).copied();
             if change.is_none()
                 && let (Some(o), Some(t)) = (&ours, &theirs)
                 && o.number() == t.number()
+                && o.line() == t.line()
                 && o.same(t)
             {
                 continue;
@@ -425,6 +482,23 @@ impl RepoService {
             .known_in_push(pending, chain, (&first, &second), &differing)
             .await?;
 
+        // Only a path the two sides hold differently is judged by its base, whose search walks the history.
+        let exclusive: Vec<RepoPath> = met
+            .iter()
+            .filter(|m| rules.mode_for(m.path) == Mode::Exclusive)
+            .filter(|m| match (&m.ours, &m.theirs) {
+                (Some(o), Some(t)) => version_of(o) != version_of(t),
+                _ => false,
+            })
+            .map(|m| m.path.clone())
+            .collect();
+        let plan = match exclusive.is_empty() {
+            true => BasePlan::Empty,
+            false => self.base_plan(pending, first, second, 0).await?,
+        };
+        let mut at_base = self.exclusive_bases(pending, &plan, &exclusive).await?;
+        let mut lines = Vec::new();
+        let mut needs_lock = Vec::new();
         let mut bases = None;
         let mut news = Vec::new();
         let mut adopted = Vec::new();
@@ -445,21 +519,35 @@ impl RepoService {
                 None => ours_version,
             };
             let mode = rules.mode_for(path);
+            let ours_line = ours.as_ref().and_then(FileAt::line).cloned();
+            let mut merged_line = None;
+            let mut unfollowed = false;
             let (verdict, expected) = match (&ours, &theirs) {
                 (None, None) => (Verdict::Keep, None),
-                (Some(o), None) => (Verdict::Keep, version_of(o)),
-                (None, Some(t)) => (Verdict::Adopt, version_of(t)),
+                (Some(o), None) => {
+                    merged_line.clone_from(&ours_line);
+                    (Verdict::Keep, version_of(o))
+                }
+                (None, Some(t)) => {
+                    merged_line = t.line().cloned();
+                    (Verdict::Adopt, version_of(t))
+                }
                 (Some(o), Some(t)) => match mode {
                     Mode::Exclusive => {
-                        let v = self
+                        let base = at_base.remove(path).unwrap_or(BaseVersion::Is(None));
+                        let judged = self
                             .pushed_exclusive_verdict(
                                 pending,
                                 (&known, &mut bases),
                                 (chain, (&first, &second)),
+                                base,
                                 o,
                                 t,
                             )
                             .await?;
+                        merged_line = judged.merged;
+                        unfollowed = judged.unfollowed;
+                        let v = judged.verdict;
                         let expected = match v {
                             Verdict::Adopt => version_of(t),
                             _ => version_of(o),
@@ -485,7 +573,8 @@ impl RepoService {
                 && theirs.as_ref().is_some_and(|t| t.revision.is_none());
             let is_new = match verdict {
                 Verdict::Conflict => {
-                    let resolved = merged != ours_version || self.holds_lock(who, path).await?;
+                    let resolved =
+                        stored || merged != ours_version || self.holds_lock(who, path).await?;
                     if !resolved {
                         conflicts.push(path.clone());
                         continue;
@@ -495,6 +584,26 @@ impl RepoService {
                 Verdict::Revive => true,
                 _ => mint || merged != expected,
             };
+            // A pointer the branch already has is not written again.
+            let repoints = theirs.as_ref().is_some_and(|t| {
+                t.number().is_none() || t.number() != ours.as_ref().and_then(FileAt::number)
+            });
+            let takes = !is_new && matches!(verdict, Verdict::Adopt);
+            if takes && unfollowed && !stored {
+                needs_lock.push(path.clone());
+            }
+            if mode == Mode::Exclusive && !is_new {
+                let written = theirs
+                    .as_ref()
+                    .filter(|_| takes && repoints)
+                    .and_then(|t| t.revision.as_ref());
+                if !takes
+                    || written.is_some()
+                    || theirs.as_ref().is_some_and(|t| t.number().is_some())
+                {
+                    lines.extend(line_row(merged_line.as_ref(), written, ours_line.as_ref()));
+                }
+            }
             if is_new {
                 let removed = merged.is_none();
                 let (id, file_mode) = match merged {
@@ -513,7 +622,8 @@ impl RepoService {
                 if mint {
                     minted.extend(theirs.clone());
                 }
-            } else if matches!(verdict, Verdict::Adopt)
+            } else if takes
+                && repoints
                 && let Some(t) = theirs
             {
                 match t.revision {
@@ -525,11 +635,16 @@ impl RepoService {
         if !conflicts.is_empty() {
             return Err(PynError::MergeConflict(conflicts));
         }
+        for path in needs_lock {
+            self.require_lock_on_any(who, &path, &[]).await?;
+        }
+        self.check_lines(pending, &lines, &[first, second]).await?;
         Ok(MergeOutcome {
             news,
             adopted,
             minted,
             taken,
+            lines,
         })
     }
 }

@@ -344,6 +344,7 @@ mod tests {
             "ALTER TABLE commits DROP COLUMN pushed_by, DROP COLUMN policy_commit, ADD COLUMN policy_revision bigint".into(),
             "ALTER TABLE applied_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "ALTER TABLE removed_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
+            "DROP TABLE IF EXISTS commit_lines".into(),
             "ALTER TABLE server_invitations DROP COLUMN org_account_id".into(),
             "ALTER TABLE tokens DROP COLUMN owner_account_id".into(),
             "ALTER TABLE commit_index DROP COLUMN log_time".into(),

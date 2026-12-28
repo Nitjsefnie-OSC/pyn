@@ -23,6 +23,8 @@ struct Overlaid {
     tree: HashMap<RepoPath, Entry>,
     /// The pointers it records, `RevisionId::NONE` where a path's numbers end.
     pointers: HashMap<RepoPath, RevisionId>,
+    /// Its line rows.
+    lines: HashMap<RepoPath, RevisionId>,
     seq: u64,
 }
 
@@ -122,7 +124,7 @@ impl RepoService {
         record: &Commit,
         changes: &[TreeChange],
         items: &[NewRevision],
-        (adopted, taken): (&[Revision], &[TreeChange]),
+        (adopted, lines, taken): (&[Revision], &[Revision], &[TreeChange]),
     ) -> Result<()> {
         let tree = changes
             .iter()
@@ -159,10 +161,69 @@ impl RepoService {
             record: record.clone(),
             tree,
             pointers,
+            lines: lines.iter().map(|r| (r.path.clone(), r.id)).collect(),
             seq,
         };
         pending.commits.insert(record.id, overlaid);
         Ok(())
+    }
+
+    /// `Store::line_overrides`, the commits of the push too.
+    pub(super) async fn lines_in(
+        &self,
+        pending: &Pending,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<HashMap<RepoPath, Revision>> {
+        let mut found = HashMap::new();
+        let mut wanted: HashSet<&RepoPath> = paths.iter().collect();
+        // One walk of the push's commits, each taking out the paths it has a row for.
+        let mut at = *commit;
+        while let Some(c) = pending.commits.get(&at) {
+            for (path, id) in &c.lines {
+                if wanted.remove(path)
+                    && let Some(rev) = self.revision_in(pending, path, *id).await?
+                {
+                    found.insert(path.clone(), rev);
+                }
+            }
+            for path in c.pointers.keys() {
+                wanted.remove(path);
+            }
+            match c.record.parents.first().filter(|_| !wanted.is_empty()) {
+                Some(parent) => at = *parent,
+                None => return Ok(found),
+            }
+        }
+        let paths: Vec<RepoPath> = wanted.into_iter().cloned().collect();
+        for rev in self.meta.line_overrides(&self.repo, &at, &paths).await? {
+            rev.verify()?;
+            found.insert(rev.path.clone(), rev);
+        }
+        Ok(found)
+    }
+
+    /// The revision numbers line rows name for each of `paths`, the push's too.
+    pub(super) async fn line_revisions_in(
+        &self,
+        pending: &Pending,
+        paths: &[RepoPath],
+    ) -> Result<HashMap<RepoPath, HashSet<RevisionId>>> {
+        let mut found: HashMap<RepoPath, HashSet<RevisionId>> = HashMap::new();
+        if paths.is_empty() {
+            return Ok(found);
+        }
+        for (path, id) in self.meta.line_revisions(&self.repo, paths).await? {
+            found.entry(path).or_default().insert(id);
+        }
+        for commit in pending.commits.values() {
+            for path in paths {
+                if let Some(id) = commit.lines.get(path) {
+                    found.entry(path.clone()).or_default().insert(*id);
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub(super) async fn commit_in(
@@ -386,6 +447,7 @@ impl RepoService {
                 deleted: false,
                 made: revision.as_ref().map(|r| r.commit),
                 revision,
+                from: None,
             };
             files.insert(path.clone(), file);
         }
@@ -478,18 +540,36 @@ impl RepoService {
                 common.extend(self.meta.merge_bases(&self.repo, &ours, other).await?);
             }
         }
+        // What the push's common commits build on is found in one walk, not asked for each pair.
+        let parents_of = |id: &ObjectId| pending.commits.get(id).map(|c| &c.record.parents);
+        let mut queue: Vec<ObjectId> = common
+            .iter()
+            .filter_map(parents_of)
+            .flatten()
+            .copied()
+            .collect();
+        let mut below = HashSet::new();
+        while let Some(id) = queue.pop() {
+            if below.insert(id) {
+                queue.extend(parents_of(&id).into_iter().flatten().copied());
+            }
+        }
+        let stored: Vec<ObjectId> = common
+            .iter()
+            .chain(&below)
+            .filter(|c| !pending.contains(c))
+            .copied()
+            .collect();
         let mut bases = Vec::new();
-        for c in &common {
-            let mut shadowed = false;
-            for other in common.iter().filter(|o| *o != c) {
-                if self.is_ancestor_in(pending, c, other).await? {
-                    shadowed = true;
-                    break;
+        'common: for c in common.difference(&below) {
+            if !pending.contains(c) {
+                for other in stored.iter().filter(|o| *o != c) {
+                    if self.meta.is_ancestor(&self.repo, c, other).await? {
+                        continue 'common;
+                    }
                 }
             }
-            if !shadowed {
-                bases.push(*c);
-            }
+            bases.push(*c);
         }
         bases.sort_by_key(ObjectId::to_hex);
         Ok(bases)

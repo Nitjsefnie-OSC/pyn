@@ -20,9 +20,9 @@ use crate::enforce::{PolicyStamp, WritePath};
 use crate::error::{PynError, Result};
 use crate::holder::Claimant;
 use crate::merge::{
-    Change, Conflict, ConflictKind, Content, Decision, Entry, FastForward, Inputs, MAX_BASE_DEPTH,
-    MAX_MERGE_COST, MAX_TEXT_MERGE, MergeOutcome, MergeReport, MergeRequest, MergeWrite, Pick,
-    Resolution, Side, decide,
+    BasePlan, BaseVersion, Change, Conflict, ConflictKind, Content, Decision, Entry, ExclusivePick,
+    FastForward, Inputs, MAX_BASE_DEPTH, MAX_MERGE_COST, MAX_TEXT_MERGE, MergeOutcome, MergeReport,
+    MergeRequest, MergeWrite, Pick, Resolution, Side, base_version, decide, pick_exclusive,
 };
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::{ConversionNote, StrandedVersion};
@@ -127,6 +127,17 @@ struct PathPlan {
     ours: Option<FileAt>,
     theirs: Option<FileAt>,
     verdict: Verdict,
+    line: Line,
+}
+
+/// What a merge does to an exclusive path's line revision.
+#[derive(Default)]
+struct Line {
+    /// The target's, and the merged result's.
+    ours: Option<Revision>,
+    merged: Option<Revision>,
+    /// The result is a take the target's line revision does not lead to, which needs the merger's lock.
+    unfollowed: bool,
 }
 
 struct Plan {
@@ -189,6 +200,26 @@ struct BaseTree {
 }
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// Of two line revisions, the one with the higher number; an unnumbered side gives way.
+pub(super) fn higher<'a>(a: Option<&'a Revision>, b: Option<&'a Revision>) -> Option<&'a Revision> {
+    if b.map(|r| r.id) > a.map(|r| r.id) {
+        b
+    } else {
+        a
+    }
+}
+
+/// The line row a merge commit records: its result's line revision, where the pointer it writes, or else the first
+/// parent's line revision, is another.
+pub(super) fn line_row(
+    merged: Option<&Revision>,
+    written: Option<&Revision>,
+    ours: Option<&Revision>,
+) -> Option<Revision> {
+    let inherited = written.or(ours).map(|r| r.id);
+    merged.filter(|m| Some(m.id) != inherited).cloned()
+}
 
 fn side_of(file: &FileAt) -> Side {
     Side {
@@ -370,6 +401,14 @@ impl RepoService {
         }
         let mut ours = self.files_of(&head).await?;
         let mut theirs = self.files_of(&source).await?;
+        let none = Pending::default();
+        self.fill_lines(&none, &head, ours.values_mut()).await?;
+        self.fill_lines(&none, &source, theirs.values_mut()).await?;
+        let base_plan = if plan.bases.is_empty() {
+            self.base_plan(&none, head, source, 0).await?
+        } else {
+            BasePlan::Commit(head)
+        };
         let base = if plan.bases.is_empty() {
             self.base_tree(head, source, 0).await?
         } else {
@@ -419,6 +458,21 @@ impl RepoService {
         let mut gone_theirs = self
             .removals_since(&Pending::default(), &source, &plan.bases, &lost_theirs)
             .await?;
+        for (commit, gone) in [(&head, &mut gone_ours), (&source, &mut gone_theirs)] {
+            self.fill_lines(&none, commit, gone.values_mut()).await?;
+        }
+        // Only a path the two sides hold differently is judged by its base, whose search walks the history.
+        let exclusive: Vec<RepoPath> = paths
+            .iter()
+            .filter(|p| rules.mode_for(p) == Mode::Exclusive)
+            .filter(|p| {
+                let o = ours.get(*p).or_else(|| gone_ours.get(*p));
+                let t = theirs.get(*p).or_else(|| gone_theirs.get(*p));
+                o.zip(t).is_some_and(|(o, t)| !o.same(t))
+            })
+            .cloned()
+            .collect();
+        let mut at_base = self.exclusive_bases(&none, &base_plan, &exclusive).await?;
         let mut met = Vec::new();
         let mut known = Known::default();
         for path in paths {
@@ -426,6 +480,7 @@ impl RepoService {
             if let (Some(o), Some(t)) = (&o, &t)
                 && o.same(t)
                 && o.number() == t.number()
+                && o.line() == t.line()
             {
                 continue;
             }
@@ -480,7 +535,6 @@ impl RepoService {
             known.ours.extend(o.and_then(|f| f.made));
             known.theirs.extend(t.and_then(|f| f.made));
         }
-        let none = Pending::default();
         let known = Known {
             ours: self.ancestors_in(&none, &known.ours, &[source]).await?,
             theirs: self.ancestors_in(&none, &known.theirs, &[head]).await?,
@@ -488,15 +542,19 @@ impl RepoService {
         for (path, o, t, gone_o, gone_t) in met {
             let mode = rules.mode_for(&path);
             let b = base.tree.get(&path);
-            let verdict = match mode {
+            let (verdict, line) = match mode {
                 Mode::Shared => {
-                    self.shared_verdict(b, o.as_ref(), t.as_ref(), gone_t.as_ref())
-                        .await?
+                    let verdict = self
+                        .shared_verdict(b, o.as_ref(), t.as_ref(), gone_t.as_ref())
+                        .await?;
+                    (verdict, Line::default())
                 }
                 Mode::Exclusive => {
+                    let base = at_base.remove(&path).unwrap_or(BaseVersion::Is(None));
                     self.exclusive_verdict(
                         o.as_ref().or(gone_o.as_ref()),
                         t.as_ref().or(gone_t.as_ref()),
+                        base,
                         &known,
                         target.default,
                     )
@@ -510,6 +568,7 @@ impl RepoService {
                 ours: o,
                 theirs: t,
                 verdict,
+                line,
             });
         }
         plan.outcome = if plan
@@ -746,23 +805,90 @@ impl RepoService {
         settle(self.algorithm(), ours, theirs, merged, file_mode)
     }
 
-    /// An exclusive path takes the side that changed it since the two split; `settle_exclusive` names the conflicts.
+    /// The bases of a merge of `a` and `b`, as `base_tree` folds them.
+    pub(super) fn base_plan<'a>(
+        &'a self,
+        pending: &'a Pending,
+        a: ObjectId,
+        b: ObjectId,
+        depth: u8,
+    ) -> Boxed<'a, BasePlan> {
+        Box::pin(async move {
+            let mut bases = self.merge_bases_in(pending, &a, &b).await?;
+            bases.sort_by_key(ObjectId::to_hex);
+            let Some((first, rest)) = bases.split_first() else {
+                return Ok(BasePlan::Empty);
+            };
+            let mut plan = BasePlan::Commit(*first);
+            for next in rest {
+                let inner = if depth < MAX_BASE_DEPTH {
+                    self.base_plan(pending, *first, *next, depth + 1).await?
+                } else {
+                    BasePlan::Empty
+                };
+                plan = BasePlan::Virtual {
+                    left: Box::new(plan),
+                    right: *next,
+                    inner: Box::new(inner),
+                };
+            }
+            Ok(plan)
+        })
+    }
+
+    /// The version of each of the exclusive `paths` at the base `plan` gives.
+    pub(super) async fn exclusive_bases(
+        &self,
+        pending: &Pending,
+        plan: &BasePlan,
+        paths: &[RepoPath],
+    ) -> Result<HashMap<RepoPath, BaseVersion>> {
+        let mut held = HashMap::new();
+        if !paths.is_empty() {
+            for commit in plan.commits() {
+                held.insert(commit, self.files_in(pending, &commit, paths).await?);
+            }
+        }
+        Ok(paths
+            .iter()
+            .map(|path| {
+                let at = |c: &ObjectId| held.get(c)?.get(path).map(FileAt::version);
+                (path.clone(), base_version(plan, &at))
+            })
+            .collect())
+    }
+
+    /// An exclusive path takes the side that changed it from the base; `settle_exclusive` names the conversions.
     async fn exclusive_verdict(
         &self,
         ours: Option<&FileAt>,
         theirs: Option<&FileAt>,
+        base: BaseVersion,
         known: &Known,
         on_default: bool,
-    ) -> Result<Verdict> {
+    ) -> Result<(Verdict, Line)> {
+        let mut line = Line {
+            ours: ours.and_then(FileAt::line).cloned(),
+            ..Line::default()
+        };
         let (o, t) = match (ours, theirs) {
-            (_, None) => return Ok(Verdict::Keep),
-            (None, Some(t)) => return Ok(Verdict::Point(Box::new(t.clone()))),
+            (_, None) => {
+                line.merged.clone_from(&line.ours);
+                return Ok((Verdict::Keep, line));
+            }
+            (None, Some(t)) => {
+                line.merged = t.line().cloned();
+                return Ok((Verdict::Point(Box::new(t.clone())), line));
+            }
             (Some(o), Some(t)) => (o, t),
         };
-        let take = || Verdict::Point(Box::new(t.clone()));
         if o.same(t) {
-            let adopts = t.number().is_some() && o.number() <= t.number();
-            return Ok(if adopts { take() } else { Verdict::Keep });
+            line.merged = higher(o.line(), t.line()).cloned();
+            let adopts = o.number().is_none() && t.number().is_some();
+            return Ok(match adopts {
+                true => (Verdict::Point(Box::new(t.clone())), line),
+                false => (Verdict::Keep, line),
+            });
         }
         let has = |set: &HashSet<ObjectId>, f: &FileAt| f.made.is_some_and(|c| set.contains(&c));
         let theirs_known = has(&known.theirs, t);
@@ -781,28 +907,36 @@ impl RepoService {
             && held_ours.known
             && held_theirs.known
             && self.newer(&Pending::default(), o, t).await?;
-        Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
+        let conflict = if o.deleted != t.deleted {
+            ConflictKind::DeleteModify
+        } else {
+            ConflictKind::Binary
+        };
+        let verdict = match settle_exclusive(held_ours, held_theirs, ours_newer) {
             Settled::Ours => Verdict::Keep,
-            Settled::Theirs => take(),
+            Settled::Theirs => Verdict::Point(Box::new(t.clone())),
             Settled::Conversion => Verdict::Conflict(ConflictKind::ExclusiveConversion),
-            Settled::Line => {
-                let none = Pending::default();
-                let (a, b) = (o.revision.as_ref(), t.revision.as_ref());
-                if let (Some(a), Some(b)) = (a, b)
-                    && self.descends(&none, a, b).await?
-                {
-                    Verdict::Keep
-                } else if let (Some(a), Some(b)) = (a, b)
-                    && self.descends(&none, b, a).await?
-                {
-                    take()
-                } else if o.deleted != t.deleted {
-                    Verdict::Conflict(ConflictKind::DeleteModify)
-                } else {
-                    Verdict::Conflict(ConflictKind::Binary)
+            Settled::Line => match (o.line(), t.line()) {
+                (Some(from), Some(to)) => {
+                    let version = |f: &FileAt| (!f.deleted).then(|| f.version());
+                    match pick_exclusive(base, version(o), version(t)) {
+                        ExclusivePick::Equal | ExclusivePick::Ours => Verdict::Keep,
+                        ExclusivePick::Theirs => {
+                            line.unfollowed = !self.descends(&Pending::default(), to, from).await?;
+                            Verdict::Point(Box::new(t.clone()))
+                        }
+                        ExclusivePick::Conflict => Verdict::Conflict(conflict),
+                    }
                 }
-            }
-        })
+                _ => Verdict::Conflict(conflict),
+            },
+        };
+        line.merged = match &verdict {
+            Verdict::Keep => line.ours.clone(),
+            Verdict::Point(f) => f.line().cloned(),
+            _ => None,
+        };
+        Ok((verdict, line))
     }
 
     /// Whether `rev` is `ancestor` or follows it: through the recorded bases, or because the commit that made `rev`
@@ -920,6 +1054,15 @@ impl RepoService {
             };
             super::check_file_mode(&r.path, r.file_mode)?;
             self.referenced_size(&r.content).await?;
+            // Choosing what the target keeps leaves its revision.
+            if p.mode == Mode::Exclusive
+                && matches!(p.verdict, Verdict::Keep)
+                && p.ours.as_ref().is_some_and(|o| {
+                    !o.deleted && o.content == r.content && o.file_mode == r.file_mode
+                })
+            {
+                continue;
+            }
             let content = Content::Blob(r.content);
             let settled = settle(
                 self.algorithm(),
@@ -939,10 +1082,26 @@ impl RepoService {
                 Verdict::Conflict(_) => kept.is_some_and(|f| f.number().is_none()),
                 _ => false,
             };
+            let kept_by_merge = matches!(p.verdict, Verdict::Keep);
             p.verdict = if p.mode == Mode::Exclusive && write {
                 Verdict::Write(content, r.file_mode)
             } else {
                 settled
+            };
+            // Replacing what the merge would have kept is a take, which the target's line may not lead to.
+            if p.mode == Mode::Exclusive
+                && kept_by_merge
+                && let Verdict::Point(f) = &p.verdict
+            {
+                p.line.unfollowed = match (p.line.ours.as_ref(), f.line()) {
+                    (Some(from), Some(to)) => !self.descends(&Pending::default(), to, from).await?,
+                    _ => true,
+                };
+            }
+            p.line.merged = match &p.verdict {
+                Verdict::Keep => p.line.ours.clone(),
+                Verdict::Point(f) => f.line().cloned(),
+                _ => None,
             };
         }
         Ok(())
@@ -1139,9 +1298,15 @@ impl RepoService {
         }
         let (mut present, mut removed, mut exclusive) = (Vec::new(), Vec::new(), Vec::new());
         for (path, o, mut t) in moved {
+            // Equal exclusive versions under two numbers are not moved, so no lock is asked for one.
+            let numbers_alone =
+                plan.rules.mode_for(&path) == Mode::Exclusive && path.as_str() != POLICY_PATH;
             let same = match (&o, &t) {
                 (None, None) => true,
-                (Some(o), Some(t)) => o.number() == t.number() && o.same(t),
+                (Some(o), Some(t)) => {
+                    let (a, b) = (o.number(), t.number());
+                    o.same(t) && (a == b || numbers_alone && a.is_some() && b.is_some())
+                }
                 _ => false,
             };
             if same {
@@ -1227,19 +1392,30 @@ impl RepoService {
                 _ => {}
             }
         }
-        let (present, removed, moves) = self.fast_forward_paths(plan).await?;
+        let (present, removed, mut moves) = self.fast_forward_paths(plan).await?;
         let exclusive = moves
             .iter()
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
             .collect();
         if let Some(head) = &target.head {
+            let none = Pending::default();
+            let numbered = |f: &&mut FileAt| f.revision.is_some();
+            let replaced = moves
+                .iter_mut()
+                .filter_map(|m| m.0.as_mut())
+                .filter(numbered);
+            self.fill_lines(&none, head, replaced).await?;
+            let arriving = moves
+                .iter_mut()
+                .filter_map(|m| m.1.as_mut())
+                .filter(numbered);
+            self.fill_lines(&none, &plan.source, arriving).await?;
             let tip = (head, std::slice::from_ref(head));
-            self.require_readd_locks(who, &Pending::default(), tip, &moves)
-                .await?;
-        }
-        if let Some(head) = target.head.as_ref().filter(|_| target.default) {
-            self.require_replacement_locks(who, &Pending::default(), head, &moves)
-                .await?;
+            self.require_readd_locks(who, &none, tip, &moves).await?;
+            if target.default {
+                self.require_replacement_locks(who, &none, head, &moves)
+                    .await?;
+            }
         }
         let guard = self
             .admit(
@@ -1276,6 +1452,27 @@ impl RepoService {
         let mut report = self.report(plan, Some(plan.source)).await?;
         report.stranded = stranded;
         Ok(report)
+    }
+
+    /// Refuses line rows naming a revision the merge's history does not hold.
+    pub(super) async fn check_lines(
+        &self,
+        pending: &Pending,
+        lines: &[Revision],
+        parents: &[ObjectId],
+    ) -> Result<()> {
+        let made: HashSet<ObjectId> = lines.iter().map(|r| r.commit).collect();
+        if made.is_empty() {
+            return Ok(());
+        }
+        let found = self.ancestors_in(pending, &made, parents).await?;
+        match lines.iter().find(|r| !found.contains(&r.commit)) {
+            None => Ok(()),
+            Some(r) => Err(PynError::HistoryCorrupt(format!(
+                "{}@r{} is not in the history of the merge",
+                r.path, r.id
+            ))),
+        }
     }
 
     /// The new revision a merge writes for a path, on top of the pointer the branch has.
@@ -1341,9 +1538,11 @@ impl RepoService {
         let mut adopted = Vec::new();
         let mut taken = Vec::new();
         let mut items = Vec::new();
+        let mut lines = Vec::new();
         let mut policy_content = None;
         for p in &plan.paths {
             let is_policy = p.path.as_str() == POLICY_PATH;
+            let (mut written, made) = (None, items.len() + taken.len());
             match &p.verdict {
                 Verdict::Keep | Verdict::Conflict(_) => {}
                 Verdict::Point(r) => {
@@ -1357,7 +1556,12 @@ impl RepoService {
                         continue;
                     }
                     match &r.revision {
-                        Some(rev) => adopted.push(rev.clone()),
+                        // A pointer the branch already has is not written again.
+                        Some(rev) if pointers.get(&p.path) == Some(&rev.id) => {}
+                        Some(rev) => {
+                            written = Some(rev);
+                            adopted.push(rev.clone());
+                        }
                         // An exclusive path keeps a number for what arrives; the lock rules judge it as adopted.
                         None if p.mode == Mode::Exclusive
                             && !p.ours.as_ref().is_some_and(|o| o.same(r)) =>
@@ -1396,6 +1600,17 @@ impl RepoService {
                         .await?,
                     );
                 }
+            }
+            if p.mode == Mode::Exclusive && made == items.len() + taken.len() {
+                let merged = p.line.merged.as_ref();
+                lines.extend(line_row(merged, written, p.line.ours.as_ref()));
+            }
+        }
+        self.check_lines(&Pending::default(), &lines, &[head, plan.source])
+            .await?;
+        for p in &plan.paths {
+            if p.line.unfollowed && matches!(p.verdict, Verdict::Point(_)) {
+                self.require_lock_on_any(who, &p.path, &[]).await?;
             }
         }
         if let Some(content) = &policy_content {
@@ -1450,6 +1665,7 @@ impl RepoService {
                             expected_head: head,
                             other: plan.source,
                             adopted,
+                            lines,
                             taken,
                             items,
                             author: who.person(),

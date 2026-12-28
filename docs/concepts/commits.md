@@ -447,10 +447,12 @@ second parent:
 - **Shared** paths: the later of the two pointers wins when the tree has its content, and is adopted without a new revision. Any
   other content in the tree (a text merge, a resolution, a removal) is a new revision based on the first parent's pointer,
   appended like a checkin; the server does not recompute the text merge, it takes the pushed tree, as it takes a resolution.
-- **Exclusive** paths: a pointer that descends from the other (through the recorded bases, or because its commit has the other
-  in its history) is adopted by a tree that holds its content, with no lock and no new revision. Pointers that **diverged**
-  need a new revision under the pusher's live lease: the tree's content for the path becomes a revision based on the first
-  parent's pointer, and the usual lock rules apply (`lock_required`, `lock_held`, a lapsed lease refused). That holds for
+- **Exclusive** paths: judged by content against the merge base ([merging](merging.md#exclusive-paths)). The side that
+  alone changed the path is adopted by a tree that holds its content, with no new revision; it needs the pusher's lock
+  only where its line revision does not descend from the first parent's. Equal content on both sides keeps the first
+  parent's pointer. A path both sides changed differently has **diverged** and needs a new revision under the pusher's
+  live lease: the tree's content for the path becomes a revision based on the first parent's pointer, and the usual lock
+  rules apply (`lock_required`, `lock_held`, a lapsed lease refused). That holds for
   the content of the branch's own head too: a push of a local change and the merge that drops it for the head's version
   makes two revisions, the change and then the head's content again. A diverged path whose
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the

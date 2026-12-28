@@ -137,6 +137,7 @@ struct State {
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
     pointers: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
+    lines: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
     /// The object record: every stored piece of content of each repository.
     objects: HashMap<(RepoId, ObjectId), object_record::ObjectRow>,
     /// The pieces of the LFS objects stored in pieces: each piece counts once for its repository.
@@ -735,7 +736,9 @@ impl State {
             }
         }
         for c in &commits {
-            for (path, id) in self.pointers.get(&(repo.clone(), *c)).into_iter().flatten() {
+            let key = (repo.clone(), *c);
+            let pointed = self.pointers.get(&key).into_iter().flatten();
+            for (path, id) in pointed.chain(self.lines.get(&key).into_iter().flatten()) {
                 raise(path, *id);
             }
         }
@@ -812,6 +815,36 @@ impl State {
                 .and_then(|c| c.parents.first().copied());
         }
         out.retain(|_, id| *id != RevisionId::NONE);
+        out
+    }
+
+    /// `Store::line_overrides`.
+    fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Vec<Revision> {
+        if !self.lines.keys().any(|(r, _)| r == repo) {
+            return Vec::new();
+        }
+        let mut wanted: HashSet<&RepoPath> = paths.iter().collect();
+        let mut out = Vec::new();
+        let mut next = Some(*commit);
+        while let Some(id) = next.filter(|_| !wanted.is_empty()) {
+            let key = (repo.clone(), id);
+            for (path, rev) in self.lines.get(&key).into_iter().flatten() {
+                if wanted.remove(path) {
+                    out.extend(self.revision(repo, path, *rev));
+                }
+            }
+            for (path, _) in self.pointers.get(&key).into_iter().flatten() {
+                wanted.remove(path);
+            }
+            next = self
+                .commit_record(repo, &id)
+                .and_then(|c| c.parents.first().copied());
+        }
         out
     }
 
@@ -984,10 +1017,14 @@ impl State {
         pusher: &UserId,
         branch: Option<&str>,
         draft: CommitDraft,
-        revs: &[Revision],
+        (revs, lines): (&[Revision], &[Revision]),
         ended: Vec<RepoPath>,
     ) {
         let id = draft.record.id;
+        if !lines.is_empty() {
+            let rows = lines.iter().map(|r| (r.path.clone(), r.id)).collect();
+            self.lines.insert((repo.clone(), id), rows);
+        }
         for (tree, body) in draft.trees {
             self.trees.insert((repo.clone(), tree), body);
         }
@@ -1671,7 +1708,12 @@ impl State {
                 trees: c.trees,
             };
             let on = (!c.side).then_some(branch);
-            self.append_commit(repo, pusher.account(), on, draft, &pointed, ended);
+            let lines: Vec<Revision> = c
+                .lines
+                .into_iter()
+                .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
+                .collect();
+            self.append_commit(repo, pusher.account(), on, draft, (&pointed, &lines), ended);
             out.extend(revs);
         }
         self.release_spellings(repo, pusher, &covered, now);
@@ -2491,12 +2533,12 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             let by = guard.writer().account();
-            st.append_commit(repo, by, Some(branch), draft, &out, ended);
+            st.append_commit(repo, by, Some(branch), draft, (&out, &[]), ended);
             drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
             let by = guard.writer().account();
-            st.append_commit(repo, by, Some(branch), draft, &out, ended);
+            st.append_commit(repo, by, Some(branch), draft, (&out, &[]), ended);
         }
         Ok(out)
     }
@@ -2670,7 +2712,14 @@ impl MetadataStore for MemoryMetadataStore {
             .chain(made.iter().cloned())
             .collect();
         let by = guard.writer().account();
-        st.append_commit(repo, by, Some(branch), draft, &pointed, ended);
+        st.append_commit(
+            repo,
+            by,
+            Some(branch),
+            draft,
+            (&pointed, &merge.lines),
+            ended,
+        );
         if let Some(build) = events {
             let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
             self.outbox.queue(&moved)?;
@@ -3216,6 +3265,66 @@ impl MetadataStore for MemoryMetadataStore {
             .iter()
             .filter_map(|path| at.get(path).and_then(|id| st.revision(repo, path, *id)))
             .collect())
+    }
+
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>> {
+        Ok(self.state.locked().line_overrides(repo, commit, paths))
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let st = self.state.locked();
+        let wanted: HashSet<&RepoPath> = paths.iter().collect();
+        let mut out: Vec<(RepoPath, RevisionId)> = st
+            .lines
+            .iter()
+            .filter(|((r, _), _)| r == repo)
+            .flat_map(|(_, rows)| rows)
+            .filter(|(path, _)| wanted.contains(path))
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>> {
+        let st = self.state.locked();
+        let mut out: Vec<RevisionId> = commits
+            .iter()
+            .filter_map(|c| st.pointers.get(&(repo.clone(), *c)))
+            .flatten()
+            .filter(|(p, _)| p == path)
+            .map(|(_, id)| *id)
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let st = self.state.locked();
+        let rows = st.lines.get(&(repo.clone(), *commit));
+        let mut out = rows.cloned().unwrap_or_default();
+        out.sort();
+        Ok(out)
     }
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
@@ -4260,6 +4369,16 @@ impl MetadataStore for MemoryMetadataStore {
                 .filter(|_| record(c) && !kept.is_empty())
                 .map(|r| ((r, *c), kept))
         });
+        copy_rows(&mut work.lines, |(r, c), v| {
+            let kept: Vec<_> = v
+                .iter()
+                .filter(|(p, id)| revision_kept(p, *id))
+                .cloned()
+                .collect();
+            swap(r)
+                .filter(|_| record(c) && !kept.is_empty())
+                .map(|r| ((r, *c), kept))
+        });
         let pieces: HashSet<ObjectId> = st
             .objects
             .iter()
@@ -4564,6 +4683,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.applied_policies.remove(id);
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
+        st.lines.retain(|(r, _), _| r != id);
         st.objects.retain(|(r, _), _| r != id);
         st.lfs_lists.retain(|(r, _), _| r != id);
         st.lfs.retain(|(r, _), _| r != id);

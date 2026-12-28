@@ -1,0 +1,100 @@
+- w:main:c w:b:b w:b:a w:c:a x:main:c x:c:main w:b:b w:c:b w:b:a w:c:c x:main:b m:main:c:c m:c:main:c w:c:b
+a w:b:c w:main:c m:b:main:c w:c:b x:c:b w:main:a x:b:c w:c:a
+- w:main:a m:b:main:a m:c:b:a w:c:c m:main:c:c m:b:c:c
+a w:main:c m:c:main:c w:b:b m:main:c:c x:c:b x:b:main w:c:a x:main:b m:b:c:b m:c:b:b m:b:c:b m:main:b:b w:main:a
+a w:c:b w:main:c x:c:main w:main:b m:b:main:b w:b:a m:c:b:b w:main:c
+a w:c:b w:main:b w:b:b m:main:c:b w:b:c x:main:b w:main:a m:main:b:c w:main:a m:c:main:a
+- w:main:c w:c:a x:main:c x:c:main w:b:a
+a w:c:b w:c:a w:b:b m:main:b:b w:c:b m:c:main:b w:main:a w:b:a
+a w:main:b w:main:a w:b:c w:c:c w:main:b w:c:b x:b:c w:c:c x:main:b m:b:c:c x:main:c x:main:c w:c:a
+a w:b:b w:b:a w:c:c w:c:a w:main:b m:c:main:b w:c:a w:b:b m:b:c:b w:b:a m:main:b:a
+a w:c:b m:main:c:b w:main:a w:c:c m:b:c:c w:b:b w:c:b m:main:c:a x:main:b w:main:c w:c:a
+a w:b:b w:main:b w:main:a m:c:b:b m:c:main:b w:c:a w:main:b w:c:c w:b:a w:c:b w:b:b m:b:c:b m:c:main:b w:c:a
+a w:c:c m:main:c:c m:b:c:c m:c:main:c w:c:a w:b:b w:main:a w:main:c w:c:b m:main:b:b m:main:c:b w:b:c w:main:a m:c:main:a x:c:b w:c:c
+a w:c:b w:main:b w:c:c m:b:main:b x:b:c x:main:c x:b:c x:c:b
+a w:main:c w:b:c m:b:main:c w:b:b m:c:main:c m:main:c:c w:main:a x:main:b w:main:c m:b:c:b w:c:a x:c:b m:main:c:a x:c:b
+- w:main:c w:main:b w:c:b w:b:a x:b:main x:b:c
+a w:b:c w:main:c m:main:b:c w:b:b w:c:c m:main:c:c m:main:b:b w:b:c w:b:a w:b:b w:c:a m:b:main:b w:c:c w:main:c
+a w:b:c m:main:b:c m:c:b:c w:b:a w:b:c m:c:main:c m:c:b:c
+a w:b:c w:c:c w:b:b w:main:b w:b:a w:main:a w:c:a m:c:b:a m:main:c:a w:main:c w:c:c m:b:c:c w:c:b x:c:main
+a w:main:c w:c:c w:main:b m:b:c:c w:b:a m:main:b:b w:c:a w:main:a m:c:b:a m:b:c:a m:c:main:a w:main:b m:main:b:b
+- w:main:a w:main:c w:c:a w:main:b w:b:c x:c:b w:b:a w:main:a
+a w:c:b w:c:a w:main:c w:main:a m:main:c:a w:c:c w:c:a w:main:b w:b:c w:b:a
+- w:main:b w:main:a m:b:main:a m:c:b:a w:c:c w:main:b w:c:a w:c:c
+- w:main:b w:b:b w:b:c w:main:c w:b:b x:b:main x:main:b w:c:c x:b:c w:c:b w:c:c
+- w:c:a w:b:c w:c:b x:b:c w:c:a w:c:c
+a w:c:c w:main:c m:c:main:c w:main:b w:c:a
+- w:c:c w:c:b w:c:a w:c:b w:main:c m:b:c:b w:b:a x:main:c
+a w:b:b w:b:c w:main:b x:b:main m:c:b:c w:c:b w:b:b w:b:c m:c:main:b m:main:c:b m:c:main:b
+a w:main:c w:b:b w:b:a w:c:b w:b:b m:b:c:b x:c:main x:main:c w:c:c
+a w:main:c w:b:b x:main:b w:b:c w:c:b w:main:b m:c:main:b x:c:b w:b:a m:b:c:b w:c:c
+a w:c:b w:b:c w:c:a w:b:a w:main:b w:c:c w:c:a w:b:c m:b:c:c m:c:main:b w:c:c m:main:c:c
+a w:b:b m:main:b:b m:c:main:b w:c:a w:main:c w:c:b w:main:b w:b:c w:b:a
+a w:main:b w:b:b w:main:c w:main:b m:b:main:b w:c:b w:b:a m:main:b:a w:c:a w:b:b
+a w:b:b m:c:b:b w:c:c w:b:c m:main:c:c m:b:main:c w:c:b w:main:b
+a w:main:b w:main:a
+a w:c:b w:b:c w:c:c w:c:a w:b:a m:main:c:a w:c:c w:main:c w:main:a w:c:b
+a w:c:c w:b:c w:main:b w:c:a
+a w:c:b w:main:b w:c:c x:c:main
+a w:c:c w:c:a w:b:c m:c:b:c w:c:a w:c:c w:c:b w:main:c x:main:c w:main:b m:b:c:b
+a w:main:c w:c:b w:main:a w:b:c w:b:a w:b:c x:b:c w:b:b w:c:a w:c:c x:c:b x:b:c x:b:c
+a w:main:b w:c:b m:c:main:b m:main:c:b w:main:c w:main:b m:b:c:b m:c:main:b w:c:a w:c:c m:b:main:b w:c:b w:c:a
+a w:c:b w:c:c m:main:c:c
+a w:c:b w:c:a w:main:b w:c:c w:main:c w:c:b
+a w:b:b w:c:c x:c:b w:b:a w:main:b w:main:c m:main:c:c w:c:a m:main:b:c
+a w:b:b w:main:b w:main:c m:c:b:b w:main:b w:c:a w:c:c x:main:c w:main:a w:b:a w:main:b w:main:c w:c:b m:b:c:a
+a w:b:c w:main:b w:main:a m:b:main:c w:c:c w:c:b m:main:b:c w:c:a w:main:b m:c:main:b w:b:b m:b:c:b m:c:b:b m:b:c:b m:main:b:b
+- w:c:c w:main:b x:c:main w:main:c w:c:a m:b:c:a w:b:c w:main:a w:b:b w:c:b w:c:a w:c:c
+a w:c:c w:b:c w:c:b w:c:a w:main:c w:c:c w:c:a w:c:c w:main:b m:c:b:c x:c:main x:main:b w:main:c w:c:b
+a w:c:c w:main:b m:b:main:b x:c:main w:b:a w:b:c w:c:a m:main:c:b m:b:main:c
+a w:main:b w:c:c w:main:a w:c:a w:c:c w:b:b w:main:c x:b:c w:c:a w:c:b x:c:main w:c:c w:main:a w:b:c
+a w:c:c w:main:b x:c:main m:b:c:c w:b:a w:c:a m:c:b:a w:main:c m:b:main:c
+a w:c:b w:c:c w:b:b w:main:c w:main:a x:b:c m:b:main:b w:main:b w:b:a m:main:b:b w:main:c m:main:c:c w:main:a
+- w:c:b w:b:a m:main:c:b w:c:c w:b:b w:main:a w:c:b
+a w:b:c w:c:c w:c:a m:main:c:a w:c:b w:main:b w:b:a w:main:c x:c:main w:b:b m:c:b:b
+- w:b:b m:main:b:b w:c:b w:c:c w:b:a w:c:b m:b:main:a
+a w:main:c w:c:c m:b:c:c m:c:main:c w:c:a m:c:b:a w:main:a w:main:c w:main:a
+- w:main:c w:c:b w:c:c w:c:a m:b:main:c m:main:b:c w:b:b m:main:b:b w:main:a w:main:c x:c:main x:c:b
+a w:main:c w:b:b m:c:b:b w:c:a
+a w:main:c m:b:main:c w:main:b w:main:c w:c:b x:c:b w:main:b w:b:a
+a w:main:c w:c:b w:b:c x:main:c w:c:a w:main:a w:b:a m:main:b:a w:b:b m:b:c:b m:main:c:a w:b:a w:b:c w:c:b m:main:c:b
+a w:b:b m:c:b:b m:b:c:b m:main:c:b m:c:main:b d:b d:main m:b:c:- w:c:a x:c:b v:c:b:a
+a d:c v:main:c:c v:c:main:a w:main:b d:b w:c:c
+a w:c:b w:main:b w:b:b d:main w:main:c d:c v:b:main:a m:b:c:- v:main:b:a
+a w:main:c d:c x:c:main v:b:main:b w:b:a w:b:b
+- w:main:a d:main w:c:a v:c:main:c m:b:c:c v:main:c:a w:main:b w:main:c w:main:a
+a w:main:b d:c x:main:c m:b:main:b v:main:c:a d:main w:main:b w:c:c
+a d:c w:main:c d:main w:main:c w:b:c v:main:c:a w:main:c d:main x:main:b
+a d:c v:main:c:c d:b w:b:b x:c:b
+- w:main:a v:c:main:c m:main:c:c d:main
+- w:b:a m:c:b:a v:main:b:b d:main d:c m:main:c:-
+- w:b:c w:main:a w:c:b w:main:c x:c:b w:c:a v:c:b:b w:main:b m:b:c:b d:c w:main:c
+a w:main:c w:main:b w:c:b w:b:c d:b w:main:a w:main:c x:main:b v:c:main:c w:c:a
+a d:b v:main:b:b
+a d:c w:main:b v:main:c:c w:b:b
+- w:c:b w:b:a m:main:b:a w:c:c w:b:b w:c:b d:c v:main:c:a m:c:b:b w:main:c w:main:b
+a w:b:c w:main:b v:c:main:c m:c:b:c x:b:main x:main:b d:b m:b:c:- w:c:b x:c:b
+a w:main:b w:b:b m:b:main:b d:c v:c:b:c w:b:c
+- w:main:b w:c:b v:b:c:b d:b w:main:a m:main:b:a w:main:b d:c w:b:c v:c:b:c
+- w:c:c v:b:c:c d:b
+a d:b v:main:b:c m:b:main:c m:main:b:c d:c
+a w:c:c m:main:c:c v:b:c:c m:main:b:c w:main:b w:c:b m:b:main:b d:main d:b
+a w:b:c w:main:c w:main:b w:b:b m:main:b:b d:main v:c:main:b w:c:a
+a d:b m:c:b:- w:c:b w:b:a d:b d:main w:main:c v:main:c:a m:main:b:a
+a w:main:c m:b:main:c v:c:b:c d:b w:b:b m:c:b:b
+- w:b:c w:main:a x:main:b x:b:main v:b:main:a w:c:b w:b:c x:main:c d:c
+a d:c w:b:c w:b:a v:c:b:b w:b:c
+- w:c:b m:main:c:b w:b:b w:main:a w:main:c v:main:b:c d:main
+a w:b:c w:b:a m:c:b:a d:main w:b:b x:b:main v:c:b:c w:c:a m:main:c:-
+- w:c:b v:b:c:b d:b w:main:a v:main:b:a w:main:c
+a w:c:b d:c w:b:b d:main x:main:b x:c:b w:b:a v:b:c:a
+a w:b:c w:main:c v:c:main:a w:b:b m:main:c:a v:b:c:b w:main:c w:b:c d:main x:b:main x:b:main v:c:main:a
+a d:b w:c:b w:main:b w:c:c w:c:b w:main:a x:c:b v:b:main:a d:b d:c
+- w:main:b w:c:c v:main:c:a w:c:b w:b:b d:c w:b:c x:c:main x:c:main v:c:b:a w:main:c
+a d:b v:c:b:a w:main:b
+- w:main:b v:c:main:c d:main m:b:c:c v:b:main:c w:main:c
+- w:main:b v:c:main:a w:b:c w:c:b x:b:c w:c:a d:main
+a d:b v:main:b:a m:c:main:a
+a w:main:b d:b v:b:main:a m:c:b:a
+a w:b:c w:c:c m:main:c:c w:b:a v:b:c:a w:c:b d:c v:main:b:c x:b:c w:main:b
+a w:b:c d:main v:c:b:a v:b:c:a m:main:b:- d:b w:c:c x:c:b

@@ -156,6 +156,7 @@ async fn push(
         items,
         unlocked: Vec::new(),
         adopted: Vec::new(),
+        lines: Vec::new(),
         taken: Vec::new(),
         known: false,
         side: false,

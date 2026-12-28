@@ -167,8 +167,9 @@ push takes more than twice as long plus 20 ms on the long history. It is gated t
 folders and files, listing, the snapshot, a push, a lock, an upload, the repository summary, the history pages
 and the commit pages are held to that. A page of 200 commits also has to answer within 150 ms on the short one. The commits
 listed after one named far back ([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), the history of a file removed
-long ago and the first read of a branch's authors still grow, so each is marked in the test with its cause: it is reported
-and not held to the allowance. A fixed one loses its mark.
+long ago, the first read of a branch's authors and a merge of a branch that edits a locked file
+([#2832](https://github.com/avalon-initiative/pyn/issues/2832)) still grow, so each is marked in the test with its cause:
+it is reported and not held to the allowance. A fixed one loses its mark.
 `PYN_MEASURE_SMALL` and `PYN_MEASURE_LARGE` change the sizes:
 
 ```

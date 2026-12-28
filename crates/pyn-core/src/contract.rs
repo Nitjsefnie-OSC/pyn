@@ -85,7 +85,9 @@ pub use history_listing::*;
 pub use verify::*;
 mod deletion;
 pub use deletion::*;
+mod equal_merge;
 mod push_merge;
+pub use equal_merge::*;
 pub use push_merge::*;
 mod first_push;
 pub use first_push::*;
@@ -4733,6 +4735,15 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_exclusive_path_comes_back_by_restoring_an_earlier_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_shared_path_can_be_added_again);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_adopts_the_other_sides_pointers_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; recorded_merges_of_an_exclusive_file_end_as_git_ends_them);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_four_histories_of_equal_content_merge_as_git_does_by_every_route);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_changes_nothing_keeps_the_revision_and_anothers_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_older_base_of_the_same_version_writes_after_a_fast_forward);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_revisions_are_recorded_alike_by_every_route);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_keeps_line_revisions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resolution_replacing_an_exclusive_file_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_the_branch_has_undone_since_stays_stale);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_back_and_merged_as_equal_needs_no_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_of_text_changed_in_different_places_is_a_new_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_with_diverged_exclusive_pointers_needs_a_resolution_under_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its_lock);
@@ -6274,6 +6285,40 @@ impl MetadataStore for HookedMeta {
         path: &RepoPath,
     ) -> crate::Result<Option<crate::Revision>> {
         self.inner.revision_at(repo, commit, path).await
+    }
+
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.line_overrides(repo, commit, paths).await
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<(RepoPath, crate::RevisionId)>> {
+        self.inner.line_revisions(repo, paths).await
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> crate::Result<Vec<crate::RevisionId>> {
+        self.inner.pointed_among(repo, path, commits).await
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> crate::Result<Vec<(RepoPath, crate::RevisionId)>> {
+        self.inner.commit_lines(repo, commit).await
     }
 
     async fn commit_pointers(

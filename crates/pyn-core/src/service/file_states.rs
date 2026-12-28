@@ -23,6 +23,8 @@ pub(super) struct FileAt {
     pub revision: Option<Revision>,
     /// The commit that made it; read on demand for an unnumbered file.
     pub made: Option<ObjectId>,
+    /// The revision its version came from, where that is not the one it shows (`fill_lines`).
+    pub from: Option<Revision>,
 }
 
 impl FileAt {
@@ -34,6 +36,20 @@ impl FileAt {
             deleted: revision.deleted,
             made: Some(revision.commit),
             revision: Some(revision),
+            from: None,
+        }
+    }
+
+    /// The revision of the path's line this version came from.
+    pub(super) fn line(&self) -> Option<&Revision> {
+        self.from.as_ref().or(self.revision.as_ref())
+    }
+
+    /// The file as its line revision shows it.
+    pub(super) fn at_line(&self) -> Self {
+        match &self.from {
+            Some(from) => Self::of(from.clone()),
+            None => self.clone(),
         }
     }
 
@@ -46,6 +62,7 @@ impl FileAt {
             file_mode: file.file_mode,
             deleted: false,
             revision: file.revision,
+            from: None,
         }
     }
 
@@ -62,6 +79,7 @@ impl FileAt {
             deleted: true,
             revision: None,
             made,
+            from: None,
         }
     }
 
@@ -143,6 +161,32 @@ impl RepoService {
     ) -> Result<Option<FileAt>> {
         let mut found = self.file_states(commit, std::slice::from_ref(path)).await?;
         Ok(found.remove(path))
+    }
+
+    /// Gives each of `files`, held by `commit`, the line revision recorded for it, refusing one whose version is
+    /// another's.
+    pub(super) async fn fill_lines<'a>(
+        &self,
+        pending: &Pending,
+        commit: &ObjectId,
+        files: impl Iterator<Item = &'a mut FileAt> + Send,
+    ) -> Result<()> {
+        let files: Vec<&mut FileAt> = files.collect();
+        let paths: Vec<RepoPath> = files.iter().map(|f| f.path.clone()).collect();
+        let mut lines = self.lines_in(pending, commit, &paths).await?;
+        for file in files {
+            let Some(line) = lines.remove(&file.path) else {
+                continue;
+            };
+            if file.revision.is_none() || !file.same(&FileAt::of(line.clone())) {
+                return Err(PynError::HistoryCorrupt(format!(
+                    "{}@r{} is recorded for another version than {commit} holds",
+                    line.path, line.id
+                )));
+            }
+            file.from = Some(line);
+        }
+        Ok(())
     }
 
     /// Fills in the commit that made `file`, a live file of the commit `at`.

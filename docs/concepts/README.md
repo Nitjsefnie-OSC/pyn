@@ -230,8 +230,8 @@ A lock covers a path across every branch, so writers are serialized. The revisio
 revision of the path, so a branch's value is never moved by another branch's commit. Each commit has a revision of every
 path (for an exclusive path, derived from the commit's ancestry and cached per commit; see [branches](branches.md)), which
 is how a past state of the whole project is shown. Rolling a branch back moves its pointers only.
-Merging takes the pointer that descends from the other; when both branches changed the file, a person chooses a side and
-takes the lock ([merging](merging.md#exclusive-paths)).
+Merging takes the side that changed the file since the merge base; when both did, a person chooses a side and takes the
+lock ([merging](merging.md#exclusive-paths)).
 
 ## Shared files
 

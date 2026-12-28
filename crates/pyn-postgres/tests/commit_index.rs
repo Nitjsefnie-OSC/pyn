@@ -118,6 +118,7 @@ async fn history(store: &PgMetadataStore, repo: &RepoId) {
         expected_head: head(store, repo, "main").await,
         other: head(store, repo, "side").await,
         adopted: side,
+        lines: Vec::new(),
         taken: Vec::new(),
         items: Vec::new(),
         author: Person::for_user(&UserId::new("alice"), None),

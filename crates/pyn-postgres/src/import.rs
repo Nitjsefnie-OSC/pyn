@@ -122,6 +122,7 @@ struct Rows {
     trees: Vec<(ObjectId, Vec<u8>)>,
     commits: Vec<(u64, pyn_core::Commit, Counts)>,
     pointers: Vec<(ObjectId, RepoPath, i64)>,
+    lines: Vec<(ObjectId, RepoPath, i64)>,
     /// Bytes of the commits waiting, each with its message twice.
     commit_bytes: usize,
     index: crate::tree_index::Indexer,
@@ -189,6 +190,19 @@ impl Rows {
         for chunk in std::mem::take(&mut self.pointers).chunks(CHUNK) {
             sqlx::query(
                 "INSERT INTO commit_pointers (repo, commit_id, path, revision)
+                 SELECT $1, * FROM UNNEST($2::text[], $3::text[], $4::bigint[])",
+            )
+            .bind(repo.as_str())
+            .bind(chunk.iter().map(|(c, _, _)| c.to_hex()).collect::<Vec<_>>())
+            .bind(chunk.iter().map(|(_, p, _)| p.as_str()).collect::<Vec<_>>())
+            .bind(chunk.iter().map(|(_, _, r)| *r).collect::<Vec<_>>())
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        }
+        for chunk in std::mem::take(&mut self.lines).chunks(CHUNK) {
+            sqlx::query(
+                "INSERT INTO commit_lines (repo, commit_id, path, revision)
                  SELECT $1, * FROM UNNEST($2::text[], $3::text[], $4::bigint[])",
             )
             .bind(repo.as_str())
@@ -541,6 +555,20 @@ pub(crate) async fn write(
                 rows.revisions.push((out.len(), size, seq));
             }
             out.push(rev);
+        }
+        for r in &c.lines {
+            let (n, _) = paths.number(&r.path)?;
+            let at = made
+                .get(&(r.commit, n))
+                .and_then(|at| out.get(*at as usize));
+            let id = at.ok_or_else(|| {
+                PynError::PushInvalid(format!(
+                    "commit {commit_id} records a revision of {} the push does not make",
+                    r.path
+                ))
+            })?;
+            let id = column(id.id.0, "revision id")?;
+            rows.lines.push((commit_id, r.path.clone(), id));
         }
         let mut numbered_here = false;
         for (n, index) in pointed {

@@ -363,7 +363,7 @@ impl RepoService {
                         ..problem(c)
                     });
                 }
-                if !self.pointers_match(c).await? {
+                if !self.pointers_match(c).await? || !self.lines_match(c, budget).await? {
                     report.problems.push(Problem {
                         kind: BreakKind::Pointer,
                         ..problem(c)
@@ -401,6 +401,33 @@ impl RepoService {
                 None => None,
             };
             if !adopted || first.is_some_and(|f| f.id == p.id) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether each line revision the commit records is in its history and holds the version the commit shows and
+    /// has in its tree.
+    async fn lines_match(&self, c: &Commit, budget: &mut Budget) -> Result<bool> {
+        let rows = self.meta.commit_lines(&self.repo, &c.id).await?;
+        budget.spend(rows.len());
+        let version = |r: &Revision| (r.content, r.file_mode, r.deleted);
+        for (path, id) in rows {
+            let Some(line) = self.meta.get_revision(&self.repo, &path, id).await? else {
+                return Ok(false);
+            };
+            let shown = self.meta.revision_at(&self.repo, &c.id, &path).await?;
+            let file = self.head_file(&c.id, &path).await?;
+            let file = file.map(|f| (f.content, f.file_mode));
+            let held = (!line.deleted).then_some((line.content, line.file_mode));
+            if shown.is_none_or(|s| version(&s) != version(&line))
+                || file != held
+                || !self
+                    .meta
+                    .is_ancestor(&self.repo, &line.commit, &c.id)
+                    .await?
+            {
                 return Ok(false);
             }
         }

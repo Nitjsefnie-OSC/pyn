@@ -539,6 +539,8 @@ pub struct PushedCommit {
     pub unlocked: Vec<RepoPath>,
     /// For a merge commit: existing revisions the merge points paths at, taken from the second parent.
     pub adopted: Vec<Revision>,
+    /// For a merge commit: paths whose line revision differs from what their pointer and first parent give.
+    pub lines: Vec<Revision>,
     /// Versions no revision names that a merge commit takes from its second parent.
     pub taken: Vec<TreeChange>,
     /// The repository already holds this commit (from another branch): the push only moves the branch onto it.

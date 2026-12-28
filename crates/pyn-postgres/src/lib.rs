@@ -338,11 +338,12 @@ fn mode_from(s: &str) -> Result<Mode> {
 
 /// The per-repository tables a fork copies, keyed by a `repo` column; locks, upload sessions and pull requests stay behind.
 /// `repo_objects` comes after the revisions and LFS objects whose ids it keeps.
-const FORKED_TABLES: [&str; 13] = [
+const FORKED_TABLES: [&str; 14] = [
     "revisions",
     "repo_commits",
     "commits",
     "commit_pointers",
+    "commit_lines",
     "branches",
     "repo_tags",
     "trees",
@@ -404,6 +405,8 @@ fn kept_revisions(commits: &str) -> String {
                  SELECT path, id FROM revisions WHERE repo = $1 AND commit_id = ANY({commits})
                  UNION ALL
                  SELECT path, revision FROM commit_pointers WHERE repo = $1 AND commit_id = ANY({commits})
+                 UNION ALL
+                 SELECT path, revision FROM commit_lines WHERE repo = $1 AND commit_id = ANY({commits})
              ) k GROUP BY path
          ) kept ON kept.path = src.path AND src.id <= kept.last
          WHERE src.repo = $1"
@@ -897,6 +900,34 @@ async fn insert_pointers(
     for (paths, ids) in paths.chunks(2_000).zip(ids.chunks(2_000)) {
         sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision)
+             SELECT $1, $2, * FROM UNNEST($3::text[], $4::bigint[])",
+        )
+        .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .bind(paths)
+        .bind(ids)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Inserts the line rows of `commit`.
+async fn insert_lines(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    commit: &ObjectId,
+    lines: &[Revision],
+) -> Result<()> {
+    for chunk in lines.chunks(2_000) {
+        let paths: Vec<&str> = chunk.iter().map(|r| r.path.as_str()).collect();
+        let ids = chunk
+            .iter()
+            .map(|r| column(r.id.0, "revision id"))
+            .collect::<Result<Vec<i64>>>()?;
+        sqlx::query(
+            "INSERT INTO commit_lines (repo, commit_id, path, revision)
              SELECT $1, $2, * FROM UNNEST($3::text[], $4::bigint[])",
         )
         .bind(repo.as_str())
@@ -2164,13 +2195,14 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 11] = [
+pub const REPO_KEYED: [&str; 12] = [
     "locks",
     "revisions",
     "path_keys",
     "repo_commits",
     "commits",
     "commit_pointers",
+    "commit_lines",
     "branches",
     "trees",
     "repo_objects",
@@ -3492,6 +3524,12 @@ impl MetadataStore for PgMetadataStore {
                         (&pointed, &priors, &ended),
                     )
                     .await?;
+                let lines: Vec<Revision> = c
+                    .lines
+                    .into_iter()
+                    .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
+                    .collect();
+                insert_lines(&mut tx, repo, &draft.record.id, &lines).await?;
                 if !c.side {
                     moved_to = Some(draft.record.id);
                 }
@@ -3725,6 +3763,7 @@ impl MetadataStore for PgMetadataStore {
             &ended,
         )
         .await?;
+        insert_lines(&mut tx, repo, &draft.record.id, &merge.lines).await?;
         self.queue_moved(
             &mut tx,
             events,
@@ -4528,6 +4567,119 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         rows.iter().map(revision_from).collect()
+    }
+
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>> {
+        let only: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
+        // Paths no merge ever recorded a line for need no walk of the history.
+        let recorded: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT path FROM commit_lines WHERE repo = $1 AND path = ANY($2)",
+        )
+        .bind(repo.as_str())
+        .bind(only)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        if recorded.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "{CHAIN},
+             nearest AS (
+                 SELECT DISTINCT ON (n.path) n.path, n.revision, n.line FROM chain JOIN (
+                     SELECT commit_id, path, revision, true AS line FROM commit_lines
+                      WHERE repo = $1 AND path = ANY($3)
+                     UNION ALL
+                     SELECT commit_id, path, revision, false FROM commit_pointers
+                      WHERE repo = $1 AND path = ANY($3)
+                 ) n ON n.commit_id = chain.id
+                 ORDER BY n.path, chain.depth, n.line DESC
+             )
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+             WHERE repo = $1 AND (path, id) IN (SELECT path, revision FROM nearest WHERE line)"
+        )))
+        .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .bind(recorded)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(revision_from).collect()
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let only: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT DISTINCT path, revision FROM commit_lines WHERE repo = $1 AND path = ANY($2)",
+        )
+        .bind(repo.as_str())
+        .bind(only)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(path, id)| {
+                Ok((
+                    RepoPath::from_stored(path)?,
+                    RevisionId(stored(id, "revision id")?),
+                ))
+            })
+            .collect()
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>> {
+        let only: Vec<String> = commits.iter().map(ObjectId::to_hex).collect();
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT revision FROM commit_pointers
+             WHERE repo = $1 AND commit_id = ANY($2) AND path = $3",
+        )
+        .bind(repo.as_str())
+        .bind(only)
+        .bind(path.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        ids.into_iter()
+            .map(|id| Ok(RevisionId(stored(id, "revision id")?)))
+            .collect()
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT path, revision FROM commit_lines WHERE repo = $1 AND commit_id = $2
+             ORDER BY path COLLATE \"C\"",
+        )
+        .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(path, id)| {
+                Ok((
+                    RepoPath::from_stored(path)?,
+                    RevisionId(stored(id, "revision id")?),
+                ))
+            })
+            .collect()
     }
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
@@ -5712,6 +5864,13 @@ impl MetadataStore for PgMetadataStore {
                         ),
                         Some(records),
                     ),
+                    "commit_lines" => (
+                        format!(
+                            "{all} AND src.commit_id = ANY($3) AND EXISTS (SELECT 1 FROM revisions k
+                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision)"
+                        ),
+                        Some(records),
+                    ),
                     "repo_tags" => (format!("{all} AND src.commit_id = ANY($3)"), Some(commits)),
                     "branches" => (format!("{all} AND src.name = ANY($3)"), Some(&branch)),
                     "trees" => (format!("{all} AND src.id = ANY($3)"), Some(trees)),
@@ -6325,6 +6484,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM repo_commits WHERE repo = $1",
             "DELETE FROM commits WHERE repo = $1",
             "DELETE FROM commit_pointers WHERE repo = $1",
+            "DELETE FROM commit_lines WHERE repo = $1",
             "DELETE FROM branches WHERE repo = $1",
             "DELETE FROM removed_policies WHERE repo = $1",
             "DELETE FROM applied_policies WHERE repo = $1",

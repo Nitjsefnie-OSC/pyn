@@ -114,6 +114,7 @@ impl World {
             expected_head: head("main").await,
             other: head(side).await,
             adopted: Vec::new(),
+            lines: Vec::new(),
             taken: Vec::new(),
             items: Vec::new(),
             author: Person::for_user(&alice().user, None),

@@ -11,6 +11,8 @@ use pyn_proto::Mode;
 use super::convert_history::{Change, History, Version};
 use crate::policy::{POLICY_PATH, Policy};
 
+/// How deep bases of bases are merged, as the server's `MAX_BASE_DEPTH`.
+const MAX_BASE_DEPTH: u8 = 4;
 /// Most file changes across the commits of one push.
 pub(super) const MAX_PUSH_CHANGES: usize = 50_000;
 /// What the server takes of an import, the first push to a repository with no commits.
@@ -134,6 +136,10 @@ enum Verdict {
 struct Merged {
     news: Vec<(usize, Version)>,
     adopted: Vec<(usize, usize)>,
+    /// Paths and the line revision recorded for each.
+    lines: Vec<(usize, usize)>,
+    /// Takes the branch's line revision does not lead to, which need a lock.
+    unfollowed: Vec<usize>,
     unsettled: Vec<usize>,
 }
 
@@ -165,6 +171,8 @@ pub(super) struct Server<'a> {
     /// The commits that point a path anew, oldest first.
     points: HashMap<usize, Vec<(usize, usize)>>,
     stored: HashMap<usize, Vec<usize>>,
+    /// The commits that record a line revision other than the one they show, oldest first.
+    lined: HashMap<usize, Vec<(usize, usize)>>,
     converted: Option<(usize, usize)>,
     /// Whether the policy after the first one was asked for.
     asked: std::cell::Cell<bool>,
@@ -191,6 +199,7 @@ impl<'a> Server<'a> {
             made: HashMap::new(),
             points: HashMap::new(),
             stored: HashMap::new(),
+            lined: HashMap::new(),
             converted: None,
             asked: Default::default(),
         }
@@ -224,6 +233,25 @@ impl<'a> Server<'a> {
             .rev()
             .find(|(at, _)| self.history.on_line(*at, commit))
             .map(|(_, rev)| *rev)
+    }
+
+    /// The revision of the path's line the version in `commit` came from (decision #2784).
+    fn line(&self, commit: usize, path: usize) -> Option<usize> {
+        let shown = self.pointer(commit, path);
+        let lined = self.lined.get(&path).and_then(|set| {
+            set.iter()
+                .rev()
+                .find(|(at, _)| self.history.on_line(*at, commit))
+        });
+        let Some(&(at, rev)) = lined else {
+            return shown;
+        };
+        let newer = self.points.get(&path).is_some_and(|set| {
+            set.iter().any(|(by, _)| {
+                *by != at && self.history.on_line(*by, commit) && self.history.on_line(at, *by)
+            })
+        });
+        if newer { shown } else { Some(rev) }
     }
 
     fn version(&self, rev: usize) -> Version {
@@ -389,7 +417,7 @@ impl<'a> Server<'a> {
                             tips: vec![first],
                             ours: HashMap::new(),
                         };
-                        self.merge(&mut own, second, changes, &rules)
+                        self.merge(&mut own, (first, second), changes, &rules)
                     }
                     None => plain(changes),
                 };
@@ -401,7 +429,8 @@ impl<'a> Server<'a> {
                 out.extend(unsettled.map(|path| refuse(Reason::Unsettled { path })));
                 out.extend(self.restores(commit, &items, stored));
                 total += items.len() + merged.adopted.len();
-                self.record(commit, &items, &merged.adopted);
+                self.record(commit, &items, &merged);
+                out.extend(needs_lock(&merged).map(refuse));
                 side_rules.insert(commit, (rules, rules_id));
                 judged.push(Judged {
                     commit,
@@ -433,9 +462,9 @@ impl<'a> Server<'a> {
                     {
                         (rules, rules_id) = (self.rules_of(theirs), Some(theirs));
                     }
-                    let merged = self.merge(chain, second, changes, &rules);
-                    let unheld =
-                        self.unheld_arrivals((tip, &past), &merged.adopted, &rules, on_default);
+                    let first = parent.unwrap_or(chain.start);
+                    let merged = self.merge(chain, (first, second), changes, &rules);
+                    let unheld = self.unheld_arrivals((tip, &past), &merged, &rules, on_default);
                     let locked = unheld.map(|(path, readded)| match readded {
                         true => Reason::Readded { path, merge: true },
                         false => Reason::Locked { path, merge: true },
@@ -505,7 +534,8 @@ impl<'a> Server<'a> {
             let unlocked = own_policy.is_some() && !has_policy;
             total += items.len() + merged.adopted.len();
             if !known {
-                self.record(commit, &items, &merged.adopted);
+                self.record(commit, &items, &merged);
+                out.extend(needs_lock(&merged).map(refuse));
             }
             if let Some(read) = own_policy {
                 has_policy = true;
@@ -602,14 +632,14 @@ impl<'a> Server<'a> {
                         tips: vec![first],
                         ours: HashMap::new(),
                     };
-                    self.merge(&mut own, second, changes, &rules)
+                    self.merge(&mut own, (first, second), changes, &rules)
                 }
                 None => plain(changes),
             };
             let items = self.items(&merged.news, &rules);
             out.extend(self.restores(commit, &items, self.revs.len()));
             total += items.len() + merged.adopted.len();
-            self.record(commit, &items, &merged.adopted);
+            self.record(commit, &items, &merged);
             out.extend(self.respelled(&Judged {
                 commit,
                 items,
@@ -652,15 +682,13 @@ impl<'a> Server<'a> {
             .collect()
     }
 
-    fn record(
-        &mut self,
-        commit: usize,
-        items: &[(usize, Version, Mode)],
-        adopted: &[(usize, usize)],
-    ) {
+    fn record(&mut self, commit: usize, items: &[(usize, Version, Mode)], merged: &Merged) {
         let parent = self.history.first(commit);
-        let mut paths = Vec::with_capacity(items.len() + adopted.len());
-        for (path, rev) in adopted {
+        for (path, rev) in &merged.lines {
+            self.lined.entry(*path).or_default().push((commit, *rev));
+        }
+        let mut paths = Vec::with_capacity(items.len() + merged.adopted.len());
+        for (path, rev) in &merged.adopted {
             self.points.entry(*path).or_default().push((commit, *rev));
             paths.push(*path);
         }
@@ -677,6 +705,7 @@ impl<'a> Server<'a> {
             self.points.entry(*path).or_default().push((commit, rev));
             paths.push(*path);
         }
+        paths.extend(merged.lines.iter().map(|(path, _)| *path));
         self.stored.insert(commit, paths);
     }
 
@@ -733,13 +762,15 @@ impl<'a> Server<'a> {
                 .is_ancestor(self.commit_of(from), self.commit_of(rev))
     }
 
+    /// The verdict on a path both sides have, and whether it is a take `from`, the branch's line revision, does not
+    /// lead to.
     fn exclusive_verdict(
         &self,
         chain: &Chain,
-        ours: &Pointer,
+        (ours, from, to): (&Pointer, usize, usize),
         theirs: usize,
-        second: usize,
-    ) -> Verdict {
+        (first, second, path): (usize, usize, usize),
+    ) -> (Verdict, bool) {
         let h = self.history;
         let shared = |r: usize| self.revs.get(r).is_some_and(|r| r.shared);
         let version = match ours {
@@ -747,40 +778,97 @@ impl<'a> Server<'a> {
             Pointer::New { version, .. } => *version,
         };
         if version == self.version(theirs) {
-            return match ours {
-                Pointer::Existing(o) if *o <= theirs => Verdict::Adopt,
-                _ => Verdict::Keep,
-            };
+            return (Verdict::Keep, false);
         }
         if let Pointer::Existing(o) = ours
             && shared(*o)
             && !h.is_ancestor(self.commit_of(*o), second)
         {
-            return Verdict::Conflict;
+            return (Verdict::Conflict, false);
         }
         let made_by = self.commit_of(theirs);
         if shared(theirs) && !chain.tips.iter().any(|t| h.is_ancestor(made_by, *t)) {
-            return Verdict::Conflict;
+            return (Verdict::Conflict, false);
         }
-        let follows = match ours {
-            Pointer::Existing(o) => self.descends(*o, theirs),
-            Pointer::New { roots, .. } => roots
-                .iter()
-                .any(|r| *r == theirs || self.descends(*r, theirs)),
+        let revived = matches!(ours, Pointer::New { roots, .. }
+            if self.version(theirs).is_none() && roots.iter().all(|r| self.version(*r).is_none()));
+        let lost = match revived {
+            true => Verdict::Revive,
+            false => Verdict::Conflict,
         };
-        if follows {
-            return Verdict::Keep;
+        let held = |r: usize| self.revs.get(r).is_some_and(|r| r.shared);
+        if held(from) || held(to) {
+            // A version made while the path was shared goes by which side follows which.
+            return match () {
+                () if self.descends(from, to) => (Verdict::Keep, false),
+                () if self.descends(to, from) => (Verdict::Adopt, false),
+                () => (lost, false),
+            };
         }
-        match ours {
-            Pointer::Existing(o) if self.descends(theirs, *o) => Verdict::Adopt,
-            Pointer::New { roots, .. }
-                if self.version(theirs).is_none()
-                    && roots.iter().all(|r| self.version(*r).is_none()) =>
-            {
-                Verdict::Revive
+        let base = self.base_version((first, second), path, 0);
+        match () {
+            () if base == Some(self.version(theirs)) => (Verdict::Keep, false),
+            () if base == Some(version) => (Verdict::Adopt, !self.descends(to, from)),
+            () => (lost, false),
+        }
+    }
+
+    /// The version of `path` at the base of a merge of `a` and `b`, two bases merged over their own, as the server
+    /// folds them; `None` where the bases changed it differently.
+    fn base_version(&self, (a, b): (usize, usize), path: usize, depth: u8) -> Option<Version> {
+        let at = |c: usize| self.live(c, path).and_then(|r| self.version(r));
+        let bases = self.merge_bases(a, b);
+        let Some((&first, rest)) = bases.split_first() else {
+            return Some(None);
+        };
+        let mut found = at(first);
+        for &next in rest {
+            let other = at(next);
+            if other == found {
+                continue;
             }
-            _ => Verdict::Conflict,
+            let inner = match depth < MAX_BASE_DEPTH {
+                true => self.base_version((first, next), path, depth + 1)?,
+                false => None,
+            };
+            if inner == found {
+                found = other;
+            } else if inner != other {
+                return None;
+            }
         }
+        Some(found)
+    }
+
+    /// The common ancestors of `a` and `b` that are no ancestor of another, ordered by id.
+    fn merge_bases(&self, a: usize, b: usize) -> Vec<usize> {
+        const BOTH: u8 = 3;
+        const BELOW: u8 = 4;
+        let h = self.history;
+        let mut flags = HashMap::from([(a, 1u8)]);
+        *flags.entry(b).or_default() |= 2;
+        // Parents have lower numbers, so a commit is met after all of its children here.
+        let mut queue: BTreeSet<usize> = [a, b].into();
+        let mut bases = Vec::new();
+        while queue
+            .iter()
+            .any(|c| flags.get(c).is_some_and(|f| f & BELOW == 0))
+        {
+            let Some(at) = queue.pop_last() else { break };
+            let mut flag = flags.get(&at).copied().unwrap_or(0);
+            if flag & BOTH == BOTH {
+                if flag & BELOW == 0 {
+                    bases.push(at);
+                }
+                flag |= BELOW;
+            }
+            for &parent in h.parents(at) {
+                *flags.entry(parent).or_default() |= flag;
+                queue.insert(parent);
+            }
+        }
+        bases.sort_by_key(|c| h.node(*c).map(|n| n.id.to_hex()));
+        bases
     }
 
     /// The paths the merge of `second` may move: any other has one version on both sides.
@@ -802,7 +890,13 @@ impl<'a> Server<'a> {
     }
 
     /// The versions a merge makes and those of the merged side it points at, as the server accounts them.
-    fn merge(&self, chain: &mut Chain, second: usize, changes: &[Change], rules: &Ruled) -> Merged {
+    fn merge(
+        &self,
+        chain: &mut Chain,
+        (first, second): (usize, usize),
+        changes: &[Change],
+        rules: &Ruled,
+    ) -> Merged {
         let mut out = Merged::default();
         let diff: HashMap<usize, Version> = changes.iter().map(|c| (c.path, c.new)).collect();
         let mut update = Vec::new();
@@ -813,10 +907,12 @@ impl<'a> Server<'a> {
                 .cloned()
                 .or_else(|| self.pointer(chain.start, path).map(Pointer::Existing));
             let theirs = self.pointer(second, path);
+            let (from, to) = (self.line(first, path), self.line(second, path));
             let change = diff.get(&path).copied();
             if change.is_none()
                 && let (Some(Pointer::Existing(o)), Some(t)) = (&ours, theirs)
                 && *o == t
+                && from == to
             {
                 continue;
             }
@@ -826,14 +922,32 @@ impl<'a> Server<'a> {
                 None => None,
             };
             let merged = change.unwrap_or(held);
+            let mode = rules.mode(self.history, path);
+            let mut unfollowed = false;
             let verdict = match (&ours, theirs) {
                 (_, None) => Verdict::Keep,
                 (None, Some(_)) => Verdict::Adopt,
-                (Some(o), Some(t)) => match (rules.mode(self.history, path), o) {
-                    (Mode::Exclusive, o) => self.exclusive_verdict(chain, o, t, second),
+                (Some(o), Some(t)) => match (mode, o) {
+                    (Mode::Exclusive, o) => {
+                        let lines = (o, from.unwrap_or(t), to.unwrap_or(t));
+                        let at = (first, second, path);
+                        let (verdict, unled) = self.exclusive_verdict(chain, lines, t, at);
+                        unfollowed = unled;
+                        verdict
+                    }
                     (Mode::Shared, Pointer::Existing(o)) if *o < t => Verdict::Adopt,
                     (Mode::Shared, _) => Verdict::Keep,
                 },
+            };
+            let merged_line = match (&verdict, &ours, theirs) {
+                (Verdict::Keep, Some(_), Some(t))
+                    if held == self.version(t) && mode == Mode::Exclusive =>
+                {
+                    from.max(to)
+                }
+                (Verdict::Keep, _, _) => from,
+                (Verdict::Adopt, _, _) => to,
+                (Verdict::Revive | Verdict::Conflict, ..) => None,
             };
             let expected = match verdict {
                 Verdict::Adopt => theirs.and_then(|t| self.version(t)),
@@ -862,9 +976,30 @@ impl<'a> Server<'a> {
                 out.news.push((path, merged));
                 let version = merged;
                 update.push((path, Pointer::New { version, roots }));
-            } else if let (Verdict::Adopt, Some(t)) = (verdict, theirs) {
+                continue;
+            }
+            let shown = match &ours {
+                Some(Pointer::Existing(r)) => Some(*r),
+                _ => self.pointer(first, path),
+            };
+            let takes = matches!(verdict, Verdict::Adopt);
+            if takes && unfollowed {
+                out.unfollowed.push(path);
+            }
+            let mut written = None;
+            if takes
+                && let Some(t) = theirs
+                && shown != Some(t)
+            {
                 update.push((path, Pointer::Existing(t)));
                 out.adopted.push((path, t));
+                written = Some(t);
+            }
+            if mode == Mode::Exclusive
+                && let Some(line) = merged_line
+                && Some(line) != written.or(from)
+            {
+                out.lines.push((path, line));
             }
         }
         chain.ours.extend(update);
@@ -877,14 +1012,15 @@ impl<'a> Server<'a> {
     fn unheld_arrivals(
         &self,
         (tip, past): (Option<usize>, &[usize]),
-        adopted: &[(usize, usize)],
+        merged: &Merged,
         rules: &Ruled,
         on_default: bool,
     ) -> impl Iterator<Item = (usize, bool)> {
         let content = |r: usize| self.version(r).map(|(_, id)| id);
         let mut moves = Vec::new();
         if let Some(tip) = tip {
-            let exclusive = adopted
+            let exclusive = merged
+                .adopted
                 .iter()
                 .filter(|(p, _)| rules.mode(self.history, *p) == Mode::Exclusive);
             moves.extend(exclusive.map(|(p, new)| (*p, self.live(tip, *p), *new)));
@@ -901,7 +1037,13 @@ impl<'a> Server<'a> {
             }
             match old {
                 Some(old) => {
-                    if on_default && content(old) != content(new) && !self.edited_from(new, old) {
+                    let line = merged.lines.iter().find(|(p, _)| *p == path);
+                    let to = line.map_or(new, |(_, rev)| *rev);
+                    let from = tip.and_then(|t| self.line(t, path)).unwrap_or(old);
+                    if on_default
+                        && content(old) != content(new)
+                        && !self.edited_from(path, to, from)
+                    {
                         out.push((path, false));
                     }
                 }
@@ -960,13 +1102,16 @@ impl<'a> Server<'a> {
         !first.is_some_and(|f| changes.iter().all(|c| self.history.is_ancestor(*c, f)))
     }
 
-    fn edited_from(&self, new: usize, old: usize) -> bool {
+    fn edited_from(&self, path: usize, new: usize, old: usize) -> bool {
         let mut at = new;
         while at > old && self.version(at).is_some() {
             let Some(base) = self.revs.get(at).and_then(|r| r.base) else {
                 break;
             };
-            at = base;
+            // A version a merge took from another line goes back along that line.
+            let first = self.history.first(self.commit_of(at));
+            let from = first.and_then(|c| self.line(c, path));
+            at = from.filter(|f| *f < at).unwrap_or(base);
         }
         at == old
     }
@@ -1157,6 +1302,12 @@ impl<'a> Server<'a> {
             }
         }
     }
+}
+
+/// The refusals for a merge's takes that need a lock.
+fn needs_lock(merged: &Merged) -> impl Iterator<Item = Reason> {
+    let paths = merged.unfollowed.iter();
+    paths.map(|&path| Reason::Locked { path, merge: true })
 }
 
 fn plain(changes: &[Change]) -> Merged {

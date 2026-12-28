@@ -93,7 +93,9 @@ from its first parent. For an ordinary commit that is exactly the revisions it m
 paths where the other parent's revision is higher, so a merge that takes the descendant pointer records it. Numbers are
 read by walking the first-parent chain and taking, per path, the pointer nearest the commit. Writing a commit costs one row per revision it
 made, not one per file in the repository, and the cache is never rewritten: it is part of what `pyn verify` can recompute
-from the revisions and their commits. Verify recomputes each exclusive revision's pointer at its commit's first parent, on every
+from the revisions and their commits. A second table, `commit_lines`, holds the
+[line revisions](merging.md#exclusive-paths) that merges recorded; no row means the line revision is the one shown.
+`pyn verify` checks that each row names a revision in the commit's history with the version the commit holds. Verify recomputes each exclusive revision's pointer at its commit's first parent, on every
 branch, and reports `base_mismatch` where the stored base differs; it also checks each commit's cache against the revisions the
 commit made and the merge adopted, and reports `pointer_mismatch`.
 

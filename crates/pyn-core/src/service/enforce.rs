@@ -15,7 +15,7 @@ use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{Mode, POLICY_PATH, Rules};
-use crate::types::RepoPath;
+use crate::types::{RepoPath, RevisionId};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
 #[derive(Clone, Copy)]
@@ -122,7 +122,7 @@ impl RepoService {
             if replaced.as_ref().is_none_or(|r| r.deleted)
                 && !held.is_some_and(|l| claimant.holds(&l))
             {
-                arriving.push(new);
+                arriving.push(new.at_line());
             }
         }
         if arriving.is_empty() {
@@ -131,7 +131,7 @@ impl RepoService {
         let paths: Vec<RepoPath> = arriving.iter().map(|r| r.path.clone()).collect();
         let history = self.meta.path_history(&self.repo, roots, &paths).await?;
         let unindexed = !history.unindexed.is_empty();
-        for new in arriving {
+        for new in &arriving {
             let Some(past) = history.paths.get(&fold_key(new.path.as_str())) else {
                 continue;
             };
@@ -177,7 +177,7 @@ impl RepoService {
     }
 
     /// The writer's live lock on `path` or on one of its other `spellings`.
-    async fn require_lock_on_any(
+    pub(super) async fn require_lock_on_any(
         &self,
         who: &Principal,
         path: &RepoPath,
@@ -206,12 +206,20 @@ impl RepoService {
         replaced_at: &ObjectId,
         moves: &[(Option<FileAt>, Option<FileAt>)],
     ) -> Result<()> {
+        // Both sides are judged by the revision their version came from.
+        let moves: Vec<(Option<FileAt>, Option<FileAt>)> = moves
+            .iter()
+            .map(|(o, t)| {
+                let line = |f: &Option<FileAt>| f.as_ref().map(FileAt::at_line);
+                (line(o), line(t))
+            })
+            .collect();
         fn live(f: &Option<FileAt>) -> Option<&FileAt> {
             f.as_ref().filter(|f| !f.deleted)
         }
         // The files the write removes, which one arriving under another spelling replaces.
         let mut removed: HashMap<String, Vec<&FileAt>> = HashMap::new();
-        for (replaced, arriving) in moves {
+        for (replaced, arriving) in &moves {
             if let (Some(old), None) = (live(replaced), live(arriving)) {
                 removed
                     .entry(fold_key(old.path.as_str()))
@@ -219,7 +227,16 @@ impl RepoService {
                     .push(old);
             }
         }
-        for (replaced, arriving) in moves {
+        // The line rows of the paths judged by their bases, read once.
+        let judged: Vec<RepoPath> = moves
+            .iter()
+            .filter_map(|(o, t)| Some((live(o)?, live(t)?)))
+            .filter(|(o, t)| o.number().is_some() && o.version() != t.version() && !t.shared())
+            .map(|(_, t)| t.path.clone())
+            .collect();
+        let lines = self.line_revisions_in(pending, &judged).await?;
+        let none = HashSet::new();
+        for (replaced, arriving) in &moves {
             let Some(new) = live(arriving) else {
                 if let (Some(old), Some(_)) =
                     (live(replaced), arriving.as_ref().filter(|f| f.shared()))
@@ -230,7 +247,15 @@ impl RepoService {
             };
             if let Some(old) = live(replaced) {
                 if old.version() != new.version()
-                    && (new.shared() || !self.edited_from(pending, replaced_at, new, old).await?)
+                    && (new.shared()
+                        || !self
+                            .edited_from(
+                                pending,
+                                replaced_at,
+                                (new, old),
+                                lines.get(&new.path).unwrap_or(&none),
+                            )
+                            .await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
@@ -255,8 +280,8 @@ impl RepoService {
         &self,
         pending: &Pending,
         replaced_at: &ObjectId,
-        new: &FileAt,
-        old: &FileAt,
+        (new, old): (&FileAt, &FileAt),
+        lines: &HashSet<RevisionId>,
     ) -> Result<bool> {
         let Some(mut at) = new.revision.clone() else {
             return Ok(false);
@@ -290,7 +315,23 @@ impl RepoService {
         };
         while at.id > old_id && !at.deleted {
             let Some(base) = at.base else { break };
-            match self.revision_in(pending, &at.path, base).await? {
+            // A version a merge took from another line goes back along that line.
+            let commit = match lines.iter().any(|l| *l < at.id && *l != base) {
+                true => self.commit_in(pending, &at.commit).await?,
+                false => None,
+            };
+            let from = match commit.and_then(|c| c.parents.first().copied()) {
+                Some(first) => self
+                    .lines_in(pending, &first, std::slice::from_ref(&at.path))
+                    .await?
+                    .remove(&at.path),
+                None => None,
+            };
+            let next = match from.filter(|f| f.id < at.id) {
+                Some(from) => Some(from),
+                None => self.revision_in(pending, &at.path, base).await?,
+            };
+            match next {
                 Some(next) => at = next,
                 None => break,
             }

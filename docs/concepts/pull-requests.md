@@ -88,7 +88,7 @@ A merge is refused when:
 
 ### Locks
 
-The [merge](merging.md#exclusive-paths) of an exclusive path needs no lock when one side descends from the other. A pull
+The [merge](merging.md#exclusive-paths) of an exclusive path needs no lock when one side alone changed the file, or both hold the same. A pull
 request goes further, because merging it lands someone's work while another person is editing the same exclusive file: each
 pull request reports the live locks (path, holder, lease) on the paths it changes, whoever holds them, and refuses the merge
 while others hold any. A path counts when it differs between the merge base and the head (a path changed and changed back does

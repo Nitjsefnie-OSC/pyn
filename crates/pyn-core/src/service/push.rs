@@ -377,6 +377,7 @@ impl RepoService {
                 )
                 .await?;
             let mut adopted = Vec::new();
+            let mut lines = Vec::new();
             let mut minted = Vec::new();
             let mut arrived = Vec::new();
             let mut arriving = None;
@@ -396,42 +397,50 @@ impl RepoService {
                     rules = self.rules_of(&theirs).await?;
                 }
                 let out = self
-                    .account_merge(who, &pending, chain, &record, &changes, &rules)
+                    .account_merge(who, &pending, chain, &record, &changes, &rules, known)
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
+                lines = out.lines;
                 minted = out.minted;
                 arrived = out.taken;
                 if let Some(tip) = &tip {
-                    let before = self.snapshot_of(&pending, chain, tip).await?;
-                    let moves: Vec<_> = adopted
+                    let at = onto.filter(|at| at != tip).unwrap_or(*tip);
+                    let there = self.snapshot_of(&pending, chain, &at).await?;
+                    let mut arriving: Vec<FileAt> = adopted
                         .iter()
                         .cloned()
-                        .map(FileAt::of)
+                        .map(|rev| {
+                            let from = lines.iter().find(|l| l.path == rev.path).cloned();
+                            FileAt {
+                                from,
+                                ..FileAt::of(rev)
+                            }
+                        })
                         .chain(minted.iter().cloned())
-                        .filter(|f| rules.mode_for(&f.path) == Mode::Exclusive)
-                        .map(|f| (before.get(&f.path).cloned(), Some(f)))
                         .collect();
-                    match onto.filter(|at| at != tip) {
-                        Some(at) => {
-                            let there = self.snapshot_of(&pending, chain, &at).await?;
-                            let moved: Vec<_> = moves
-                                .iter()
-                                .map(|(_, new)| {
-                                    let path = new.as_ref().map(|r| &r.path);
-                                    (path.and_then(|p| there.get(p).cloned()), new.clone())
-                                })
-                                .collect();
-                            self.require_readd_locks(who, &pending, (&at, &past), &moved)
-                                .await?;
-                        }
-                        None => {
-                            self.require_readd_locks(who, &pending, (tip, &past), &moves)
-                                .await?;
-                        }
+                    // What a stored merge made is judged by what it holds, not by what it would be judged as now.
+                    if known {
+                        let held = self.snapshot_of(&pending, chain, &record.id).await?;
+                        let mut made: Vec<FileAt> = changes
+                            .iter()
+                            .filter_map(|c| held.get(&c.path).cloned())
+                            .collect();
+                        self.fill_lines(&pending, &record.id, made.iter_mut())
+                            .await?;
+                        arriving.extend(made);
                     }
+                    arriving.retain(|f| rules.mode_for(&f.path) == Mode::Exclusive);
+                    let mut moves: Vec<(Option<FileAt>, Option<FileAt>)> = arriving
+                        .into_iter()
+                        .map(|new| (there.get(&new.path).cloned(), Some(new)))
+                        .collect();
+                    self.require_readd_locks(who, &pending, (&at, &past), &moves)
+                        .await?;
                     if on_default {
-                        self.require_replacement_locks(who, &pending, tip, &moves)
+                        let replaced = moves.iter_mut().filter_map(|m| m.0.as_mut());
+                        self.fill_lines(&pending, &at, replaced).await?;
+                        self.require_replacement_locks(who, &pending, &at, &moves)
                             .await?;
                     }
                 }
@@ -562,7 +571,7 @@ impl RepoService {
             }
             // Only a merge asks about the commits before it.
             if !known && chain.is_some() {
-                let merged = (adopted.as_slice(), arrived.as_slice());
+                let merged = (adopted.as_slice(), lines.as_slice(), arrived.as_slice());
                 self.add_pending(&mut pending, &record, &diff.changes, &items, merged)
                     .await?;
             }
@@ -572,6 +581,7 @@ impl RepoService {
                 items,
                 unlocked,
                 adopted: if known { Vec::new() } else { adopted },
+                lines: if known { Vec::new() } else { lines },
                 taken: arrived,
                 known,
                 side: false,
@@ -791,6 +801,7 @@ impl RepoService {
             .await?;
         let mut changes = diff.changes.clone();
         let mut adopted = Vec::new();
+        let mut lines = Vec::new();
         let mut unlocked = Vec::new();
         let mut taken = Vec::new();
         let mut judged = held.clone();
@@ -809,10 +820,11 @@ impl RepoService {
         if let (Some(&first), Some(_)) = (record.parents.first(), record.parents.get(1)) {
             let mut chain = Chain::new(Some(first), Some(first), false);
             let out = self
-                .account_merge(who, pending, &mut chain, &record, &changes, &rules)
+                .account_merge(who, pending, &mut chain, &record, &changes, &rules, false)
                 .await?;
             changes = out.news;
             adopted = out.adopted;
+            lines = out.lines;
             unlocked = out.minted.into_iter().map(|f| f.path).collect();
             taken = out.taken;
         }
@@ -828,7 +840,7 @@ impl RepoService {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
-        let merged = (adopted.as_slice(), taken.as_slice());
+        let merged = (adopted.as_slice(), lines.as_slice(), taken.as_slice());
         self.add_pending(pending, &record, &diff.changes, &items, merged)
             .await?;
         let mut record = record;
@@ -855,6 +867,7 @@ impl RepoService {
                 items,
                 unlocked,
                 adopted,
+                lines,
                 taken,
                 known: false,
                 side: true,

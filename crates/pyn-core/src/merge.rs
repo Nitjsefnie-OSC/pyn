@@ -150,6 +150,8 @@ pub struct MergeWrite {
     pub other: ObjectId,
     /// Existing revisions the merge points paths at.
     pub adopted: Vec<Revision>,
+    /// Paths whose line revision differs from what their pointer and first parent give.
+    pub lines: Vec<Revision>,
     /// Versions no revision names that the merge takes into its tree.
     pub taken: Vec<TreeChange>,
     /// New revisions appended to paths' lines.
@@ -298,6 +300,93 @@ pub fn decide(
     }
 }
 
+/// How the base of an exclusive path's merge is read: from no commit, one, or two bases merged over their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BasePlan {
+    Empty,
+    Commit(ObjectId),
+    Virtual {
+        left: Box<BasePlan>,
+        right: ObjectId,
+        inner: Box<BasePlan>,
+    },
+}
+
+impl BasePlan {
+    /// Every commit the plan reads.
+    pub fn commits(&self) -> Vec<ObjectId> {
+        let (mut out, mut queue) = (Vec::new(), vec![self]);
+        while let Some(plan) = queue.pop() {
+            match plan {
+                Self::Empty => {}
+                Self::Commit(id) => out.push(*id),
+                Self::Virtual { left, right, inner } => {
+                    out.push(*right);
+                    queue.extend([left.as_ref(), inner.as_ref()]);
+                }
+            }
+        }
+        out.sort_by_key(ObjectId::to_hex);
+        out.dedup();
+        out
+    }
+}
+
+/// The version of an exclusive path at the base; `Disputed` where the bases changed it differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseVersion {
+    Is(Option<Version>),
+    Disputed,
+}
+
+/// The base of one exclusive path under `plan`; `at` gives its version at a commit, `None` for none or removed.
+pub fn base_version(plan: &BasePlan, at: &dyn Fn(&ObjectId) -> Option<Version>) -> BaseVersion {
+    match plan {
+        BasePlan::Empty => BaseVersion::Is(None),
+        BasePlan::Commit(id) => BaseVersion::Is(at(id)),
+        BasePlan::Virtual { left, right, inner } => {
+            let BaseVersion::Is(a) = base_version(left, at) else {
+                return BaseVersion::Disputed;
+            };
+            let b = at(right);
+            if a == b {
+                return BaseVersion::Is(a);
+            }
+            match base_version(inner, at) {
+                BaseVersion::Is(i) if i == a => BaseVersion::Is(b),
+                BaseVersion::Is(i) if i == b => BaseVersion::Is(a),
+                _ => BaseVersion::Disputed,
+            }
+        }
+    }
+}
+
+/// What merging two versions of an exclusive path comes to (decision #2784).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExclusivePick {
+    Equal,
+    Ours,
+    Theirs,
+    Conflict,
+}
+
+/// `ours` and `theirs` are `None` for a removal.
+pub fn pick_exclusive(
+    base: BaseVersion,
+    ours: Option<Version>,
+    theirs: Option<Version>,
+) -> ExclusivePick {
+    if ours == theirs {
+        ExclusivePick::Equal
+    } else if base == BaseVersion::Is(theirs) {
+        ExclusivePick::Ours
+    } else if base == BaseVersion::Is(ours) {
+        ExclusivePick::Theirs
+    } else {
+        ExclusivePick::Conflict
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +489,45 @@ mod tests {
             decide(Some(&b), Some(&a), Some(&c)),
             Decision::Conflict(ConflictKind::Binary)
         );
+    }
+
+    #[test]
+    fn an_exclusive_path_takes_the_side_that_changed_it_from_the_base() {
+        let v = |s| Some(reg(s));
+        let pick = |base, o, t| pick_exclusive(BaseVersion::Is(base), v(o), v(t));
+        assert_eq!(pick(v("b"), "a", "a"), ExclusivePick::Equal);
+        assert_eq!(pick(v("b"), "a", "b"), ExclusivePick::Ours);
+        assert_eq!(pick(v("b"), "b", "a"), ExclusivePick::Theirs);
+        assert_eq!(pick(v("b"), "a", "c"), ExclusivePick::Conflict);
+        assert_eq!(pick(None, "a", "c"), ExclusivePick::Conflict);
+        assert_eq!(
+            pick_exclusive(BaseVersion::Is(v("b")), None, v("b")),
+            ExclusivePick::Ours
+        );
+        assert_eq!(
+            pick_exclusive(BaseVersion::Disputed, v("a"), v("c")),
+            ExclusivePick::Conflict
+        );
+    }
+
+    #[test]
+    fn two_bases_that_changed_a_path_differently_leave_no_base_to_judge_by() {
+        let id = |s: &str| blob(s);
+        let (l, r, i) = (id("left"), id("right"), id("inner"));
+        let plan = BasePlan::Virtual {
+            left: Box::new(BasePlan::Commit(l)),
+            right: r,
+            inner: Box::new(BasePlan::Commit(i)),
+        };
+        let held = |at: [&str; 3]| {
+            base_version(&plan, &|c| {
+                let n = [l, r, i].iter().position(|x| x == c)?;
+                Some(reg(at[n]))
+            })
+        };
+        assert_eq!(held(["a", "a", "o"]), BaseVersion::Is(Some(reg("a"))));
+        assert_eq!(held(["o", "a", "o"]), BaseVersion::Is(Some(reg("a"))));
+        assert_eq!(held(["a", "o", "o"]), BaseVersion::Is(Some(reg("a"))));
+        assert_eq!(held(["a", "b", "o"]), BaseVersion::Disputed);
     }
 }

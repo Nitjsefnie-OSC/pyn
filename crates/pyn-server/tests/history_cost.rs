@@ -428,6 +428,42 @@ impl World {
                 }
                 Box::pin(self.run(Op::Lock, sample)).await
             }
+            Op::Merge => {
+                let name = format!("merge-{}", self.made);
+                let start = self.head.unwrap();
+                let branch = json!({"name": name, "start": start.to_hex()});
+                self.json("POST", &format!("{REPO}/branches"), Some(&branch))
+                    .await;
+                let path = format!("Content/e{:02}.umap", 1 + sample % (EXCLUSIVE - 1));
+                let body = json!({"path": path, "branch": name, "base_commit": start.to_hex()});
+                self.json("POST", &format!("{REPO}/checkout"), Some(&body))
+                    .await;
+                let mut batch = Batch::new();
+                let id = self.blob(&mut batch, format!("merged {}", self.made));
+                self.files.insert(path.clone(), id);
+                self.commit(&mut batch);
+                let uri = format!("{REPO}/push/packed?branch={name}");
+                self.call(
+                    "POST",
+                    &uri,
+                    pyn_pack::CONTENT_TYPE,
+                    batch.pack.finish().unwrap(),
+                )
+                .await;
+                let merge = json!({"source": name, "fast_forward": "never"});
+                let (answer, took) = self
+                    .call(
+                        "POST",
+                        &format!("{REPO}/merge"),
+                        "application/json",
+                        merge.to_string().into_bytes(),
+                    )
+                    .await;
+                let answer: Value = serde_json::from_slice(&answer).unwrap();
+                let commit = answer["commit"].as_str().unwrap();
+                self.head = Some(ObjectId::from_hex(Algorithm::Sha256, commit).unwrap());
+                took
+            }
             Op::Upload => {
                 let body = format!("uploaded {} {sample}", self.made).into_bytes();
                 let uri = format!("{REPO}/objects");
@@ -456,6 +492,8 @@ enum Op {
     /// A push adding an exclusive file, without a lock, to a folder as old as the history.
     PushNew,
     Upload,
+    /// A server merge into the default branch of a new branch that edits one exclusive file.
+    Merge,
 }
 
 struct Case {
@@ -467,9 +505,10 @@ struct Case {
     under: Option<Duration>,
 }
 
-// Why a marked case grows (#1863, #2742).
+// Why a marked case grows (#1863, #2742, #2832).
 const REMOVAL: &str = "follows first parents to the removal, in one query";
 const AUTHORS: &str = "walks every commit until a record is kept";
+const MERGE: &str = "follows first parents to the pointer of a file another branch has versioned";
 const AFTER: &str = "walks from the tip down to the commit named";
 
 /// A case with a reason drops it when fixed and is then held to the allowance.
@@ -483,7 +522,7 @@ fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> C
 }
 
 fn cases() -> Vec<Case> {
-    use Op::{Authors, Get, Lock, LockBehind, Push, PushNew, Upload};
+    use Op::{Authors, Get, Lock, LockBehind, Merge, Push, PushNew, Upload};
     vec![
         case("open the root folder", Get("/tree"), None),
         case("open a folder", Get("/tree?path=Source/m00"), None),
@@ -553,8 +592,10 @@ fn cases() -> Vec<Case> {
         case("snapshot page", Get("/snapshot?limit=200"), None),
         case("repository summary", Get("/summary"), None),
         case("push a new exclusive file without a lock", PushNew, None),
-        // Last, as the branch it makes stays.
+        // These two are last, as the branches they make stay.
         case("lock a file with a branch behind", LockBehind, None),
+        // Its branches would each send that lock's search down the history.
+        case("merge a branch that edits an exclusive file", Merge, MERGE),
     ]
 }
 

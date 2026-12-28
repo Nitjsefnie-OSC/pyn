@@ -67,9 +67,10 @@ based on the current head, whichever client sent it. Adding a file the branch ne
 ([new files](enforcement.md#new-files-need-no-lock)). The base is checked when the lock is taken: the lock request names
 the commit the client's copy is based on (`base_commit`), and the server works out the path's revision at that commit from its
 own history. The commit may be on any branch, since a path has one lock across branches. The lock is refused with
-`stale_base` unless that revision is the locking branch's current revision of the path; a path no file has on either side
+`stale_base` unless that revision is the locking branch's current revision of the path (or an older one holding the same,
+as below); a path no file has on either side
 (never added, or deleted) counts as the same. The comparison and the grant are one step: a commit that moves the branch's
-revision of the path in between, such as a pushed merge that takes the other side's newer revision without a lock, gets the
+revision of the path in between, such as a pushed merge that takes the other side's revision without a lock, gets the
 lock refused with `stale_base` instead of granted on a stale base. For a local commit the CLI names the newest server commit the
 local work has taken in, so a local version of an older revision is refused. A workspace copy that is only behind (unchanged
 since its revision) is not refused: the CLI takes the lock on the head revision and then brings the copy up to date
@@ -93,7 +94,12 @@ A check-in, and each entry and deletion of a changeset, may name its base the sa
 
 - A shared path is `stale_base` when its content, file mode or presence at that commit differs from the branch's. A change
   that was made and then undone does not count, as in git's three-way merge.
-- An exclusive path is `stale_base` unless its revision at that commit is the branch's current one.
+- An exclusive path is `stale_base` unless its revision at that commit is the branch's current one, or an older one from
+  the branch's history where the branch has shown only that content, file mode and presence since (decision #2784): no
+  commit under its head, stored after the older revision was made, records another version of the path or is a merge
+  that holds one. Equal files can sit under two numbers, after a fast-forward for example. A change that was made and
+  then undone does count here, and so does a restore. With more than 2000 such commits the older revision stays stale.
+  A lock request's base is judged the same way.
 
 The comparison is made in the step that writes, so of two writes from the same base only one is taken.
 

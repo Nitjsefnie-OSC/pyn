@@ -1,4 +1,6 @@
 const TREE_PAGE: usize = 5_000;
+/// Commits since an older base read to see what the branch showed; more leaves the base stale.
+const BASE_WALK: usize = 2_000;
 
 mod archive;
 mod branch_status;
@@ -1727,6 +1729,7 @@ impl RepoService {
                         deleted: false,
                         revision: None,
                         made: None,
+                        from: None,
                     },
                 };
                 if file.shared() {
@@ -2234,9 +2237,12 @@ impl RepoService {
         let head = self.pointer_at(tip.as_ref(), path).await?;
         let changed = self.tree_file(Some(&commit), path).await?
             != self.tree_file(tip.as_ref(), path).await?;
+        let raised = self
+            .raised_base(branch, path, base.as_ref().map(|r| r.id))
+            .await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
         let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
-        if changed || (expected != actual && !(absent(&base) && absent(&head))) {
+        if changed || (raised != actual && !(absent(&base) && absent(&head))) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
                 expected,
@@ -3857,10 +3863,94 @@ impl RepoService {
                 (base, file.map(|r| (r.content, r.file_mode)))
             }
         };
+        let base = self.raised_base(branch, path, base).await?;
         Ok(ExpectedHead::Exact {
             revision: base,
             file,
         })
+    }
+
+    /// The branch's pointer where `base` is an older revision of its history and the branch has shown only that
+    /// version since, else `base` (decision #2784).
+    async fn raised_base(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        base: Option<RevisionId>,
+    ) -> Result<Option<RevisionId>> {
+        let Some(old) = base else { return Ok(base) };
+        let Some(head) = self.pointer_on(branch, path).await? else {
+            return Ok(base);
+        };
+        if old >= head.id {
+            return Ok(base);
+        }
+        let Some(seen) = self.meta.get_revision(&self.repo, path, old).await? else {
+            return Ok(base);
+        };
+        seen.verify()?;
+        let version = |r: &Revision| (r.content, r.file_mode, r.deleted);
+        let Some(tip) = self.head_of(branch).await? else {
+            return Ok(base);
+        };
+        if version(&seen) != version(&head)
+            || !self
+                .meta
+                .is_ancestor(&self.repo, &seen.commit, &tip)
+                .await?
+            || !self.showed_only(&tip, &seen, version(&head)).await?
+        {
+            return Ok(base);
+        }
+        Ok(Some(head.id))
+    }
+
+    /// Whether every commit under `tip` stored since `seen` was made shows the path at `version`: by the pointers
+    /// each records, and for a merge by what it holds, which may be its first parent's.
+    async fn showed_only(
+        &self,
+        tip: &ObjectId,
+        seen: &Revision,
+        version: (ObjectId, FileMode, bool),
+    ) -> Result<bool> {
+        let since = self.meta.missing_commits(
+            &self.repo,
+            std::slice::from_ref(tip),
+            std::slice::from_ref(&seen.commit),
+            Some(&seen.commit),
+            BASE_WALK,
+            BASE_WALK,
+        );
+        let since = match since.await {
+            Ok(since) => since,
+            Err(PynError::InvalidRequest(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let ids: Vec<ObjectId> = since.iter().map(|c| c.id).collect();
+        let path = &seen.path;
+        let mut shown = HashSet::new();
+        for id in self.meta.pointed_among(&self.repo, path, &ids).await? {
+            if id == RevisionId::NONE {
+                return Ok(false);
+            }
+            shown.insert(id);
+        }
+        for merge in since.iter().filter(|c| c.parents.len() > 1) {
+            match self.pointer_at(Some(&merge.id), path).await? {
+                Some(r) => shown.insert(r.id),
+                None => return Ok(false),
+            };
+        }
+        for id in shown {
+            let Some(r) = self.meta.get_revision(&self.repo, path, id).await? else {
+                return Ok(false);
+            };
+            r.verify()?;
+            if (r.content, r.file_mode, r.deleted) != version {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Every file at `tip`, ordered by path.

@@ -1352,18 +1352,17 @@ pub(crate) fn restore_paths(
     )
 }
 
-/// The policy that gives a file the workspace has no record of its mode: the last commit's, else the one the server
-/// applies to commits without a policy file. When neither can be read every such file is exclusive.
-fn policy_of_new_files(ws: &Workspace, api: &Api) -> Result<Policy> {
+/// The policy that gives a file the server has no version of yet its mode: the last commit's, else the one the server
+/// applies to commits without a policy file. When neither can be read every such file is exclusive. None with no server.
+fn policy_of_new_files(ws: &Workspace, api: &Api) -> Result<Option<Policy>> {
     let declared = match LocalStore::open(ws) {
         // Exclusive rules are a server's to enforce.
-        Some(store) if store.standalone() => return Ok(Policy::shared()),
+        Some(store) if store.standalone() => return Ok(None),
         Some(store) => store.declared_policy_at_tip(&name(Some(ws)))?,
         None => ws.policy(),
     };
-    Ok(declared
-        .or_else(|| unfiled_policy(api).ok().flatten())
-        .unwrap_or_else(Policy::none))
+    let policy = declared.or_else(|| unfiled_policy(api).ok().flatten());
+    Ok(Some(policy.unwrap_or_else(Policy::none)))
 }
 
 /// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does. Unless
@@ -1383,14 +1382,6 @@ pub(crate) fn put_back(
         None => Index::load(ws)?.entries,
         Some(_) => BTreeMap::new(),
     };
-    let new: BTreeSet<&String> = (staged.iter())
-        .filter(|(path, entry)| !entry.deleted && !state.contains_key(*path))
-        .map(|(path, _)| path)
-        .collect();
-    let policy = match new.is_empty() {
-        true => Policy::none(),
-        false => policy_of_new_files(ws, api)?,
-    };
     for (path, entry) in &staged {
         if entry.deleted {
             state.remove(path);
@@ -1400,7 +1391,7 @@ pub(crate) fn put_back(
             revision: Some(0),
             hash: String::new(),
             legacy: false,
-            mode: mode_name(policy.mode_for(path)).to_string(),
+            mode: mode_name(api::Mode::Shared).to_string(),
             file_mode: entry.file_mode,
             base: None,
             exclusive_hash: None,
@@ -1468,6 +1459,21 @@ pub(crate) fn put_back(
     if let Some(s) = &snap {
         let held: BTreeSet<&str> = s.iter().map(|e| e.path.as_str()).collect();
         (chosen, gone) = chosen.into_iter().partition(|p| held.contains(p.as_str()));
+    }
+    // A local commit records a file the server has no version of as shared, whatever the policy says.
+    let is_new = |p: &&String| {
+        let known = state.get(*p);
+        snap.is_none() && known.is_some_and(|k| k.revision == Some(0) && k.mode != "exclusive")
+    };
+    let new: BTreeSet<String> = chosen.iter().filter(is_new).cloned().collect();
+    if !new.is_empty()
+        && let Some(policy) = policy_of_new_files(ws, api)?
+    {
+        for path in &new {
+            if let Some(known) = state.get_mut(path) {
+                known.mode = mode_name(policy.mode_for(path)).to_string();
+            }
+        }
     }
     // The locks only decide what is read-only, so what the local store holds comes back without the server too.
     let locks = api.list_locks().unwrap_or_default();

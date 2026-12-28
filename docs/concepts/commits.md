@@ -334,7 +334,8 @@ repository is readable without credentials). A client that keeps commits and tre
   ([policy](pyn-toml.md)): the pusher needs the `edit_policy` permission, and the file must parse and validate, or the whole push is
   refused with `invalid_rules` and nothing is recorded. Once the push is recorded the rules apply and conversions, lock releases and
   the stranded-version report run as for a direct policy commit, with the `stranded` list in the answer. The first policy file of a
-  repository is the owner's bootstrap and needs no lock; later ones follow the policy file's own mode. The rules a policy commit
+  repository is the owner's bootstrap and needs no lock; later ones need the pusher's lock, since the file is
+  [always exclusive](pyn-toml.md#pyntoml-is-a-tracked-file) on a server. The rules a policy commit
   brings apply to the commits after it in the same push, not to its own other files. Deleting the policy file from the default branch
   is `push_unsupported`. On any other branch the policy file is an ordinary file, not parsed, until a merge brings it to the
   default branch. Several policy commits in one push are applied one after the other against the

@@ -359,8 +359,9 @@ you are inside the workspace and take paths relative to your current directory.
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
 - **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path:
   `<path> is locked by <holder>; your change cannot be pushed or merged with their version`, or, when nobody holds it,
-  `<path> needs its lock before it can be pushed: pyn lock <path>`. Restoring a file and `lockable` files in a git repository
-  say the same. A new file needs no lock
+  `<path> needs its lock before it can be pushed: pyn lock <path>`. In the first case `pyn commit` also says how to
+  [take the file out of the commit](../troubleshooting.md#a-commit-holds-a-file-someone-else-has-locked). Restoring
+  a file and `lockable` files in a git repository say the same. A new file needs no lock
   ([new files](enforcement.md#new-files-need-no-lock)). A file a local commit changed that the server has since deleted
   is not new, and keeping it needs the lock. Neither is a file added at a path the branch deleted earlier: `pyn push` is
   refused until you run `pyn lock <path>`, although `pyn status` does not mark it beforehand. `pyn status` marks a file that needs one: `STATE` says
@@ -782,7 +783,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - Before it sends anything, `pyn push` checks every exclusive path in the unpublished commits: one held by someone else, and
   an existing file with no live lock (never taken, or the lease lapsed), are refused even for a clean fast-forward, naming the
   paths, exit `128`, nothing sent, with the hint to run `pyn lock <path>` (a path someone else holds has to be released
-  first). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
+  first, or [taken out of the commits](../troubleshooting.md#a-commit-holds-a-file-someone-else-has-locked), and the hint names
+  the commands). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
   to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. An exclusive file that an earlier local commit changed needs the lock even if a later commit, such as a

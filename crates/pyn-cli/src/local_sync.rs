@@ -2312,7 +2312,7 @@ fn push_branch(
     };
     if let Err(refused) = check_locks(
         backend,
-        store,
+        (ws, store),
         &outgoing,
         (local, branch),
         on_server,
@@ -2436,20 +2436,34 @@ fn merge_again(
     current: bool,
     source: &str,
 ) -> Result<String> {
-    let mut steps = String::from("run ");
-    if !current {
-        steps.push_str(&format!("`pyn switch {local}`, then "));
-    }
+    let first = before_reset(store, (local, branch), current)?;
+    Ok(format!(
+        "run {first}`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
+    ))
+}
+
+/// The commands before a `pyn reset` of `local` to `origin/<branch>`, each with its "then".
+fn before_reset(
+    store: &LocalStore,
+    (local, branch): (&str, &str),
+    current: bool,
+) -> Result<String> {
+    let mut steps = switch_first(local, current);
     // `pyn reset` reaches the server's head only on a branch that follows it.
     if store.upstream(local)?.as_deref() != Some(branch) {
         steps.push_str(&format!(
             "`pyn branch --set-upstream-to=origin/{branch} {local}` (the branch then follows origin/{branch}), then "
         ));
     }
-    steps.push_str(&format!(
-        "`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
-    ));
     Ok(steps)
+}
+
+/// The switch to `local` before a command that moves the current branch, with its "then"; nothing when it is `current`.
+fn switch_first(local: &str, current: bool) -> String {
+    match current {
+        true => String::new(),
+        false => format!("`pyn switch {local}`, then "),
+    }
 }
 
 /// Says so when the server is too old to record the restores in the commits it is sent.
@@ -2816,7 +2830,7 @@ const RUN_LOCK: &str = "Run `pyn lock <path>` for each path named above, then pu
 /// hint for a lock that the server grants only once it has the branch.
 fn check_locks(
     backend: &dyn Backend,
-    store: &LocalStore,
+    (ws, store): (&Workspace, &LocalStore),
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
     at: Option<ObjectId>,
@@ -2910,6 +2924,18 @@ fn check_locks(
             _ => RUN_LOCK.into(),
         });
     }
+    let held: BTreeSet<&str> = (gaps.iter())
+        .filter(|g| g.holder.is_some() && !spared(&g.path))
+        .map(|g| g.path.as_str())
+        .collect();
+    hints.extend(way_out(
+        (ws, store),
+        outgoing,
+        &writes,
+        (local, branch),
+        at,
+        &held,
+    )?);
     if !undone.is_empty() {
         let paths = undone.iter().copied().collect::<Vec<_>>().join(", ");
         let mut hint = format!(
@@ -2932,6 +2958,56 @@ fn check_locks(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
     ))
     .into())
+}
+
+/// How to push the outgoing commits without their changes to `held`, the paths someone else holds; nothing when that would
+/// drop a merge of another server branch.
+fn way_out(
+    (ws, store): (&Workspace, &LocalStore),
+    outgoing: &Outgoing,
+    writes: &[Written],
+    (local, branch): (&str, &str),
+    at: Option<ObjectId>,
+    held: &BTreeSet<&str>,
+) -> Result<Option<String>> {
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let changes = |w: &&Written| w.paths.iter().any(|(path, _)| held.contains(path.as_str()));
+    let blocked: HashSet<ObjectId> = writes.iter().filter(changes).map(|w| w.commit).collect();
+    let before = outgoing
+        .commits
+        .iter()
+        .take_while(|c| !blocked.contains(*c))
+        .count();
+    let back = outgoing.commits.get(before..).unwrap_or_default();
+    let mut straight =
+        !back.is_empty() && !writes.iter().any(|w| w.side && blocked.contains(&w.commit));
+    for id in back {
+        straight &= store.repo().commit(id)?.parents.len() == 1;
+    }
+    let current = local == crate::branch::name(Some(ws));
+    let (commits, first, target) = if straight {
+        let commits = match back.len() {
+            1 => format!("the last commit of '{local}'"),
+            n => format!("the last {n} commits of '{local}', which become one"),
+        };
+        let first = switch_first(local, current);
+        (commits, first, format!("HEAD~{}", back.len()))
+    } else if at.is_some()
+        && store.published(local)? == at
+        && !joins_server_history(store, outgoing, at)?
+    {
+        (
+            format!("the local commits of '{local}', which become one"),
+            before_reset(store, (local, branch), current)?,
+            format!("origin/{branch}"),
+        )
+    } else {
+        return Ok(None);
+    };
+    let held = held.iter().copied();
+    crate::lockcheck::take_out(ws, held, &commits, (&first, &target)).map(Some)
 }
 
 /// Whether the outgoing commits build on or merge server commits that are not in the history of `at`: making one commit of
@@ -3054,6 +3130,8 @@ mod tests {
         assert!(text.contains("nothing was pushed"));
         let text = explain_push(api_error("lock_held"), "main").to_string();
         assert!(text.contains("locked by someone else"), "{text}");
+        // Which commits to go back over, and on which branch, is not known here.
+        assert!(!text.contains("pyn reset"), "{text}");
     }
 
     #[test]

@@ -348,7 +348,8 @@ fn an_old_copy_taken_while_exclusive_is_not_committed_over_the_newer_one() {
     env.fails(&ws, "alice", &["update"]);
     let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "mine"]);
     assert!(err.contains(MAP), "{err}");
-    env.ok(&ws, "alice", &["push"]);
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(err.contains("non-fast-forward"), "{err}");
     assert_eq!(read(&clone(&env, "check", &[]), MAP), "map two");
 }
 

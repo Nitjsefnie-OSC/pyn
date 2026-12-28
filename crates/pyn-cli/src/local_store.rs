@@ -597,11 +597,12 @@ impl LocalStore {
         Ok(bytes)
     }
 
-    /// Stores the blobs `ids` name that are missing, fetched side by side from `backend`.
+    /// Stores the blobs `ids` name that are missing, each fetched once, side by side, from `backend`.
     pub fn fetch_blobs(&self, backend: &dyn Backend, ids: &[ObjectId]) -> Result<()> {
         let mut absent = Vec::new();
+        let mut seen = HashSet::new();
         for id in ids {
-            if !self.repo.objects().contains(id)? {
+            if seen.insert(*id) && !self.repo.objects().contains(id)? {
                 absent.push(*id);
             }
         }

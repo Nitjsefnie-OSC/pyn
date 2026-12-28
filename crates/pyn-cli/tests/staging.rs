@@ -255,6 +255,12 @@ fn reset_of_a_path_unstages_it_as_in_git() {
                 [" M", "M ", "D ", "A ", " M"],
             ),
             (&["--", "nothing"], STAGED),
+            (&["Source/?.cpp"], [" M", " M", "D ", "A ", "M "]),
+            (&["HEAD", "Source/*.cpp"], [" M", " M", " D", "??", "M "]),
+            (&[":/notes.txt"], NOTES_OUT),
+            (&[":(top)notes.txt"], NOTES_OUT),
+            (&["*.nothing", "notes.txt"], NOTES_OUT),
+            (&["*.nothing"], STAGED),
         ];
         if store {
             unstages.push((&["main", "--", "notes.txt"], NOTES_OUT));

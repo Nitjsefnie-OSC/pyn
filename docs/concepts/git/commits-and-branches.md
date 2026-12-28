@@ -324,7 +324,7 @@ prints `HEAD is now at <abbreviation> <subject>`, and `-q` silences both.
 `reset [<rev>] -- <path>...` replaces only the index entries under the paths with the revision's (default `HEAD`) and touches no
 ref, no work tree file and no merge state; it is the same as `restore --staged --source <rev>`, but a path that matches nothing is
 not an error. `reset <path>` works without `--` when the name is not a revision; a name that is both is `ambiguous argument`
-(`128`). Paths are git pathspecs (see [Pathspecs](files.md#pathspecs)), and a wildcard needs `--`. Any mode but `--mixed` with paths is `Cannot do <mode>
+(`128`). Paths are git pathspecs (see [Pathspecs](files.md#pathspecs)). Any mode but `--mixed` with paths is `Cannot do <mode>
 reset with paths.` (`128`). On an unborn branch `HEAD` is the empty tree: `reset`, `--mixed`, `--hard` and `--merge` empty the index
 (and `--hard` and `--merge` remove the files), `--soft` does nothing, no ref or `ORIG_HEAD` is written, and `--keep` fails.
 

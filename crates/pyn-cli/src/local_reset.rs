@@ -11,7 +11,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::edit_base::MadeOn;
-use crate::git_home::{Exits, ResetKind};
+use crate::git_home::{Exits, ResetKind, looks_like_pathspec};
 use crate::lines::Lines;
 use crate::local_merge::flat;
 use crate::local_refs::Reason;
@@ -150,7 +150,7 @@ impl ResetArgs {
             }
             return Ok((Some(first.clone()), after.to_vec()));
         }
-        if !exists(first) {
+        if !exists(first) && !looks_like_pathspec(first) {
             bail!(
                 "ambiguous argument '{first}': unknown revision or path not in the working tree.\n\
                  Use '--' to separate paths from revisions, like this:\n\
@@ -164,8 +164,9 @@ impl ResetArgs {
     pub(crate) fn names_paths(&self) -> bool {
         !self.paths.is_empty()
             || self.revs.len() > 1
-            || (self.revs.first().filter(|_| !dashed()))
-                .is_some_and(|first| std::env::current_dir().is_ok_and(|cwd| on_disk(&cwd, first)))
+            || (self.revs.first().filter(|_| !dashed())).is_some_and(|first| {
+                std::env::current_dir().is_ok_and(|cwd| path_like(&cwd, first))
+            })
     }
 
     /// [`Self::split`] in a workspace.
@@ -180,7 +181,7 @@ impl ResetArgs {
         let is_commit = |name: &str| {
             name == "HEAD"
                 || store.is_some_and(|s| local_switch::resolve(s, ws, name).is_ok())
-                || (alone && !on_disk(cwd, name))
+                || (alone && !path_like(cwd, name))
         };
         self.split(is_commit, |name| on_disk(cwd, name))
     }
@@ -193,6 +194,10 @@ fn dashed() -> bool {
 
 fn on_disk(cwd: &Path, name: &str) -> bool {
     std::fs::symlink_metadata(cwd.join(name)).is_ok()
+}
+
+fn path_like(cwd: &Path, name: &str) -> bool {
+    on_disk(cwd, name) || looks_like_pathspec(name)
 }
 
 /// `pyn reset [HEAD] <path>...`: takes the paths out of the staged changes, as `pyn restore --staged` does.

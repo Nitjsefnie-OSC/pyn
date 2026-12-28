@@ -1237,6 +1237,104 @@ fn a_commit_killed_before_it_recorded_does_not_count_by_the_same_map_on_another_
     });
 }
 
+/// Runs `args` killed before its `at`th change to the workspace, and returns the changes it made up to there.
+#[cfg(target_os = "linux")]
+fn killed(env: &Env, ws: &Path, args: &[&str], at: usize) -> String {
+    let log = env.dir("stop").join("log");
+    let _ = std::fs::remove_file(&log);
+    let at = at.to_string();
+    let vars = [
+        (
+            "LD_PRELOAD",
+            crate::killed_commands::shim().to_str().unwrap(),
+        ),
+        ("PYN_STOP_AT", at.as_str()),
+        ("PYN_STOP_ROOT", ws.to_str().unwrap()),
+        ("PYN_STOP_LOG", log.to_str().unwrap()),
+    ];
+    env.run_with_vars(ws, "alice", args, "UTC", &vars);
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+/// A commit of the map on r1 on `main`, killed just before or just after the branch moves, while `topic` has the same
+/// content on r2.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_commit_does_not_come_to_count_as_made_on_the_newer_map() {
+    let prepare = |amend: bool| {
+        let (env, ws) = taken_map(true);
+        let ws = ws.canonicalize().unwrap();
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["switch", "-c", "topic", "origin/main"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        if amend {
+            commit(&env, &ws, MAP, "first, then alice");
+        }
+        write(&ws, MAP, "mine");
+        env.ok(&ws, "alice", &["add", MAP]);
+        (env, ws)
+    };
+    let walk = |amend: bool, moved: bool, then: &str| {
+        let case = format!("amend: {amend}, branch moved: {moved}, then: {then}");
+        let command: &[&str] = match amend {
+            true => &["commit", "--amend", "--no-edit"],
+            false => &["commit", "-m", "mine"],
+        };
+        let (env, ws) = prepare(amend);
+        let steps = killed(&env, &ws, command, 1_000_000_000);
+        let ref_moves = steps
+            .lines()
+            .find(|l| l.ends_with(" rename .pyn/local_only/store/refs/heads/main"))
+            .unwrap_or_else(|| panic!("{case}: {steps}"));
+        let at: usize = ref_moves.split(' ').next().unwrap().parse().unwrap();
+
+        let (env, ws) = prepare(amend);
+        let tip = env.ok(
+            &ws,
+            "alice",
+            &["show", "--no-patch", "--format=%s%H", "HEAD"],
+        );
+        killed(&env, &ws, command, at + usize::from(moved));
+        let now = env.ok(
+            &ws,
+            "alice",
+            &["show", "--no-patch", "--format=%s%H", "HEAD"],
+        );
+        assert_eq!(now != tip, moved, "{case}");
+        if !moved {
+            env.ok(&ws, "alice", command);
+        }
+        match then {
+            "unstaged" => drop(env.ok(&ws, "alice", &["restore", "--staged", MAP])),
+            "reset" => drop(env.ok(&ws, "alice", &["reset", "--hard", "--yes"])),
+            _ => commit(&env, &ws, MAP, "mine, again"),
+        }
+
+        let pull = env.run(&ws, "alice", &["pull", "--no-rebase"]);
+        let err = String::from_utf8_lossy(&pull.stderr);
+        let conflict = format!("CONFLICT (exclusive): {MAP}");
+        assert!(err.contains(&conflict), "{case}: {err}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        env.fails(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+
+        // The other commit stays one of the newest revision.
+        env.ok(&ws, "alice", &["reset", "--hard", "--yes", "topic"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "topic", &[]), MAP), "mine", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for amend in [false, true] {
+            for moved in [false, true] {
+                for then in ["unstaged", "reset", "edited"] {
+                    scope.spawn(move || walk(amend, moved, then));
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn a_record_written_before_commits_were_told_apart_still_counts_for_its_commit() {
     for recorded in [2, 1] {

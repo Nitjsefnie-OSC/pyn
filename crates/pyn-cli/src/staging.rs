@@ -1065,7 +1065,7 @@ pub fn amend(
         flags.server_author(&old.author)?;
     }
     crate::edit_base::ensure_readable(ws)?;
-    // An amend that was killed left its tip unrecorded, and the next one takes its records from there.
+    // A tip that a killed commit of an earlier release left unrecorded gets its records before this one takes them over.
     crate::edit_base::record_missed(ws, &store, &tip)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
@@ -1100,7 +1100,15 @@ pub fn amend(
     let author = flags.server_author(&old.author)?;
     refuse_shared_policy(backend, &store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let Some(made) = store.amend_tip(&branch, tip, &changes, message, (&author, &who), restored)?
+    let record = |made: &_| crate::edit_base::record_commit(ws, &store, made, Some(tip), index);
+    let Some(made) = store.amend_tip(
+        &branch,
+        tip,
+        &changes,
+        message,
+        (&author, &who),
+        (restored, record),
+    )?
     else {
         eprintln!(
             "the amended commit would change no file; drop it with `pyn reset --soft HEAD~1` instead"
@@ -1108,14 +1116,7 @@ pub fn amend(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(
-        backend,
-        ws,
-        (selection, listed),
-        &branch,
-        message,
-        (&made, Some(tip)),
-    )?;
+    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
     Ok(())
 }
 
@@ -1145,7 +1146,15 @@ fn commit_local(
     }
     refuse_shared_policy(backend, store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
+    let record = |made: &_| crate::edit_base::record_commit(ws, store, made, None, index);
+    let Some(made) = store.commit_staged(
+        &branch,
+        &changes,
+        message,
+        &author,
+        &who,
+        (restored, record),
+    )?
     else {
         // What is staged is in HEAD already, as after a commit that was killed before it recorded this.
         restore_notes::forget(ws, &changes)?;
@@ -1155,14 +1164,7 @@ fn commit_local(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(
-        backend,
-        ws,
-        (selection, listed),
-        &branch,
-        message,
-        (&made, None),
-    )
+    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
 }
 
 /// Refuses on the default branch a policy that shares itself, which the server would refuse at push. A server that
@@ -1219,11 +1221,8 @@ fn after_local_commit(
     (selection, listed): (Selection, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
-    (made, replaced): (&Made, Option<pyn_object::ObjectId>),
+    made: &Made,
 ) -> Result<()> {
-    if let Some(store) = LocalStore::open(ws) {
-        crate::edit_base::record_commit(ws, &store, &made.id, replaced, &selection.index)?;
-    }
     record_committed(backend, ws, &selection, listed)?;
     selection.rest.save(ws)?;
     crate::unmerged::clear(ws)?;

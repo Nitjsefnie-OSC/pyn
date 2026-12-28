@@ -294,6 +294,7 @@ impl LocalStore {
     }
 
     /// Records the staged changes as one commit on the local branch; `None` when they change nothing.
+    /// `before_move` gets the written commit while the branch is still where it was.
     pub fn commit_staged(
         &self,
         branch: &str,
@@ -301,7 +302,7 @@ impl LocalStore {
         message: &str,
         author: &Signature,
         who: &Signature,
-        headers: Vec<Header>,
+        (headers, before_move): (Vec<Header>, impl FnOnce(&ObjectId) -> Result<()>),
     ) -> Result<Option<Made>> {
         let parent = self.tip(branch)?;
         let parent_tree = self.tree_of(parent)?;
@@ -322,6 +323,7 @@ impl LocalStore {
                 extra_headers: headers,
                 message: clean_message(&[message.to_string()]),
             },
+            before_move,
         )
     }
 
@@ -334,7 +336,7 @@ impl LocalStore {
         staged: &[Staged],
         message: &str,
         (author, who): (&Signature, &Signature),
-        headers: Vec<Header>,
+        (headers, before_move): (Vec<Header>, impl FnOnce(&ObjectId) -> Result<()>),
     ) -> Result<Option<Made>> {
         let old = self.repo().commit(&tip)?;
         let parent_tree = self.tree_of(old.parents.first().copied())?;
@@ -379,6 +381,7 @@ impl LocalStore {
                     message: clean_message(&[message.to_string()]),
                 }
             },
+            before_move,
         )
     }
 
@@ -392,6 +395,7 @@ impl LocalStore {
         (base, parent_tree): (Option<ObjectId>, Option<ObjectId>),
         staged: &[Staged],
         make: impl FnOnce(ObjectId) -> Commit,
+        before_move: impl FnOnce(&ObjectId) -> Result<()>,
     ) -> Result<Option<Made>> {
         let repo = self.repo();
         let mut files: Files = repo.flatten(base.as_ref(), &Pathspec::default())?;
@@ -436,6 +440,7 @@ impl LocalStore {
         let body = record.encode(ALGORITHM)?;
         let id = hash_object(ALGORITHM, Kind::Commit, &body)?;
         objects.write(Kind::Commit, &body)?;
+        before_move(&id)?;
         let expect = from.map_or(Expect::Absent, Expect::Id);
         let reason = Reason::new(&id, &logged(action, &record.message));
         self.move_branch((branch, "committing"), expect, &id, reason)?;

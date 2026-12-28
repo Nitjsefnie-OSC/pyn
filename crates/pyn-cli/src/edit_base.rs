@@ -521,8 +521,8 @@ pub fn record_commit(
     })
 }
 
-/// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a commit killed
-/// before it recorded that leaves it. Nothing is recorded when what made `tip` is not known.
+/// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a killed commit leaves
+/// it, one of an earlier release without its record. Nothing is recorded when what made `tip` is not known.
 pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Result<()> {
     fn content(staged: &crate::staging::Entry) -> &str {
         if staged.deleted {

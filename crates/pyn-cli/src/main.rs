@@ -3556,7 +3556,7 @@ fn run(cli: Cli) -> Result<()> {
             approvals::approve_given(typed_server.as_deref().and_then(approvals::Item::server));
         }
         Command::Syncing(Syncing::Reset(args)) => {
-            local_reset::reset(&backend, in_workspace("reset")?, args)?;
+            local_reset::reset(&backend, in_workspace("reset")?, &cwd, args)?;
         }
         Command::Syncing(Syncing::CherryPick(args)) => {
             local_pick::pick(&backend, in_workspace("cherry-pick")?, args)?;
@@ -4533,7 +4533,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let w = in_workspace("restore")?;
             if staged {
-                staging::unstage(w, &cwd, &args)?;
+                staging::unstage(w, &cwd, &args, true)?;
             }
             let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
             let from = (source.as_deref(), true);
@@ -4624,7 +4624,7 @@ fn run(cli: Cli) -> Result<()> {
                      `restore --staged --source <revision> <path>`",
                 );
             }
-            staging::unstage(w, &cwd, &args)?;
+            staging::unstage(w, &cwd, &args, true)?;
         }
         Command::History(History::Restore {
             args,
@@ -7093,6 +7093,11 @@ fn records(command: &Command) -> bool {
     // Unstaging records nothing, so it works in a workspace that cannot adopt yet.
     if let Command::History(History::Restore { staged, source, .. }) = command {
         return !*staged || source.is_some();
+    }
+    if let Command::Syncing(Syncing::Reset(args)) = command
+        && args.names_paths()
+    {
+        return false;
     }
     matches!(
         command,

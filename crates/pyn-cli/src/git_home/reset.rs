@@ -32,7 +32,7 @@ pub enum ResetKind {
 }
 
 impl ResetKind {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Soft => "soft",
             Self::Mixed => "mixed",
@@ -46,46 +46,6 @@ impl ResetKind {
 enum Act {
     Write(Entry),
     Remove,
-}
-
-fn exists(git: &GitHome, cwd: &Path, name: &str) -> bool {
-    git.cwd_has(cwd, name)
-}
-
-/// The revision (if named) and the paths a command line means, as git decides between them.
-fn split(git: &GitHome, cwd: &Path, args: &ResetArgs) -> Result<(Option<String>, Vec<String>)> {
-    let mut list = args.revs.clone();
-    if !args.paths.is_empty() || std::env::args_os().any(|a| a == "--") {
-        list.push("--".into());
-        list.extend(args.paths.iter().cloned());
-    }
-    let Some((first, after)) = list.split_first() else {
-        return Ok((None, Vec::new()));
-    };
-    if first == "--" {
-        return Ok((None, after.to_vec()));
-    }
-    if let Some((_, paths)) = after.split_first().filter(|(dash, _)| *dash == "--") {
-        return Ok((Some(first.clone()), paths.to_vec()));
-    }
-    if git.repo.resolve(first).is_ok() {
-        if exists(git, cwd, first) {
-            bail!(
-                "ambiguous argument '{first}': both revision and filename\n\
-                 Use '--' to separate paths from revisions, like this:\n\
-                 'pyn <command> [<revision>...] -- [<file>...]'"
-            );
-        }
-        return Ok((Some(first.clone()), after.to_vec()));
-    }
-    if !exists(git, cwd, first) {
-        bail!(
-            "ambiguous argument '{first}': unknown revision or path not in the working tree.\n\
-             Use '--' to separate paths from revisions, like this:\n\
-             'pyn <command> [<revision>...] -- [<file>...]'"
-        );
-    }
-    Ok((None, list))
 }
 
 fn tree_entries(
@@ -292,7 +252,10 @@ fn reset_logging(git: &GitHome, cwd: &Path, args: &ResetArgs, log: bool) -> Resu
         .into());
     }
     let kind = args.kind();
-    let (rev, paths) = split(git, cwd, args)?;
+    let (rev, paths) = args.split(
+        |name| git.repo.resolve(name).is_ok(),
+        |name| git.cwd_has(cwd, name),
+    )?;
     if args.patch {
         if args.has_mode() {
             bail!("options '--patch' and '--{{hard,mixed,soft}}' cannot be used together");

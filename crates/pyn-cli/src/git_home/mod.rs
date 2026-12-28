@@ -199,7 +199,7 @@ pub(crate) use shortlog::shortlog_outside_repo;
 pub use show_ref::ShowRefArgs;
 pub use signing::SignFlag;
 pub use sparse::SparseCheckoutArgs;
-pub(crate) use stage::{clean_message, identity_date, identity_in};
+pub(crate) use stage::{clean_message, identity_date, identity_in, looks_like_pathspec};
 pub use stash::StashArgs;
 pub(crate) use stash::{PushArgs as PushStash, StashAction};
 pub(crate) use stash_show::ShowArgs as ShowStash;

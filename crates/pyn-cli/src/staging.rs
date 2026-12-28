@@ -613,19 +613,23 @@ fn staged_comment(branch: &str, index: &Index, known: &BTreeMap<String, FileStat
     out
 }
 
-/// `pyn restore --staged`: takes the paths out of the staged changes; the files on disk are left as they are.
-pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
+/// `pyn restore --staged` and `pyn reset <path>`: takes the paths out of the staged changes; the files on disk are left
+/// as they are. With `strict`, a pathspec that matches nothing is refused.
+pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String], strict: bool) -> Result<()> {
     let mut index = Index::load(ws)?;
     let specs = Specs::resolve(ws, cwd, paths)?;
     let state = ws.load_state()?;
+    let unmerged = crate::unmerged::recorded(ws)?;
     let known: BTreeSet<&str> = state
         .keys()
+        .chain(index.entries.keys())
+        .chain(unmerged.keys())
         .map(String::as_str)
-        .chain(index.entries.keys().map(String::as_str))
         .collect();
-    if let Some(arg) = specs
-        .spec
-        .first_unmatched(known.iter().map(|p| p.as_bytes()))
+    if strict
+        && let Some(arg) = specs
+            .spec
+            .first_unmatched(known.iter().map(|p| p.as_bytes()))
     {
         bail!(
             "pathspec '{}' did not match any file(s) known to pyn",
@@ -640,7 +644,9 @@ pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
     for path in &picked {
         index.unstage(&state, path);
     }
-    index.save(ws)
+    index.save(ws)?;
+    // As in git, a path a stash left unmerged is resolved to the last commit.
+    crate::unmerged::resolve(ws, unmerged.keys().filter(|p| specs.matches(p)))
 }
 
 /// Stages `bytes` as the content of `path`, leaving the working tree alone; the committed content unstages it.

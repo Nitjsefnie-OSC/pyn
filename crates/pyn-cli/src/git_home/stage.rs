@@ -143,7 +143,7 @@ impl GitHome {
 }
 
 /// Whether git reads a loose argument as a pathspec without it naming a file: a wildcard or `:` magic.
-pub(super) fn looks_like_pathspec(arg: &str) -> bool {
+pub(crate) fn looks_like_pathspec(arg: &str) -> bool {
     let mut escaped = false;
     for b in arg.bytes() {
         match b {

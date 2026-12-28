@@ -112,7 +112,7 @@ for a branch when that branch has the policy commit").
 
 - A **policy commit** is a commit carrying a revision of `.pyn/pyn.toml` that has reached the default branch: it is the
   default branch's head or one of its ancestors. A commit to the file on another branch is validated (it needs the
-  `edit_policy` permission, the file must parse and, as for any path, the file's own mode decides whether it needs a lock) but
+  `edit_policy` permission, the file must parse and, as for any exclusive path, changing it takes its lock) but
   is only a file there. It becomes a policy commit when a merge or fast-forward lands it on the default branch, and releases
   no lock and converts no path until then.
 - The **effective policy of a commit** is the policy of the highest-numbered revision of `.pyn/pyn.toml` made in a policy

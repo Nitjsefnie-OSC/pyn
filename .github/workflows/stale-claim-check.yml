@@ -10,4 +10,6 @@ jobs:
   call:
     permissions:
       issues: write
-    uses: avalon-initiative/.github/.github/workflows/stale-claim-check.yml@caaad5b81328328425b06a079019f163d683d264 # main
+    uses: avalon-initiative/.github/.github/workflows/stale-claim-check.yml@2e085f5d9c712aff4d4807cf8f8228970ed8de66 # main
+    secrets:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}

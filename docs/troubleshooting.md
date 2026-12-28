@@ -41,11 +41,13 @@ commit is refused with `lock_required`; lock again and commit before doing anyth
 `pyn commit` accepts a change to an exclusive file that somebody else holds, but `pyn push` then refuses the branch until they
 release it. To push your other work now and keep the edit, take the file out of the commits:
 
-1. `pyn reset --soft HEAD~1` when the last commit has the file. When it is further back, count to it: `HEAD~3` for the third
-   from the end. The commits you go back over become one. After a `pyn pull` that merged, use `pyn reset --soft origin/<branch>`.
-   The refused push names the right one.
-2. `pyn restore --staged <path>` takes the file out; your edit stays in the folder.
-3. `pyn commit`, if `pyn status` lists staged changes, and `pyn push`.
+1. If the branch is not the one you are on, `pyn switch <branch>` first: the reset moves the current branch.
+2. `pyn reset --soft HEAD~1` when the last commit has the file. When it is further back, count to it: `HEAD~3` for the third
+   from the end. The commits you go back over become one. After a `pyn pull` that merged, use `pyn reset --soft origin/<branch>`,
+   but not if you also merged another server branch since your last push: the reset would drop that merge, so wait for the lock.
+   When the refused push names the commands, use those.
+3. `pyn restore --staged <path>` takes the file out; your edit stays in the folder.
+4. `pyn commit`, if `pyn status` lists staged changes, and `pyn push`.
 
 Once the lock is yours, commit the file again. If the holder pushed a new version first, `pyn pull` names the ways to keep one side.
 

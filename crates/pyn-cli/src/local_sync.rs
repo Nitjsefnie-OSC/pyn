@@ -1931,9 +1931,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         "lock_held" => (
             format!(" ! [rejected]        {branch} -> {branch} (locked by someone else)"),
             "Another person holds the lock on an exclusive path in your commits.\n\
-             hint: Wait for them to release it, or ask them; their version has to come in first.\n\
-             hint: To push your other work now and keep the edit, take the file out of the commits that change it: run \
-             `pyn reset --soft HEAD~<n>`, then `pyn restore --staged <path>`, then `pyn commit`, then push again.",
+             hint: Wait for them to release it, or ask them; their version has to come in first.",
         ),
         "object_missing" => (
             format!(" ! [rejected]        {branch} -> {branch} (object missing)"),

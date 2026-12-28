@@ -1,0 +1,98 @@
+# Labels community contributions and pull requests that touch these paths.
+name: Contribution Triage
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize]
+
+permissions: {}
+
+jobs:
+  call:
+    permissions:
+      issues: write
+      pull-requests: write
+    uses: avalon-initiative/.github/.github/workflows/contribution-triage.yml@38d84006f040823a50c00d76ee5861732c586940 # main
+    with:
+      sensitive-paths: |
+        .github/**
+        scripts/**
+        deploy/**
+        docker-compose.yml
+        Dockerfile
+        Makefile
+        **/Cargo.toml
+        **/Cargo.lock
+        .cargo/**
+        .config/**
+        **/build.rs
+        deny.toml
+        crates/pyn-postgres/migrations/**
+        crates/pyn-oidc/**
+        crates/pyn-webauthn/**
+        crates/pyn-tls/**
+        crates/pyn-smtp/**
+        crates/pyn-server/src/*auth*.rs
+        crates/pyn-server/src/access*.rs
+        crates/pyn-server/src/*password*.rs
+        crates/pyn-server/src/passkeys_api.rs
+        crates/pyn-server/src/two_factor_api.rs
+        crates/pyn-server/src/session_api.rs
+        crates/pyn-server/src/setup_api.rs
+        crates/pyn-server/src/bootstrap.rs
+        crates/pyn-server/src/admin_api.rs
+        crates/pyn-server/src/host_admin.rs
+        crates/pyn-server/src/caller.rs
+        crates/pyn-server/src/origin.rs
+        crates/pyn-server/src/routes.rs
+        crates/pyn-server/src/*webhook*.rs
+        crates/pyn-server/src/webhook_delivery/**
+        crates/pyn-core/src/access*.rs
+        crates/pyn-core/src/access_service/**
+        crates/pyn-core/src/*auth*.rs
+        crates/pyn-core/src/enforce.rs
+        crates/pyn-core/src/gate.rs
+        crates/pyn-core/src/repo_policy.rs
+        crates/pyn-core/src/passwords.rs
+        crates/pyn-core/src/two_factor.rs
+        crates/pyn-core/src/totp.rs
+        crates/pyn-core/src/signing.rs
+        crates/pyn-core/src/device_proof.rs
+        crates/pyn-core/src/webhook*.rs
+        crates/pyn-object/src/safepath.rs
+        crates/pyn-cli/src/credentials.rs
+        crates/pyn-cli/src/workspace.rs
+        crates/pyn-cli/src/localfile.rs
+        crates/pyn-cli/src/sanitize.rs
+        crates/pyn-cli/src/ext_diff.rs
+        crates/pyn-cli/src/diff_driver*
+        crates/pyn-cli/src/diff_driver/**
+        crates/pyn-cli/src/update.rs
+        crates/pyn-core/src/service.rs
+        crates/pyn-core/src/service/enforce.rs
+        crates/pyn-core/src/service/push.rs
+        crates/pyn-core/src/store.rs
+        crates/pyn-core/src/holder.rs
+        crates/pyn-core/src/rules.rs
+        crates/pyn-core/src/repositories/owner_locks.rs
+        crates/pyn-core/src/oidc.rs
+        crates/pyn-core/src/relying_party.rs
+        crates/pyn-server/src/lib.rs
+        crates/pyn-server/src/owner_locks_api.rs
+        crates/pyn-server/src/lock_*.rs
+        crates/pyn-server/src/oidc_api.rs
+        crates/pyn-server/src/server_invitation_api.rs
+        crates/pyn-server/src/org_api.rs
+        crates/pyn-server/src/team_api.rs
+        crates/pyn-server/src/outsiders.rs
+        crates/pyn-postgres/src/lib.rs
+        crates/pyn-postgres/src/agents.rs
+        crates/pyn-postgres/src/access.rs
+        crates/pyn-postgres/src/two_factor.rs
+        crates/pyn-gittransport/src/credential/**
+        crates/pyn-gittransport/src/ssh.rs
+        crates/pyn-cli/src/git_home/signing.rs

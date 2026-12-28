@@ -183,6 +183,9 @@ The organization's [contributing guide](https://github.com/avalon-initiative/.gi
 crates, the trait seams, the two homes and how a lock and a push flow through them) and the
 [security model](https://docs.pynlab.cloud/server/latest/security) (who can do what, the credentials and what the server enforces).
 
+Issues from community contributors are labelled `contribution`, and their pull requests touching
+security-relevant files `sensitive change`. Neither blocks anything; they mark where review looks closer.
+
 Licensed under Apache-2.0.
 
 ## Support the project

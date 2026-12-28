@@ -424,6 +424,7 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         | Command::Identity(Identity::Invite(_))
         | Command::Identity(Identity::User(_))
         | Command::Identity(Identity::Whoami)
+        | Command::Identity(Identity::Doctor)
         | Command::Identity(Identity::Version { .. })
         | Command::Accounts(Accounts::Repo(_))
         | Command::Administration(Administration::Watch { .. })

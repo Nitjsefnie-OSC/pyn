@@ -169,6 +169,7 @@
         - cli/show.md
         - cli/config.md
         - cli/whoami.md
+        - cli/doctor.md
         - cli/version.md
         - cli/profile.md
         - cli/key.md

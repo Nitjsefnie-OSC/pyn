@@ -13,6 +13,16 @@ surface: they are added, never renamed. A request body that is not valid JSON, l
 for a missing or mistyped field), and the message names the field. A query parameter or a part of the address that does not parse
 is `400 invalid_request` too. The usual ones, with what to do.
 
+## Check the setup first
+
+`pyn doctor` checks the folder, the server and its version, the sign-in and when it expires, the repository, its policy and
+locks about to end, and says what to do about each problem. It changes nothing and prints no token or password, so its
+output can be pasted into an issue (it does show server, account and repository names, and lock paths). It sends nothing to a
+server when your user settings cannot be read, when other commands refuse to run in the workspace, or to an address that is
+not `http(s)://` or has a user name, password, query, fragment or backslash. With no server set and no user settings file it
+reports that as a problem rather than trying the default address. Of a server address it prints only the scheme,
+host and port. It exits `1` when it finds a problem, and `0` when there are only warnings. `pyn doctor --json` is [the same report for a script](cli-json.md#doctor).
+
 ## Locks and commits
 
 | Code | Meaning | What to do |

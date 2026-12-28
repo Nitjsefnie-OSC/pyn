@@ -273,6 +273,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`config unset`](config.md#pyn-config-unset) | `pyn config unset [--global \| --local] <KEY>` | Remove one setting of this workspace or git repository (--local, the default), or of your user with --global. |
 | [`config trust`](config.md#pyn-config-trust) | `pyn config trust` | Approve the server, editor and store settings this folder asks for, after showing each one and where it is from. |
 | [`whoami`](whoami.md) | `pyn whoami` | Show who you are signed in as and, in a repository, what you may do there. |
+| [`doctor`](doctor.md) | `pyn doctor` | Check the setup and say what to fix; changes nothing and prints no token. |
 | [`version`](version.md) | `pyn version [--check]` | Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists. |
 | [`profile`](profile.md) | `pyn profile <COMMAND>` | Show profiles, and edit your own display name, bio, links and avatar. |
 | [`profile show`](profile.md#pyn-profile-show) | `pyn profile show [USER]` | Show a user's profile and the repositories and organizations you may see; yours when no user is named. |

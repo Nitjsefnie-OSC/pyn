@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `audit --collisions` and `admin access-session end|list`. Any other
+Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `audit --collisions` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -29,6 +29,7 @@ field here means what it means there.
 | --- | --- |
 | `whoami` in a repository | `{"version", "user", "user_id", "repo", "permissions": [string], "agent": Agent or null}` |
 | `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool, "agent": Agent or null}` |
+| `doctor` | `{"version", "ok": bool, "pyn_version", "platform", "server": {url, source, version} or null, "account": {user, source, expires_at} or null, "repo": {name, source} or null, "checks": [{id, status, message, fix?}]}` (see [below](#doctor)) |
 | `version --check` | `{"version", "update": UpdateStatus}` (see [below](#version---check)) |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
@@ -194,6 +195,15 @@ is then as of the last fetch, `author` is the name as written, and `revision`, `
 
 Like `status --json`, they need a pyn repository, with or without a server: a git repository refuses them (exit 129). With
 no server `log --json` lists the whole history and `published` is false throughout.
+
+## `doctor`
+
+`checks` always lists what was looked at, by `id`: `settings`, `workspace`, `approvals`, `server`, `version`, `sign_in`,
+`repository`, `policy` and `locks`; an `id` can appear more than once, with one entry per finding. `status` is `ok`,
+`warning`, `problem` or `skipped`, and `fix` is present where there is something to do. Scripts should read `id`, `status` and
+`ok`; the messages are for people. A finding is not a failure of the command: the document above is printed, not the error
+document, `ok` is false and the exit code is `1` when any check is a `problem`, else `0`. `account.expires_at` is null when
+the sign-in does not expire or the server does not tell (a fine-grained token that is not an agent token).
 
 ## `locks --watch`
 

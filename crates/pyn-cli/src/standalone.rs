@@ -138,6 +138,11 @@ fn settings_advice(ws: &Workspace, alone: bool) -> String {
 /// Refuses a workspace whose settings do not parse or were cut short, and one with no server whose store is off or
 /// cannot be read, so that it never passes for a workspace of the user's server.
 pub fn check(ws: &Workspace) -> Result<()> {
+    check_opening(ws, |ws| LocalStore::open(ws).is_some())
+}
+
+/// [`check`] with the given test of the store, for a caller that must not repair it.
+pub fn check_opening(ws: &Workspace, opens: fn(&Workspace) -> bool) -> Result<()> {
     let path = ws.config_path();
     let alone = marked_at(ws)?;
     let settings = Settings::load(&path).with_context(|| settings_advice(ws, alone))?;
@@ -155,7 +160,7 @@ pub fn check(ws: &Workspace) -> Result<()> {
             path.display()
         );
     }
-    if LocalStore::open(ws).is_none() {
+    if !opens(ws) {
         bail!(
             "the store in {} cannot be opened, and it holds the only copy of this repository's history",
             ws.store_path().display()

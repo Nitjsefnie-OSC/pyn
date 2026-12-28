@@ -43,6 +43,7 @@ mod diff_opts;
 mod diff_raw;
 mod diffstat;
 mod dirstat;
+mod doctor;
 mod edit_base;
 mod ext_diff;
 mod forwarded;
@@ -533,6 +534,11 @@ enum Identity {
     Config(ConfigArgs),
     /// Show who you are signed in as and, in a repository, what you may do there.
     Whoami,
+    /// Check the setup and say what to fix; changes nothing and prints no token.
+    ///
+    /// Looks at the workspace, the server and the version of it, the sign-in and its expiry, the repository, its policy
+    /// and locks about to end. Exits with 1 when a problem is found (warnings do not count).
+    Doctor,
     /// Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists.
     ///
     /// `--json` goes with `--check` only.
@@ -1895,6 +1901,7 @@ fn json_supported(command: &Command) -> bool {
     matches!(
         command,
         Command::Identity(Identity::Whoami)
+            | Command::Identity(Identity::Doctor)
             | Command::Identity(Identity::Version { check: true })
             | Command::Workspaces(Workspaces::Status(_))
             | Command::Branching(Branching::Branch(_))
@@ -2491,6 +2498,21 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
 
 fn run(cli: Cli) -> Result<()> {
     let cwd = std::env::current_dir()?;
+    // Before anything that could refuse, write or prompt: a broken setup is what it reports.
+    if matches!(cli.command, Command::Identity(Identity::Doctor)) {
+        let given = doctor::Given {
+            server: cli.server,
+            server_typed: cli.server_typed,
+            repo: cli.repo,
+            repo_typed: cli.repo_typed.is_some(),
+            token: cli.token,
+            user: cli.user,
+        };
+        if !doctor::run(given, &cwd)? {
+            crate::workspace_lock::exit(1);
+        }
+        return Ok(());
+    }
     if clone_from_git(&cli, &cwd)?.is_some() {
         return Ok(());
     }
@@ -3014,6 +3036,7 @@ fn run(cli: Cli) -> Result<()> {
             | Workspaces::LsRemote(_)
             | Workspaces::Bundle(_),
         )
+        | Command::Identity(Identity::Doctor)
         | Command::Branching(Branching::Submodule(_))
         | Command::Branching(Branching::Clean(_))
         | Command::Branching(Branching::Grep(_))

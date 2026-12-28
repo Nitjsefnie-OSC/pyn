@@ -280,6 +280,11 @@ impl LocalStore {
         Some(store)
     }
 
+    /// Whether the store can be read, without the repairs [`Self::open`] makes.
+    pub fn opens(ws: &Workspace) -> bool {
+        Self::open_repo(ws).is_ok()
+    }
+
     fn open_repo(ws: &Workspace) -> Result<(Repo, Arc<Recorder>)> {
         let path = Self::path(ws);
         let keep = crate::approvals::store_filter();

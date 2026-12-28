@@ -197,13 +197,19 @@ fn rename(api: &Api, new_name: &str, yes: bool, password_stdin: bool) -> Result<
     Ok(())
 }
 
+static MOVED_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keeps [`note_moved`] quiet for the rest of the run.
+pub fn hush_moved() {
+    MOVED_SAID.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Says once when the server answered for an address that has moved, so the remote can be updated.
 pub fn note_moved(api: &Api, reply: &Reply) {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(now) = reply.header(api::MOVED_TO_HEADER) else {
         return;
     };
-    if SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if MOVED_SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     let now = crate::sanitize::text(now);

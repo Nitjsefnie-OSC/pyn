@@ -10,7 +10,7 @@ description = "PYN's packed transfer format: many objects in one zstd stream"
 exclude = ["tests/**"]
 
 [dependencies]
-pyn-object = { version = "=0.4.7", path = "../pyn-object" }
+pyn-object = { version = "=0.4.8", path = "../pyn-object" }
 sha2 = "0.11.0"
 thiserror = "2.0.21"
 zstd = "0.14.3"

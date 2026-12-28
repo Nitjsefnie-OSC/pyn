@@ -2363,11 +2363,11 @@ dependencies = [
 
 [[package]]
 name = "pyn-chunk"
-version = "0.4.7"
+version = "0.4.8"
 
 [[package]]
 name = "pyn-core"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2407,11 +2407,11 @@ dependencies = [
 
 [[package]]
 name = "pyn-diff"
-version = "0.4.7"
+version = "0.4.8"
 
 [[package]]
 name = "pyn-fs"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-git"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -2444,11 +2444,11 @@ dependencies = [
 
 [[package]]
 name = "pyn-gitattr"
-version = "0.4.7"
+version = "0.4.8"
 
 [[package]]
 name = "pyn-gittransport"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "flate2",
  "pyn-git",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-gitwire"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "pyn-object",
  "pyn-testkit",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-gitwork"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "flate2",
  "pyn-git",
@@ -2491,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-hash"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "hex",
  "sha2",
@@ -2499,14 +2499,14 @@ dependencies = [
 
 [[package]]
 name = "pyn-merge"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "pyn-diff",
 ]
 
 [[package]]
 name = "pyn-object"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "caseless",
  "hex",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-oidc"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-pack"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "pyn-object",
  "sha2",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-postgres"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-proto"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "chrono",
  "serde",
@@ -2577,7 +2577,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-s3"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2604,7 +2604,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-server"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-smtp"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-trait",
  "lettre",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-testkit"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2681,14 +2681,14 @@ dependencies = [
 
 [[package]]
 name = "pyn-tls"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "rustls",
 ]
 
 [[package]]
 name = "pyn-vcs"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anstyle-query",
  "anyhow",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-webauthn"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "base64 0.23.1",
  "ciborium",

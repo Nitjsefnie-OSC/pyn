@@ -1274,16 +1274,16 @@ impl MetadataStore for BudgetGateStore {
         self.inner.commits(repo, tip, before, limit).await
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&crate::log_order::CommitCursor>,
         filter: &crate::CommitFilter,
         limit: usize,
-    ) -> crate::Result<Vec<crate::Commit>> {
+    ) -> crate::Result<crate::CommitListing> {
         self.inner
-            .commits_matching(repo, tip, before, filter, limit)
+            .commits_page(repo, tip, before, filter, limit)
             .await
     }
 

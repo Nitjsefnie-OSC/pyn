@@ -470,8 +470,7 @@ struct Case {
 // Why a marked case grows (#1863, #2742).
 const REMOVAL: &str = "follows first parents to the removal, in one query";
 const AUTHORS: &str = "walks every commit until a record is kept";
-const ORDER: &str = "reads the branch's whole ancestor set to order the page";
-const CURSOR: &str = "reads the whole ancestor set, and scans every commit id for the cursor";
+const AFTER: &str = "walks from the tip down to the commit named";
 
 /// A case with a reason drops it when fixed and is then held to the allowance.
 fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> Case {
@@ -514,15 +513,21 @@ fn cases() -> Vec<Case> {
             Get("/history?limit=20&before={deep_cursor}"),
             None,
         ),
-        case("commits, first page", Get("/commits?limit=20"), ORDER),
+        case("commits, first page", Get("/commits?limit=20"), None),
         Case {
             under: Some(Duration::from_millis(150)),
-            ..case("commits, a page of 200", Get("/commits?limit=200"), ORDER)
+            ..case("commits, a page of 200", Get("/commits?limit=200"), None)
         },
+        // Commit `DEEP` is numbered `DEEP + 1`.
         case(
             "commits, far back",
+            Get("/commits?limit=20&before=w101"),
+            None,
+        ),
+        case(
+            "commits, after a far back commit",
             Get("/commits?limit=20&before={deep}"),
-            CURSOR,
+            AFTER,
         ),
         case(
             "file history, first page",

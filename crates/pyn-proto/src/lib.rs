@@ -374,7 +374,7 @@ pub struct Commit {
 pub struct CommitPage {
     /// Newest first.
     pub commits: Vec<Commit>,
-    /// Pass as `before` to fetch the next, older page; null on the last page.
+    /// Opaque: pass as `before` to fetch the next, older page; null on the last page.
     #[schema(required = true)]
     pub next_before: Option<String>,
 }

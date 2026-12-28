@@ -11869,7 +11869,7 @@
           {
             "name": "before",
             "in": "query",
-            "description": "return commits older than this commit (an id or unique abbreviation)",
+            "description": "the previous page's `next_before`, with the same filters, or a commit (an id or unique abbreviation) to list what follows it",
             "required": false,
             "schema": {
               "type": "string"
@@ -23363,7 +23363,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+            "description": "Opaque: pass as `before` to fetch the next, older page; null on the last page."
           }
         }
       },

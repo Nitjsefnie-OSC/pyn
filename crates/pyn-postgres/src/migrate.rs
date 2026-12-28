@@ -346,6 +346,7 @@ mod tests {
             "ALTER TABLE removed_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "ALTER TABLE server_invitations DROP COLUMN org_account_id".into(),
             "ALTER TABLE tokens DROP COLUMN owner_account_id".into(),
+            "ALTER TABLE commit_index DROP COLUMN log_time".into(),
             "DELETE FROM _sqlx_migrations WHERE 126 <= version".into(),
         ]);
         for stmt in stmts {

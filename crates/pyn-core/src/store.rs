@@ -14,9 +14,11 @@ use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
+use crate::log_order::CommitCursor;
 use crate::merge::{MergeWrite, MergeWritten};
 use crate::object_space::{Area, UploadId};
 use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate};
+use crate::service::CommitListing;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
 use crate::webhook::EventDraft;
@@ -636,7 +638,23 @@ pub trait MetadataStore: Send + Sync {
         before: Option<&ObjectId>,
         filter: &CommitFilter,
         limit: usize,
-    ) -> Result<Vec<Commit>>;
+    ) -> Result<Vec<Commit>> {
+        let before = before.copied().map(CommitCursor::After);
+        let page = self
+            .commits_page(repo, tip, before.as_ref(), filter, limit)
+            .await?;
+        Ok(page.commits)
+    }
+
+    /// `commits_matching` from a cursor, with the cursor of the next page while more match.
+    async fn commits_page(
+        &self,
+        repo: &RepoId,
+        tip: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
+        filter: &CommitFilter,
+        limit: usize,
+    ) -> Result<CommitListing>;
 
     /// Commits reachable from `tips` and not from `haves` (unknown ids are ignored), parents before children in the
     /// order stored, only those stored after commit `after`, at most `limit`. `InvalidRequest` when either walk would

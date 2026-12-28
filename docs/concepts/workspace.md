@@ -838,6 +838,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn log` lists every commit reachable from `HEAD` once, merged-in branches included, in git's order, with or without
   `--author`, `--grep`, dates or a path. Unlike git, a branch with an upstream also lists the commits the server's branch
   has and `HEAD` lacks, fetched or not, above the first commit of `HEAD` the server holds; a branch with no upstream lists `HEAD` alone.
+  Commits listed as the server gives them follow its [commit order](commits.md#commit-order), which differs from git's only where
+  clocks disagree or commits share a second.
 - When no server answers (its name is not found, or the connection is refused, has no route or times out), `pyn log` lists what the local store has, as git does, in every form that needs no more
   than that, and prints one warning on standard error. Left out is what only the server knows: revision numbers (`REV` shows `-`),
   accounts' current names, signature checks and commits the store does not have yet. `--ref <branch>` then reads the server's

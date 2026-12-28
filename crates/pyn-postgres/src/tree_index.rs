@@ -32,6 +32,8 @@ pub(crate) struct Indexed<'a> {
     pub id: &'a ObjectId,
     pub tree: &'a ObjectId,
     pub parents: &'a [ObjectId],
+    /// The committer time in seconds.
+    pub time: i64,
 }
 
 /// What a run of commits keeps between them, so a push of many commits asks the database for little.
@@ -40,14 +42,14 @@ pub(crate) struct Indexer {
     trees: HashMap<String, Arc<Vec<TreeEntry>>>,
     records: HashMap<i64, Arc<Vec<Slot>>>,
     commit_trees: HashMap<ObjectId, ObjectId>,
-    /// Each indexed commit's tree and root record.
-    roots: HashMap<String, (ObjectId, i64)>,
+    /// Each indexed commit's tree, root record and corrected time.
+    roots: HashMap<String, (ObjectId, i64, i64)>,
     /// Record numbers taken from the sequence and not used yet, and the rows waiting for `flush`.
     spare: Vec<i64>,
     /// Restamps read ahead for commits not indexed yet, taken as each is.
     restamps: HashMap<ObjectId, Vec<(String, u64)>>,
     records_waiting: Vec<(i64, String, Vec<u8>)>,
-    roots_waiting: Vec<(String, i64)>,
+    roots_waiting: Vec<(String, i64, i64)>,
     events_waiting: Vec<(String, i64)>,
     /// Set by the background fill alone: a commit it sees fail gets the end state `SKIPPED`; a push leaves it unwritten.
     skip_failed: bool,
@@ -169,8 +171,8 @@ impl Indexer {
             .filter(|p| !self.roots.contains_key(p))
             .collect();
         if !lost.is_empty() {
-            let rows: Vec<(String, String, i64)> = sqlx::query_as(
-                "SELECT i.commit_id, c.tree, i.root FROM commit_index i
+            let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+                "SELECT i.commit_id, c.tree, i.root, i.log_time FROM commit_index i
                  JOIN commits c ON c.repo = i.repo AND c.id = i.commit_id
                  WHERE i.repo = $1 AND i.commit_id = ANY($2)",
             )
@@ -179,17 +181,19 @@ impl Indexer {
             .fetch_all(&mut *conn)
             .await
             .map_err(db)?;
-            for (id, tree, root) in rows {
-                self.roots
-                    .insert(id, (object_id(&tree, "commit tree")?, root));
+            for (id, tree, root, log_time) in rows {
+                let tree = object_id(&tree, "commit tree")?;
+                self.roots.insert(id, (tree, root, log_time));
             }
         }
         let mut above = Vec::with_capacity(c.parents.len());
+        let mut log_time = c.time;
         for parent in c.parents {
-            let Some(found) = self.roots.get(&parent.to_hex()) else {
+            let Some(&(tree, root, theirs)) = self.roots.get(&parent.to_hex()) else {
                 return Ok(false);
             };
-            above.push(*found);
+            above.push((tree, root));
+            log_time = log_time.max(theirs.saturating_add(1));
         }
         if !self.restamps.contains_key(c.id) {
             self.load_restamps(conn, repo, std::slice::from_ref(c.id))
@@ -222,13 +226,14 @@ impl Indexer {
             }
             self.events_waiting.truncate(events_mark);
             if self.skip_failed {
-                self.roots_waiting.push((c.id.to_hex(), SKIPPED));
-                self.roots.insert(c.id.to_hex(), (*c.tree, SKIPPED));
+                self.roots_waiting.push((c.id.to_hex(), SKIPPED, log_time));
+                self.roots
+                    .insert(c.id.to_hex(), (*c.tree, SKIPPED, log_time));
             }
             return Ok(false);
         };
-        self.roots_waiting.push((c.id.to_hex(), root));
-        self.roots.insert(c.id.to_hex(), (*c.tree, root));
+        self.roots_waiting.push((c.id.to_hex(), root, log_time));
+        self.roots.insert(c.id.to_hex(), (*c.tree, root, log_time));
         Ok(true)
     }
 
@@ -356,12 +361,13 @@ impl Indexer {
         }
         for chunk in std::mem::take(&mut self.roots_waiting).chunks(500) {
             sqlx::query(
-                "INSERT INTO commit_index (repo, commit_id, root)
-                 SELECT $1, * FROM UNNEST($2::text[], $3::bigint[]) ON CONFLICT DO NOTHING",
+                "INSERT INTO commit_index (repo, commit_id, root, log_time)
+                 SELECT $1, * FROM UNNEST($2::text[], $3::bigint[], $4::bigint[]) ON CONFLICT DO NOTHING",
             )
             .bind(repo.as_str())
             .bind(chunk.iter().map(|r| r.0.as_str()).collect::<Vec<_>>())
             .bind(chunk.iter().map(|r| r.1).collect::<Vec<_>>())
+            .bind(chunk.iter().map(|r| r.2).collect::<Vec<_>>())
             .execute(&mut *conn)
             .await
             .map_err(db)?;
@@ -711,7 +717,7 @@ async fn fill_once(
         .await
         .map_err(db)?;
     let rows = sqlx::query(
-        "SELECT c.seq, c.id, c.tree, c.parents FROM commits c
+        "SELECT c.seq, c.id, c.tree, c.parents, EXTRACT(EPOCH FROM c.created_at)::bigint AS time FROM commits c
          LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
          WHERE c.repo = $1 AND c.seq > $2 AND i.commit_id IS NULL ORDER BY c.seq LIMIT $3",
     )
@@ -747,6 +753,7 @@ async fn fill_once(
             id: &id,
             tree: &tree,
             parents: &parents,
+            time: row.get("time"),
         };
         if index.index_commit(&mut tx, repo, &c).await? {
             indexed += 1;

@@ -48,7 +48,7 @@ use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
     top_folder,
 };
-use crate::log_order::{LogNode, after_cursor};
+use crate::log_order::{CommitCursor, LogNode, LogQueue, Queued, after_cursor, corrected_times};
 use crate::merge::{MergeWrite, MergeWritten};
 use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
@@ -68,6 +68,7 @@ use crate::repo_policy::{
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH};
+use crate::service::CommitListing;
 use crate::store::{
     LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, RemovedPolicies, RemovedPolicy,
     UploadReservation,
@@ -352,8 +353,9 @@ impl State {
         self.commits.get(repo)?.iter().find(|c| &c.id == id)
     }
 
-    fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Vec<ObjectId> {
-        let nodes: Vec<LogNode> = self
+    /// Every commit of the repository, newest stored first, at its corrected time.
+    fn log_nodes(&self, repo: &RepoId) -> Vec<LogNode> {
+        let mut nodes: Vec<LogNode> = self
             .commits
             .get(repo)
             .into_iter()
@@ -361,7 +363,75 @@ impl State {
             .rev()
             .map(|c| (c.id, c.created_at.timestamp(), c.parents.clone()))
             .collect();
-        crate::log_order::log_order(&nodes, tip)
+        let times = corrected_times(&nodes);
+        for node in &mut nodes {
+            node.1 = times.get(&node.0).copied().unwrap_or(node.1);
+        }
+        nodes
+    }
+
+    fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Vec<ObjectId> {
+        crate::log_order::log_order(&self.log_nodes(repo), tip)
+    }
+
+    /// The page of a listing from `tip` that reads only the commits still waiting.
+    fn walk_page(
+        &self,
+        repo: &RepoId,
+        tip: &ObjectId,
+        before: Option<&CommitCursor>,
+        keeps: impl Fn(&ObjectId) -> bool,
+        limit: usize,
+    ) -> Result<(Vec<ObjectId>, Option<CommitCursor>)> {
+        // `log_nodes` is newest first, and a commit's number is its place from the oldest.
+        let found = self.log_nodes(repo);
+        let count = found.len();
+        let nodes: HashMap<ObjectId, Queued> = found
+            .into_iter()
+            .enumerate()
+            .map(|(at, (id, time, parents))| {
+                let number = u64::try_from(count - 1 - at).unwrap_or(u64::MAX);
+                (
+                    id,
+                    Queued {
+                        number,
+                        time,
+                        parents,
+                    },
+                )
+            })
+            .collect();
+        let mut queue = LogQueue::default();
+        if let Some(CommitCursor::Waiting(numbers)) = before {
+            for number in numbers {
+                let stored = self
+                    .commits
+                    .get(repo)
+                    .and_then(|all| all.get(usize::try_from(*number).ok()?).map(|c| c.id));
+                let found = stored.and_then(|id| Some((id, nodes.get(&id)?)));
+                let (id, node) = found.ok_or_else(|| {
+                    PynError::InvalidRequest("invalid commit cursor: unknown commit".into())
+                })?;
+                queue.push(id, node.number, node.time);
+            }
+        } else if let Some(node) = nodes.get(tip) {
+            queue.push(*tip, node.number, node.time);
+        }
+        if let Some(CommitCursor::After(last)) = before {
+            while queue.advance(&nodes).is_some_and(|id| id != *last) {}
+        }
+        let mut out = Vec::new();
+        while let Some(id) = queue.peek() {
+            if keeps(&id) {
+                if out.len() == limit {
+                    let next = CommitCursor::resume(queue.waiting(), out.last().copied());
+                    return Ok((out, Some(next)));
+                }
+                out.push(id);
+            }
+            queue.advance(&nodes);
+        }
+        Ok((out, None))
     }
 
     /// The mode and id `tree` holds at `path`; `None` when nothing is there or a folder above is a file.
@@ -2939,6 +3009,10 @@ impl MetadataStore for MemoryMetadataStore {
         before: Option<&ObjectId>,
         limit: usize,
     ) -> Result<Vec<Commit>> {
+        if tip.is_some() {
+            let all = CommitFilter::default();
+            return self.commits_matching(repo, tip, before, &all, limit).await;
+        }
         let st = self.state.locked();
         let order = st.log_order(repo, tip);
         Ok(after_cursor(&order, before)
@@ -2948,40 +3022,64 @@ impl MetadataStore for MemoryMetadataStore {
             .collect())
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
         filter: &CommitFilter,
         limit: usize,
-    ) -> Result<Vec<Commit>> {
+    ) -> Result<CommitListing> {
         let st = self.state.locked();
         let excluded = filter
             .exclude
             .as_ref()
             .map(|e| st.ancestors(repo, e))
             .unwrap_or_default();
+        let matches = |id: &ObjectId| {
+            st.commit_record(repo, id)
+                .is_some_and(|c| filter.matches_record(c))
+        };
+        if let (Some(tip), None) = (tip, &filter.path) {
+            let keeps = |id: &ObjectId| !excluded.contains(id) && matches(id);
+            let (ids, next) = st.walk_page(repo, tip, before, keeps, limit)?;
+            let commits = ids
+                .iter()
+                .filter_map(|id| st.full_commit(repo, id))
+                .collect();
+            return Ok(CommitListing { commits, next });
+        }
+        let before = match before {
+            None => None,
+            Some(CommitCursor::After(id)) => Some(id),
+            Some(CommitCursor::Waiting(_)) => {
+                return Err(PynError::InvalidRequest("invalid commit cursor".into()));
+            }
+        };
         let order = st.log_order(repo, tip);
         let range = filter.path.is_some() && filter.exclude.is_some();
         let shown = filter
             .path
             .as_ref()
             .map(|p| st.path_log(repo, tip, p.as_str(), filter.exclude.as_ref()));
-        Ok(after_cursor(&order, before)
+        let mut commits: Vec<Commit> = after_cursor(&order, before)
             .iter()
             .filter(|id| range || !excluded.contains(id))
-            .filter_map(|id| st.commit_record(repo, id))
-            .filter(|c| filter.matches_record(c))
-            .filter_map(|c| st.full_commit(repo, &c.id))
+            .filter(|id| matches(id))
+            .filter_map(|id| st.full_commit(repo, id))
             .filter(|c| match &shown {
                 Some(s) => {
                     s.contains(&c.id) || (filter.holds_exclusive(c) && !excluded.contains(&c.id))
                 }
                 None => true,
             })
-            .take(limit)
-            .collect())
+            .take(limit.saturating_add(1))
+            .collect();
+        let more = commits.len() > limit;
+        commits.truncate(limit);
+        let next = commits.last().filter(|_| more);
+        let next = next.map(|c| CommitCursor::After(c.id));
+        Ok(CommitListing { commits, next })
     }
 
     async fn missing_commits(

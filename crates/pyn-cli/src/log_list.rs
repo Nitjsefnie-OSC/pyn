@@ -1,8 +1,9 @@
 //! What `pyn log` lists. With a local store, HEAD's history decides the commits and their order, as in git; the server
 //! adds what only it knows: commits of the upstream HEAD lacks, revision numbers, current names and signature checks.
 
+use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use anyhow::Result;
 use chrono::DateTime;
@@ -216,6 +217,8 @@ struct Walk<'a> {
     held: Option<(LogEntry, bool)>,
     described: HashMap<ObjectId, api::Commit>,
     answers: Vec<Answer>,
+    /// Each commit's corrected time and parents, read once an answer's order is needed.
+    times: Times,
     /// Commits to come that a complete answer covers.
     settled: HashSet<ObjectId>,
     /// Commits of the server that the walk has been at, or never gives.
@@ -223,7 +226,7 @@ struct Walk<'a> {
     /// The listing to ask first for a commit not described yet.
     rest: Option<Listing>,
     asked: bool,
-    /// The server's listing from a commit that gives all that is left in git's order, so that the walk need not go on.
+    /// The server's listing from a commit that gives all that is left, so that the walk need not go on.
     tail: Option<(ObjectId, Pager)>,
     /// What was read of `tail`.
     coming: VecDeque<api::Commit>,
@@ -279,6 +282,7 @@ impl<'a> Walk<'a> {
             held: None,
             described: HashMap::new(),
             answers: Vec::new(),
+            times: Times::new(),
             settled: HashSet::new(),
             walked: HashSet::new(),
             rest: None,
@@ -512,7 +516,8 @@ impl<'a> Walk<'a> {
         for a in &mut self.answers {
             let before = match a.before.take() {
                 Some(known) => known,
-                None => walked_before(self.store, a.from, a.last, by_ancestry)?,
+                None if by_ancestry => walked_before(self.store, a.from, a.last)?,
+                None => listed_before(self.store, &mut self.times, a.from, a.last)?,
             };
             if a.before.insert(before).contains(id) {
                 return Ok(true);
@@ -708,6 +713,7 @@ impl<'a> Walk<'a> {
             held: None,
             described: HashMap::new(),
             answers: Vec::new(),
+            times: Times::new(),
             settled: HashSet::new(),
             walked: ours,
             rest: Some(Listing {
@@ -749,13 +755,8 @@ fn commits_above(page: &[api::Commit], base: Option<ObjectId>) -> Option<usize> 
     (open.len() == 1 && open.contains(base.as_str())).then_some(page.len())
 }
 
-/// The commits that git's order from `from` gives before `last`; with `by_ancestry`, those that lead to it.
-fn walked_before(
-    store: &LocalStore,
-    from: ObjectId,
-    last: ObjectId,
-    by_ancestry: bool,
-) -> Result<HashSet<ObjectId>> {
+/// The commits leading to `last` that git's order from `from` gives before it, as a revision listing goes by ancestry.
+fn walked_before(store: &LocalStore, from: ObjectId, last: ObjectId) -> Result<HashSet<ObjectId>> {
     let mut log = store.repo().log(&[from], Pathspec::default())?;
     let mut walked = Vec::new();
     while let Some(entry) = log.next_entry()? {
@@ -764,9 +765,6 @@ fn walked_before(
         }
         walked.push((entry.id, entry.commit.parents));
     }
-    if !by_ancestry {
-        return Ok(walked.into_iter().map(|w| w.0).collect());
-    }
     let mut leading = HashSet::from([last]);
     for (id, parents) in walked.iter().rev() {
         if parents.iter().any(|p| leading.contains(p)) {
@@ -774,6 +772,81 @@ fn walked_before(
         }
     }
     Ok(leading)
+}
+
+type Times = HashMap<ObjectId, (i64, Vec<ObjectId>)>;
+
+/// The commits the server's commit listing from `from` gives before `last`: newest corrected commit time first.
+fn listed_before(
+    store: &LocalStore,
+    times: &mut Times,
+    from: ObjectId,
+    last: ObjectId,
+) -> Result<HashSet<ObjectId>> {
+    correct_times(store, times, from)?;
+    let mut waiting = BinaryHeap::new();
+    let mut queued = Vec::new();
+    let mut seen = HashSet::new();
+    let mut before = HashSet::new();
+    let mut next = vec![from];
+    loop {
+        for id in next.drain(..) {
+            if let Some((time, _)) = times.get(&id)
+                && seen.insert(id)
+            {
+                waiting.push((*time, Reverse(queued.len())));
+                queued.push(id);
+            }
+        }
+        let Some(id) = waiting
+            .pop()
+            .and_then(|(_, Reverse(i))| queued.get(i).copied())
+        else {
+            break;
+        };
+        if id == last {
+            break;
+        }
+        before.insert(id);
+        next.extend(times.get(&id).into_iter().flat_map(|n| n.1.iter().copied()));
+    }
+    Ok(before)
+}
+
+/// Adds `from` and its ancestors to `times`: the committer time, raised to one above each parent's.
+fn correct_times(store: &LocalStore, times: &mut Times, from: ObjectId) -> Result<()> {
+    let mut read: HashMap<ObjectId, (i64, Vec<ObjectId>)> = HashMap::new();
+    let mut stack = vec![from];
+    while let Some(&id) = stack.last() {
+        if times.contains_key(&id) || !store.has(&id)? {
+            stack.pop();
+            continue;
+        }
+        let (time, parents) = match read.entry(id) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                let commit = store.repo().commit(&id)?;
+                new.insert((commit.committer.time, commit.parents))
+            }
+        };
+        let mut waits = false;
+        let mut at = *time;
+        for parent in parents.iter() {
+            match times.get(parent) {
+                Some((above, _)) => at = at.max(above.saturating_add(1)),
+                None if store.has(parent)? => {
+                    stack.push(*parent);
+                    waits = true;
+                }
+                None => {}
+            }
+        }
+        if !waits {
+            times.insert(id, (at, parents.clone()));
+            stack.pop();
+        }
+    }
+    Ok(())
 }
 
 /// Up to `limit` commits that `narrow` keeps, newest first.

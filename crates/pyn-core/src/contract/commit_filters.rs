@@ -1,6 +1,9 @@
 //! Commit listing filters and revision ranges every `MetadataStore` must satisfy, through `RepoService`.
 
-use super::{Harness, Store, harness, path, put_on, who};
+use super::push::{Files, build, build_merge, set};
+use super::push_merge::push;
+use super::{Harness, Store, blob, harness, path, put_on, who};
+use crate::log_order::CommitCursor;
 use crate::{CommitFilter, ObjectId, PynError};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
@@ -135,7 +138,7 @@ pub async fn filtered_commit_pages_are_full_while_more_matches_exist(store: Stor
         first.commits.iter().map(|c| c.id).collect::<Vec<_>>(),
         vec![c3]
     );
-    assert_eq!(first.next, Some(c3));
+    assert_eq!(first.next, Some(CommitCursor::After(c3)));
     let rest = h
         .svc
         .commits_filtered("main", None, &f, first.next.as_ref(), Some(1))
@@ -199,4 +202,63 @@ pub async fn a_revision_range_lists_what_one_commit_has_and_the_other_lacks(stor
             .unwrap_err();
         assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     }
+}
+
+/// Listed by corrected commit time: a commit dated before its parent follows it in time, and ties keep the order
+/// the merge names them.
+pub async fn commit_pages_follow_corrected_time_and_never_repeat(store: Store) {
+    let h = harness(store);
+    // Every commit holds a file for itself and each commit below it.
+    let held = async |names: &str| {
+        let mut files = Files::new();
+        for name in names.split_whitespace() {
+            set(&mut files, &format!("Source/{name}"), blob(&h, name).await);
+        }
+        files
+    };
+    let base = build(&held("base").await, None, "base", 10);
+    let s1 = build(&held("base s1").await, Some(base.id), "s1", 500);
+    let s2 = build(&held("base s1 s2").await, Some(s1.id), "s2", 20);
+    let m1 = build(&held("base m1").await, Some(base.id), "m1", 100);
+    let m2 = build(&held("base m1 m2").await, Some(m1.id), "m2", 90);
+    let x = build(&held("base x").await, Some(base.id), "x", 101);
+    let both = held("base s1 s2 m1 m2").await;
+    let lines = build_merge(&both, vec![m2.id, s2.id], "lines", 105);
+    let all = held("base s1 s2 m1 m2 x").await;
+    let merge = build_merge(&all, vec![lines.id, x.id], "merge", 110);
+    push(
+        &h,
+        "alice",
+        &[&base, &s1, &s2, &m1, &m2, &x, &lines, &merge],
+    )
+    .await
+    .unwrap();
+    let want = ["merge", "lines", "s2", "s1", "x", "m2", "m1", "base"];
+    let filter = CommitFilter::default();
+    for limit in 1..=want.len() {
+        let (mut listed, mut before) = (Vec::new(), None);
+        loop {
+            let page = h
+                .svc
+                .commits_filtered("main", None, &filter, before.as_ref(), Some(limit))
+                .await
+                .unwrap();
+            listed.extend(page.commits.iter().map(|c| c.message.trim().to_string()));
+            let Some(next) = page.next else { break };
+            // The form a client sends back.
+            before = Some(match CommitCursor::decode_waiting(&next.encode()) {
+                Some(cursor) => cursor.unwrap(),
+                None => next,
+            });
+        }
+        assert_eq!(listed, want, "pages of {limit}");
+    }
+    let after_s1 = CommitCursor::After(s1.id);
+    let rest = h
+        .svc
+        .commits_filtered("main", None, &filter, Some(&after_s1), None)
+        .await
+        .unwrap();
+    let rest: Vec<&str> = rest.commits.iter().map(|c| c.message.trim()).collect();
+    assert_eq!(rest, want[4..], "after a commit");
 }

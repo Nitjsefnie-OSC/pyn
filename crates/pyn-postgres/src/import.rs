@@ -210,6 +210,7 @@ impl Rows {
                     id: &c.id,
                     tree: &c.tree,
                     parents: &c.parents,
+                    time: c.created_at.timestamp(),
                 };
                 self.index.index_commit(tx, repo, &indexed).await?;
             }

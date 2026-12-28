@@ -4615,6 +4615,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_reports_the_committed_time_of_its_head);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_summary_of_a_branch_counts_that_branchs_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commit_filters_match_author_time_message_and_path);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commit_pages_follow_corrected_time_and_never_repeat);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_git_through_merges_and_deletions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_a_merge_whose_folder_equals_the_second_parents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_lists_a_commit_reached_only_by_an_older_dated_side_chain);
@@ -6176,16 +6177,16 @@ impl MetadataStore for HookedMeta {
         self.inner.commits(repo, tip, before, limit).await
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&crate::log_order::CommitCursor>,
         filter: &crate::CommitFilter,
         limit: usize,
-    ) -> crate::Result<Vec<crate::Commit>> {
+    ) -> crate::Result<crate::CommitListing> {
         self.inner
-            .commits_matching(repo, tip, before, filter, limit)
+            .commits_page(repo, tip, before, filter, limit)
             .await
     }
 

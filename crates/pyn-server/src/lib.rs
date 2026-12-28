@@ -7,6 +7,7 @@ use axum::extract::State;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use pyn_core::log_order::CommitCursor;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Claimant, Deletion,
@@ -2246,7 +2247,7 @@ async fn revision_param(
 #[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "list the commits this branch contains; the default branch if omitted"),
-           ("before" = Option<String>, Query, description = "return commits older than this commit (an id or unique abbreviation)"),
+           ("before" = Option<String>, Query, description = "the previous page's `next_before`, with the same filters, or a commit (an id or unique abbreviation) to list what follows it"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200"),
            ("author" = Option<String>, Query, description = "keep commits whose author name or email contains this text, ignoring case"),
            ("since" = Option<String>, Query, description = "keep commits authored at or after this RFC 3339 instant"),
@@ -2264,7 +2265,10 @@ async fn list_commits(
     Query(q): Query<CommitsQuery>,
 ) -> ApiResult<Json<api::CommitPage>> {
     let before = match q.before {
-        Some(spec) => Some(repo.service.resolve_commit(&spec).await?),
+        Some(spec) => Some(match CommitCursor::decode_waiting(&spec) {
+            Some(cursor) => cursor?,
+            None => CommitCursor::After(repo.service.resolve_commit(&spec).await?),
+        }),
         None => None,
     };
     if q.from.is_some() && q.branch.is_some() {
@@ -2316,7 +2320,7 @@ async fn list_commits(
     self_service_api::annotate_commits(&s, &mut commits).await?;
     Ok(Json(api::CommitPage {
         commits,
-        next_before: page.next.map(|n| n.to_hex()),
+        next_before: page.next.map(|c| c.encode()),
     }))
 }
 

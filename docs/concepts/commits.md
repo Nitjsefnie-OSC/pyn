@@ -137,7 +137,7 @@ for an old commit reads old revisions and never changes any file's history.
 
 | Request | Returns |
 | --- | --- |
-| `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first (default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
+| `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first ([order](#commit-order); default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
 | `GET /v1/repos/{owner}/{name}/commits/messages?ids=` | `[{id, message}]`: the whole message, without its final newline, of each commit the comma-separated full ids name, in the order first named; ids the repository does not hold are left out; `400 invalid_request` for a malformed id or more than 100 |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}` | one commit; `404 commit_not_found` for an id the repository does not have |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}/diff?context=` | the commit's changes against its first parent, as [diffs](diff.md#a-commits-changes) show them |
@@ -146,10 +146,26 @@ for an old commit reads old revisions and never changes any file's history.
 A commit is given as its full id or as an abbreviation of at least 4 lowercase hex digits; an abbreviation that matches
 more than one commit is `400 ambiguous_commit`. `HEAD~N` and `^` are resolved by clients, which walk `parents`.
 
+### Commit order
+
+The listing is newest first by git's corrected commit time: a commit's committer time, raised to one second above its
+newest parent's where it is not already later. So a parent always follows its children, and a page never repeats a
+commit. Commits with equal times come in the order their children name them.
+
+This differs from `git log`, which goes by the committer time alone, only where clocks disagree or commits share a
+second: there the server may list commits of different lines of work in another order. A `pyn log` answered from the
+workspace's own commits keeps git's order.
+
+`next_before` is opaque: pass it back as `before`, with the same filters, for the next page. `before` also takes a
+commit (an id or an abbreviation), for what the listing gives after it. A page resumed from `next_before` reads about
+its own size of commits, however long the history; `before=<commit>`, `path` and `to` also read the history above the
+page. A history with so many lines of work waiting that the cursor would pass 4 KB gets the last commit listed as
+`next_before` instead, and that page reads the history above it too.
+
 ### Filtering commits
 
-The listing takes filters that the server evaluates before it pages, so a page is full whenever more matches exist and
-`next_before` is the last commit of the page. They combine with each other (all must hold) and with `before` and `limit`.
+The listing takes filters that the server evaluates before it pages, so a page is full whenever more matches exist.
+They combine with each other (all must hold) and with `before` and `limit`.
 `/history` is unchanged: it stays the per-path revision view.
 
 | Parameter | Keeps the commits |

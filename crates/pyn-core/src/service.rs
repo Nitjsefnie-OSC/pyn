@@ -76,6 +76,7 @@ use crate::integrity::{BreakKind, check_events, revision_breaks, verify_revision
 use crate::languages::LanguageShare;
 use crate::limit_events::{DomainEvent, LockChange, PullAction, RevisionKind};
 use crate::limits::{StorageCap, StorageCaps};
+use crate::log_order::CommitCursor;
 use crate::object::ObjectStore;
 use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
 use crate::pull::PullChange;
@@ -326,6 +327,13 @@ pub struct CommitPage {
     pub commits: Vec<Commit>,
     /// Pass back as `before` for the next, older page; `None` on the last page.
     pub next: Option<ObjectId>,
+}
+
+/// One page of a filtered commit listing, newest first; `next` is `None` on the last page.
+#[derive(Debug, Clone)]
+pub struct CommitListing {
+    pub commits: Vec<Commit>,
+    pub next: Option<CommitCursor>,
 }
 
 #[derive(Debug, Clone)]
@@ -4485,9 +4493,9 @@ impl RepoService {
         branch: &str,
         from: Option<&ObjectId>,
         filter: &CommitFilter,
-        before: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
         limit: Option<usize>,
-    ) -> Result<CommitPage> {
+    ) -> Result<CommitListing> {
         let tip = match from {
             Some(f) => {
                 self.known_commit(f).await?;
@@ -4499,7 +4507,7 @@ impl RepoService {
             self.known_commit(x).await?;
         }
         let Some(tip) = tip else {
-            return Ok(CommitPage {
+            return Ok(CommitListing {
                 commits: Vec::new(),
                 next: None,
             });
@@ -4507,24 +4515,18 @@ impl RepoService {
         let limit = limit
             .unwrap_or(HISTORY_DEFAULT_LIMIT)
             .clamp(1, HISTORY_MAX_LIMIT);
-        if let Some(b) = before {
+        if let Some(CommitCursor::After(b)) = before {
             self.get_commit(b).await?;
         }
-        let mut commits = self
+        let page = self
             .meta
-            .commits_matching(&self.repo, Some(&tip), before, filter, limit + 1)
+            .commits_page(&self.repo, Some(&tip), before, filter, limit)
             .await?;
-        for c in &commits {
+        for c in &page.commits {
             c.verify()?;
             c.revisions.iter().try_for_each(Revision::verify)?;
         }
-        let next = (commits.len() > limit)
-            .then(|| {
-                commits.truncate(limit);
-                commits.last().map(|c| c.id)
-            })
-            .flatten();
-        Ok(CommitPage { commits, next })
+        Ok(page)
     }
 
     /// Every path as of `commit` (the head of the default branch when `None`). A path's mode is the one

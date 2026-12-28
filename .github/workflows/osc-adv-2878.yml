@@ -1,0 +1,90 @@
+# Times the move of 1,500 small files before and after a change, and counts the requests the server got.
+name: OSC adv 2878
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: '40-character SHA after the change'
+        required: true
+        type: string
+      base_ref:
+        description: '40-character SHA before the change'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+        fetch-depth: 0
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
+    - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        shared-key: test
+        save-if: false
+    - name: Build both
+      env:
+        BASE: ${{ inputs.base_ref }}
+        HEAD_SHA: ${{ inputs.target_ref }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
+        for side in before after; do
+          sha=$HEAD_SHA; [ $side = before ] && sha=$BASE
+          git checkout -q "$sha"; echo "$side: $(git rev-parse HEAD)"
+          cargo build --locked -p pyn-server -p pyn-vcs
+          cp target/debug/pyn target/debug/pyn-server "$RUNNER_TEMP/$side/"
+        done
+    - name: Move 1,500 files, on loopback and with 20 ms round trips
+      shell: bash
+      env:
+        PYN_DATABASE_ALLOW_IN_MEMORY: 'true'
+        PYN_DATA_ALLOW_IN_MEMORY: 'true'
+        PYN_ADDR: 127.0.0.1:18099
+        PYN_SERVER: http://127.0.0.1:18099
+        PYN_REGISTRATION: open
+        PYN_EMAIL_VERIFICATION: 'false'
+        PYN_LOG_FORMAT: json
+        RUST_LOG: info
+      run: |
+        set +e -uo pipefail
+        w=$(mktemp -d)
+        mkdir "$w/src"; cd "$w/src"; git init -q -b main
+        git config user.name A; git config user.email a@example.com
+        for i in $(seq 15); do
+          for j in $(seq 100); do echo "$i $j" > "f$i-$j.txt"; done
+          git add .; git commit -qm "commit $i"
+        done
+        echo "files: $(git ls-files | wc -l), commits: $(git rev-list --count HEAD)"
+        TIMEFORMAT='%R s'
+        for rtt in 0 20; do
+          [ $rtt = 20 ] && { sudo tc qdisc add dev lo root netem delay 10ms || exit 1; ping -c 2 127.0.0.1 | tail -1; }
+          for side in before after; do
+            bin=$RUNNER_TEMP/$side; run=$w/$side-$rtt; mkdir "$run"
+            export PYN_SETUP_TOKEN=probe-setup-token-$RANDOM$RANDOM PYN_CONFIG_DIR=$run/config
+            (cd "$run" && exec "$bin/pyn-server") > "$run/server.log" 2>&1 & pid=$!
+            for _ in $(seq 60); do curl -sf -m 5 "$PYN_SERVER/healthz" > /dev/null && break; sleep 1; done
+            for args in "setup root --registration open" "register alice" "login alice"; do
+              echo probe-password-1234 | "$bin/pyn" $args --password-stdin > /dev/null || echo "failed: $args"
+            done
+            cp -r "$w/src" "$run/repo"; cd "$run/repo"
+            from=$(wc -l < "$run/server.log")
+            echo "== $side, $rtt ms"
+            time "$bin/pyn" --repo alice/moved convert --home pyn --yes --default-branch main > "$run/out" 2>&1; echo "exit $?"
+            tail -2 "$run/out"
+            sleep 1; tail -n +$((from + 1)) "$run/server.log" > "$run/requests"
+            [ $side-$rtt = before-0 ] && grep -m 1 access "$run/requests"
+            jq -rR 'fromjson? | select(.target == "access") | "\(.method) \(.route // .path)"' "$run/requests" | sort | uniq -c | sort -rn
+            kill $pid; wait $pid 2>/dev/null; cd "$w"
+          done
+        done
+        exit 0

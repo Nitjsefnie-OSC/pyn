@@ -617,6 +617,45 @@ fn a_branch_deleted_in_one_repository_is_published_whole_in_another() {
     }
 }
 
+/// What was deleted from a repository says nothing about one made later under its name.
+#[test]
+fn a_branch_is_published_whole_in_a_repository_made_again_under_the_same_name() {
+    const COPY: &str = "alice/copy";
+    for more in [false, true] {
+        let (env, ws) = seeded();
+        let allow = ["repo", "edit", REPO, "--allow-private-forks", "true"];
+        env.ok(&ws, "alice", &allow);
+        let fork = ["repo", "fork", REPO, "--name", "copy"];
+        env.ok(&ws, "alice", &fork);
+        let in_copy = |args: &[&str]| {
+            let out = env.run_with_vars(&ws, "alice", args, "UTC", &[("PYN_REPO", COPY)]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{more}: {args:?}: {said}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        in_copy(&["config", "set", "repo", COPY]);
+        in_copy(&["switch", "-c", "feature"]);
+        commit(&env, &ws, "Source/a.cpp", "first", "first");
+        in_copy(&["push", "origin", "feature"]);
+        in_copy(&["push", "origin", "--delete", "feature"]);
+        env.ok(&ws, "alice", &["repo", "delete", COPY, "--yes"]);
+        env.ok(&ws, "alice", &fork);
+
+        if more {
+            std::fs::write(ws.join("Source/a.cpp"), "second").unwrap();
+            in_copy(&["commit", "-a", "-m", "second"]);
+        }
+        in_copy(&["push", "origin", "feature"]);
+        let tip = in_copy(&["log", "--format=%H", "-n", "1"]);
+        let args = ["--repo", COPY, "branch", "--json"];
+        let listed: serde_json::Value =
+            serde_json::from_str(&env.ok(&env.dir("seed"), "alice", &args)).unwrap();
+        let mut branches = listed["branches"].as_array().unwrap().iter();
+        let there = branches.find(|b| b["name"] == "feature").unwrap();
+        assert_eq!(there["head"], tip.trim(), "{more}");
+    }
+}
+
 #[test]
 fn a_push_with_nothing_to_send_asks_the_server_once() {
     let (env, ws) = seeded();

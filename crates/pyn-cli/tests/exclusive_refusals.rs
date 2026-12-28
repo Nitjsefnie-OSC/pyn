@@ -978,6 +978,27 @@ fn the_commands_that_publish_a_branch_leave_one_with_the_name_of_their_helper_al
     assert_eq!(read(&ws, "Source/a.cpp"), "other work");
 }
 
+/// No helper name can be inside the local branch `work`, so one is made beside it.
+#[test]
+fn the_helper_of_a_branch_named_inside_a_local_one_is_not_put_inside_it() {
+    let (env, ws) = with_policy(Some("Content/"));
+    env.seed("alice", MAP, "map one", None);
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["switch", "-c", "work"]);
+    commit_map(&env, &ws, "map edited");
+    change_policy(&env, SHARED);
+    env.ok(&ws, "alice", &["fetch"]);
+
+    let push = ["push", "origin", "work:work/alice"];
+    let limit = std::time::Duration::from_secs(60);
+    let out = env.run_open_stdin(&ws, "alice", &push, &[], limit);
+    let out = out.expect("the push never ended");
+    let refused = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{refused}");
+    follow(&env, &ws, &refused);
+    env.ok(&ws, "alice", &push);
+}
+
 #[test]
 fn a_lock_held_by_someone_else_is_waited_for_after_the_branch_is_published() {
     let (env, ws) = with_policy(Some("Content/"));

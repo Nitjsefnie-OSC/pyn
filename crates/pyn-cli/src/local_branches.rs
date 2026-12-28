@@ -683,7 +683,7 @@ impl LocalStore {
         self.rename_head(old, new, tip)
     }
 
-    /// `name`, or with a number after it when a local branch is in the way.
+    /// `name`, or with a number after it when a local branch is in the way; flattened if a local branch is a folder of it.
     pub(crate) fn free_name(&self, name: &str) -> Result<String> {
         let heads = self.heads()?;
         let taken = |new: &String| {
@@ -693,8 +693,19 @@ impl LocalStore {
                 head == new || nests(&head, &new)
             })
         };
+        // No number gets a name out of a folder that is a branch.
+        let lower = name.to_lowercase();
+        let inside = heads.iter().any(|(head, _)| {
+            let rest = lower.strip_prefix(&head.to_lowercase()).map(str::to_string);
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        });
+        let name = if inside {
+            name.replace('/', "-")
+        } else {
+            name.to_string()
+        };
         let numbered = (2..).map(|n| format!("{name}-{n}"));
-        let mut names = std::iter::once(name.to_string()).chain(numbered);
+        let mut names = std::iter::once(name.clone()).chain(numbered);
         names
             .find(|new| !taken(new))
             .context("no name is free for a branch")

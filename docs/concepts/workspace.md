@@ -744,7 +744,9 @@ store/
                                while it has no local commits
   refs/deleted/<repo>/<commit> the last fetched tip of a branch that `pyn push --delete` removed from the server, which
                                keeps its commits; `<repo>` is a hash of the server's address and the repository's name,
-                               and only a command on that repository reads it
+                               and only a command on that repository reads it; a push the server answers with
+                               `commit_not_found`, as after the repository was made again under its old name, drops
+                               them and is worked out again
 ```
 
 What it holds:

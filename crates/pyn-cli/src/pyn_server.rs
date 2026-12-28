@@ -233,7 +233,11 @@ impl Backend for PynServer {
             }
             let reply = match api.send(req) {
                 Ok(reply) => reply,
-                Err(e) => match commit.and_then(|c| self.kept(c, &e)) {
+                // `entries_at` asks the server for the commits it counts as held, so one of those cannot fall back.
+                Err(e) => match commit
+                    .and_then(|c| self.kept(c, &e))
+                    .filter(|(store, id)| store.on_server().is_ok_and(|held| !held.contains(id)))
+                {
                     Some((store, id)) => {
                         let entries = local_switch::entries_at(self, store, &id)?;
                         return Ok((Some(id.to_hex()), entries));

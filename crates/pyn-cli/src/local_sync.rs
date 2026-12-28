@@ -2059,7 +2059,14 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
     }
     let (mut sent, mut errors) = (false, Vec::new());
     for (local, remote) in &pairs {
-        match push_branch(backend, ws, &store, (local, remote)) {
+        let pushed = match push_branch(backend, ws, &store, (local, remote)) {
+            // A repository made again under its old name lacks what the records say it has.
+            Err(e) if is_code(&e, "commit_not_found") && forget_deleted(&store)? => {
+                push_branch(backend, ws, &store, (local, remote))
+            }
+            pushed => pushed,
+        };
+        match pushed {
             Ok(()) => {
                 sent = true;
                 if req.set_upstream || follow_after {
@@ -2150,6 +2157,18 @@ pub fn delete_remote(
         println!(" - [deleted]         {name}");
     }
     Ok(())
+}
+
+/// Drops the records of the tips deleted in this repository; false if there was none.
+fn forget_deleted(store: &LocalStore) -> Result<bool> {
+    let Some(prefix) = deleted_refs()? else {
+        return Ok(false);
+    };
+    let records = store.repo().refs().list(&prefix)?;
+    for (name, _) in &records {
+        store.repo().refs().delete(name, Expect::Any)?;
+    }
+    Ok(!records.is_empty())
 }
 
 /// Sends the commits of the local branch `local` that the server's `branch` lacks, or makes `branch` at a commit the

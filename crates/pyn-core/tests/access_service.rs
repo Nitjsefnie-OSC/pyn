@@ -159,7 +159,16 @@ async fn a_token_cannot_hold_more_than_its_owner() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(EditPolicy)), "{err}");
+    assert!(
+        matches!(
+            err,
+            PynError::GrantNotHeld {
+                permission: EditPolicy,
+                ..
+            }
+        ),
+        "{err}"
+    );
     let err = w
         .svc
         .create_token(
@@ -193,7 +202,13 @@ async fn a_token_cannot_hold_more_than_its_owner() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(Read)),
+        matches!(
+            err,
+            PynError::GrantNotHeld {
+                permission: Read,
+                ..
+            }
+        ),
         "a token cannot reach a repository its owner is not in: {err}"
     );
 }

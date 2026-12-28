@@ -1015,6 +1015,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::RepoDisabled { .. }
         | PynError::RepoReadOnly { .. }
         | PynError::Forbidden(_)
+        | PynError::GrantNotHeld { .. }
         | PynError::FullSignInRequired
         | PynError::GrantRequired(_)
         | PynError::RegistrationClosed

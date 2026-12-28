@@ -470,6 +470,11 @@ pub enum PynError {
     OriginNotAllowed,
     #[error("permission {0} is required")]
     Forbidden(Permission),
+    #[error("permission {permission} is required in {place}")]
+    GrantNotHeld {
+        permission: Permission,
+        place: String,
+    },
     #[error("this needs a full sign-in, not a token with limited access; use `pyn login`")]
     FullSignInRequired,
     #[error("the token needs {} access to {}", .0.level.as_str(), .0.resource.as_str())]
@@ -779,7 +784,10 @@ impl PynError {
             Self::NoticeNotFound(_) => "notice_not_found",
             Self::CsrfFailed => "csrf_failed",
             Self::OriginNotAllowed => "origin_not_allowed",
-            Self::Forbidden(_) | Self::FullSignInRequired | Self::GrantRequired(_) => "forbidden",
+            Self::Forbidden(_)
+            | Self::GrantNotHeld { .. }
+            | Self::FullSignInRequired
+            | Self::GrantRequired(_) => "forbidden",
             Self::TokenNotFound(_) => "token_not_found",
             Self::InvalidRequest(_) => "invalid_request",
             Self::NotLocked(_) => "not_locked",

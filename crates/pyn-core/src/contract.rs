@@ -13223,7 +13223,13 @@ pub async fn a_token_acts_with_the_intersection_of_its_grants_and_the_creators_r
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(Permission::ForceUnlock)),
+        matches!(
+            err,
+            PynError::GrantNotHeld {
+                permission: Permission::ForceUnlock,
+                ..
+            }
+        ),
         "{err}"
     );
     let req = NewToken {
@@ -13257,7 +13263,13 @@ pub async fn a_token_acts_with_the_intersection_of_its_grants_and_the_creators_r
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(Permission::EditPolicy)),
+        matches!(
+            err,
+            PynError::GrantNotHeld {
+                permission: Permission::EditPolicy,
+                ..
+            }
+        ),
         "a token is never given more than its creator holds: {err}"
     );
 }
@@ -13380,10 +13392,10 @@ pub async fn a_member_cannot_make_an_organization_token_reach_a_repository_they_
     let (access, bob, _, _) = member_in_one_repository(&store).await;
     let selects_y = request("acme", RepoAccess::Selected, &["acme/design"]);
     let err = access.create_token(&bob, selects_y).await.unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(matches!(err, PynError::GrantNotHeld { .. }), "{err}");
     let both = request("acme", RepoAccess::Selected, &["acme/tools", "acme/design"]);
     let err = access.create_token(&bob, both).await.unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(matches!(err, PynError::GrantNotHeld { .. }), "{err}");
     let ok = request("acme", RepoAccess::Selected, &["acme/tools"]);
     assert!(access.create_token(&bob, ok).await.is_ok());
 }
@@ -13458,7 +13470,7 @@ pub async fn a_grant_that_adds_nothing_the_creator_holds_is_refused(store: Acces
         };
         let err = access.create_token(&bob, req).await.unwrap_err();
         assert!(
-            matches!(&err, PynError::Forbidden(p) if *p == denied),
+            matches!(&err, PynError::GrantNotHeld { permission, .. } if *permission == denied),
             "{err}"
         );
     }
@@ -13468,7 +13480,10 @@ pub async fn a_grant_that_adds_nothing_the_creator_holds_is_refused(store: Acces
     };
     assert!(matches!(
         access.create_token(&bob, req).await.unwrap_err(),
-        PynError::Forbidden(Permission::Checkin)
+        PynError::GrantNotHeld {
+            permission: Permission::Checkin,
+            ..
+        }
     ));
 }
 
@@ -13482,11 +13497,8 @@ pub async fn an_all_token_is_refused_when_its_creator_holds_nothing_it_grants_an
         ..request("bob", RepoAccess::All, &[])
     };
     assert!(
-        matches!(
-            access.create_token(&bob, mine).await.unwrap_err(),
-            PynError::Forbidden(Permission::Read)
-        ),
-        "bob owns no repository"
+        access.create_token(&bob, mine).await.is_ok(),
+        "bob owns no repository yet, and will hold everything in the first"
     );
     let force = NewToken {
         grants: [(Locks, Admin)].into(),
@@ -13494,7 +13506,10 @@ pub async fn an_all_token_is_refused_when_its_creator_holds_nothing_it_grants_an
     };
     assert!(matches!(
         access.create_token(&bob, force).await.unwrap_err(),
-        PynError::Forbidden(Permission::ForceUnlock)
+        PynError::GrantNotHeld {
+            permission: Permission::ForceUnlock,
+            ..
+        }
     ));
     let locks = NewToken {
         grants: [(Locks, Write)].into(),
@@ -13510,7 +13525,10 @@ pub async fn an_all_token_is_refused_when_its_creator_holds_nothing_it_grants_an
     };
     assert!(matches!(
         access.create_token(&bob, audit).await.unwrap_err(),
-        PynError::Forbidden(Permission::ViewAudit)
+        PynError::GrantNotHeld {
+            permission: Permission::ViewAudit,
+            ..
+        }
     ));
     let alice = session("alice");
     let ok = NewToken {
@@ -13542,9 +13560,10 @@ pub async fn a_collaborators_personal_token_cannot_reach_a_repository_owned_by_s
     let err = access.create_token(&bob, selects).await.unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     let all = request("bob", RepoAccess::All, &[]);
+    let all = mint(&access, "bob", all).await;
     assert!(
-        access.create_token(&bob, all).await.is_err(),
-        "nothing of bob's to reach"
+        !access.covers(&game, &all).await.unwrap(),
+        "bob's own account only"
     );
     let token = token_identity_of("bob", "bob", &[Permission::Read, Permission::Checkin]);
     assert!(!access.covers(&game, &token).await.unwrap());

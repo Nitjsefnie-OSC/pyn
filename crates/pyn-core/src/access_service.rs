@@ -2591,7 +2591,10 @@ impl AccessService {
                 self.require_owned(&req.owner, &req.repos).await?;
                 for repo in &req.repos {
                     let held = self.principal_in(repo, actor).await?;
-                    Self::require_grants_held(&held, &grants)?;
+                    if let Some(permission) = Self::grant_not_held(&grants, |p| held.has(p)) {
+                        let place = format!("every selected repository of {}", req.owner);
+                        return Err(PynError::GrantNotHeld { permission, place });
+                    }
                 }
             }
             RepoAccess::All => {
@@ -2637,15 +2640,22 @@ impl AccessService {
         held: &Principal,
         grants: &BTreeMap<TokenResource, GrantLevel>,
     ) -> Result<()> {
-        for (resource, level) in grants {
-            let delta = grant_delta(*resource, *level);
-            if let Some(first) = delta.first()
-                && !delta.iter().any(|p| held.has(*p))
-            {
-                return Err(PynError::Forbidden(*first));
-            }
+        match Self::grant_not_held(grants, |p| held.has(p)) {
+            Some(permission) => Err(PynError::Forbidden(permission)),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// The first permission of a grant none of whose own permissions are held.
+    fn grant_not_held(
+        grants: &BTreeMap<TokenResource, GrantLevel>,
+        held: impl Fn(Permission) -> bool,
+    ) -> Option<Permission> {
+        grants.iter().find_map(|(resource, level)| {
+            let delta = grant_delta(*resource, *level);
+            let first = delta.first().copied()?;
+            (!delta.into_iter().any(&held)).then_some(first)
+        })
     }
 
     /// Organization grants need an organization as owner, account grants the creator's own account. The creator
@@ -2686,7 +2696,8 @@ impl AccessService {
     }
 
     /// For an `all` token, every grant must add something the creator holds in at least one repository the owner has
-    /// now; use-time intersection stays the guarantee.
+    /// now; use-time intersection stays the guarantee. The account itself and an owner of the organization administer
+    /// the repositories still to come too, so they need none yet.
     async fn require_grants_held_somewhere(
         &self,
         actor: &Identity,
@@ -2696,19 +2707,22 @@ impl AccessService {
         let Some(registry) = &self.registry else {
             return Ok(());
         };
+        if owner == &actor.user
+            || self.store.org_role(owner, &actor.user).await? == Some(OrgRole::Owner)
+        {
+            return Ok(());
+        }
         let mut held = Vec::new();
         for repo in registry.list_repos(Some(owner)).await? {
             held.push(self.principal_in(&repo.id, actor).await?);
         }
-        for (resource, level) in grants {
-            let delta = grant_delta(*resource, *level);
-            if let Some(first) = delta.first()
-                && !held.iter().any(|h| delta.iter().any(|p| h.has(*p)))
-            {
-                return Err(PynError::Forbidden(*first));
-            }
+        match Self::grant_not_held(grants, |p| held.iter().any(|h| h.has(p))) {
+            Some(permission) => Err(PynError::GrantNotHeld {
+                permission,
+                place: format!("at least one repository of {owner}"),
+            }),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// The audit scopes of a token: each selected repository, else its owner's organization or the server.

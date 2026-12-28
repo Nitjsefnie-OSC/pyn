@@ -95,7 +95,7 @@ for the gate.
 4. Once the image is built and the gate passed or was skipped, publishes the multi-arch manifest
    `ghcr.io/avalon-initiative/pyn-core:v<MAJOR>.<MINOR>.<PATCH>` (linux/amd64 and linux/arm64). The image tag is the plain
    version only, never the title (`v1.0.0-first-stable` publishes `pyn-core:v1.0.0`). When the release is the newest by version, the same step also moves `pyn-core:latest` to it; a backport does not ([`scripts/release-image-tags.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-image-tags.sh)). Version tags never move, so pin one where a deployment must not change under it.
-5. Once the same condition holds and every required binary is built, creates the GitHub Release with the archives, a `SHA256SUMS` file and the release notes; the title is the tag. The body
+5. Once the same condition holds and every required binary is built, creates the GitHub Release with the archives, the installer (`install.sh`), a `SHA256SUMS` file and the release notes; the title is the tag. The body
    ([`scripts/release-body.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-body.sh)) is the non-empty `## TLDR` section of the release pull request
    of the tagged commit (up to the next `##` heading), then GitHub's generated "What's changed"; without a TLDR it is the
    generated notes alone. [`scripts/release-latest.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-latest.sh) picks `--latest` or `--latest=false`

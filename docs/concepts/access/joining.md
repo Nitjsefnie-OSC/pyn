@@ -345,7 +345,7 @@ sign the administrator in: run `pyn login <username>` next. On a server that is 
 A deployment can also declare the first administrator and the setup choices ahead of time in a [bootstrap file](../../configuration.md#bootstrap-file) (`PYN_BOOTSTRAP_FILE`): while the server is not set up the server performs setup from it, with the password hashed as `POST /v1/setup` does, no setup token is needed, and the entry is ignored once the server is set up. The audit event is `server_setup_completed` with `@bootstrap` as actor.
 
 `make dev` starts a server with a fixed demo `PYN_SETUP_TOKEN`, and the demo script completes setup with it before
-seeding; see the [README](https://github.com/avalon-initiative/pyn/blob/main/README.md#run-it).
+seeding; see [Build and run from a checkout](../../architecture.md#build-and-run-from-a-checkout).
 
 `PYN_DEV_AUTH=true` is a test-only escape hatch: it lets any request name itself with an `X-Pyn-User` header and grants it
 every permission. Never set it on a server others can reach.

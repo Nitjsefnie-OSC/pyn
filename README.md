@@ -108,57 +108,10 @@ With a Rust toolchain, `cargo install pyn-vcs` or `cargo binstall pyn-vcs` insta
 Every answer is also a flag, so it runs unattended (`./install.sh --help`). The steps by hand are in
 [Getting started](https://docs.pynlab.cloud/server/latest/getting-started).
 
-## Run it
+## Build from source
 
-Building from a checkout needs Linux or macOS with:
-
-- Rust through [rustup](https://rustup.rs), at the version the build stage of the [`Dockerfile`](Dockerfile) names
-- `make`, a C compiler and `curl`
-- for the tests, `git`. CI compares against the version pinned in [`.github/actions/setup-git`](.github/actions/setup-git/action.yml),
-  so if a compatibility test fails only on your machine, check your git version first
-
-[`cargo-nextest`](https://nexte.st) is optional and makes the tests faster. Before opening a pull request, run:
-
-```bash
-make check-fast          # format check, clippy and tests; no database or Docker needed
-```
-
-One command brings up a server with a seeded demo, in memory, with no database to set up:
-
-```bash
-make dev                 # builds, starts the server in the background, creates accounts, repositories, files and locks
-```
-
-It prints the URL and the sign-ins: `root` / `demo-password` (owns `root/demo`), `alice` / `alice-password` and
-`bob` / `bob-password` (`bob` owns the public `bob/tools`). `root/demo` has nested folders, the policy in
-[`scripts/demo.pyn.toml`](scripts/demo.pyn.toml) (shared `Source/`, `docs/`; exclusive `Content/`, `*.uasset`) and four
-locks held by alice and bob. `make dev` is safe to repeat, `make stop` stops the server and `make demo` re-seeds a server
-that is already running. Log: `_running/logs/pyn.log`.
-
-Drive it from the CLI; `make dev` keeps each account's sign-in under `_running/demo-config/<user>`:
-
-```bash
-export PYN_SERVER=http://127.0.0.1:7878 PYN_REPO=root/demo PYN_CONFIG_DIR=_running/demo-config/bob
-./target/debug/pyn ls Content          # modes, last change and locks, one folder at a time
-./target/debug/pyn summary
-./target/debug/pyn lock Content/World/Main.umap # lock_held (409): alice has it
-```
-
-And in the browser, with the web app from the `pyn-web` repo (it proxies `/v1` to `http://127.0.0.1:7878`, or to
-`PYN_API` if set):
-
-```bash
-cd ../pyn-web && npm ci && npm run dev    # http://localhost:5173, sign in as alice or bob
-```
-
-The web app's component library is published on GitHub Packages, so `npm ci` needs a token with `read:packages`:
-`export NODE_AUTH_TOKEN=$(gh auth token)` first (see the `pyn-web` README).
-
-To run a release on your own machine, run the installer (`scripts/install.sh`) or follow [Getting started](https://docs.pynlab.cloud/server/latest/getting-started). For your own server from a checkout instead of the demo: `cp .env.example .env`, then `make run` (foreground, reads `.env`; add `PYN_DATABASE_URL` and `PYN_DATA_DIR` there to keep what you do, as without them everything is in memory and lost on exit). A new
-server is uninitialised and prints a one-time setup token on stderr; `pyn setup <name> --setup-token <token>` (or
-`POST /v1/setup`) creates the first administrator, then `pyn login <name>`. See
-[first-run setup](https://docs.pynlab.cloud/server/latest/concepts/access/joining#first-run-setup) and [configuration](https://docs.pynlab.cloud/server/latest/configuration) for every
-environment variable.
+To build pyn from a checkout and start a server with a seeded demo, see
+[Build and run from a checkout](docs/architecture.md#build-and-run-from-a-checkout).
 
 ## Layout
 

@@ -339,7 +339,8 @@ jobs:
         working-directory: dist
         run: |
           shopt -s nullglob
-          sha256sum pyn-*.tar.gz pyn-*.zip > SHA256SUMS
+          cp ../scripts/install.sh install.sh
+          sha256sum pyn-*.tar.gz pyn-*.zip install.sh > SHA256SUMS
           cat SHA256SUMS
 
       - name: Attest the archives
@@ -348,6 +349,7 @@ jobs:
           subject-path: |
             dist/pyn-*.tar.gz
             dist/pyn-*.zip
+            dist/install.sh
 
       - name: Create GitHub Release
         run: |

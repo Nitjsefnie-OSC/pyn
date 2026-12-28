@@ -97,7 +97,7 @@ fn folders(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `path` as the disk spells it, if it is there.
-fn spelled(ws: &Workspace, path: &str) -> Option<String> {
+pub(crate) fn spelled(ws: &Workspace, path: &str) -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     for part in path.split('/') {
         out.push(stored_name(&ws.abs(&out.join("/")), part)?);

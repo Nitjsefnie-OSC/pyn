@@ -27,6 +27,8 @@ fn check(path: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .arg("--check-config")
         .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_BOOTSTRAP_FILE", path)
         .output()
         .unwrap()
@@ -87,6 +89,8 @@ fn start_with(text: &str) -> (std::process::ExitStatus, String) {
     let dir = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_BOOTSTRAP_FILE", file(dir.path(), text))
         .output()
@@ -155,6 +159,8 @@ async fn a_start_sets_the_server_up_and_the_credential_works_with_nothing_logged
     let log = dir.path().join("out.log");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_BOOTSTRAP_FILE", file(dir.path(), &good()))
         .stdout(File::create(&log).unwrap())

@@ -278,7 +278,7 @@ quickstart_local() {
   [[ -x $bin_dir/pyn-server && -x $bin_dir/pyn ]] || fail "no pyn-server and pyn in $bin_dir; run cargo build -p pyn-server -p pyn-vcs first"
   setup_token=$(openssl rand -hex 16)
   step "starting $bin_dir/pyn-server (in-memory)"
-  env -i PATH="$PATH" HOME="$work" PYN_ADDR=127.0.0.1:0 PYN_SETUP_TOKEN="$setup_token" "$bin_dir/pyn-server" >"$work/server.log" 2>&1 &
+  env -i PATH="$PATH" HOME="$work" PYN_ADDR=127.0.0.1:0 PYN_DATABASE_ALLOW_IN_MEMORY=true PYN_DATA_ALLOW_IN_MEMORY=true PYN_SETUP_TOKEN="$setup_token" "$bin_dir/pyn-server" >"$work/server.log" 2>&1 &
   server_pid=$!
   for _ in $(seq 1 "$ready_attempts"); do
     addr=$(sed -n 's/.*listening on \([0-9.]*:[0-9]*\).*/\1/p' "$work/server.log" | head -n 1)

@@ -126,7 +126,7 @@ only the server. An empty variable names nothing.
 
 | Command | On a git home |
 | --- | --- |
-| `pyn lock <path>` | Creates the lock and prints `locked <path>`. A path already locked fails and names the holder. `--base` is refused: a git repository has no revisions. |
+| `pyn lock <path>` | Creates the lock and prints `locked <path>`. A path already locked fails and names the holder. A path with `*`, `?` or `[` that is no file's name is refused, and a path that is neither tracked nor in the work tree is locked with a warning that names a file differing only in case. `--base` is refused: a git repository has no revisions. |
 | `pyn unlock <path> [--force]` | Looks the lock up by path and removes it (`unlocked <path>`). `--force` removes another user's lock and prints `removed <owner>'s lock on <path>`; the server needs `force_unlock` for it. `--reason` is a pyn server option and is refused (`129`): LFS has no reason field. |
 | `pyn locks [--mine]` | `--watch` is refused (it needs a pyn server). A table of `OWNER`, `LOCKED` and `PATH` for every lock; `--mine` lists the caller's own through `verify` (`LOCKED`, `PATH`) in this repository. |
 | `pyn edit <path>...` | Makes `lockable` files writable with no server and no lock, and says the lock is needed to publish; any other path is already writable. `add` and `commit` never checked locks on a git home, and the push check stays the LFS one: it refuses only files someone else holds (`lfs.locksverify`), it does not require your own lock. |

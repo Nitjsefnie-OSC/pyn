@@ -16,6 +16,7 @@ use pyn_gitwork::{Head, Pathspec, fs_path};
 use pyn_object::{ObjectId, fold_key};
 
 use super::{GitHome, lfs_net};
+use crate::lock_path;
 use crate::policy::{POLICY_PATH, Policy};
 use crate::{policy_lint, table, time};
 
@@ -160,10 +161,20 @@ pub(super) fn sync_readonly(git: &GitHome) {
 /// `pyn lock <path>`: takes the lock and makes a `lockable` file writable.
 pub fn lock(git: &GitHome, cwd: &Path, arg: &str) -> Result<()> {
     let path = git.ws.repo_prefix(cwd, arg)?;
+    let index = git.repo.read_index()?;
+    let tracked: Vec<_> = index
+        .entries
+        .iter()
+        .map(|e| String::from_utf8_lossy(&e.path))
+        .collect();
+    let tracked = tracked.iter().map(|p| p.as_ref());
+    let named = lock_path::find(Some(&git.ws), &path, tracked, || Ok(Some(&[])))?;
+    named.refuse_pattern(&path, arg)?;
     let mut client = open_client(git, None, None, true)?;
     let held = client.create_lock(&path, current_ref(git).as_deref())?;
     set_writable(git.repo.root()?, &held.path, true);
     println!("locked {}", held.path);
+    named.warn(&path);
     Ok(())
 }
 

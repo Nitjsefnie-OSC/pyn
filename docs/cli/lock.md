@@ -8,6 +8,8 @@ audience: user
 
 Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold.
 
+Takes file names, not patterns. A path with no file on the branch or in the workspace is locked with a warning.
+
 In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn server. `--repo` or `PYN_REPO` locks in that repository on a pyn server instead.
 
 Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.

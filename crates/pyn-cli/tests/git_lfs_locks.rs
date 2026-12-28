@@ -462,3 +462,19 @@ fn what_a_git_repository_cannot_do_for_want_of_a_server_has_one_json_code() {
         );
     }
 }
+
+#[test]
+fn a_lock_of_no_file_warns_and_a_pattern_is_refused() {
+    let r = Repo::seeded();
+    let o = r.pyn(&["lock", "art/*"]);
+    assert_ne!(o.code, 0);
+    assert!(r.srv.held().is_empty());
+    let o = r.ok(&["lock", "art/Hero.psd"]);
+    assert!(
+        o.err.contains("warning:") && o.err.contains("art/hero.psd"),
+        "{}",
+        o.err
+    );
+    r.write("art/new.psd", b"v1");
+    assert!(!r.ok(&["lock", "art/new.psd"]).err.contains("warning:"));
+}

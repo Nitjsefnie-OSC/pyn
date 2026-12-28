@@ -31,6 +31,11 @@ through, and the command then exits `128` naming how many were not done.
 Publishing the change (`pyn commit` and then `pyn push`; see [local commits](workspace.md#local-commits)) uploads the new content, creates the next revision and releases the lock;
 `pyn unlock <path>...` gives the lock up without committing.
 
+`pyn lock` takes file names. A path with `*`, `?` or `[` is refused unless a file has that very name. A path with no file on the
+branch or in the workspace is still locked, so a new file can be locked before it exists, but a warning on standard error says
+so, or names the file that differs from it only in case. A token that cannot read the branch's files gets no such warning, and
+can lock a name with those characters only when the file is in the workspace.
+
 ![The Locks tab of a repository: one lock on locked/castle.blend, held by qa-erin, mode Exclusive, taken 3 hours ago, with the time left on its lease, and filters for all, mine, expiring soon and stale locks.](../images/locks.png)
 
 *Every live lock in a repository, with its holder and how long the lease has left.*

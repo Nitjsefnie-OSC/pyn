@@ -234,9 +234,10 @@ moves into a bucket (and back) with [`pyn-server migrate-objects`](#moving-betwe
 ### Choosing the store
 
 The server picks its content store from the environment at start: `PYN_S3_BUCKET` selects the S3 store, otherwise
-`PYN_DATA_DIR` the filesystem store, otherwise memory (lost at restart). The two are exclusive: both set stops the server,
+`PYN_DATA_DIR` the filesystem store. With neither, the server does not start unless `PYN_DATA_ALLOW_IN_MEMORY=true` asks for
+memory (lost at restart). The two are exclusive: both set stops the server,
 because the data directory holds only objects, so there is nothing to keep there beside a bucket. An empty `PYN_DATA_DIR`
-counts as unset beside a bucket and stops the server without one, so that it never falls back to memory. The settings are in
+counts as unset beside a bucket and stops the server without one, whether or not memory was asked for. The settings are in
 [configuration](../configuration.md#s3-compatible-object-store). A versioned bucket needs a lifecycle rule that
 expires noncurrent versions, or deleted content stays ([bucket versioning](../deployment/backups.md#bucket-versioning)).
 Before serving, the server writes, reads back and deletes

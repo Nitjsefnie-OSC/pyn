@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -70,6 +71,7 @@ mod local_sync;
 mod local_tags;
 mod local_view;
 mod localfile;
+mod lock_path;
 mod lock_view;
 mod lock_watch;
 mod lockcheck;
@@ -590,6 +592,8 @@ enum Locking {
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
     /// Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold.
+    ///
+    /// Takes file names, not patterns. A path with no file on the branch or in the workspace is locked with a warning.
     ///
     /// In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn
     /// server. `--repo` or `PYN_REPO` locks in that repository on a pyn server instead.
@@ -3859,11 +3863,19 @@ fn run(cli: Cli) -> Result<()> {
             };
             let api = backend.pyn_server("lock")?;
             agents::refuse_read_only(api, "take locks")?;
-            each_path(&paths, "locked", |path| {
-                let path = rp(path)?;
-                let known = ws
+            let listing = OnceCell::new();
+            each_path(&paths, "locked", |arg| {
+                let path = rp(arg)?;
+                let state = ws.as_ref().and_then(|w| w.load_state().ok());
+                let named = lock_path::find(
+                    ws.as_ref(),
+                    &path,
+                    state.iter().flat_map(|s| s.keys().map(String::as_str)),
+                    || listed_once(&listing, || branch_files(api)),
+                )?;
+                named.refuse_pattern(&path, arg)?;
+                let known = state
                     .as_ref()
-                    .and_then(|w| w.load_state().ok())
                     .and_then(|s| s.get(&path).map(|k| k.revision));
                 // Whether pyn tracks the path, and the number it has there, which a shared version lacks.
                 let tracked = known.is_some();
@@ -3973,6 +3985,7 @@ fn run(cli: Cli) -> Result<()> {
                     })
                     .map_err(agents::reword)
                     .map_err(|e| held_by(api, &path, e))?;
+                named.warn(&path);
                 let mut extra = serde_json::json!({});
                 let mut said = l
                     .unmerged_changes
@@ -4881,6 +4894,39 @@ fn each_path(paths: &[String], done: &str, mut act: impl FnMut(&str) -> Result<(
         bail!("{failed} of {} paths not {done}", paths.len());
     }
     Ok(())
+}
+
+/// What `list` gives, asked for once; after a failed request the later paths go without a listing.
+fn listed_once(
+    cell: &OnceCell<Option<Vec<String>>>,
+    list: impl FnOnce() -> Result<Option<Vec<String>>>,
+) -> Result<Option<&[String]>> {
+    if cell.get().is_none() {
+        match list() {
+            Ok(files) => _ = cell.set(files),
+            Err(e) => {
+                _ = cell.set(None);
+                return Err(e);
+            }
+        }
+    }
+    Ok(cell.get().and_then(|files| files.as_deref()))
+}
+
+/// The paths that have a file on the branch, or on the default one if the server lacks it; none if not readable.
+fn branch_files(api: &client::Api) -> Result<Option<Vec<String>>> {
+    let files = match api.list_files() {
+        Err(e) if is_missing_branch(&e) => api.files_on(None),
+        files => files,
+    };
+    match files {
+        Ok(files) => {
+            let present = files.into_iter().filter(|f| f.content.is_some());
+            Ok(Some(present.map(|f| f.path).collect()))
+        }
+        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {

@@ -62,7 +62,7 @@ PROXY_PORT=$(free_port)
 GIT_PORT=$(free_port)
 mkdir -p "$WORK/data" "$WORK/git-root" "$WORK/config"
 PYN_ADDR=127.0.0.1:$SERVER_PORT PYN_SETUP_TOKEN=bench-setup-token-0123456789abcdef PYN_REGISTRATION=open \
-  PYN_EMAIL_VERIFICATION=false PYN_DATA_DIR="$WORK/data" PYN_ACCESS_LOG=false \
+  PYN_EMAIL_VERIFICATION=false PYN_DATA_DIR="$WORK/data" PYN_ACCESS_LOG=false PYN_DATABASE_ALLOW_IN_MEMORY=true \
   env -u PYN_DATABASE_URL -u PYN_CONFIG "$PYN_SERVER_BIN" >"$WORK/server.log" 2>&1 &
 PIDS+=($!)
 python3 "$HERE/git_http.py" "$GIT_PORT" "$WORK/git-root" &

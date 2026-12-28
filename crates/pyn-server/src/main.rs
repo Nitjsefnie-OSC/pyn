@@ -40,7 +40,7 @@ struct Stores {
     kind: &'static str,
 }
 
-/// PostgreSQL when `PYN_DATABASE_URL` is set, otherwise in-memory.
+/// PostgreSQL when `PYN_DATABASE_URL` is set, otherwise in-memory (only with `PYN_DATABASE_ALLOW_IN_MEMORY`).
 async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result<Stores> {
     Ok(match database {
         Some(db) => {
@@ -450,6 +450,18 @@ async fn main() -> anyhow::Result<()> {
         }
         None => (Arc::new(SystemClock), TimeSource::Database),
     };
+
+    if database.is_none() {
+        tracing::warn!(
+            "PYN_DATABASE_ALLOW_IN_MEMORY is on: repositories, accounts and locks are kept in memory and lost when the server stops"
+        );
+    }
+
+    if matches!(content_setting, ObjectStoreSetting::Memory) {
+        tracing::warn!(
+            "PYN_DATA_ALLOW_IN_MEMORY is on: file content is kept in memory and lost when the server stops"
+        );
+    }
 
     let Stores {
         meta,

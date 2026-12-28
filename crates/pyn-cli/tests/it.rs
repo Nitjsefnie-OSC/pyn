@@ -270,6 +270,7 @@ mod local_log;
 mod local_merge_restore;
 mod local_pick;
 mod local_read;
+mod lock_paths;
 // Driven by `/bin/sh` editor scripts.
 #[cfg(unix)]
 mod local_rebase;

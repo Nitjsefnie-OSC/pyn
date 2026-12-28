@@ -465,6 +465,20 @@ impl Settings {
             ObjectStoreSetting::from_env(var, |path| std::fs::read_to_string(path)),
         );
         let database = Self::parse_database(c);
+        let in_memory = c.switch("PYN_DATABASE_ALLOW_IN_MEMORY", false);
+        if database.is_none() && !in_memory {
+            c.fail(
+                "PYN_DATABASE_URL",
+                "PYN_DATABASE_URL is not set, so everything would be kept in memory and lost at the next restart; set it, or set PYN_DATABASE_ALLOW_IN_MEMORY=true for a throwaway server",
+            );
+        }
+        let data_in_memory = c.switch("PYN_DATA_ALLOW_IN_MEMORY", false);
+        if matches!(content, Some(ObjectStoreSetting::Memory)) && !data_in_memory {
+            c.fail(
+                "PYN_DATA_DIR",
+                "neither PYN_DATA_DIR nor PYN_S3_BUCKET is set, so file content would be kept in memory and lost at the next restart; set one, or set PYN_DATA_ALLOW_IN_MEMORY=true for a throwaway server",
+            );
+        }
         let instances = c
             .take("PYN_INSTANCES", number("PYN_INSTANCES", 1u32))
             .unwrap_or(1);

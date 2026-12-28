@@ -234,6 +234,9 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 - Stop every v0.4.7 server before v0.4.8 starts, with no rolling update or slot swap ([object record](#object-record)).
 - A database on another machine needs a verified certificate, or v0.4.8 refuses to start
   ([upgrading to a verified database certificate](#upgrading-to-a-verified-database-certificate)).
+- The server no longer starts without `PYN_DATABASE_URL`, or with neither `PYN_DATA_DIR` nor `PYN_S3_BUCKET`, unless
+  `PYN_DATABASE_ALLOW_IN_MEMORY=true` or `PYN_DATA_ALLOW_IN_MEMORY=true` asks for memory, for demos and tests only.
+  Content that a server held only in memory is lost when the old server stops.
 - A resumable upload that is open during the upgrade may start again from the beginning. Finished files are not affected.
 - Compose: remove any `PYN_DATA_DIR` from `.env` unless you use a bucket. v0.4.7 ignored it; now an empty value without a
   bucket stops the server, a path outside the `/data` volume fails (the container is read-only), and a folder under `/data`

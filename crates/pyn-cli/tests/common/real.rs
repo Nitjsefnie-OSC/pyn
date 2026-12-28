@@ -53,6 +53,8 @@ impl Server {
             .env("PYN_REGISTRATION", "open")
             .env("PYN_EMAIL_VERIFICATION", "false")
             .env_remove("PYN_DATABASE_URL")
+            .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+            .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
             .env_remove("PYN_DATA_DIR")
             .env_remove("PYN_CONFIG")
             .envs(vars.iter().copied())
@@ -195,6 +197,11 @@ impl Server {
             "alice",
             &["member", "set", "bob", "writer", "--repo", "alice/game"],
         );
+    }
+
+    /// What the server has logged so far.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.tmp.path().join("server.log")).unwrap()
     }
 
     pub fn source(&self) -> String {

@@ -154,7 +154,7 @@ cd ../pyn-web && npm ci && npm run dev    # http://localhost:5173, sign in as al
 The web app's component library is published on GitHub Packages, so `npm ci` needs a token with `read:packages`:
 `export NODE_AUTH_TOKEN=$(gh auth token)` first (see the `pyn-web` README).
 
-To run a release on your own machine, run the installer (`scripts/install.sh`) or follow [Getting started](https://docs.pynlab.cloud/server/latest/getting-started). For your own server from a checkout instead of the demo: `cp .env.example .env`, then `make run` (foreground, reads `.env`). A new
+To run a release on your own machine, run the installer (`scripts/install.sh`) or follow [Getting started](https://docs.pynlab.cloud/server/latest/getting-started). For your own server from a checkout instead of the demo: `cp .env.example .env`, then `make run` (foreground, reads `.env`; add `PYN_DATABASE_URL` and `PYN_DATA_DIR` there to keep what you do, as without them everything is in memory and lost on exit). A new
 server is uninitialised and prints a one-time setup token on stderr; `pyn setup <name> --setup-token <token>` (or
 `POST /v1/setup`) creates the first administrator, then `pyn login <name>`. See
 [first-run setup](https://docs.pynlab.cloud/server/latest/concepts/access/joining#first-run-setup) and [configuration](https://docs.pynlab.cloud/server/latest/configuration) for every

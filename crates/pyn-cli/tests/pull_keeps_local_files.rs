@@ -1718,10 +1718,15 @@ fn many_maps(branches: usize) -> (Env, PathBuf, Vec<String>) {
         .collect();
     let env = start();
     env.seed("alice", "Source/a.cpp", "one\n", None);
-    for map in &maps {
-        env.seed("bob", map, "first", None);
-    }
     let bob = clone_with(&env, "bob", &[]);
+    // A name with pattern characters is locked only once its file exists.
+    for map in &maps {
+        write(&bob, map, "first");
+        env.ok(&bob, "alice", &["lock", map]);
+        env.ok(&bob, "alice", &["add", map]);
+        env.ok(&bob, "alice", &["commit", "-m", "seed"]);
+        env.ok(&bob, "alice", &["push"]);
+    }
     for n in 0..branches {
         let name = format!("b{n:02}");
         env.ok(&bob, "alice", &["switch", "-c", &name, "main"]);

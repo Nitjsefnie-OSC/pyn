@@ -9,4 +9,4 @@ jobs:
   call:
     permissions:
       issues: write
-    uses: avalon-initiative/.github/.github/workflows/claim-issue.yml@caaad5b81328328425b06a079019f163d683d264 # main
+    uses: avalon-initiative/.github/.github/workflows/claim-issue.yml@1a73554106eaaef6e878caa15dc7d64b22afa3da # main

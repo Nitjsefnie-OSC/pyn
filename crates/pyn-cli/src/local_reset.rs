@@ -1,6 +1,7 @@
 //! `pyn reset` in a `local_store` workspace: drops unpublished local commits, keeping or discarding their changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Args};
@@ -10,7 +11,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::edit_base::MadeOn;
-use crate::git_home::Exits;
+use crate::git_home::{Exits, ResetKind};
 use crate::lines::Lines;
 use crate::local_merge::flat;
 use crate::local_refs::Reason;
@@ -44,7 +45,7 @@ pub struct ResetArgs {
     /// Git repository: reset, keeping files whose changes are not staged; stop if one would be overwritten.
     #[arg(long, overrides_with_all = MODES)]
     merge: bool,
-    /// Git repository: do not list the changes left unstaged.
+    /// Do not list the changes left unstaged (a workspace: only with paths, where it never does).
     #[arg(short, long)]
     pub(crate) quiet: bool,
     /// Choose the hunks to unstage, one at a time (a git repository only).
@@ -60,9 +61,10 @@ pub struct ResetArgs {
     pub(crate) no_recurse_submodules: bool,
 
     /// A revision (a workspace: HEAD, HEAD~N, a hash, a tag or `origin/<branch>` naming an unpublished local commit
-    /// or the last published one; in a repository with no server any commit); default HEAD. On a git repository, paths may follow it.
+    /// or the last published one; in a repository with no server any commit); default HEAD. Paths may follow it, in a
+    /// workspace only after the last commit.
     pub(crate) revs: Vec<String>,
-    /// Git repository: reset only the index entries of these paths.
+    /// Unstage these paths: reset only their index entries, and leave the branch and the files alone.
     #[arg(last = true)]
     pub(crate) paths: Vec<String>,
     #[command(flatten)]
@@ -99,8 +101,7 @@ impl ResetArgs {
         }
     }
 
-    pub(crate) fn kind(&self) -> crate::git_home::ResetKind {
-        use crate::git_home::ResetKind;
+    pub(crate) fn kind(&self) -> ResetKind {
         match () {
             _ if self.soft => ResetKind::Soft,
             _ if self.hard => ResetKind::Hard,
@@ -119,23 +120,108 @@ impl ResetArgs {
         self.soft || self.mixed || self.hard || self.keep || self.merge
     }
 
-    /// The one revision a workspace takes; git's other forms need a git repository.
-    fn commit(&self) -> Result<Option<&str>> {
-        if self.patch
-            || self.keep
-            || self.merge
-            || self.quiet
-            || self.recurse_submodules
-            || !self.paths.is_empty()
-            || self.revs.len() > 1
-        {
+    /// The revision (if named) and the paths a command line means, as git decides between them.
+    pub(crate) fn split(
+        &self,
+        is_commit: impl Fn(&str) -> bool,
+        exists: impl Fn(&str) -> bool,
+    ) -> Result<(Option<String>, Vec<String>)> {
+        let mut list = self.revs.clone();
+        if !self.paths.is_empty() || dashed() {
+            list.push("--".into());
+            list.extend(self.paths.iter().cloned());
+        }
+        let Some((first, after)) = list.split_first() else {
+            return Ok((None, Vec::new()));
+        };
+        if first == "--" {
+            return Ok((None, after.to_vec()));
+        }
+        if let Some((_, paths)) = after.split_first().filter(|(dash, _)| *dash == "--") {
+            return Ok((Some(first.clone()), paths.to_vec()));
+        }
+        if is_commit(first) {
+            if exists(first) {
+                bail!(
+                    "ambiguous argument '{first}': both revision and filename\n\
+                     Use '--' to separate paths from revisions, like this:\n\
+                     'pyn <command> [<revision>...] -- [<file>...]'"
+                );
+            }
+            return Ok((Some(first.clone()), after.to_vec()));
+        }
+        if !exists(first) {
             bail!(
-                "`--patch`, `--keep`, `--merge`, `-q`, paths and more than one revision need a git repository; \
-                 a workspace resets to one commit"
+                "ambiguous argument '{first}': unknown revision or path not in the working tree.\n\
+                 Use '--' to separate paths from revisions, like this:\n\
+                 'pyn <command> [<revision>...] -- [<file>...]'"
             );
         }
-        Ok(self.revs.first().map(String::as_str))
+        Ok((None, list))
     }
+
+    /// Whether the command only unstages paths, or is refused as ambiguous.
+    pub(crate) fn names_paths(&self) -> bool {
+        !self.paths.is_empty()
+            || self.revs.len() > 1
+            || (self.revs.first().filter(|_| !dashed()))
+                .is_some_and(|first| std::env::current_dir().is_ok_and(|cwd| on_disk(&cwd, first)))
+    }
+
+    /// [`Self::split`] in a workspace.
+    fn split_here(
+        &self,
+        ws: &Workspace,
+        store: Option<&LocalStore>,
+        cwd: &Path,
+    ) -> Result<(Option<String>, Vec<String>)> {
+        // One word that is nothing yet is refused as a commit, which names the forms there are.
+        let alone = self.paths.is_empty() && self.revs.len() == 1;
+        let is_commit = |name: &str| {
+            name == "HEAD"
+                || store.is_some_and(|s| local_switch::resolve(s, ws, name).is_ok())
+                || (alone && !on_disk(cwd, name))
+        };
+        self.split(is_commit, |name| on_disk(cwd, name))
+    }
+}
+
+/// Whether `--` was typed, which the parser does not tell when nothing follows it.
+fn dashed() -> bool {
+    std::env::args_os().any(|a| a == "--")
+}
+
+fn on_disk(cwd: &Path, name: &str) -> bool {
+    std::fs::symlink_metadata(cwd.join(name)).is_ok()
+}
+
+/// `pyn reset [HEAD] <path>...`: takes the paths out of the staged changes, as `pyn restore --staged` does.
+fn unstage(
+    (ws, store, cwd): (&Workspace, Option<&LocalStore>, &Path),
+    args: &ResetArgs,
+    rev: Option<&str>,
+    paths: &[String],
+) -> Result<()> {
+    let kind = args.kind();
+    if kind != ResetKind::Mixed {
+        bail!("Cannot do {} reset with paths.", kind.word());
+    }
+    let tip = |s: &LocalStore| s.tip(&branch::name(Some(ws)));
+    if let Some(rev) = rev.filter(|r| *r != "HEAD")
+        && !store.is_some_and(|s| {
+            local_switch::resolve(s, ws, rev)
+                .is_ok_and(|id| tip(s).is_ok_and(|tip| tip == Some(id)))
+        })
+    {
+        bail!(
+            "{rev} is not the last commit, and taking the staged content of paths from another one needs a git \
+             repository; `pyn reset -- <path>` unstages a path"
+        );
+    }
+    if args.mixed() {
+        eprintln!("warning: --mixed with paths is deprecated; use 'pyn reset -- <paths>' instead.");
+    }
+    staging::unstage(ws, cwd, paths, false)
 }
 
 #[derive(PartialEq, Eq)]
@@ -200,7 +286,8 @@ fn pick(
         }
         None => local_switch::resolve(store, ws, text).map_err(|_| {
             anyhow::anyhow!(
-                "{text} is not a commit; use HEAD, HEAD~N, a commit hash, a tag or origin/<branch>"
+                "{text} is not a commit; use HEAD, HEAD~N, a commit hash, a tag or origin/<branch>, or \
+                 `pyn reset -- <path>` to unstage a path"
             )
         })?,
     };
@@ -292,7 +379,22 @@ fn brought_in(
     Ok((kept, unknown))
 }
 
-pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<()> {
+pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs) -> Result<()> {
+    if args.patch || args.keep || args.merge || args.recurse_submodules {
+        bail!(
+            "`--patch`, `--keep`, `--merge` and `--recurse-submodules` need a git repository; a workspace resets to one \
+             commit, or unstages paths"
+        );
+    }
+    let store = LocalStore::open(ws);
+    let (commit, paths) = args.split_here(ws, store.as_ref(), cwd)?;
+    if !paths.is_empty() {
+        return unstage((ws, store.as_ref(), cwd), &args, commit.as_deref(), &paths);
+    }
+    if args.quiet {
+        bail!("`pyn reset -q` needs paths or a git repository");
+    }
+    let commit = commit.as_deref();
     merging::refuse_during_merge(ws, "reset")?;
     if args.soft && !crate::unmerged::recorded(ws)?.is_empty() {
         return Err(Exits(
@@ -301,14 +403,13 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         )
         .into());
     }
-    let commit = args.commit()?;
     let kind = match (args.soft, args.hard) {
         (true, _) => Kind::Soft,
         (_, true) => Kind::Hard,
         _ => Kind::Mixed,
     };
     let branch = branch::name(Some(ws));
-    let Some(store) = LocalStore::open(ws) else {
+    let Some(store) = store else {
         bail!(
             "`pyn reset` works on the local commits of a workspace that keeps them; `pyn migrate` converts an older one"
         );

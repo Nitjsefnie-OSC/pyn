@@ -18,8 +18,8 @@ pyn reset [OPTIONS] [REVS]... [-- <PATHS>...]
 
 ## Arguments
 
-- `[<REVS>...]`: A revision (a workspace: HEAD, HEAD~N, a hash, a tag or `origin/<branch>` naming an unpublished local commit or the last published one; in a repository with no server any commit); default HEAD. On a git repository, paths may follow it.
-- `[<PATHS>...]`: Git repository: reset only the index entries of these paths.
+- `[<REVS>...]`: A revision (a workspace: HEAD, HEAD~N, a hash, a tag or `origin/<branch>` naming an unpublished local commit or the last published one; in a repository with no server any commit); default HEAD. Paths may follow it, in a workspace only after the last commit.
+- `[<PATHS>...]`: Unstage these paths: reset only their index entries, and leave the branch and the files alone.
 
 ## Options
 
@@ -28,7 +28,7 @@ pyn reset [OPTIONS] [REVS]... [-- <PATHS>...]
 - `--hard`: Reset the index and the files, discarding local changes.
 - `--keep`: Git repository: reset, but stop if a file with local changes would be overwritten.
 - `--merge`: Git repository: reset, keeping files whose changes are not staged; stop if one would be overwritten.
-- `-q, --quiet`: Git repository: do not list the changes left unstaged.
+- `-q, --quiet`: Do not list the changes left unstaged (a workspace: only with paths, where it never does).
 - `-p, --patch`: Choose the hunks to unstage, one at a time (a git repository only).
 - `--yes`: Workspace: skip the typed confirmation of --hard.
 - `--recurse-submodules`: Update the checked-out submodules to the commits the result records (a git repository only).

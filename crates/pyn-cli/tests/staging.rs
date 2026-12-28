@@ -1,5 +1,5 @@
 //! Staging in a workspace of a pyn server: `add`, `commit` of the staged set as one commit, `restore --staged`,
-//! `diff --cached`, the staged column of `status`, and the exclusive-lock check at `add`.
+//! `reset <path>`, `diff --cached`, the staged column of `status`, and the exclusive-lock check at `add`.
 
 #![cfg(unix)]
 
@@ -181,6 +181,156 @@ fn restore_staged_takes_a_path_back_out_and_leaves_the_file_alone() {
         err.trim(),
         "nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`"
     );
+}
+
+/// The expected states are those of git 2.47 after the same commands.
+#[test]
+fn reset_of_a_path_unstages_it_as_in_git() {
+    const PATHS: [&str; 5] = [
+        "Source/a.cpp",
+        "Source/b.cpp",
+        "Source/gone.cpp",
+        "Source/new.cpp",
+        "notes.txt",
+    ];
+    const STAGED: [&str; 5] = ["M ", "M ", "D ", "A ", "M "];
+    const NOTES_OUT: [&str; 5] = ["M ", "M ", "D ", "A ", " M"];
+    let env = start();
+    for path in [
+        "Source/a.cpp",
+        "Source/b.cpp",
+        "Source/gone.cpp",
+        "notes.txt",
+    ] {
+        env.seed("alice", path, "one", None);
+    }
+    let kept = env.dir("kept");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), kept.to_str().unwrap()],
+    );
+    for (ws, store) in [
+        (pyn_git::canonicalize(&kept).unwrap(), true),
+        (clone(&env), false),
+    ] {
+        for path in [
+            "Source/a.cpp",
+            "Source/b.cpp",
+            "Source/new.cpp",
+            "notes.txt",
+        ] {
+            write(&ws, path, "two");
+        }
+        std::fs::remove_file(ws.join("Source/gone.cpp")).unwrap();
+        let status = || {
+            let mut lines: Vec<String> = env
+                .ok(&ws, "alice", &["status", "--porcelain"])
+                .lines()
+                .map(str::to_string)
+                .collect();
+            lines.sort_by_key(|l| l[3..].to_string());
+            lines
+        };
+        let rows = |states: [&str; 5]| -> Vec<String> {
+            let row = |(state, path): (&str, &str)| format!("{state} {path}");
+            states.into_iter().zip(PATHS).map(row).collect()
+        };
+        let mut unstages: Vec<(&[&str], [&str; 5])> = vec![
+            (&["notes.txt"], NOTES_OUT),
+            (&["--", "notes.txt"], NOTES_OUT),
+            (&["HEAD", "notes.txt"], NOTES_OUT),
+            (&["HEAD", "--", "notes.txt"], NOTES_OUT),
+            (&["-q", "notes.txt"], NOTES_OUT),
+            (&["--mixed", "notes.txt"], NOTES_OUT),
+            (&["Source"], [" M", " M", " D", "??", "M "]),
+            (
+                &["--", ":(glob)Source/?.cpp"],
+                [" M", " M", "D ", "A ", "M "],
+            ),
+            (&["--", "Source/gone.cpp"], ["M ", "M ", " D", "A ", "M "]),
+            (&["Source/new.cpp"], ["M ", "M ", "D ", "??", "M "]),
+            (
+                &["notes.txt", "Source/a.cpp"],
+                [" M", "M ", "D ", "A ", " M"],
+            ),
+            (&["--", "nothing"], STAGED),
+        ];
+        if store {
+            unstages.push((&["main", "--", "notes.txt"], NOTES_OUT));
+        }
+        let log = env.ok(&ws, "alice", &["log", "--commits"]);
+        for (args, states) in unstages {
+            env.ok(&ws, "alice", &["add", "Source", "notes.txt"]);
+            assert_eq!(status(), rows(STAGED), "store {store}, before {args:?}");
+            env.ok(&ws, "alice", &[&["reset"][..], args].concat());
+            assert_eq!(status(), rows(states), "store {store}, {args:?}");
+        }
+        env.ok(&ws, "alice", &["add", "Source", "notes.txt"]);
+        for (args, why) in [
+            (&["nothing", "notes.txt"][..], "unknown revision or path"),
+            (&["Source/gone.cpp"], ""),
+            (
+                &["--hard", "--yes", "notes.txt"],
+                "Cannot do hard reset with paths.",
+            ),
+            (&["--soft", "notes.txt"], "Cannot do soft reset with paths."),
+            (
+                &["HEAD~1", "--", "notes.txt"],
+                "HEAD~1 is not the last commit",
+            ),
+        ] {
+            let out = env.run(&ws, "alice", &[&["reset"][..], args].concat());
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(128),
+                "store {store}, {args:?}: {err}"
+            );
+            assert!(err.contains(why), "store {store}, {args:?}: {err}");
+            assert_eq!(status(), rows(STAGED), "store {store}, {args:?}");
+        }
+        assert_eq!(env.ok(&ws, "alice", &["log", "--commits"]), log);
+        assert_eq!(
+            std::fs::read_to_string(ws.join("notes.txt")).unwrap(),
+            "two"
+        );
+        if store {
+            write(&ws, "main", "a file named as the branch");
+            let err = env.fails(&ws, "alice", &["reset", "main"]);
+            assert!(err.contains("both revision and filename"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn unstaging_a_path_a_stash_left_unmerged_resolves_it() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one\n", None);
+    for (name, unstage) in [
+        ("reset", &["reset", "Source/a.cpp"][..]),
+        ("restore", &["restore", "--staged", "Source/a.cpp"]),
+    ] {
+        let ws = env.dir(name);
+        env.ok(
+            &env.dir("home"),
+            "alice",
+            &["clone", &env.source(REPO), ws.to_str().unwrap()],
+        );
+        let ws = pyn_git::canonicalize(&ws).unwrap();
+        write(&ws, "Source/a.cpp", "mine\n");
+        env.ok(&ws, "alice", &["stash"]);
+        write(&ws, "Source/a.cpp", "theirs\n");
+        env.ok(&ws, "alice", &["commit", "-am", "theirs"]);
+        env.fails(&ws, "alice", &["stash", "pop"]);
+        let status = || env.ok(&ws, "alice", &["status", "--porcelain"]);
+        assert_eq!(status(), "UU Source/a.cpp\n", "{name}");
+        let conflict = std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap();
+        env.ok(&ws, "alice", unstage);
+        assert_eq!(status(), " M Source/a.cpp\n", "{name}");
+        let after = std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap();
+        assert_eq!(after, conflict, "{name}");
+    }
 }
 
 #[test]

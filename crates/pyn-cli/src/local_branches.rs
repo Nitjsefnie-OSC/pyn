@@ -25,7 +25,7 @@ const REMOTES: &str = "refs/remotes/origin/";
 /// branch is called that.
 pub(crate) const RENAMING: &str = "refs/renaming/";
 
-/// The last fetched tips of the server's branches deleted from here, by the repository they were deleted in
+/// The last fetched tips of the server's branches deleted from here or made again without them, by their repository
 /// ([`deleted_refs`]) and their id: that repository keeps their commits.
 pub(crate) const DELETED: &str = "refs/deleted/";
 
@@ -36,7 +36,7 @@ pub fn set_connected(server: &str, repo: &str) {
     let _ = CONNECTED.set(format!("{server}/{repo}"));
 }
 
-/// Where the tips deleted in the repository of this run are kept; what another one has says nothing about it.
+/// Where such tips of the repository of this run are kept; what another one has says nothing about it.
 pub(crate) fn deleted_refs() -> Result<Option<String>> {
     let Some(address) = CONNECTED.get() else {
         return Ok(None);

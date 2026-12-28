@@ -1762,12 +1762,8 @@ fn require_locks<'a>(
         }
     };
     let command = op.command();
-    // A deleted branch is pushed again only on top of the last commit fetched from it.
-    let holds_fetched = |at| store.reaches(tip, &at);
-    let pushable = local != DETACHED
-        && (has_branch || store.published(local)?.map_or(Ok(true), holds_fetched)?);
     let publish = match start {
-        _ if !pushable => String::new(),
+        _ if local == DETACHED => String::new(),
         Some(at) => {
             let to = api.branch.as_deref().unwrap_or(local);
             let steps = publish_start(store, (local, to), true, &at)?;

@@ -325,7 +325,8 @@ impl LocalStore {
     }
 
     /// Whether the server has the fetched `branch`, and its commit that a push of `tip` to it builds on: the branch's tip
-    /// as last fetched, or for a branch the server lacks, new or deleted there, its newest commit on the first-parent line.
+    /// as last fetched, or where it was made again without it; for a branch the server lacks, new or deleted there, its
+    /// newest commit on the first-parent line.
     pub(crate) fn base_on_server(
         &self,
         api: &Api,
@@ -337,26 +338,33 @@ impl LocalStore {
             None => None,
         };
         // A deletion made elsewhere leaves the remote-tracking ref.
-        if let (Some(branch), Some(_)) = (branch, fetched)
-            && branch::find(api, branch)?.is_some()
+        if let (Some(branch), Some(at)) = (branch, fetched)
+            && let Some(found) = branch::find(api, branch)?
         {
-            return Ok((true, fetched));
+            let now = found.commit.as_deref().map(parse_id).transpose()?;
+            // Made again at a commit without the fetched ones, which a push moves forward from there.
+            let at = match now {
+                Some(now) if self.has(&now)? && !self.reaches(now, &at)? => now,
+                _ => at,
+            };
+            return Ok((true, Some(at)));
         }
         let start = match self.first_parents(Some(tip), &self.on_server()?)? {
             None => Some(tip),
             Some(line) => line.base,
         };
-        let Some(start) = start else {
-            return Ok((false, None));
-        };
-        Ok(match fetched {
-            // Commits of the deleted branch that are not on the line must not be left out.
-            Some(at) if !self.reaches(start, &at)? => (false, Some(at)),
-            _ => (false, Some(start)),
-        })
+        Ok((false, start))
     }
 
-    /// Every commit of a remote-tracking branch, or of one deleted from here in the repository of this run, which
+    /// Keeps `at`, which no branch of the server leads to any more, as one of the commits the server holds.
+    fn keep_deleted(&self, at: &ObjectId) -> Result<()> {
+        match deleted_refs()? {
+            Some(deleted) => self.put_quietly(&format!("{deleted}{at}"), Expect::Any, at),
+            None => Ok(()),
+        }
+    }
+
+    /// Every commit of a remote-tracking branch, or of an earlier tip kept for the repository of this run, which
     /// therefore holds it.
     pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
         let mut tips = self.remote_heads()?;
@@ -580,7 +588,7 @@ impl LocalStore {
                     bail!("the server's head {head} was not among the commits it sent");
                 }
                 let fetched = self.fetched(previous, head)?;
-                self.move_ref(&tracking_ref(&branch), Expect::Any, head, fetched)?;
+                self.track(&branch, previous, head, fetched)?;
                 if branch == current && refs.resolve(&local_ref(&branch))?.is_none() {
                     refs.set_symbolic("HEAD", &local_ref(&branch))?;
                     let cloned = Reason::new(head, &self.recorder.origin);
@@ -596,6 +604,22 @@ impl LocalStore {
     /// Moves the remote-tracking ref of `branch` to the head a push gave it.
     fn pushed(&self, branch: &str, head: &ObjectId) -> Result<()> {
         let reason = Reason::new(head, "update by push");
+        self.track(branch, self.remote_tip(branch)?, head, reason)
+    }
+
+    /// Moves the remote-tracking ref of `branch` from `previous` to `head`, and keeps a tip that `head` does not hold.
+    fn track(
+        &self,
+        branch: &str,
+        previous: Option<ObjectId>,
+        head: &ObjectId,
+        reason: Reason,
+    ) -> Result<()> {
+        if let Some(previous) = previous
+            && !self.reaches(*head, &previous)?
+        {
+            self.keep_deleted(&previous)?;
+        }
         self.move_ref(&tracking_ref(branch), Expect::Any, head, reason)
     }
 
@@ -655,6 +679,7 @@ impl LocalStore {
     )> {
         let (mut blobs, mut commits, mut trees) = (Vec::new(), Vec::new(), Vec::new());
         let (mut seen_blobs, mut seen_trees) = (HashSet::new(), HashSet::new());
+        let mut on_server = None;
         for id in &outgoing.order {
             let commit = self.repo().commit(id)?;
             let before = self.tree_of(commit.parents.first().copied())?;
@@ -678,6 +703,15 @@ impl LocalStore {
                 }
                 if merged_in.get(&change.path) == Some(&entry) {
                     continue;
+                }
+                // A fetch brings the files of a branch's tip alone; the server has those of the commits before it.
+                if !self.has(&entry.id)? {
+                    if on_server.is_none() {
+                        on_server = Some(self.on_server()?);
+                    }
+                    if on_server.as_ref().is_some_and(|held| held.contains(id)) {
+                        continue;
+                    }
                 }
                 if seen_blobs.insert(entry.id) {
                     blobs.push((entry.id, path));
@@ -757,8 +791,7 @@ impl LocalStore {
         writes: &[Written],
         at: Option<ObjectId>,
     ) -> Result<HashSet<String>> {
-        let remotes = self.remote_heads()?.into_iter().map(|(_, id)| id).collect();
-        let stored = self.reach(remotes)?;
+        let stored = self.on_server()?;
         let mut live = self.file_keys(at)?;
         live.extend(self.file_keys(outgoing.base)?);
         let mut changed = HashSet::new();
@@ -1484,7 +1517,7 @@ pub(crate) fn lock_once_published(
         let mode = BranchStart::at(backend, &start)?.mode(path);
         Ok(mode == Some(api::Mode::Exclusive))
     };
-    if !store.reaches(tip, &start)? || !(stale || exclusive()?) {
+    if !(stale || exclusive()?) {
         return Ok(None);
     }
     let end = match merging::load(ws)?.and_then(|merge| merge.local) {
@@ -2138,9 +2171,7 @@ pub fn delete_remote(
                 .query(&[("force", true)]),
         )?;
         if let (Some(store), Some(at)) = (store, fetched) {
-            if let Some(deleted) = deleted_refs()? {
-                store.put_quietly(&format!("{deleted}{at}"), Expect::Any, &at)?;
-            }
+            store.keep_deleted(&at)?;
             store
                 .repo()
                 .refs()
@@ -2185,6 +2216,11 @@ fn push_branch(
     let api = backend.pyn_server("push")?;
     let (has_branch, published) = store.base_on_server(api, Some(branch), tip)?;
     let on_server = published.filter(|_| has_branch);
+    if let Some(now) = &on_server
+        && store.remote_tip(branch)? != Some(*now)
+    {
+        store.pushed(branch, now)?;
+    }
     let takes_sides = || {
         let api = backend.pyn_server("push").ok();
         api.and_then(packed::capabilities)

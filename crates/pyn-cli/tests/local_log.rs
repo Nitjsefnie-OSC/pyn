@@ -277,7 +277,8 @@ fn log_ref_keeps_what_the_server_has_by_the_name() {
         assert!(!kept.contains("local"), "{form:?}: {kept}");
     }
 
-    // The store has this commit, but nothing there says that the server has it: the branch is another one by now.
+    // The store has this commit, but nothing there says that the server has it: the branch is another one by now, and the
+    // note that the fetch keeps of its earlier tip is lost.
     env.ok(&ws, "alice", &["switch", "-c", "moved"]);
     commit(&env, &ws, "Source/b.cpp", "two", "moved");
     env.ok(&ws, "alice", &["push", "-u", "origin", "moved"]);
@@ -288,6 +289,7 @@ fn log_ref_keeps_what_the_server_has_by_the_name() {
         env.ok(&env.dir("seed"), "alice", &args);
     }
     env.ok(&ws, "alice", &["fetch"]);
+    std::fs::remove_dir_all(ws.join(".pyn/local_only/store/refs/deleted")).unwrap();
     env.take_requests();
     env.ok(&ws, "alice", &["log", id]);
     let asked = env.take_requests();

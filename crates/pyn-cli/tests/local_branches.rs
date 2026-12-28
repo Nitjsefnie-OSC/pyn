@@ -567,19 +567,25 @@ fn a_branch_made_again_on_another_line_takes_a_merge_of_it() {
 /// The server has the commits already, so what they add is no new file for the push.
 #[test]
 fn a_branch_made_again_needs_the_lock_of_an_exclusive_file_its_commits_change() {
-    let path = "Content/new.umap";
-    let (env, ws) = seeded();
-    std::fs::create_dir_all(ws.join("Content")).unwrap();
-    two_commits_on_feature(&env, &ws, path, false);
-    make_feature_again(&env, &ws);
+    for path in ["Content/new.umap", "Content/old.umap"] {
+        let env = start();
+        env.seed("alice", "Source/a.cpp", "one", None);
+        env.seed("alice", "Content/old.umap", "zero", None);
+        let ws = cloned(&env, "ws");
+        if ws.join(path).exists() {
+            env.ok(&ws, "alice", &["lock", path]);
+        }
+        two_commits_on_feature(&env, &ws, path, false);
+        make_feature_again(&env, &ws);
 
-    let refused = env.fails(&ws, "alice", &["push"]);
-    assert!(refused.contains("pyn lock"), "{refused}");
-    assert!(refused.contains(path), "{refused}");
-    env.ok(&ws, "alice", &["lock", path]);
-    env.ok(&ws, "alice", &["push"]);
-    let tip = git(&ws, &["rev-parse", "feature"]);
-    assert_eq!(head_of_feature(&env), tip.trim());
+        let refused = env.fails(&ws, "alice", &["push"]);
+        assert!(refused.contains("pyn lock"), "{refused}");
+        assert!(refused.contains(path), "{refused}");
+        env.ok(&ws, "alice", &["lock", path]);
+        env.ok(&ws, "alice", &["push"]);
+        let tip = git(&ws, &["rev-parse", "feature"]);
+        assert_eq!(head_of_feature(&env), tip.trim(), "{path}");
+    }
 }
 
 #[test]

@@ -38,19 +38,23 @@ jobs:
       if: always()
       shell: bash
       env:
-        PYN_DEV_AUTH: 'true'
         PYN_DATABASE_ALLOW_IN_MEMORY: 'true'
         PYN_DATA_ALLOW_IN_MEMORY: 'true'
         PYN_ADDR: 127.0.0.1:18099
         PYN_SERVER: http://127.0.0.1:18099
-        PYN_USER: alice
+        PYN_REGISTRATION: open
+        PYN_EMAIL_VERIFICATION: 'false'
       run: |
         set +e -uo pipefail
         w=$(mktemp -d); bin=$PWD/target/debug
+        export PYN_SETUP_TOKEN=probe-setup-token-$RANDOM$RANDOM
         export PYN_CONFIG_DIR=$w/config
         (cd "$w" && exec "$bin/pyn-server") > "$w/server.log" 2>&1 &
         for _ in $(seq 60); do curl -sf -m 5 "$PYN_SERVER/healthz" > /dev/null && break; sleep 1; done
         curl -sf -m 5 "$PYN_SERVER/healthz" > /dev/null || { cat "$w/server.log"; exit 1; }
+        for args in "setup root --registration open" "register alice" "login alice"; do
+          echo probe-password-1234 | "$bin/pyn" $args --password-stdin > /dev/null || echo "failed: $args"
+        done
         for t in tty plain; do
           mkdir "$w/$t"; cd "$w/$t"; git init -q -b main
           git config user.name A; git config user.email a@example.com

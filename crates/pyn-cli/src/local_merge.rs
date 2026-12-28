@@ -1703,7 +1703,7 @@ fn concludes_unlocked(
         // Without the server the push is what tells.
         if same.iter().any(sent)
             && let Some(tip) = heads.first()
-            && on(tip).is_ok_and(|(has_branch, _)| !has_branch)
+            && on(tip).is_ok_and(|(found, _)| found.is_none())
         {
             same.retain(|path| !sent(path));
         }
@@ -1726,7 +1726,8 @@ fn require_locks<'a>(
     }
     let api = backend.pyn_server("commit")?;
     let tip = op.tip.as_deref().map_or(Ok(orig), id_of)?;
-    let (has_branch, base) = store.base_on_server(api, api.branch.as_deref(), tip)?;
+    let (found, base) = store.base_on_server(api, api.branch.as_deref(), tip)?;
+    let has_branch = found.is_some();
     let branch = api.branch.as_deref().filter(|_| has_branch);
     let start = base.filter(|_| !has_branch && local != DETACHED);
     let begun = start.map(|at| BranchStart::at(backend, &at)).transpose()?;
@@ -1762,12 +1763,8 @@ fn require_locks<'a>(
         }
     };
     let command = op.command();
-    // A deleted branch is pushed again only on top of the last commit fetched from it.
-    let holds_fetched = |at| store.reaches(tip, &at);
-    let pushable = local != DETACHED
-        && (has_branch || store.published(local)?.map_or(Ok(true), holds_fetched)?);
     let publish = match start {
-        _ if !pushable => String::new(),
+        _ if local == DETACHED => String::new(),
         Some(at) => {
             let to = api.branch.as_deref().unwrap_or(local);
             let steps = publish_start(store, (local, to), true, &at)?;

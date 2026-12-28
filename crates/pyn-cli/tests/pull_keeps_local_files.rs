@@ -1997,6 +1997,66 @@ fn a_map_whose_number_a_restored_server_gave_out_again_is_not_replaced_unasked()
 }
 
 #[test]
+fn a_commit_made_on_a_lost_map_does_not_replace_the_new_one_once_another_branch_has_it() {
+    let walk = |first: &[&str], how: &str| {
+        let case = format!("{first:?}, {how}");
+        let (env, ws) = restored_server(2);
+        env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        // Nothing is edited here, so this may bring Bob's map. It has the number of the lost one that hers was made on.
+        env.ok(&ws, "alice", first);
+        assert_eq!(read(&ws, MAP), "bob", "{case}");
+        if first[0] == "lock" {
+            // The branch does not have Bob's map yet, and hers does not build on it, so it stays until the branch does.
+            let out = env.run(&ws, "alice", &["switch", "backup"]);
+            assert!(!out.status.success(), "{case}");
+            assert_eq!(read(&ws, MAP), "bob", "{case}");
+            env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        }
+
+        env.ok(&ws, "alice", &["switch", "backup"]);
+        assert_eq!(read(&ws, MAP), "mine", "{case}");
+        let upstream = "--set-upstream-to=origin/main";
+        env.ok(&ws, "alice", &["branch", upstream, "backup"]);
+        let out = env.run(&ws, "alice", &["pull", how]);
+        assert!(!out.status.success(), "{case}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        assert_eq!(read(&ws, MAP), "mine", "{case}");
+        let out = env.run(&ws, "alice", &["push"]);
+        assert!(!out.status.success(), "{case}");
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for first in [&["pull", "--no-rebase"][..], &["lock", MAP]] {
+            for how in ["--no-rebase", "--rebase"] {
+                scope.spawn(move || walk(first, how));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_commit_made_on_the_new_map_of_a_number_given_out_again_can_be_pushed() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+    commit(&env, &ws, MAP, "mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "-c", "newer", "origin/main"]);
+    assert_eq!(read(&ws, MAP), "bob");
+    commit(&env, &ws, MAP, "bob, then mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+
+    env.ok(&ws, "alice", &["switch", "newer"]);
+    let upstream = "--set-upstream-to=origin/main";
+    env.ok(&ws, "alice", &["branch", upstream, "newer"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+}
+
+#[test]
 fn the_side_a_pull_asks_for_is_kept_when_a_restored_server_gave_the_number_out_again() {
     let walk = |revision: u64, side: &str, staged: bool| {
         let case = format!("r{revision}, {side}, staged {staged}");

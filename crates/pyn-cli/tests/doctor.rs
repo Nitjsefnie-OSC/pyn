@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::{Env, start_uninitialised, start_with_clock};
 use pyn_core::ManualClock;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery";
 const SETUP: &str = "setup-token-0123456789";
@@ -505,4 +505,32 @@ fn an_address_or_path_that_is_also_a_word_leaves_other_text_alone() {
     assert_eq!(out["server"]["url"], "(not shown)");
     let message = check(&out, "server")["message"].as_str().unwrap();
     assert!(message.contains("pyn can use"), "{message}");
+}
+
+#[test]
+fn the_name_of_a_file_is_printed_whole_beside_an_address_with_a_path_like_it() {
+    let env = common::start();
+    let home = env.dir("home");
+    // Answers every request of the command at once.
+    let answer = json!({
+        "version": env!("CARGO_PKG_VERSION"), "local_commits": true,
+        "id": "1", "user_id": "1", "user": "alice", "permissions": ["read"], "can_delete": false,
+        "default_mode": "shared", "rules": [], "source": "initial",
+        "warning": ".pyn/pyn.toml is invalid: line 1",
+        "locks": [{
+            "owner": "alice", "name": "pyn", "path": "crates/pyn-cli/pyn/x",
+            "acquired_at": "2026-01-01T00:00:00Z", "expires_at": "2026-01-01T08:00:00Z",
+        }],
+        "next_after": null,
+    });
+    let server = format!("{}/pyn", echoing("alice/pyn", &answer.to_string()));
+    let args = ["--server", server.as_str(), "--repo", "alice/pyn"];
+    let out = doctor(|a| env.run(&home, "alice", a), &args, 1, &[]);
+    for (id, name) in [
+        ("policy", ".pyn/pyn.toml is invalid"),
+        ("locks", "crates/pyn-cli/pyn/x in alice/pyn"),
+    ] {
+        let message = check(&out, id)["message"].as_str().unwrap();
+        assert!(message.contains(name), "{id}: {message}");
+    }
 }

@@ -1430,8 +1430,9 @@ pub(crate) fn put_back(
         let held: BTreeSet<&str> = s.iter().map(|e| e.path.as_str()).collect();
         (chosen, gone) = chosen.into_iter().partition(|p| held.contains(p.as_str()));
     }
-    let locks = api.list_locks()?;
-    let me = backend.whoami()?;
+    // The locks only decide what is read-only, so what the local store holds comes back without the server too.
+    let locks = api.list_locks().unwrap_or_default();
+    let me = backend.whoami().unwrap_or_default();
     let mut targets = Vec::new();
     for path in &chosen {
         let (entry, revision, incoming) = match &snap {

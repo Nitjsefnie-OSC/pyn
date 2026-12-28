@@ -185,7 +185,8 @@ Sign-in sessions are not logged. The log is kept per repository, and a token's e
 
 Any revision of a file can be fetched read-only, without a lock: `pyn get <path> --rev N`.
 
-Making an older revision the working version again is a **restore**: `pyn restore <path> <revision>` (or
+`pyn restore <path>...` puts files back to what is staged, else to the last commit, as in git.
+Making an older revision the working version again is a **restore** too: `pyn restore <path> <revision>` (or
 `pyn restore --source <revision> <path>`). The revision is written as listings print it (`r2`) or as the bare number (`2`), as
 for `pyn get --rev` and `--base` (`pyn commit --base` also takes a commit id). Only an exclusive file has revisions to
 restore; one of its versions that has no number is restored by commit (`--source <commit>`). For a shared one in a workspace,

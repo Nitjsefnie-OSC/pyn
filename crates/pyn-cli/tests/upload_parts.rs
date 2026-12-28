@@ -6,7 +6,7 @@ use crate::common;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use common::{Env, REPO, start, start_without_packed};
+use common::{Env, REPO, start, start_empty, start_without_packed, start_without_packed_objects};
 use pyn_testkit::front::Seen;
 
 pub(crate) const MIB: usize = 1 << 20;
@@ -189,4 +189,146 @@ fn a_push_request_refused_by_a_front_points_at_the_part_size() {
     env.ok(&ws, "alice", &["push"]);
     let seen = env.front.take();
     assert!(largest(&seen) <= 4 * MIB, "{seen:?}");
+}
+
+/// A git repository made by pyn with one commit of `files`.
+fn git_home(env: &Env, name: &str, files: &[(String, Vec<u8>)]) -> PathBuf {
+    let dir = env.dir(name);
+    env.ok(&dir, "alice", &["init-git", "-b", "main"]);
+    for (path, bytes) in files {
+        std::fs::write(dir.join(path), bytes).unwrap();
+    }
+    env.ok(&dir, "alice", &["add", "."]);
+    let who = [
+        ("GIT_AUTHOR_NAME", "Ann"),
+        ("GIT_AUTHOR_EMAIL", "ann@example.com"),
+        ("GIT_COMMITTER_NAME", "Cy"),
+        ("GIT_COMMITTER_EMAIL", "cy@example.com"),
+    ];
+    let made = env.run_with_vars(&dir, "alice", &["commit", "-m", "files"], "UTC", &who);
+    assert!(made.status.success(), "{made:?}");
+    dir
+}
+
+fn small_files(count: usize) -> Vec<(String, Vec<u8>)> {
+    (0..count)
+        .map(|i| (format!("f{i}.txt"), format!("file {i}\n").into_bytes()))
+        .collect()
+}
+
+const MOVE: [&str; 8] = [
+    "--repo",
+    "alice/moved",
+    "convert",
+    "--home",
+    "pyn",
+    "--yes",
+    "--default-branch",
+    "main",
+];
+
+fn sent(seen: &[Seen], method: &str, suffix: &str) -> usize {
+    seen.iter()
+        .filter(|s| s.method == method && s.path.ends_with(suffix))
+        .count()
+}
+
+#[test]
+fn a_moved_history_uploads_its_small_files_in_packs() {
+    let env = start_empty();
+    let dir = git_home(&env, "many", &small_files(2_100));
+    env.front.record();
+    let out = env.ok(&dir, "alice", &MOVE);
+    assert!(out.contains("2100 files uploaded"), "{out}");
+    let seen = env.front.take();
+    assert_eq!(sent(&seen, "POST", "/objects/packed"), 2);
+    let policy = 1;
+    assert_eq!(sent(&seen, "PUT", "/objects"), policy);
+    assert!(seen.len() < 50, "{} requests", seen.len());
+}
+
+#[test]
+fn a_move_to_a_server_without_packs_of_objects_sends_each_file() {
+    let env = start_without_packed_objects();
+    let dir = git_home(&env, "older", &small_files(5));
+    env.front.record();
+    env.ok(&dir, "alice", &MOVE);
+    let policy = 1;
+    assert_eq!(sent(&env.front.take(), "PUT", "/objects"), 5 + policy);
+}
+
+#[test]
+fn a_move_keeps_every_upload_within_the_part_size() {
+    let env = start_empty();
+    let mut files: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|i| (format!("f{i:02}.bin"), noise(MIB - 1000, i + 1)))
+        .collect();
+    files.push(("big.bin".into(), noise(12 * MIB, 99)));
+    let dir = git_home(&env, "large", &files);
+    env.front.cap(Some(8 * MIB));
+
+    let err = env.fails(&dir, "alice", &MOVE);
+    assert!(
+        err.contains("refused a pack of files") && err.contains("upload_part_size"),
+        "{err}"
+    );
+    let size = ["config", "set", "--global", "upload_part_size", "8MiB"];
+    env.ok(&env.dir("home"), "alice", &size);
+    env.front.take();
+    env.ok(&dir, "alice", &MOVE);
+    let seen = env.front.take();
+    assert!(seen.iter().all(|s| s.status != 413), "{seen:?}");
+    assert!(sent(&seen, "POST", "/objects/packed") > 1);
+    assert!(chunk_puts(&seen).len() > 2);
+}
+
+#[test]
+fn an_interrupted_move_goes_on_with_what_the_server_lacks() {
+    let env = start_empty();
+    let dir = git_home(&env, "again", &small_files(3));
+    let create = ["repo", "create", "alice/moved", "--no-policy"];
+    env.ok(&env.dir("home"), "alice", &create);
+    env.front.fail("/objects/packed", 0, usize::MAX);
+    env.fails(&dir, "alice", &MOVE);
+    env.front.take();
+    env.front.fail("/push", 0, usize::MAX);
+    env.fails(&dir, "alice", &MOVE);
+    assert_eq!(sent(&env.front.take(), "POST", "/objects/packed"), 1);
+
+    env.front.stop_failing();
+    env.ok(&dir, "alice", &MOVE);
+    assert_eq!(
+        sent(&env.front.take(), "POST", "/objects/packed"),
+        0,
+        "the server has the files"
+    );
+}
+
+#[test]
+fn a_commit_without_a_local_store_uploads_its_files_in_a_pack() {
+    let env = start();
+    env.seed("alice", "Docs/readme.txt", "hello\n", None);
+    let ws = env.dir("ws");
+    let to = ws.to_str().unwrap();
+    let clone = ["clone", "--no-local-store", &env.source(REPO), to];
+    env.ok(&env.dir("home"), "alice", &clone);
+    let write = |text: &str| {
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(ws.join(name), format!("{name} {text}\n")).unwrap();
+        }
+    };
+    env.front.fail("/objects/packed", 0, 1);
+    write("staged");
+    env.ok(&ws, "alice", &["add", "a.txt", "b.txt", "c.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "staged"]);
+    let seen = env.front.take();
+    assert_eq!(sent(&seen, "POST", "/objects/packed"), 2, "one was refused");
+    assert_eq!(sent(&seen, "PUT", "/objects"), 0);
+
+    write("named");
+    let named = ["commit", "a.txt", "b.txt", "c.txt", "-m", "named"];
+    env.ok(&ws, "alice", &named);
+    let seen = env.front.take();
+    assert_eq!(sent(&seen, "POST", "/objects/packed"), 1);
+    assert_eq!(sent(&seen, "PUT", "/objects"), 0);
 }

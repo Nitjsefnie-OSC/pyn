@@ -1574,24 +1574,14 @@ pub fn finish(
         if staged.deleted {
             bail!("{path} is staged as deleted; a merge cannot be concluded by deleting a file");
         }
-        let file = staging::content_path(ws, &staged.hash);
-        let sent = if staged.file_mode == api::FileMode::Symlink {
-            backend.upload_bytes(std::fs::read(&file)?)?
-        } else {
-            backend.upload(&file)?
-        };
-        if sent != staged.hash {
-            bail!(
-                "the server stored {path} as {sent}, not the staged {}",
-                staged.hash
-            );
-        }
         resolutions.push(api::MergeResolution {
             path: path.clone(),
-            content: sent,
+            content: staged.hash.clone(),
             file_mode: Some(staged.file_mode),
         });
     }
+    let staged: Vec<_> = index.entries.iter().collect();
+    staging::upload_staged(backend, ws, &staged)?;
     let body = api::MergeRequest {
         source: state.source_commit.clone(),
         target: Some(state.branch.clone()),

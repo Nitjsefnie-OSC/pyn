@@ -7,14 +7,18 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
-use pyn_pack::{PackReader, PackWriter};
+use pyn_object::ObjectId;
+use pyn_pack::{FrameKind, PackReader, PackWriter};
 use pyn_proto as api;
 
-use crate::client::Api;
+use crate::client::{Api, HttpError};
+use crate::transfer;
 use crate::transport::{Method, Reply};
 
 /// Chunk uploads and large-file downloads at once.
 pub const PARALLEL: usize = 4;
+/// The most blobs one pack carries, so the server answers within the client's wait however small they are.
+pub const PACK_BLOBS: usize = 2_000;
 /// The largest frame the client accepts from a server.
 const MAX_FRAME: u64 = 64 << 20;
 
@@ -122,6 +126,87 @@ pub fn store(api: &Api, build: impl FnOnce(&mut Building) -> Result<()> + Send) 
     Ok(true)
 }
 
+/// The most bytes to put in a pack: uncompressed sizes with a margin over zstd's worst-case growth keep the compressed
+/// pack within the part size.
+pub fn budget(api: &Api) -> usize {
+    api.part_size - api.part_size / 64
+}
+
+/// Splits `items` in order into packs of at most `budget` bytes before compression and `PACK_BLOBS` items.
+fn pack_groups<T>(items: &[T], len: impl Fn(&T) -> usize, budget: usize) -> Vec<Vec<&T>> {
+    let mut groups: Vec<Vec<&T>> = Vec::new();
+    let mut size = 0;
+    for item in items {
+        let framed = len(item) + pyn_pack::FRAME_HEAD;
+        match groups.last_mut() {
+            Some(group) if size + framed <= budget && group.len() < PACK_BLOBS => {
+                group.push(item);
+                size += framed;
+            }
+            _ => {
+                groups.push(vec![item]);
+                size = pyn_pack::MAGIC.len() + 1 + framed;
+            }
+        }
+    }
+    groups
+}
+
+/// Stores blobs of at most `SMALL_OBJECT` bytes in packs; a server without the route takes them one request each. A blob
+/// is its id, what an error calls it and its length. `sent` hears how many of them went out so far.
+pub fn store_small<N: AsRef<str> + Sync>(
+    api: &Api,
+    blobs: &[(ObjectId, N, usize)],
+    read: impl Fn(&ObjectId) -> Result<Vec<u8>> + Sync,
+    sent: &(dyn Fn(usize) + Sync),
+) -> Result<()> {
+    let groups = pack_groups(blobs, |blob| blob.2, budget(api));
+    let mut before = 0;
+    for (n, group) in groups.iter().enumerate() {
+        let stored = transfer::retrying(|| {
+            store(api, |pack| {
+                for (at, (id, name, _)) in group.iter().enumerate() {
+                    let found = ObjectId::sha256(pack.object(FrameKind::Blob, &read(id)?)?);
+                    if found != *id {
+                        bail!("{} hashed as {found}, not {id}", name.as_ref());
+                    }
+                    sent(before + at + 1);
+                }
+                Ok(())
+            })
+        })?;
+        if stored {
+            before += group.len();
+            continue;
+        }
+        let rest: Vec<_> = groups.iter().skip(n).flatten().copied().collect();
+        let done = AtomicUsize::new(before);
+        return in_parallel(&rest, |(id, name, len)| {
+            let name = name.as_ref();
+            let stored = transfer::upload_bytes(api, read(id)?)
+                .map_err(|e| transfer::naming(e, name, *len as u64))?;
+            if stored != id.to_hex() {
+                bail!("the server stored {name} as {stored}, not {id}");
+            }
+            sent(done.fetch_add(1, Ordering::SeqCst) + 1);
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+/// Says what helps when something in front of the server refused a pack of [`store_small`].
+pub fn explain(err: anyhow::Error) -> anyhow::Error {
+    match err.downcast_ref::<HttpError>() {
+        Some(e) if e.status == 413 => anyhow::anyhow!(
+            "{}; {}",
+            transfer::refused_by_front("the pyn server", "a pack of files"),
+            transfer::lower_part_size()
+        ),
+        _ => err,
+    }
+}
+
 /// Starts a packed fetch; the frames are read and verified as they arrive.
 pub fn fetch(
     api: &Api,
@@ -192,5 +277,18 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.to_string(), "two failed");
         in_parallel::<u8>(&[], |_| bail!("no items")).unwrap();
+    }
+
+    #[test]
+    fn packs_of_small_blobs_are_bounded_by_bytes_and_by_count() {
+        let sizes = |items: &[usize], budget| -> Vec<usize> {
+            pack_groups(items, |n| *n, budget)
+                .iter()
+                .map(Vec::len)
+                .collect()
+        };
+        let tiny = vec![1; PACK_BLOBS * 2 + 1];
+        assert_eq!(sizes(&tiny, 1 << 30), [PACK_BLOBS, PACK_BLOBS, 1]);
+        assert_eq!(sizes(&[600, 600, 600], 1500), [2, 1]);
     }
 }

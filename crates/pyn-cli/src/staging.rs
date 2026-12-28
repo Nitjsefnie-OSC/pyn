@@ -84,6 +84,22 @@ pub fn content_path(ws: &Workspace, hash: &str) -> PathBuf {
     staged_dir(ws).join(hash)
 }
 
+/// Uploads the staged content of `files`, each a path and what is staged there.
+pub(crate) fn upload_staged(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    files: &[(&String, &Entry)],
+) -> Result<()> {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, staged)| {
+            let content = content_path(ws, &staged.hash);
+            (staged.hash.clone(), path.as_str(), content)
+        })
+        .collect();
+    localfile::upload_all(backend, &files)
+}
+
 impl Index {
     pub fn load(ws: &Workspace) -> Result<Self> {
         match std::fs::read_to_string(index_path(ws)) {
@@ -950,27 +966,16 @@ fn commit_to_server(
             removed.push(path);
             continue;
         }
-        let file = content_path(ws, &staged.hash);
-        let sent = if staged.file_mode == api::FileMode::Symlink {
-            backend.upload_bytes(std::fs::read(&file)?)?
-        } else {
-            backend.upload(&file)?
-        };
-        if sent != staged.hash {
-            bail!(
-                "the server stored {path} as {sent}, not the staged {}",
-                staged.hash
-            );
-        }
         entries.push(api::ChangesetEntry {
             base_commit,
             path: path.clone(),
-            content: sent,
+            content: staged.hash.clone(),
             file_mode: Some(staged.file_mode),
             base_revision: staged.base_revision,
         });
         written.push((path, staged));
     }
+    upload_staged(backend, ws, &written)?;
     let request = api::ChangesetRequest {
         entries,
         deletions,

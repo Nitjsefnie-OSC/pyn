@@ -1,12 +1,15 @@
 //! Workspace files with their git file mode: the executable bit and symbolic links, which are tracked as their target.
 
+use std::collections::HashMap;
 use std::fs::Metadata;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use pyn_object::ObjectId;
 use pyn_proto as api;
 
 use crate::backend::Backend;
+use crate::{local_store, packed, transfer, workspace};
 
 /// A regular file or a symbolic link; symlinks are never followed.
 pub fn exists(path: &Path) -> bool {
@@ -77,6 +80,47 @@ pub fn upload(backend: &dyn Backend, path: &Path) -> Result<(api::FileMode, Stri
         backend.upload(path)?
     };
     Ok((mode, id))
+}
+
+/// The file's mode and blob id, read without holding a large file whole.
+pub fn identify(path: &Path) -> Result<(api::FileMode, String)> {
+    let mode = mode_of(path)?;
+    let id = if mode == api::FileMode::Symlink {
+        workspace::hash_of(&target_bytes(path)?)
+    } else {
+        transfer::hash_file(path).with_context(|| format!("reading {}", path.display()))?
+    };
+    Ok((mode, id))
+}
+
+/// Uploads several files (or a symlink's target), the small ones in packs. A file is its blob id, what an error calls it
+/// and where it is.
+pub fn upload_all(backend: &dyn Backend, files: &[(String, &str, PathBuf)]) -> Result<()> {
+    let (mut small, mut places) = (Vec::new(), HashMap::new());
+    for (hex, name, file) in files {
+        let id = local_store::parse_id(hex)?;
+        if places.insert(id, file).is_some() {
+            continue;
+        }
+        let len = std::fs::symlink_metadata(file)
+            .with_context(|| format!("reading {}", file.display()))?
+            .len();
+        match usize::try_from(len) {
+            Ok(len) if len <= pyn_chunk::SMALL_OBJECT => small.push((id, *name, len)),
+            _ => {
+                let stored = backend.upload(file)?;
+                if stored != *hex {
+                    bail!("the server stored {name} as {stored}, not {hex}");
+                }
+            }
+        }
+    }
+    let content = |id: &ObjectId| -> Result<Vec<u8>> {
+        let file = places.get(id).context("a file that is not uploaded")?;
+        Ok(read(file)?.1)
+    };
+    packed::store_small(backend.pyn_server("commit")?, &small, content, &|_| ())
+        .map_err(packed::explain)
 }
 
 /// Gives a downloaded file its mode: sets or clears the executable bit, or turns it into the symlink it stands for.

@@ -23,7 +23,7 @@ Payload Too Large` before the server sees it. Common limits:
 The CLI keeps every request under such a limit: a file over 1 MiB goes up as chunks of at most 4 MiB each
 ([chunked transfer](../concepts/storage.md#chunked-transfer)), and a [packed push](../concepts/commits.md#packed-transfer) holds at
 most `upload_part_size` (32 MiB by default) and sends the small files that do not fit in packs of their own, each within
-the same size. So a front
+the same size, as `pyn convert --home pyn` does with the files of a history. So a front
 must allow at least 4 MiB per request, and with a limit under 32 MiB set the CLI's `upload_part_size` below it, for example
 `pyn config set --global upload_part_size 16MiB`. `pyn` sends Git LFS objects in parts of at most `upload_part_size` when the
 server offers the [tus transfer](../concepts/lfs.md#the-tus-transfer-adapter), as a pyn server does. Stock git-lfs sends each

@@ -184,7 +184,7 @@ fn new_pointers(
 }
 
 /// `upload_part_size` of this repository's `.pyn`, else the user's, else the default, as in a workspace.
-fn part_size(git: &GitHome) -> Result<usize> {
+pub(super) fn part_size(git: &GitHome) -> Result<usize> {
     let user = userconfig::path()
         .ok()
         .map(|p| Settings::load(&p))

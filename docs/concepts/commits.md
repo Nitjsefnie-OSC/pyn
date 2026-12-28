@@ -292,8 +292,9 @@ over 64 MiB in all.
 
 `POST /v1/repos/{owner}/{name}/objects/packed` stores the blob, chunk and assemble frames of a pack as `PUT .../objects`
 stores each (the same permission, upload slots and limits, frames checked against their ids) and answers `204`; any other
-frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack, at most 2,000 to a
-pack from the CLI. The server stores the
+frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack, and those of `pyn convert --home pyn` and of
+a `pyn commit` in a workspace without a local store, at most 2,000 to a pack from the CLI, which sends a pack again when
+the request fails without an answer or with a server or busy status. The server stores the
 blobs and chunks of either route several at a time (at most 16 and 64 MiB of them), so the writes of a pack of many small
 files overlap, and stores a frame repeated in a pack once; an assembly names at most as many chunks as the largest object
 holds. When either route refuses a pack part way, it reads and discards the rest of the body (up to 256 MiB) before it

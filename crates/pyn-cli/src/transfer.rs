@@ -145,9 +145,14 @@ pub(crate) fn send_retrying(
     api: &Api,
     call: crate::transport::Call,
 ) -> Result<crate::transport::Reply> {
+    retrying(|| api.send(call.clone()))
+}
+
+/// Makes a request up to `ATTEMPTS` times while it fails transiently.
+pub(crate) fn retrying<T>(mut request: impl FnMut() -> Result<T>) -> Result<T> {
     let mut attempt = 1;
     loop {
-        match api.send(call.clone()) {
+        match request() {
             Err(e) if attempt < ATTEMPTS && transient(&e) => {
                 std::thread::sleep(std::time::Duration::from_millis(200 * u64::from(attempt)));
                 attempt += 1;
@@ -245,7 +250,8 @@ fn pieces_of(file: &mut impl Read, len: u64) -> Result<(Vec<Piece>, String)> {
     Ok((pieces, whole.finish()?.to_hex()))
 }
 
-fn missing(api: &Api, hashes: &[&str]) -> Result<HashSet<String>> {
+/// Those of `hashes` the repository cannot use yet, of blobs and of chunks.
+pub fn missing(api: &Api, hashes: &[&str]) -> Result<HashSet<String>> {
     let mut out = HashSet::new();
     for batch in hashes.chunks(HASHES_PER_REQUEST) {
         let body = api::MissingObjectsRequest {
@@ -348,7 +354,7 @@ fn open_part(part: &Path, append: bool) -> std::io::Result<File> {
     options.write(true).create_new(true).open(part)
 }
 
-fn hash_file(path: &Path) -> Result<String> {
+pub fn hash_file(path: &Path) -> Result<String> {
     if crate::localfile::is_symlink(path) {
         bail!("{} became a symbolic link", path.display());
     }

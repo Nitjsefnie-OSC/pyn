@@ -30,7 +30,12 @@ impl<W: Write> Meter<W> {
     }
 
     pub fn add(&mut self, count: usize) {
-        self.done += count;
+        self.reach(self.done + count);
+    }
+
+    /// Counts to `done`, which is less than before when work is done again.
+    pub fn reach(&mut self, done: usize) {
+        self.done = done;
         if self.drawn.elapsed() >= REDRAW {
             self.draw("\r");
         }

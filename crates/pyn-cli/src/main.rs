@@ -4249,16 +4249,22 @@ fn run(cli: Cli) -> Result<()> {
             let mut entries = Vec::new();
             let mut hashes = Vec::new();
             let mut bases = staging::Bases::new(&backend);
-            for path in named {
-                let (file_mode, hash) = localfile::upload(&backend, &w.dest(&path)?)?;
+            let mut files = Vec::new();
+            for path in &named {
+                let file = w.dest(path)?;
+                let (file_mode, hash) = localfile::identify(&file)?;
+                files.push((hash.clone(), path.as_str(), file));
+                hashes.push((path.clone(), hash, file_mode));
+            }
+            localfile::upload_all(&backend, &files)?;
+            for (path, hash, file_mode) in &hashes {
                 entries.push(api::ChangesetEntry {
-                    base_commit: bases.of(&path, known.get(&path))?,
+                    base_commit: bases.of(path, known.get(path))?,
                     path: path.clone(),
                     content: hash.clone(),
-                    file_mode: Some(file_mode),
-                    base_revision: known.get(&path).and_then(|k| k.revision),
+                    file_mode: Some(*file_mode),
+                    base_revision: known.get(path).and_then(|k| k.revision),
                 });
-                hashes.push((path, hash, file_mode));
             }
             let body = api::ChangesetRequest {
                 entries,

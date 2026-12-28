@@ -1116,7 +1116,8 @@ pub fn amend(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
+    let locks = (selection, listed);
+    after_local_commit(backend, (ws, &store), locks, &branch, message, &made)?;
     Ok(())
 }
 
@@ -1164,7 +1165,8 @@ fn commit_local(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
+    let locks = (selection, listed);
+    after_local_commit(backend, (ws, store), locks, &branch, message, &made)
 }
 
 /// Refuses on the default branch a policy that shares itself, which the server would refuse at push. A server that
@@ -1217,7 +1219,7 @@ fn staged_changes(ws: &Workspace, index: &Index) -> Result<Vec<Staged>> {
 /// `listed` is the server's listing read before the commit, when there is one.
 fn after_local_commit(
     backend: &dyn Backend,
-    ws: &Workspace,
+    (ws, store): (&Workspace, &LocalStore),
     (selection, listed): (Selection, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
@@ -1241,11 +1243,12 @@ fn after_local_commit(
         crate::snapshot::short(&made.id.to_hex())
     );
     say!("{} file(s) changed", made.changed);
-    if !held.is_empty() && !made.root {
+    // Going back over a merge would drop what it merged.
+    if !held.is_empty() && store.repo().commit(&made.id)?.parents.len() == 1 {
         let held = held.iter().map(String::as_str);
         eprintln!(
             "hint: `pyn push` refuses this commit while someone else holds that lock.\nhint: {}",
-            crate::lockcheck::take_out(held, "this commit", "HEAD~1")
+            crate::lockcheck::take_out(ws, held, "this commit", ("", "HEAD~1"))?
         );
     }
     Ok(())

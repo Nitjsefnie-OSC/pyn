@@ -308,7 +308,7 @@ fn the_way_out_of_a_push_of_another_branch_switches_to_it_first() {
     follow_the_way_out(&env, &ws, &refused);
     assert_eq!(subjects(&env, &ws, 2), ["without the map", "first"]);
     assert_eq!(read(&ws, MAP), "mine");
-    env.ok(&ws, "alice", &["restore", MAP]);
+    env.ok(&ws, "alice", &["checkout", "--yes", "--", MAP]);
     env.ok(&ws, "alice", &["switch", "main"]);
     assert_eq!(subjects(&env, &ws, 1), ["first"], "main stays");
 }

@@ -2314,7 +2314,7 @@ fn push_branch(
     };
     if let Err(refused) = check_locks(
         backend,
-        store,
+        (ws, store),
         &outgoing,
         (local, branch),
         on_server,
@@ -2438,20 +2438,34 @@ fn merge_again(
     current: bool,
     source: &str,
 ) -> Result<String> {
-    let mut steps = String::from("run ");
-    if !current {
-        steps.push_str(&format!("`pyn switch {local}`, then "));
-    }
+    let first = before_reset(store, (local, branch), current)?;
+    Ok(format!(
+        "run {first}`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
+    ))
+}
+
+/// The commands before a `pyn reset` of `local` to `origin/<branch>`, each with its "then".
+fn before_reset(
+    store: &LocalStore,
+    (local, branch): (&str, &str),
+    current: bool,
+) -> Result<String> {
+    let mut steps = switch_first(local, current);
     // `pyn reset` reaches the server's head only on a branch that follows it.
     if store.upstream(local)?.as_deref() != Some(branch) {
         steps.push_str(&format!(
             "`pyn branch --set-upstream-to=origin/{branch} {local}` (the branch then follows origin/{branch}), then "
         ));
     }
-    steps.push_str(&format!(
-        "`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
-    ));
     Ok(steps)
+}
+
+/// The switch to `local` before a command that moves the current branch, with its "then"; nothing when it is `current`.
+fn switch_first(local: &str, current: bool) -> String {
+    match current {
+        true => String::new(),
+        false => format!("`pyn switch {local}`, then "),
+    }
 }
 
 /// Says so when the server is too old to record the restores in the commits it is sent.
@@ -2818,7 +2832,7 @@ const RUN_LOCK: &str = "Run `pyn lock <path>` for each path named above, then pu
 /// hint for a lock that the server grants only once it has the branch.
 fn check_locks(
     backend: &dyn Backend,
-    store: &LocalStore,
+    (ws, store): (&Workspace, &LocalStore),
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
     at: Option<ObjectId>,
@@ -2917,7 +2931,7 @@ fn check_locks(
         .map(|g| g.path.as_str())
         .collect();
     hints.extend(way_out(
-        store,
+        (ws, store),
         outgoing,
         &writes,
         (local, branch),
@@ -2951,7 +2965,7 @@ fn check_locks(
 /// How to push the outgoing commits without their changes to `held`, the paths someone else holds; nothing when that would
 /// drop a merge of another server branch.
 fn way_out(
-    store: &LocalStore,
+    (ws, store): (&Workspace, &LocalStore),
     outgoing: &Outgoing,
     writes: &[Written],
     (local, branch): (&str, &str),
@@ -2974,25 +2988,28 @@ fn way_out(
     for id in back {
         straight &= store.repo().commit(id)?.parents.len() == 1;
     }
-    let (commits, target) = if straight {
+    let current = local == crate::branch::name(Some(ws));
+    let (commits, first, target) = if straight {
         let commits = match back.len() {
             1 => format!("the last commit of '{local}'"),
             n => format!("the last {n} commits of '{local}', which become one"),
         };
-        (commits, format!("HEAD~{}", back.len()))
+        let first = switch_first(local, current);
+        (commits, first, format!("HEAD~{}", back.len()))
     } else if at.is_some()
         && store.published(local)? == at
         && !joins_server_history(store, outgoing, at)?
     {
         (
             format!("the local commits of '{local}', which become one"),
+            before_reset(store, (local, branch), current)?,
             format!("origin/{branch}"),
         )
     } else {
         return Ok(None);
     };
     let held = held.iter().copied();
-    Ok(Some(crate::lockcheck::take_out(held, &commits, &target)))
+    crate::lockcheck::take_out(ws, held, &commits, (&first, &target)).map(Some)
 }
 
 /// Whether the outgoing commits build on or merge server commits that are not in the history of `at`: making one commit of

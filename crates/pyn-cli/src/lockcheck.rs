@@ -7,6 +7,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::lock_view::LockView;
+use crate::workspace::Workspace;
 
 /// An exclusive path the user cannot publish: `holder` is the other account holding it, or none when no live lock exists.
 pub(crate) struct Gap {
@@ -41,22 +42,23 @@ impl Gap {
 }
 
 /// How to push the other changes of `commits` while someone else holds `held`, keeping the edit; `target` is the commit
-/// before them.
+/// before them, and `first` the commands that go before the reset, each with its "then".
 pub(crate) fn take_out<'a>(
+    ws: &Workspace,
     held: impl IntoIterator<Item = &'a str>,
     commits: &str,
-    target: &str,
-) -> String {
+    (first, target): (&str, &str),
+) -> Result<String> {
     let held: Vec<&str> = held.into_iter().collect();
     let path = match held[..] {
-        [one] if !one.contains(char::is_whitespace) => one,
-        _ => "<path>...",
+        [one] => crate::taken::typed(ws, one)?,
+        _ => "<path>...".into(),
     };
-    format!(
-        "To push your other work and keep the edit, take the file out of {commits}: run `pyn reset --soft {target}`, then \
+    Ok(format!(
+        "To push your other work and keep the edit, take the file out of {commits}: run {first}`pyn reset --soft {target}`, then \
          `pyn restore --staged {path}`, then `pyn commit` if `pyn status` lists staged changes, then push. Commit the \
          file again once you hold its lock."
-    )
+    ))
 }
 
 pub(crate) struct Locks {

@@ -221,6 +221,21 @@ pub fn is_recorded(ws: &Workspace, path: &str, blob: &ObjectId) -> Result<bool> 
     Ok(Bases::load(ws)?.get(path, &blob.to_hex()).is_some())
 }
 
+/// Records the local commits made on `revision` of `path` as made on none, once the server has other content under that
+/// number: the number would make them pass for edits of that content.
+pub(crate) fn forget_revision(ws: &Workspace, path: &str, revision: u64) -> Result<()> {
+    Bases::edit(ws, |bases| {
+        let any = bases.files.get_mut(path).into_iter();
+        let named = bases.commits.get_mut(path).into_iter();
+        let named = named.flat_map(BTreeMap::values_mut);
+        any.chain(named)
+            .flat_map(BTreeMap::values_mut)
+            .filter(|base| **base == revision)
+            .for_each(|base| *base = 0);
+        Ok(())
+    })
+}
+
 /// The revisions that the local commits here were made on, by path.
 pub(crate) fn all_made_on(ws: &Workspace) -> Result<BTreeMap<String, BTreeSet<u64>>> {
     let bases = Bases::load(ws)?;
@@ -474,6 +489,8 @@ pub fn record_commit(
     replaced: Option<ObjectId>,
     index: &Index,
 ) -> Result<()> {
+    // Before this commit has a record: it may be made on the new content of a number given out again.
+    crate::lines::drop_replaced(ws)?;
     let state = ws.load_state()?;
     let commit = store.repo().commit(made)?;
     let mut changes = written(store, made)?;

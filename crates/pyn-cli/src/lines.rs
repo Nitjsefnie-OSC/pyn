@@ -481,7 +481,8 @@ pub(crate) fn is_replaced(
     Ok(known.hash != content && !crate::edit_base::is_recorded(ws, path, &parse_id(&known.hash)?)?)
 }
 
-/// Drops the lines of revisions whose number now records other content, as the server gave it out again.
+/// Drops the lines of revisions whose number now records other content, as the server gave it out again, and with each
+/// line the number in the records of the commits made on it.
 pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
     let text = std::fs::read(cache_path(ws)).unwrap_or_default();
     let Ok(mut cache) = serde_json::from_slice::<Cache>(&text) else {
@@ -498,6 +499,8 @@ pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
             continue;
         };
         if is_replaced(ws, path, known, (Some(mine), &line.content))? {
+            // First: while the line is there, the number does not pass.
+            crate::edit_base::forget_revision(ws, path, mine)?;
             lines.remove(&mine);
             dropped = true;
         }

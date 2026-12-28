@@ -55,8 +55,8 @@ pyn uses a distributed workflow for everything not locked, and merges text like 
 | Typemap (`+l` filetype) | `exclusive` paths in `.pyn/pyn.toml` |
 | Streams and depots | Repositories and branches |
 
-Not available yet: importing Perforce history (tracked as an open feature), partial or sparse workspaces on a pyn server, and the
-editor integrations and build tool integrations Perforce teams are used to; see [engines](engines.md).
+Not available yet: importing Perforce history (tracked as an open feature), partial or sparse workspaces on a pyn server, the
+Unreal and Unity editor integrations and the build tool integrations Perforce teams are used to; see [engines](engines.md).
 
 ## From Unity Version Control (Plastic SCM)
 
@@ -72,7 +72,9 @@ repository, or going through git if the old repository can be exported to it.
 
 ## What is not the same
 
-- No editor plug-in has been released yet; see [engines](engines.md#state-of-editor-support).
+- Editor support covers [VS Code](https://marketplace.visualstudio.com/items?itemName=avalon-initiative.pyn) and
+  [Godot](https://github.com/avalon-initiative/pyn-extensions/tree/main/godot); Unreal, Unity and Blender integrations are not
+  released yet (see [engines](engines.md#state-of-editor-support)).
 - Pull requests and reviews are [built in](guides/review-and-merge-a-pull-request.md); CI is not, so builds run elsewhere with
   [their own token](guides/token-for-ci.md).
 - pyn is alpha: interfaces may still change. The [`--json` documents](cli-json.md#versioning) carry a version number.

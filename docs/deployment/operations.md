@@ -198,6 +198,16 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 
 A resumable upload that is open during the upgrade may have to start again.
 
+### Supported versions
+
+- Before 1.0, security fixes go to the newest release only, and the release notes say so: to get a fix, upgrade.
+- From 1.0, the newest minor release and the one before it get security fixes.
+- A setting, command or API field is announced as deprecated at least one minor release before it goes, and the server logs
+  its use.
+- There is no long-term support release.
+
+To report a vulnerability, follow the [security policy](https://github.com/avalon-initiative/.github/blob/main/SECURITY.md).
+
 ### Upgrading to v0.4.8
 
 v0.4.8 has no way back: a v0.4.7 server cannot run on the upgraded database. From v0.4.8 a new revision takes its

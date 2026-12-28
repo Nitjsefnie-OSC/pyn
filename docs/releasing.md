@@ -16,6 +16,15 @@ marked as a pre-release, whatever the suffix. The Release title is the tag. The 
 title ignored) is marked Latest; a release for an older line (a backport) is created with `--latest=false`, so it never
 takes Latest from a higher version.
 
+## Supported versions
+
+- Before 1.0, security fixes go to the newest release only, and the release notes say so: add that sentence to the
+  `## TLDR` section of the release pull request.
+- From 1.0, the newest minor release and the one before it get security fixes.
+- A setting, command or API field is announced as deprecated at least one minor release before it goes, and the server logs
+  its use.
+- There is no long-term support release until someone needs one that these rules do not cover.
+
 ## Cutting a release
 
 `main` is protected, so the version bump goes through a pull request and the tag goes on the merged commit.

@@ -11,9 +11,14 @@ versions, so treat the lists as starting points and check them against the engin
 
 ## State of editor support
 
-No editor plug-in has been released yet; locks are taken from the command line or the web app. Integrations are being built in
-[pyn-extensions](https://github.com/avalon-initiative/pyn-extensions), whose README gives the state of each (VS Code, Godot,
-Unreal, Unity, Blender). What an integration builds on: `--json` output for `status`, `files`, `locks`, `lock`, `unlock` and
+Two integrations are released:
+
+- [PYN for VS Code](https://marketplace.visualstudio.com/items?itemName=avalon-initiative.pyn), on the Visual Studio Marketplace.
+- [PYN for Godot](https://github.com/avalon-initiative/pyn-extensions/tree/main/godot), a zip on the
+  [pyn-extensions releases page](https://github.com/avalon-initiative/pyn-extensions/releases).
+
+The Unreal, Unity and Blender integrations are not released yet; there, locks are taken from the command line or the web app.
+[pyn-extensions](https://github.com/avalon-initiative/pyn-extensions) gives the state of each. What an integration builds on: `--json` output for `status`, `files`, `locks`, `lock`, `unlock` and
 other commands, a live `pyn locks --watch` stream ([CLI JSON output](cli-json.md)), the read-only bit on exclusive files without their lock, and the
 Git LFS Batch and Locks API ([Git LFS API](concepts/lfs.md)), which git-based engine tooling already understands.
 

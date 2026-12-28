@@ -17,7 +17,7 @@ is `400 invalid_request` too. The usual ones, with what to do.
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `lock_held` | Someone else holds the lock on that path. The message names them and when their lease ends. | Ask them to unlock, wait for the lease, or have a user with `force_unlock` remove it (`pyn unlock --force --reason "..."`). |
+| `lock_held` | Someone else holds the lock on that path. The message names them and when their lease ends. | Ask them to unlock, wait for the lease, or have a user with `force_unlock` remove it (`pyn unlock --force --reason "..."`). To push your other work meanwhile, [take the file out of your commits](#a-commit-holds-a-file-someone-else-has-locked). |
 | `path_collision` | The change adds a path that differs from one on the branch only in extension case or Unicode form. | Use the existing path, or remove the old one in the same change with unchanged bytes ([paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file)). |
 | `lock_required` | You changed or deleted an exclusive file, or added one at a path the branch had deleted, without a live lock on it, or your lease lapsed. Another letter case of an existing name counts as that file. | `pyn lock <path>`, then commit again. |
 | `not_lock_holder` | You tried to unlock or commit a path locked by someone else, or not locked by you. | `pyn locks` to see the holder. |
@@ -35,6 +35,19 @@ is `400 invalid_request` too. The usual ones, with what to do.
 A file you cannot save in your editor is a read-only exclusive file: take the lock first. If the lease ran out during a long edit, the
 commit is refused with `lock_required`; lock again and commit before doing anything else. Locks last 8 hours by default; `pyn lock --renew`
 (or locking again as the holder) renews the lease, and `pyn locks --watch` shows `lock.expiring` before it ends.
+
+### A commit holds a file someone else has locked
+
+`pyn commit` accepts a change to an exclusive file that somebody else holds, but `pyn push` then refuses the branch until they
+release it. To push your other work now and keep the edit, take the file out of the commits:
+
+1. `pyn reset --soft HEAD~1` when the last commit has the file. When it is further back, count to it: `HEAD~3` for the third
+   from the end. The commits you go back over become one. After a `pyn pull` that merged, use `pyn reset --soft origin/<branch>`.
+   The refused push names the right one.
+2. `pyn restore --staged <path>` takes the file out; your edit stays in the folder.
+3. `pyn commit`, if `pyn status` lists staged changes, and `pyn push`.
+
+Once the lock is yours, commit the file again. If the holder pushed a new version first, `pyn pull` names the ways to keep one side.
 
 `... is changing this workspace` means that another PYN command is still running in the same folder; the message names it and its
 process. Run yours again when it has ended. A command that was stopped or killed leaves nothing to clear

@@ -1017,7 +1017,8 @@ fn a_lock_held_by_someone_else_is_waited_for_after_the_branch_is_published() {
     let wait = refused.find("Wait for the holder");
     assert!(publish.is_some() && publish < wait, "{refused}");
     env.ok(&seed, "bob", &["unlock", MAP]);
-    follow(&env, &ws, &refused);
+    let (waited, _way_out) = refused.split_once("To push your other work").unwrap();
+    follow(&env, &ws, waited);
     env.ok(&ws, "alice", push);
     assert_eq!(map_on_work(&env), "map edited");
 }

@@ -1931,7 +1931,9 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         "lock_held" => (
             format!(" ! [rejected]        {branch} -> {branch} (locked by someone else)"),
             "Another person holds the lock on an exclusive path in your commits.\n\
-             hint: Wait for them to release it, or ask them; their version has to come in first.",
+             hint: Wait for them to release it, or ask them; their version has to come in first.\n\
+             hint: To push your other work now and keep the edit, take the file out of the commits that change it: run \
+             `pyn reset --soft HEAD~<n>`, then `pyn restore --staged <path>`, then `pyn commit`, then push again.",
         ),
         "object_missing" => (
             format!(" ! [rejected]        {branch} -> {branch} (object missing)"),
@@ -2910,6 +2912,18 @@ fn check_locks(
             _ => RUN_LOCK.into(),
         });
     }
+    let held: BTreeSet<&str> = (gaps.iter())
+        .filter(|g| g.holder.is_some() && !spared(&g.path))
+        .map(|g| g.path.as_str())
+        .collect();
+    hints.extend(way_out(
+        store,
+        outgoing,
+        &writes,
+        (local, branch),
+        at,
+        &held,
+    )?);
     if !undone.is_empty() {
         let paths = undone.iter().copied().collect::<Vec<_>>().join(", ");
         let mut hint = format!(
@@ -2932,6 +2946,53 @@ fn check_locks(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
     ))
     .into())
+}
+
+/// How to push the outgoing commits without their changes to `held`, the paths someone else holds; nothing when that would
+/// drop a merge of another server branch.
+fn way_out(
+    store: &LocalStore,
+    outgoing: &Outgoing,
+    writes: &[Written],
+    (local, branch): (&str, &str),
+    at: Option<ObjectId>,
+    held: &BTreeSet<&str>,
+) -> Result<Option<String>> {
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let changes = |w: &&Written| w.paths.iter().any(|(path, _)| held.contains(path.as_str()));
+    let blocked: HashSet<ObjectId> = writes.iter().filter(changes).map(|w| w.commit).collect();
+    let before = outgoing
+        .commits
+        .iter()
+        .take_while(|c| !blocked.contains(*c))
+        .count();
+    let back = outgoing.commits.get(before..).unwrap_or_default();
+    let mut straight =
+        !back.is_empty() && !writes.iter().any(|w| w.side && blocked.contains(&w.commit));
+    for id in back {
+        straight &= store.repo().commit(id)?.parents.len() == 1;
+    }
+    let (commits, target) = if straight {
+        let commits = match back.len() {
+            1 => format!("the last commit of '{local}'"),
+            n => format!("the last {n} commits of '{local}', which become one"),
+        };
+        (commits, format!("HEAD~{}", back.len()))
+    } else if at.is_some()
+        && store.published(local)? == at
+        && !joins_server_history(store, outgoing, at)?
+    {
+        (
+            format!("the local commits of '{local}', which become one"),
+            format!("origin/{branch}"),
+        )
+    } else {
+        return Ok(None);
+    };
+    let held = held.iter().copied();
+    Ok(Some(crate::lockcheck::take_out(held, &commits, &target)))
 }
 
 /// Whether the outgoing commits build on or merge server commits that are not in the history of `at`: making one commit of

@@ -1223,6 +1223,14 @@ fn after_local_commit(
     message: &str,
     made: &Made,
 ) -> Result<()> {
+    let held: Vec<String> = (listed.iter())
+        .flat_map(|locks| {
+            let paths = selection.index.entries.keys();
+            paths.filter_map(move |p| locks.gap(p, None, false))
+        })
+        .filter(|gap| gap.holder.is_some())
+        .map(|gap| gap.path)
+        .collect();
     record_committed(backend, ws, &selection, listed)?;
     selection.rest.save(ws)?;
     crate::unmerged::clear(ws)?;
@@ -1233,6 +1241,13 @@ fn after_local_commit(
         crate::snapshot::short(&made.id.to_hex())
     );
     say!("{} file(s) changed", made.changed);
+    if !held.is_empty() && !made.root {
+        let held = held.iter().map(String::as_str);
+        eprintln!(
+            "hint: `pyn push` refuses this commit while someone else holds that lock.\nhint: {}",
+            crate::lockcheck::take_out(held, "this commit", "HEAD~1")
+        );
+    }
     Ok(())
 }
 

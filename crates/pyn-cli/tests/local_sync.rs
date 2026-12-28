@@ -160,6 +160,80 @@ fn an_exclusive_path_needs_a_live_lock_when_pushed() {
     assert!(!status.contains("local commit"), "{status}");
 }
 
+/// Types the commands that the hint about a file someone else has locked names.
+fn follow_the_way_out(env: &Env, ws: &Path, text: &str) {
+    let hint = (text.lines())
+        .find(|line| line.contains("keep the edit"))
+        .unwrap_or_else(|| panic!("no way out in {text}"));
+    let commands: Vec<&str> = hint.split('`').skip(1).step_by(2).collect();
+    let [reset, restore, "pyn commit", "pyn status"] = commands[..] else {
+        panic!("{hint}");
+    };
+    for command in [reset, restore] {
+        let words: Vec<&str> = command.split(' ').skip(1).collect();
+        env.ok(ws, "alice", &words);
+    }
+    env.ok(ws, "alice", &["commit", "-m", "without the map"]);
+    env.ok(ws, "alice", &["push"]);
+}
+
+#[test]
+fn the_way_out_of_a_commit_of_a_file_locked_by_someone_else_keeps_the_edit() {
+    const MAP: &str = "Content/m.umap";
+    // The commits after the one with the map, whether a pull merges the server's in, whether the text is the commit's or
+    // the push's, and what it goes back to.
+    for (later, pull, at_commit, target) in [
+        (0, false, true, "HEAD~1"),
+        (0, false, false, "HEAD~1"),
+        (2, false, false, "HEAD~3"),
+        (1, true, false, "origin/main"),
+    ] {
+        let (env, ws) = seeded();
+        let other = clone_with(&env, "other", &["--local-store"]);
+        env.ok(&other, "bob", &["lock", MAP]);
+        commit_local(&env, &ws, "alice", "Source/first.cpp", "first", "first");
+        env.ok(&ws, "alice", &["edit", "--yes", MAP]);
+        std::fs::write(ws.join(MAP), "mine").unwrap();
+        std::fs::write(ws.join("Source/with.cpp"), "with").unwrap();
+        env.ok(&ws, "alice", &["add", MAP, "Source/with.cpp"]);
+        let out = env.run(&ws, "alice", &["commit", "-m", "map"]);
+        let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{text}");
+        for n in 0..later {
+            let path = format!("Source/later{n}.cpp");
+            commit_local(&env, &ws, "alice", &path, "later", &path);
+        }
+        if pull {
+            commit_local(&env, &other, "bob", "Source/b.cpp", "theirs", "b");
+            env.ok(&other, "bob", &["push"]);
+            env.ok(&ws, "alice", &["pull"]);
+        }
+        let refused = env.fails(&ws, "alice", &["push"]);
+        assert!(refused.contains("locked by someone else"), "{refused}");
+        if !at_commit {
+            text = refused;
+        }
+        assert!(text.contains(&format!("--soft {target}`")), "{text}");
+        follow_the_way_out(&env, &ws, &text);
+
+        assert_eq!(read(&ws, MAP), "mine", "{target}: the edit is kept");
+        let third = clone_with(&env, "third", &[]);
+        assert_eq!(read(&third, MAP), "map", "{target}");
+        assert_eq!(read(&third, "Source/with.cpp"), "with", "{target}");
+        if !pull {
+            let subjects = git(&ws, &["log", "--format=%s", "-2", "main"]);
+            assert_eq!(subjects, "without the map\nfirst\n", "{target}");
+        }
+
+        env.ok(&other, "bob", &["unlock", MAP]);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        env.ok(&ws, "alice", &["commit", "-am", "map"]);
+        env.ok(&ws, "alice", &["push"]);
+        let last = clone_with(&env, "last", &[]);
+        assert_eq!(read(&last, MAP), "mine", "{target}");
+    }
+}
+
 #[test]
 fn a_new_exclusive_path_in_a_local_commit_shows_exclusive_and_locks_with_no_base() {
     // A lock is optional for the new file; one that is taken is used up by the push.

@@ -40,6 +40,25 @@ impl Gap {
     }
 }
 
+/// How to push the other changes of `commits` while someone else holds `held`, keeping the edit; `target` is the commit
+/// before them.
+pub(crate) fn take_out<'a>(
+    held: impl IntoIterator<Item = &'a str>,
+    commits: &str,
+    target: &str,
+) -> String {
+    let held: Vec<&str> = held.into_iter().collect();
+    let path = match held[..] {
+        [one] if !one.contains(char::is_whitespace) => one,
+        _ => "<path>...",
+    };
+    format!(
+        "To push your other work and keep the edit, take the file out of {commits}: run `pyn reset --soft {target}`, then \
+         `pyn restore --staged {path}`, then `pyn commit` if `pyn status` lists staged changes, then push. Commit the \
+         file again once you hold its lock."
+    )
+}
+
 pub(crate) struct Locks {
     pub me: String,
     pub files: BTreeMap<String, api::FileEntry>,

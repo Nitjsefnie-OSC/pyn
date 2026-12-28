@@ -330,6 +330,34 @@ fn older_contents_are_fetched_once_and_kept() {
     assert_eq!(text(&again.stdout), text(&out.stdout));
 }
 
+/// The first and the third version hold the same content, which blame asks for once.
+#[test]
+fn a_file_that_went_back_to_an_earlier_content_is_blamed_in_a_fresh_clone() {
+    let env = start();
+    env.seed("alice", "Content/m.umap", "a\nb\nc\n", None);
+    env.seed("alice", "Content/m.umap", "a\nB\nc\n", Some(1));
+    env.seed("alice", "Content/m.umap", "a\nb\nc\n", Some(2));
+    env.seed("alice", "Content/m.umap", "a\nb\nc\nd\n", Some(3));
+    let ws = clone(&env, &["--local-store"]);
+    env.take_requests();
+    let out = pyn_out(&env, &ws, &[], &["blame", "Content/m.umap"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(objects_asked(&env), 2);
+    let shown = text(&out.stdout);
+    let lines: Vec<(&str, &str)> = shown
+        .lines()
+        .map(|l| {
+            let revision = l.split_whitespace().nth(1).unwrap();
+            (revision, l.split_once(") ").unwrap().1)
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [("r1", "a"), ("r3", "b"), ("r1", "c"), ("r4", "d")],
+        "{shown}"
+    );
+}
+
 #[test]
 fn with_no_server_and_a_content_missing_nothing_is_printed() {
     let env = seeded();

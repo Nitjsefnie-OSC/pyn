@@ -160,21 +160,47 @@ fn an_exclusive_path_needs_a_live_lock_when_pushed() {
     assert!(!status.contains("local commit"), "{status}");
 }
 
-/// Types the commands that the hint about a file someone else has locked names.
-fn follow_the_way_out(env: &Env, ws: &Path, text: &str) {
+/// Types the commands that the hint about a file someone else has locked names, in the folder `cwd`.
+fn follow_the_way_out(env: &Env, cwd: &Path, text: &str) {
     let hint = (text.lines())
         .find(|line| line.contains("keep the edit"))
         .unwrap_or_else(|| panic!("no way out in {text}"));
     let commands: Vec<&str> = hint.split('`').skip(1).step_by(2).collect();
-    let [reset, restore, "pyn commit", "pyn status"] = commands[..] else {
+    let [first @ .., "pyn commit", "pyn status"] = &commands[..] else {
         panic!("{hint}");
     };
-    for command in [reset, restore] {
-        let words: Vec<&str> = command.split(' ').skip(1).collect();
-        env.ok(ws, "alice", &words);
+    for command in first {
+        // The path is the last word, in quotes when a shell would read it as something else.
+        let (words, path) = match command.split_once(" '") {
+            Some((words, path)) => (words, path.strip_suffix('\'')),
+            None => (*command, None),
+        };
+        let words: Vec<&str> = words.split(' ').skip(1).chain(path).collect();
+        env.ok(cwd, "alice", &words);
     }
-    env.ok(ws, "alice", &["commit", "-m", "without the map"]);
-    env.ok(ws, "alice", &["push"]);
+    env.ok(cwd, "alice", &["commit", "-m", "without the map"]);
+    env.ok(cwd, "alice", &["push"]);
+}
+
+/// The subjects of the last commits of the current branch, the newest first.
+fn subjects(env: &Env, ws: &Path, count: usize) -> Vec<String> {
+    let log = env.ok(ws, "alice", &["log", "--json", "-n", &count.to_string()]);
+    let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+    let entries = log["entries"].as_array().unwrap();
+    let summary = |entry: &serde_json::Value| entry["summary"].as_str().unwrap().to_owned();
+    entries.iter().map(summary).collect()
+}
+
+/// Commits an edit of `map`, which bob holds, with a file nobody does, from the folder `cwd`, and gives what that prints.
+fn commit_with_held(env: &Env, (ws, cwd): (&Path, &Path), map: &str, flags: &[&str]) -> String {
+    env.ok(ws, "alice", &["edit", "--yes", map]);
+    std::fs::write(ws.join(map), "mine").unwrap();
+    std::fs::write(ws.join("Source/with.cpp"), "with").unwrap();
+    env.ok(ws, "alice", &["add", map, "Source/with.cpp"]);
+    let out = env.run(cwd, "alice", &[&["commit"], flags].concat());
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{text}");
+    text
 }
 
 #[test]
@@ -192,13 +218,7 @@ fn the_way_out_of_a_commit_of_a_file_locked_by_someone_else_keeps_the_edit() {
         let other = clone_with(&env, "other", &["--local-store"]);
         env.ok(&other, "bob", &["lock", MAP]);
         commit_local(&env, &ws, "alice", "Source/first.cpp", "first", "first");
-        env.ok(&ws, "alice", &["edit", "--yes", MAP]);
-        std::fs::write(ws.join(MAP), "mine").unwrap();
-        std::fs::write(ws.join("Source/with.cpp"), "with").unwrap();
-        env.ok(&ws, "alice", &["add", MAP, "Source/with.cpp"]);
-        let out = env.run(&ws, "alice", &["commit", "-m", "map"]);
-        let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "{text}");
+        let mut text = commit_with_held(&env, (&ws, &ws), MAP, &["-m", "map"]);
         for n in 0..later {
             let path = format!("Source/later{n}.cpp");
             commit_local(&env, &ws, "alice", &path, "later", &path);
@@ -221,8 +241,11 @@ fn the_way_out_of_a_commit_of_a_file_locked_by_someone_else_keeps_the_edit() {
         assert_eq!(read(&third, MAP), "map", "{target}");
         assert_eq!(read(&third, "Source/with.cpp"), "with", "{target}");
         if !pull {
-            let subjects = git(&ws, &["log", "--format=%s", "-2", "main"]);
-            assert_eq!(subjects, "without the map\nfirst\n", "{target}");
+            assert_eq!(
+                subjects(&env, &ws, 2),
+                ["without the map", "first"],
+                "{target}"
+            );
         }
 
         env.ok(&other, "bob", &["unlock", MAP]);
@@ -232,6 +255,77 @@ fn the_way_out_of_a_commit_of_a_file_locked_by_someone_else_keeps_the_edit() {
         let last = clone_with(&env, "last", &[]);
         assert_eq!(read(&last, MAP), "mine", "{target}");
     }
+}
+
+#[test]
+fn the_way_out_names_the_path_as_a_shell_in_the_folder_takes_it() {
+    for (map, folder, typed) in [
+        ("Content/m.umap", "Source", "../Content/m.umap"),
+        ("Content/a;b $(c).umap", "", "'Content/a;b $(c).umap'"),
+    ] {
+        for at_commit in [true, false] {
+            let (env, ws) = seeded();
+            if map != "Content/m.umap" {
+                env.seed("alice", map, "map", None);
+                env.ok(&ws, "alice", &["pull"]);
+            }
+            let other = clone_with(&env, "other", &["--local-store"]);
+            env.ok(&other, "bob", &["lock", map]);
+            let cwd = ws.join(folder);
+            let mut text = commit_with_held(&env, (&ws, &cwd), map, &["-m", "map"]);
+            if !at_commit {
+                text = env.fails(&cwd, "alice", &["push"]);
+            }
+            assert!(
+                text.contains(&format!("restore --staged {typed}`")),
+                "{text}"
+            );
+            follow_the_way_out(&env, &cwd, &text);
+            assert_eq!(read(&ws, map), "mine", "{map}");
+            let third = clone_with(&env, "third", &[]);
+            assert_eq!(read(&third, map), "map");
+            assert_eq!(read(&third, "Source/with.cpp"), "with");
+        }
+    }
+}
+
+#[test]
+fn the_way_out_of_a_push_of_another_branch_switches_to_it_first() {
+    const MAP: &str = "Content/m.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&other, "bob", &["lock", MAP]);
+    commit_local(&env, &ws, "alice", "Source/first.cpp", "first", "first");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    env.ok(&ws, "alice", &["push", "-u", "origin", "feature"]);
+    commit_with_held(&env, (&ws, &ws), MAP, &["-m", "map"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    let refused = env.fails(&ws, "alice", &["push", "origin", "feature"]);
+    assert!(
+        refused.contains("run `pyn switch feature`, then `pyn reset --soft HEAD~1`"),
+        "{refused}"
+    );
+    follow_the_way_out(&env, &ws, &refused);
+    assert_eq!(subjects(&env, &ws, 2), ["without the map", "first"]);
+    assert_eq!(read(&ws, MAP), "mine");
+    env.ok(&ws, "alice", &["restore", MAP]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(subjects(&env, &ws, 1), ["first"], "main stays");
+}
+
+#[test]
+fn an_amended_merge_is_not_told_to_go_back_over_itself() {
+    const MAP: &str = "Content/m.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&other, "bob", &["lock", MAP]);
+    commit_local(&env, &ws, "alice", "Source/first.cpp", "first", "first");
+    commit_local(&env, &other, "bob", "Source/b.cpp", "theirs", "b");
+    env.ok(&other, "bob", &["push"]);
+    env.ok(&ws, "alice", &["pull"]);
+    let text = commit_with_held(&env, (&ws, &ws), MAP, &["--amend", "--no-edit"]);
+    assert!(text.contains("is locked by bob"), "{text}");
+    assert!(!text.contains("reset --soft"), "{text}");
 }
 
 #[test]

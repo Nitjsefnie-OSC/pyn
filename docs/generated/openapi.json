@@ -17216,7 +17216,7 @@
             }
           },
           "409": {
-            "description": "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an exclusive file the push changes, or adds back after the branch deleted it, without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
+            "description": "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an exclusive file the push changes, or adds back after the branch deleted it, without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base, also for an `edited_from` claim that is not the content replaced or a version made after it; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17316,7 +17316,7 @@
           }
         ],
         "requestBody": {
-          "description": "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree and commit frames",
+          "description": "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree, commit and PackedPushMeta meta frames",
           "content": {
             "application/x-pyn-pack": {
               "schema": {
@@ -17342,7 +17342,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; invalid_path as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules",
+            "description": "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind, or a meta frame that is not a PackedPushMeta; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; invalid_path as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules",
             "content": {
               "application/json": {
                 "schema": {
@@ -27039,6 +27039,25 @@
           }
         }
       },
+      "PackedPushMeta": {
+        "type": "object",
+        "description": "The JSON of a meta frame of a packed push.",
+        "properties": {
+          "edited_from": {
+            "type": "object",
+            "description": "As `PushRequest.edited_from`; several frames add up, and a path may be named once.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "Passkey": {
         "type": "object",
         "description": "A passkey or security key the account has registered.",
@@ -28753,6 +28772,19 @@
               "$ref": "#/components/schemas/PushObject"
             },
             "description": "The commits, oldest first; the first is a child of the branch's head, each next one of the one before."
+          },
+          "edited_from": {
+            "type": "object",
+            "description": "By exclusive path, one claim per push about the target branch: the blob id of the target's content that the push's\nfirst change of the path on that line replaced, or null for no file (for a merge resolution, the target side's).\nThe push is `stale_base` unless that is what the branch has, or a stored version made after it. A path left out\nclaims nothing. Send it only to a server with `push_edited_from`.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "trees": {
             "type": "array",
@@ -30689,6 +30721,10 @@
           "passkeys": {
             "type": "boolean",
             "description": "The server can register and sign in with passkeys: it has a public address WebAuthn accepts (a host name over\nhttps, or localhost). Without it, only authenticator apps are offered."
+          },
+          "push_edited_from": {
+            "type": "boolean",
+            "description": "A push may say what its exclusive edits were made from (`edited_from`), and the server checks it."
           },
           "push_import": {
             "type": "boolean",

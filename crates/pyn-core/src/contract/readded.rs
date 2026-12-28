@@ -447,6 +447,7 @@ async fn pushed_stored_merges(h: &Harness, without_pointer: bool) {
     let pushed = PushObjects {
         commits,
         trees: Vec::new(),
+        ..Default::default()
     };
     let err = h
         .svc

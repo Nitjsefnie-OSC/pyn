@@ -2628,3 +2628,221 @@ async fn the_answer_to_a_first_push_lists_no_revision_and_each_paths_newest_with
         }
     }
 }
+
+const MAP: &str = "Content/x.umap";
+
+/// A world whose pushes say what they edited from, over the JSON or the packed route.
+struct Claiming {
+    w: World,
+    packed: bool,
+}
+
+impl Claiming {
+    async fn new(packed: bool) -> Self {
+        Self {
+            w: world().await,
+            packed,
+        }
+    }
+
+    async fn push(&self, branch: &str, part: &Built, claims: &[(&str, Option<ObjectId>)]) -> Reply {
+        let claims: BTreeMap<String, Option<String>> = claims
+            .iter()
+            .map(|(p, id)| (p.to_string(), id.map(|id| id.to_hex())))
+            .collect();
+        if !self.packed {
+            let mut body = branch_body(branch, push_body(&[part]));
+            body["edited_from"] = json!(claims);
+            return push(&self.w, &self.w.bob, body).await;
+        }
+        let meta = serde_json::to_vec(&api::PackedPushMeta {
+            edited_from: claims,
+        })
+        .unwrap();
+        let body = pack(|w| {
+            use pyn_pack::FrameKind;
+            w.object(FrameKind::Meta, &meta).unwrap();
+            for (_, tree) in &part.trees {
+                w.object(FrameKind::Tree, tree).unwrap();
+            }
+            w.object(FrameKind::Commit, &part.raw).unwrap();
+        });
+        let uri = format!("/v1/repos/alice/game/push/packed?branch={branch}");
+        send_bytes(&self.w, &self.w.bob, &uri, body).await
+    }
+
+    async fn lands(&self, branch: &str, part: &Built, claims: &[(&str, Option<ObjectId>)]) {
+        let r = self.push(branch, part, claims).await;
+        assert_eq!(
+            r.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&r.body)
+        );
+    }
+
+    async fn refused(&self, branch: &str, part: &Built, claims: &[(&str, Option<ObjectId>)]) {
+        let before = self.state().await;
+        let r = self.push(branch, part, claims).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::CONFLICT, "stale_base"),
+            "{claims:?}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        assert_eq!(self.state().await, before, "a refusal writes nothing");
+    }
+
+    /// The branches with their heads, and the map's history.
+    async fn state(&self) -> (String, String) {
+        let get = |uri: &'static str| async move {
+            let r = send(&self.w.app, "GET", uri, &self.w.alice, None, None).await;
+            String::from_utf8(r.body).unwrap()
+        };
+        (
+            get("/v1/repos/alice/game/branches").await,
+            get("/v1/repos/alice/game/history?path=Content/x.umap").await,
+        )
+    }
+
+    async fn lock(&self, path: &str, revision: u64) {
+        let status = lock(&self.w, &self.w.bob, path, json!(revision)).await;
+        assert_eq!(status, StatusCode::OK, "lock at r{revision}");
+    }
+}
+
+fn mapped(x: ObjectId, parent: ObjectId, n: i64) -> Built {
+    build(&BTreeMap::from([(MAP, x)]), Some(parent), "map", n)
+}
+
+#[tokio::test]
+async fn a_push_is_held_to_what_it_says_it_edited() {
+    for packed in [false, true] {
+        let c = Claiming::new(packed).await;
+        let (one, two) = (upload(&c.w, "one").await, upload(&c.w, "two").await);
+        let (three, four) = (upload(&c.w, "three").await, upload(&c.w, "four").await);
+        let side = upload(&c.w, "side").await;
+        let unknown = blob_id(b"a map the server lost");
+
+        let base = build(&BTreeMap::from([(MAP, one)]), None, "add", 1);
+        c.lands("main", &base, &[(MAP, None)]).await;
+        c.lock(MAP, 1).await;
+        let second = mapped(two, base.id, 2);
+        c.lands("main", &second, &[(MAP, Some(one))]).await;
+
+        c.lock(MAP, 2).await;
+        let third = mapped(three, second.id, 3);
+        for claim in [Some(one), None, Some(unknown)] {
+            c.refused("main", &third, &[(MAP, claim)]).await;
+        }
+        c.lands("main", &third, &[(MAP, Some(two))]).await;
+
+        // A version made on another branch after the one being replaced.
+        c.lock(MAP, 3).await;
+        let aside = mapped(side, third.id, 4);
+        c.lands("side", &aside, &[(MAP, Some(three))]).await;
+        c.lock(MAP, 3).await;
+        let fourth = mapped(four, third.id, 5);
+        c.lands("main", &fourth, &[(MAP, Some(side))]).await;
+
+        // A new branch is judged from its start, here behind `main`.
+        c.lock(MAP, 5).await;
+        let early = mapped(upload(&c.w, "early").await, base.id, 6);
+        c.refused("early", &early, &[(MAP, Some(unknown))]).await;
+        c.lands("early", &early, &[(MAP, Some(three))]).await;
+
+        // A claim older than what is replaced, or from a line that does not hold it, is refused.
+        c.lock(MAP, 5).await;
+        let fifth = mapped(one, fourth.id, 7);
+        c.refused("main", &fifth, &[(MAP, Some(three))]).await;
+        c.refused("main", &fifth, &[(MAP, Some(side))]).await;
+        c.lands("main", &fifth, &[]).await;
+    }
+}
+
+#[tokio::test]
+async fn deletions_and_new_files_are_held_to_their_claims() {
+    for packed in [false, true] {
+        let c = Claiming::new(packed).await;
+        let (one, two) = (upload(&c.w, "one").await, upload(&c.w, "two").await);
+        let keep = upload(&c.w, "keep").await;
+        let files = |x: Option<ObjectId>| {
+            let mut files = BTreeMap::from([("Source/a.txt", keep)]);
+            files.extend(x.map(|x| (MAP, x)));
+            files
+        };
+        let base = build(&files(Some(one)), None, "add", 1);
+        c.lands("main", &base, &[]).await;
+
+        c.lock(MAP, 1).await;
+        let gone = build(&files(None), Some(base.id), "remove", 2);
+        c.refused("main", &gone, &[(MAP, Some(two))]).await;
+        c.refused("main", &gone, &[(MAP, None)]).await;
+        c.lands("main", &gone, &[(MAP, Some(one))]).await;
+
+        c.lock(MAP, 2).await;
+        let back = build(&files(Some(two)), Some(gone.id), "add again", 3);
+        c.refused("main", &back, &[(MAP, Some(one))]).await;
+        c.lands("main", &back, &[(MAP, None)]).await;
+
+        // Claims for a shared path, or one the push leaves as it was, say nothing.
+        let mut new = files(Some(two));
+        new.insert("Content/y.umap", one);
+        new.insert("Source/a.txt", one);
+        let new = build(&new, Some(back.id), "new", 4);
+        c.refused("main", &new, &[("Content/y.umap", Some(keep))])
+            .await;
+        let claims = [
+            ("Content/y.umap", None),
+            ("Source/a.txt", Some(two)),
+            (MAP, Some(one)),
+        ];
+        c.lands("main", &new, &claims).await;
+    }
+}
+
+#[tokio::test]
+async fn a_merge_and_its_side_commit_are_held_to_the_claim() {
+    for packed in [false, true] {
+        let c = Claiming::new(packed).await;
+        let (one, two) = (upload(&c.w, "one").await, upload(&c.w, "two").await);
+        let (theirs, settled) = (upload(&c.w, "theirs").await, upload(&c.w, "settled").await);
+        let base = build(&BTreeMap::from([(MAP, one)]), None, "add", 1);
+        c.lands("main", &base, &[]).await;
+        c.lock(MAP, 1).await;
+        let aside = mapped(theirs, base.id, 2);
+        c.lands("side", &aside, &[(MAP, Some(one))]).await;
+        c.lock(MAP, 1).await;
+        let ours = mapped(two, base.id, 3);
+        c.lands("main", &ours, &[(MAP, Some(one))]).await;
+
+        c.lock(MAP, 3).await;
+        let merge = build_with(
+            &BTreeMap::from([(MAP, settled)]),
+            vec![ours.id, aside.id],
+            "merge",
+            4,
+        );
+        c.refused("main", &merge, &[(MAP, Some(one))]).await;
+        c.refused("main", &merge, &[(MAP, Some(theirs))]).await;
+        c.lands("main", &merge, &[(MAP, Some(two))]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_packed_push_claims_a_path_once() {
+    let w = world().await;
+    let meta = serde_json::to_vec(&api::PackedPushMeta {
+        edited_from: BTreeMap::from([(MAP.to_string(), None)]),
+    })
+    .unwrap();
+    let body = pack(|p| {
+        p.object(pyn_pack::FrameKind::Meta, &meta).unwrap();
+        p.object(pyn_pack::FrameKind::Meta, &meta).unwrap();
+    });
+    let r = push_packed(&w, &w.bob, body).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_request")
+    );
+}

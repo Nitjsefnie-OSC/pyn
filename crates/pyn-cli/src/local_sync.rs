@@ -2351,6 +2351,7 @@ fn push_branch(
                 branch: Some(branch.to_string()),
                 commits: commits.iter().map(|(id, body)| encode(id, body)).collect(),
                 trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
+                edited_from: Default::default(),
             })
         }
     };

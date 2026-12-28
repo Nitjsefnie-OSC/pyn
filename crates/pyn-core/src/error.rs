@@ -196,6 +196,8 @@ pub enum PynError {
         expected: Option<RevisionId>,
         actual: Option<RevisionId>,
     },
+    #[error("stale base for {0}: the change was not made from the content the branch has")]
+    StaleEdit(RepoPath),
     #[error("content {0} is not in the object store")]
     ObjectMissing(String),
     #[error("the repository has no object {0}")]
@@ -666,7 +668,7 @@ impl PynError {
             Self::LockRequired(_) => "lock_required",
             Self::NotExclusive(_) => "not_exclusive",
             Self::PathIsFolder(_) => "path_is_folder",
-            Self::StaleBase { .. } => "stale_base",
+            Self::StaleBase { .. } | Self::StaleEdit(_) => "stale_base",
             Self::ObjectMissing(_) => "object_missing",
             Self::ObjectNotFound(_) => "object_not_found",
             Self::RevisionNotFound { .. } => "revision_not_found",

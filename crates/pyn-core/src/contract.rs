@@ -161,6 +161,8 @@ pub use batch::*;
 pub use folding::*;
 pub use new_files::*;
 pub use readded::*;
+mod edited_from;
+pub use edited_from::*;
 mod base_commit;
 pub use base_commit::*;
 mod agents;
@@ -4399,6 +4401,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_where_the_deletion_left_no_pointer_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_before_a_locked_edit_needs_the_lock_to_replace_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edited_file_merges_into_the_default_branch_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_claim_older_than_a_deletion_made_while_shared_is_stale);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_resolution_claims_the_target_sides_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_every_spelling_of_its_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_a_normalization_variant);

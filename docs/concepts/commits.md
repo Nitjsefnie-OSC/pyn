@@ -215,7 +215,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, push_edited_from, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409, also for a [first push](#the-first-push-is-an-import) when a commit was made while it was being checked), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -285,7 +285,8 @@ storage limits). Blobs and chunks are stored as they arrive and an assembly is m
 compared with the frame's (`push_invalid` when they differ); then the commits and trees are applied as one push with
 every check of the push route: the whole push is accepted or refused, and a refusal leaves no commit, revision or branch
 move behind (content already stored stays unreferenced, as after a refused JSON push). Errors are the push route's, plus
-`invalid_request` (400) for a body that is not a pack, is cut short or malformed, or has a `meta` frame, `push_invalid`
+`invalid_request` (400) for a body that is not a pack, is cut short or malformed, or has a `meta` frame that is not
+[`edited_from`](#what-an-exclusive-edit-was-made-from), `push_invalid`
 (400) for a frame that does not hash to its id, and `object_too_large` (413) for a frame over 16 MiB or commits and trees
 over 64 MiB in all.
 
@@ -431,6 +432,28 @@ write, a revision the path does not have (or its deletion), or content other tha
 the capability ignores it.
 
 The header records what the client did; it does not stop anyone with `checkin` from committing old bytes as an ordinary change.
+
+### What an exclusive edit was made from
+
+A server with `push_edited_from` in its capabilities takes `edited_from` with a push: by path, the blob id of the content an
+edit was made from, or null for no file. In `POST .../push` it is a field of the body; in a packed push it is a `meta`
+frame holding `{"edited_from": {...}}` (several frames add up, and a path named twice is `invalid_request`). `meta` frames
+count towards the 64 MiB of commits and trees. An older server ignores the field and refuses the frame, so a client checks
+the capability first.
+
+There is one claim per path per push, and it is about the target branch: it names the target's content that the push's first
+change of the path on that line replaced (for a new branch, what its first commit's parent has). For a
+[merge](#merge-commits-in-a-push) resolution that is the target side's version, not the source of the last edit. It is
+checked for each exclusive path named whose content after the push differs from that; the push's merges and
+[side commits](#side-commits) count through what they leave on the branch. The claim passes when it names the content being
+replaced, or a stored version of the path that has in its history every time the branch added or removed the file, and every
+version of the replaced content that the branch has, as a lock on a newer branch gives. Otherwise, and where the server has
+not yet indexed the branch's history, the whole push is `stale_base` and nothing is written.
+
+The check is by content and ancestry, never by revision number, so it holds on a server restored from a backup that gave
+numbers out again. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are
+ignored, as are all claims of a [first push](#the-first-push-is-an-import), which replaces nothing. A path left out claims
+nothing, and a push without `edited_from` is judged as before. The claim is not stored.
 
 ### Merge commits in a push
 

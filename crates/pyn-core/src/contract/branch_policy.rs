@@ -21,7 +21,12 @@ fn merge_of(source: &str, target: &str) -> MergeRequest {
     }
 }
 
-async fn policy_on(h: &Harness, branch: &str, text: &str, base: Option<u64>) -> crate::Recorded {
+pub(super) async fn policy_on(
+    h: &Harness,
+    branch: &str,
+    text: &str,
+    base: Option<u64>,
+) -> crate::Recorded {
     let content = blob(h, text).await;
     if let Some(base) = base {
         let (file, holder) = (path(POLICY), user("alice"));

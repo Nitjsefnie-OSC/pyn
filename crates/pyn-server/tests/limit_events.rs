@@ -420,6 +420,7 @@ async fn push_storage_refusal_records_the_owner_limit_event() {
                 PushObjects {
                     commits: vec![(id, raw.clone())],
                     trees: tree.trees.clone(),
+                    ..Default::default()
                 },
             )
             .await

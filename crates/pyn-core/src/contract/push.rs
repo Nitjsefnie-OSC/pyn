@@ -121,6 +121,7 @@ pub(super) fn objects(parts: &[&Built]) -> PushObjects {
     PushObjects {
         commits: parts.iter().map(|b| (b.id, b.raw.clone())).collect(),
         trees: parts.iter().flat_map(|b| b.trees.clone()).collect(),
+        ..Default::default()
     }
 }
 

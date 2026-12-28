@@ -9,6 +9,7 @@ use pyn_object::{
     Algorithm, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored, parse_tree,
 };
 
+use super::edited_from::EditedFrom;
 use super::enforce::Admission;
 use super::file_states::FileAt;
 use super::pending::Pending;
@@ -36,6 +37,8 @@ use crate::types::{
 pub struct PushObjects {
     pub commits: Vec<(ObjectId, Vec<u8>)>,
     pub trees: Vec<(ObjectId, Vec<u8>)>,
+    /// What the pusher's exclusive edits were made from; a path left out claims nothing.
+    pub edited_from: EditedFrom,
 }
 
 pub(super) fn unsupported(what: impl Into<String>) -> PynError {
@@ -589,6 +592,15 @@ impl RepoService {
         }
         if let Some(policy) = landed {
             policy.check_new()?;
+        }
+        if let Some(last) = commits.last() {
+            self.check_edited_from(
+                &objects.edited_from,
+                (tip, last.record.tree),
+                &pushed_trees,
+                (&exclusive, &rules),
+            )
+            .await?;
         }
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
         let now = self.clock.now();

@@ -639,6 +639,7 @@ async fn push_one_by_one(h: &Harness, pushed: &PushObjects) {
         let one = PushObjects {
             commits: vec![commit.clone()],
             trees: pushed.trees.clone(),
+            ..Default::default()
         };
         h.svc
             .push_commits_recorded(&who("alice"), &branch, one)
@@ -885,6 +886,7 @@ async fn push_cut(
     let base = PushObjects {
         commits: vec![commit(0)],
         trees: graph.trees.clone(),
+        ..Default::default()
     };
     h.svc
         .push_commits_recorded(&who("alice"), "main", base)
@@ -947,6 +949,7 @@ async fn push_cut(
         let one = PushObjects {
             commits: run.iter().map(|c| commit(*c)).collect(),
             trees: graph.trees.clone(),
+            ..Default::default()
         };
         let before = held().await;
         let pushed = h

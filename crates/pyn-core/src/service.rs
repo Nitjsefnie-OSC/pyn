@@ -6,6 +6,7 @@ mod archive;
 mod branch_status;
 mod compare;
 mod diff;
+mod edited_from;
 mod enforce;
 mod fetch;
 mod file_states;
@@ -43,6 +44,7 @@ pub use diff::{
     Diff, DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines,
     LINES_MAX,
 };
+pub use edited_from::EditedFrom;
 pub use fetch::{
     FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,
     FetchQuery, FetchedCommit,

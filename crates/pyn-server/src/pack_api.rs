@@ -1,6 +1,6 @@
 //! Packed transfer (decision #1545): a push and a fetch as one streamed, compressed body of objects (`pyn-pack`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use crate::caller::{RepoCaller, RepoReader};
 use crate::extract::Query;
 use crate::json::Json;
-use crate::push_api::{MAX_PUSH_BYTES, record_push};
+use crate::push_api::{MAX_PUSH_BYTES, claims_of, record_push};
 use crate::request_limits::WriteSlots;
 use crate::self_service_api::annotate_held;
 use crate::{ApiResult, AppState, MAX_OBJECT_BYTES, RepoAddress, file_entry_dto, parse_object_id};
@@ -117,11 +117,11 @@ fn same(stored: ObjectId, frame: &Frame) -> Result<(), PynError> {
 /// then the commits and trees are applied as one push.
 #[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/push/packed", params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to push to; the default branch if omitted"),
     ("revisions" = Option<api::PushRevisions>, Query, description = "`all` (the default) lists every revision made in `revisions`; `paths` lists each changed path at its last revision in `paths`, with `counts`")),
-    request_body(content = Vec<u8>, content_type = "application/x-pyn-pack", description = "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree and commit frames"),
+    request_body(content = Vec<u8>, content_type = "application/x-pyn-pack", description = "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree, commit and PackedPushMeta meta frames"),
     responses(
     (status = 200, body = api::PushResponse),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; as for /push: branch_exists, not_fast_forward, merge_conflict, lock_required, lock_held, stale_base, storage_limit_reached, review_required, policy_changed"),
-    (status = 400, body = api::ErrorBody, description = "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; invalid_path as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind, or a meta frame that is not a PackedPushMeta; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; invalid_path as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules"),
     (status = 413, body = api::ErrorBody, description = "object_too_large for a frame over 16 MiB or commits and trees over 64 MiB in all; push_too_large as for /push"),
     (status = 422, body = api::ErrorBody, description = "push_unsupported, as for /push"),
     (status = 404, body = api::ErrorBody, description = "commit_not_found for an unknown parent"),
@@ -163,17 +163,16 @@ async fn receive_push(
     repo: &OpenRepo,
     frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
 ) -> Result<PushObjects, PynError> {
-    let mut objects = PushObjects {
-        commits: Vec::new(),
-        trees: Vec::new(),
-    };
+    let mut objects = PushObjects::default();
+    let mut claims = BTreeMap::new();
     let mut storing = Storing::new(repo);
-    let received = receive_frames(&mut storing, frames, &mut objects).await;
+    let received = receive_frames(&mut storing, frames, &mut objects, &mut claims).await;
     if received.is_err() {
         let _ = storing.finish().await;
     }
     received?;
     storing.finish().await?;
+    objects.edited_from = claims_of(repo.service.algorithm(), claims)?;
     Ok(objects)
 }
 
@@ -181,6 +180,7 @@ async fn receive_frames(
     storing: &mut Storing,
     frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
     objects: &mut PushObjects,
+    claims: &mut BTreeMap<String, Option<String>>,
 ) -> Result<(), PynError> {
     let mut held = 0usize;
     while let Some(frame) = frames.recv().await {
@@ -188,12 +188,7 @@ async fn receive_frames(
         match frame.kind {
             FrameKind::Blob | FrameKind::Chunk | FrameKind::Assemble => storing.add(frame).await?,
             FrameKind::Commit | FrameKind::Tree => {
-                held += frame.body.len();
-                if held > MAX_PUSH_BYTES {
-                    return Err(PynError::ObjectTooLarge {
-                        limit: MAX_PUSH_BYTES as u64,
-                    });
-                }
+                hold(&mut held, &frame)?;
                 let id = frame.object_id();
                 match frame.kind {
                     FrameKind::Commit => objects.commits.push((id, frame.body)),
@@ -201,11 +196,31 @@ async fn receive_frames(
                 }
             }
             FrameKind::Meta => {
-                return Err(PynError::InvalidRequest(
-                    "a push carries no meta frame".into(),
-                ));
+                hold(&mut held, &frame)?;
+                let meta: api::PackedPushMeta =
+                    serde_json::from_slice(&frame.body).map_err(|e| {
+                        PynError::InvalidRequest(format!("a meta frame is not valid: {e}"))
+                    })?;
+                for (path, blob) in meta.edited_from {
+                    if claims.insert(path, blob).is_some() {
+                        return Err(PynError::InvalidRequest(
+                            "a path is claimed twice in edited_from".into(),
+                        ));
+                    }
+                }
             }
         }
+    }
+    Ok(())
+}
+
+/// Counts a frame kept in memory against the push's limit.
+fn hold(held: &mut usize, frame: &Frame) -> Result<(), PynError> {
+    *held += frame.body.len();
+    if *held > MAX_PUSH_BYTES {
+        return Err(PynError::ObjectTooLarge {
+            limit: MAX_PUSH_BYTES as u64,
+        });
     }
     Ok(())
 }

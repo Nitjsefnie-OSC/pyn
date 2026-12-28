@@ -1,5 +1,7 @@
 //! Receiving client-built commits, listing what a client lacks, and reading a blob by id.
 
+use std::collections::BTreeMap;
+
 use crate::extract::Path;
 use crate::json::Json;
 use axum::Extension;
@@ -10,7 +12,9 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pyn_core::repositories::OpenRepo;
-use pyn_core::{FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError, Revision};
+use pyn_core::{
+    EditedFrom, FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError, RepoPath, Revision,
+};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
@@ -44,6 +48,8 @@ struct DecodedPush {
     branch: Option<String>,
     commits: Vec<DecodedObject>,
     trees: Vec<DecodedObject>,
+    #[serde(default)]
+    edited_from: BTreeMap<String, Option<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -88,6 +94,19 @@ fn objects_of(
         .collect()
 }
 
+pub(crate) fn claims_of(
+    algorithm: pyn_core::Algorithm,
+    claims: BTreeMap<String, Option<String>>,
+) -> Result<EditedFrom, PynError> {
+    claims
+        .into_iter()
+        .map(|(path, blob)| {
+            let blob = blob.map(|b| parse_object_id(algorithm, &b)).transpose()?;
+            Ok((RepoPath::from_stored(path)?, blob))
+        })
+        .collect()
+}
+
 /// Push commits to a branch
 ///
 /// Append client-built commits to a branch, all or none. A branch the server lacks is created by the push. The first push
@@ -97,7 +116,7 @@ fn objects_of(
 /// time.
 #[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/push", params(RepoAddress), request_body = api::PushRequest, responses(
     (status = 200, body = api::PushResponse),
-    (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an exclusive file the push changes, or adds back after the branch deleted it, without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
+    (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an exclusive file the push changes, or adds back after the branch deleted it, without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base, also for an `edited_from` claim that is not the content replaced or a version made after it; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
     (status = 400, body = api::ErrorBody, description = "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have and the push does not carry, a commit no merge of the push reaches, or a commit already stored; object_missing for a blob that was not uploaded; invalid_path for a path no client can write (docs/concepts/enforcement.md); invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate"),
     (status = 413, body = api::ErrorBody, description = "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all, or it holds more than 50 merge commits (250000 files, 500 merge commits and 256 MiB of paths, messages and authors counted for each file change for the first push to a repository with no commits, which also holds at most 20000 commits); object_too_large for a body over 64 MiB"),
     (status = 422, body = api::ErrorBody, description = "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch (not in the first push to a repository with no commits)"),
@@ -124,6 +143,7 @@ pub(crate) async fn push(
     let objects = PushObjects {
         commits: objects_of(repo.service.algorithm(), req.commits)?,
         trees: objects_of(repo.service.algorithm(), req.trees)?,
+        edited_from: claims_of(repo.service.algorithm(), req.edited_from)?,
     };
     let listed = api::PushRevisions::All;
     record_push(&s, (&repo, &who), &slots, branch, objects, listed).await
@@ -206,7 +226,7 @@ async fn push_response(
 
 /// Each path's last revision, by path.
 fn last_per_path(revisions: Vec<Revision>) -> Vec<api::PushedPath> {
-    let mut last = std::collections::BTreeMap::new();
+    let mut last = BTreeMap::new();
     for rev in revisions {
         last.insert(rev.path.clone(), pushed_path(rev));
     }
@@ -365,6 +385,7 @@ mod tests {
             branch: Some("topic".into()),
             commits: vec![object(b"commit")],
             trees: vec![object(&[0, 255, 63, 62])],
+            edited_from: BTreeMap::from([("a".to_string(), None)]),
         };
         // `\/` is an escaped slash, which serde cannot borrow from the body.
         let text = serde_json::to_string(&sent).unwrap().replace('/', "\\/");

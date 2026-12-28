@@ -390,6 +390,7 @@ async fn run(
             let known = PushObjects {
                 commits: vec![(tip, raw)],
                 trees: Vec::new(),
+                ..Default::default()
             };
             h.svc.push_commits(actor, "main", known).await.map(drop)
         }

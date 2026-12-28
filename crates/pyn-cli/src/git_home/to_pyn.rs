@@ -555,6 +555,7 @@ impl Sender<'_> {
             branch: Some(branch.to_string()),
             commits: Vec::with_capacity(commits.len()),
             trees: Vec::with_capacity(trees.len()),
+            edited_from: Default::default(),
         };
         for commit in commits {
             let id = self.id(*commit)?;

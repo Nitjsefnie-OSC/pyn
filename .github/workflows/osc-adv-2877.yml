@@ -1,0 +1,65 @@
+# Moves a repository of 60 commits and 600 files on a pseudo-terminal, against a local server.
+name: OSC adv 2877
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: '40-character commit SHA'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
+    - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        shared-key: test
+        save-if: false
+    - name: Tests
+      run: |
+        cargo test --locked --no-fail-fast -p pyn-vcs -- a_move_counts meter::
+    - name: Build
+      if: always()
+      run: cargo build --locked -p pyn-server -p pyn-vcs
+    - name: A move on a terminal and one without
+      if: always()
+      shell: bash
+      env:
+        PYN_DEV_AUTH: 'true'
+        PYN_DATABASE_ALLOW_IN_MEMORY: 'true'
+        PYN_ADDR: 127.0.0.1:18099
+        PYN_SERVER: http://127.0.0.1:18099
+        PYN_USER: alice
+      run: |
+        set -uo pipefail
+        w=$(mktemp -d); bin=$PWD/target/debug
+        export PYN_CONFIG_DIR=$w/config
+        (cd "$w" && exec "$bin/pyn-server") > "$w/server.log" 2>&1 &
+        for _ in $(seq 60); do curl -sf -m 5 "$PYN_SERVER/healthz" > /dev/null && break; sleep 1; done
+        for t in tty plain; do
+          mkdir "$w/$t"; cd "$w/$t"; git init -q -b main
+          git config user.name A; git config user.email a@example.com
+          for i in $(seq 60); do
+            for j in $(seq 10); do echo "$t $i $j" > "f$i-$j.txt"; done
+            git add .; git commit -qm "commit $i"
+          done
+        done
+        c="$bin/pyn --repo alice/tty convert --home pyn --yes --default-branch main"
+        cd "$w/tty"; TIMEFORMAT='tty: %R s'; time script -qec "$c" "$w/typescript" > /dev/null < /dev/null; echo "exit $?"
+        echo "== terminal"; tr '\r' '\n' < "$w/typescript"
+        cd "$w/plain"; "$bin/pyn" --repo alice/plain convert --home pyn --yes --default-branch main > "$w/out" 2> "$w/err"; echo "exit $?"
+        echo "== no terminal, stderr"; cat "$w/err"; echo "== no terminal, stdout"; cat "$w/out"
+        echo "== server"; tail -5 "$w/server.log"; kill %1

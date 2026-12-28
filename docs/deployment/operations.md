@@ -402,3 +402,10 @@ Migrations only move forward. Except from [v0.4.8](#upgrading-to-v048), a releas
 one is a change of the image tag, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or
 earlier, or past such a change, restore the backup taken in step 1 onto the older image.
+
+### Upgrading to host-bound session cookies
+
+On a server reached over HTTPS, the cookies are now named with a `__Host-` prefix and the old names are ignored. Everyone
+signed in to the web app is signed out once and signs in again; the browser is also no longer a
+[known device](../concepts/access/sign-in.md#known-devices) until that sign-in. Tokens, `pyn login` and plain-HTTP servers
+are not affected. A service that reads the session cookie or forwards it to the API has to use the new name.

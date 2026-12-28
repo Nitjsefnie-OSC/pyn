@@ -18,6 +18,69 @@ use crate::client::{Client, ViaProxy};
 use crate::origin::{self, Source};
 use crate::{ApiError, ApiResult, AppState};
 
+/// Leaves only the pyn cookies to be believed, under their plain names: with `secure` only `__Host-` ones count, so a
+/// plain cookie another host planted is dropped. Two cookies for one session are refused.
+pub(crate) async fn trusted_cookies(
+    State(s): State<AppState>,
+    ViaProxy(via_proxy): ViaProxy,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if req.headers().contains_key(COOKIE) {
+        let secure = is_https(&s, req.headers(), via_proxy);
+        match trusted(req.headers(), secure) {
+            Ok(kept) => {
+                let headers = req.headers_mut();
+                headers.remove(COOKIE);
+                if !kept.is_empty() {
+                    headers.insert(COOKIE, crate::content_type::ascii_header(&kept));
+                }
+            }
+            Err(e) => return ApiError::from(e).into_response(),
+        }
+    }
+    next.run(req).await
+}
+
+fn trusted(headers: &HeaderMap, secure: bool) -> pyn_core::Result<String> {
+    let mut kept = Vec::new();
+    let (mut sessions, mut access_sessions) = (0, 0);
+    for (name, value) in cookie_pairs(headers) {
+        let name = match name.strip_prefix(api::HOST_COOKIE_PREFIX) {
+            Some(bare) if secure => bare,
+            None if secure && is_pyn_cookie(name) => continue,
+            _ => name,
+        };
+        if !value.is_empty() {
+            sessions += usize::from(name == api::SESSION_COOKIE);
+            access_sessions += usize::from(name == api::ACCESS_SESSION_COOKIE);
+        }
+        kept.push(format!("{name}={value}"));
+    }
+    if sessions > 1 || access_sessions > 1 {
+        return Err(PynError::Unauthenticated(
+            "two session cookies were sent; clear this site's cookies and sign in again".into(),
+        ));
+    }
+    Ok(kept.join("; "))
+}
+
+fn is_pyn_cookie(name: &str) -> bool {
+    name == api::SESSION_COOKIE
+        || name == api::ACCESS_SESSION_COOKIE
+        || name == api::OIDC_BINDING_COOKIE
+        || name.starts_with(api::DEVICE_COOKIE_PREFIX)
+}
+
+fn cookie_pairs(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+}
+
 pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, api::SESSION_COOKIE)
 }
@@ -46,15 +109,8 @@ pub(crate) async fn drop_access_session(
 }
 
 pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
-    headers
-        .get_all(COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == wanted && !value.is_empty()).then_some(value)
-        })
+    cookie_pairs(headers)
+        .find_map(|(name, value)| (name == wanted && !value.is_empty()).then_some(value))
 }
 
 /// Whether cookies are marked Secure: a trusted proxy reports HTTPS or the configured public URL is HTTPS.
@@ -78,9 +134,24 @@ pub(crate) fn set_cookie(value: &str, max_age_secs: i64, secure: bool) -> Header
 }
 
 fn cookie(name: &str, value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
-    let secure = if secure { "; Secure" } else { "" };
-    let cookie =
-        format!("{name}={value}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}");
+    cookie_at("/", name, value, max_age_secs, secure)
+}
+
+/// A `Secure` cookie is named `__Host-`, which a browser accepts only with `Path=/`, whatever `path` asks.
+pub(crate) fn cookie_at(
+    path: &str,
+    name: &str,
+    value: &str,
+    max_age_secs: i64,
+    secure: bool,
+) -> HeaderValue {
+    let (prefix, path, secure) = match secure {
+        true => (api::HOST_COOKIE_PREFIX, "/", "; Secure"),
+        false => ("", path, ""),
+    };
+    let cookie = format!(
+        "{prefix}{name}={value}; Path={path}; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}"
+    );
     crate::content_type::ascii_header(&cookie)
 }
 

@@ -35,7 +35,12 @@ A person who cannot sign in resets the password with a link mailed to a verified
 The web signs in with `POST /v1/session` (user name and password, throttled like `pyn login`). The server keeps the session
 (only a hash of its cookie value is stored) and sets an `HttpOnly`, `SameSite=Lax` cookie, `pyn_session`, that page scripts
 cannot read; it is also `Secure` when the request arrived over HTTPS (`X-Forwarded-Proto: https` from a [trusted](../../deployment/https.md#public-address-and-client-addresses-per-layout) TLS-terminating
-proxy) or when `PYN_PUBLIC_URL` (or the address recorded by setup) is `https://`. The server warns at startup when that address
+proxy) or when `PYN_PUBLIC_URL` (or the address recorded by setup) is `https://`. A `Secure` cookie is named
+`__Host-pyn_session`: a browser lets only the server's own host set that name, and the server then ignores a plain
+`pyn_session`. The [access session](tokens.md#administrator-access-sessions), [known device](#known-devices) and
+[external sign-in](../external-sign-in.md) cookies are named the same way. A request carrying two cookies for one session
+is refused with `401 unauthenticated`; clearing the site's cookies recovers. Over plain HTTP the names have no prefix, and
+a host sharing a parent domain with the server can plant a cookie there, so use HTTPS where other hosts share the domain. The server warns at startup when that address
 is not https and it is bound beyond loopback. A session lasts `PYN_SESSION_DAYS` (30 by default), or `PYN_SESSION_REMEMBER_DAYS` (90 by default, never shorter) when the sign-in sent `"remember": true` ("stay signed in"; `POST /v1/session` and the passkey sign-in finish take it, and absent or false keeps the usual lifetime). The lifetime is fixed when the session starts: using it never extends it, and `SessionInfo.expires_at` and the cookie's `Max-Age` both report it. A session that makes no request for 14 days ends sooner. After a [rollback](../../deployment/kubernetes.md#migrations-and-rollback) to a release without this limit, requests served by it are not recorded, so on upgrading again a session used only through it can count as idle and its holder signs in again. A session resolves to the user's current role in the repository being
 used on every request, so a role change applies at once. `GET /v1/session` returns the signed-in user and a CSRF token
 (what the user may do in one repository is `GET /v1/repos/{owner}/{name}/me`); `DELETE /v1/session` signs out and removes

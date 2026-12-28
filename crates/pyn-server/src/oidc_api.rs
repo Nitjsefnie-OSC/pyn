@@ -15,7 +15,8 @@ use serde::Deserialize;
 use crate::caller::FullScopeCaller;
 use crate::client::{Client, ViaProxy};
 use crate::session_api::{
-    cookie_value, drop_access_session, is_https, remember_device, session_cookie, set_cookie,
+    cookie_at, cookie_value, drop_access_session, is_https, remember_device, session_cookie,
+    set_cookie,
 };
 use crate::{ApiResult, AppState};
 
@@ -23,12 +24,13 @@ const BINDING_PATH: &str = "/v1/oidc";
 const BINDING_MAX_AGE: i64 = 600;
 
 fn binding_cookie(value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
-    let secure = if secure { "; Secure" } else { "" };
-    let cookie = format!(
-        "{}={value}; Path={BINDING_PATH}; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}",
-        api::OIDC_BINDING_COOKIE
-    );
-    crate::content_type::ascii_header(&cookie)
+    cookie_at(
+        BINDING_PATH,
+        api::OIDC_BINDING_COOKIE,
+        value,
+        max_age_secs,
+        secure,
+    )
 }
 
 fn redirect(to: &str) -> Response {

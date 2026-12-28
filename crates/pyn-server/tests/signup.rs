@@ -819,7 +819,10 @@ async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
         .get_all("set-cookie")
         .iter()
         .map(|v| v.to_str().unwrap())
-        .find(|v| v.starts_with(api::DEVICE_COOKIE_PREFIX))
+        .find(|v| {
+            v.trim_start_matches(api::HOST_COOKIE_PREFIX)
+                .starts_with(api::DEVICE_COOKIE_PREFIX)
+        })
         .unwrap()
         .to_string();
     assert!(cookie.contains("; HttpOnly"), "{cookie}");
@@ -860,7 +863,11 @@ async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
         .unwrap();
     assert_eq!(changed.status(), StatusCode::NO_CONTENT);
     let set = changed.headers()["set-cookie"].to_str().unwrap();
-    assert!(set.starts_with(api::DEVICE_COOKIE_PREFIX), "{set}");
+    assert!(
+        set.trim_start_matches(api::HOST_COOKIE_PREFIX)
+            .starts_with(api::DEVICE_COOKIE_PREFIX),
+        "{set}"
+    );
 }
 
 #[tokio::test]

@@ -1,12 +1,13 @@
 //! The media type repository content is served with: an allowlist by file name, never an active type.
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use axum::response::Response;
 
 pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 pub(crate) const BINARY: &str = "application/octet-stream";
 /// Keeps a browser that opens repository content directly from running or loading anything with it.
-const SANDBOX: &str =
-    "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox";
+const SANDBOX: &str = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; \
+     frame-ancestors 'none'; sandbox";
 
 const MEDIA: &[(&str, &str)] = &[
     ("png", "image/png"),
@@ -237,6 +238,23 @@ pub(crate) fn harden(h: &mut HeaderMap) {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(SANDBOX),
     );
+}
+
+/// Headers every response gets, errors included, so an install without a reverse proxy has them too. `same-origin`
+/// keeps another site, a sibling subdomain included, from telling by an embed whether something exists.
+pub(crate) async fn baseline_headers(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
+    res
 }
 
 /// A header value from text the server formats (hex ids, byte ranges, cookies it issued). Anything but visible

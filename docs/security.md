@@ -46,11 +46,11 @@ lock) is taken on trust. What clients do on their own side is a convenience:
 
 | Kind | Who holds it | Reach | Stored on the server as |
 | --- | --- | --- | --- |
-| Web session | A browser, in the `pyn_session` cookie | Everything the person may do; account management | SHA-256 of the cookie value |
+| Web session | A browser, in the `__Host-pyn_session` cookie (`pyn_session` over plain HTTP) | Everything the person may do; account management | SHA-256 of the cookie value |
 | Sign-in token | The `pyn` command after `pyn login` | Everything the person may do; account management | SHA-256 of the secret |
 | Fine-grained token | Automation, CI | One resource owner, a chosen set of repositories and per-resource permissions, never widened after creation | SHA-256 of the secret |
 | Service credential | An operator's service (`pyns_...`) | Server-level scopes only (accounts, organizations, limits, webhooks, freezing); never a person's repositories | SHA-256 of the secret |
-| Administrator access session | A server administrator's browser acting as an account, for one hour, in the `pyn_access_session` cookie beside their own session; never a bearer secret | That account's reach, minus managing the account itself, access to it, or seeing how it is secured; every action is recorded with `acting_admin` | SHA-256 of the secret |
+| Administrator access session | A server administrator's browser acting as an account, for one hour, in the `__Host-pyn_access_session` cookie (`pyn_access_session` over plain HTTP) beside their own session; never a bearer secret | That account's reach, minus managing the account itself, access to it, or seeing how it is secured; every action is recorded with `acting_admin` | SHA-256 of the secret |
 | Bootstrap file | The deployment (a mounted secret), read at every start | Declares the first administrator, setup choices and service credentials; its secrets become ordinary service credentials and the first administrator's password | SHA-256 for credentials, argon2id for the password; nothing from the file is kept as written |
 | Setup token | Whoever installs the server, once | Only first-run setup | SHA-256, discarded when setup completes |
 
@@ -107,7 +107,10 @@ other than loopback unless that is acknowledged with a second setting, and says 
 ## The web app
 
 The web app is an untrusted client. Its session cookie is `HttpOnly` (page scripts cannot read it), `SameSite=Lax`, and
-`Secure` when the request arrived over HTTPS or the public address is `https://`. A request authenticated by the cookie
+`Secure` when the request arrived over HTTPS or the public address is `https://`, and then named `__Host-`, so no other
+host can plant one. Every response carries `Cross-Origin-Resource-Policy: same-origin` (another site, a sibling subdomain
+included, cannot embed it), `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` with `frame-ancestors
+'none'`, with or without a reverse proxy in front. A request authenticated by the cookie
 must carry the session's CSRF token in the `X-Pyn-CSRF` header on every state-changing method, and its `Origin` must be the
 server's public address or an entry of `PYN_ALLOWED_ORIGINS`; sign-in is origin-checked too. Requests with a bearer token
 skip both checks, since no browser sends one on its own. The web app sends no claim of identity or permission, only the

@@ -60,7 +60,9 @@ fn device_cookie(headers: &[(String, String)]) -> Option<&str> {
         .filter(|(name, _)| name == "set-cookie")
         .find_map(|(_, value)| {
             let (name, rest) = value.split_once('=')?;
-            name.starts_with(api::DEVICE_COOKIE_PREFIX)
+            name.strip_prefix(api::HOST_COOKIE_PREFIX)
+                .unwrap_or(name)
+                .starts_with(api::DEVICE_COOKIE_PREFIX)
                 .then(|| rest.split(';').next().unwrap_or(rest))
         })
 }
@@ -140,6 +142,11 @@ mod tests {
         ];
         assert_eq!(device_cookie(&headers), Some("pynd1.1.2.3"));
         assert_eq!(device_cookie(&headers[..1]), None);
+        let secure = header(&format!(
+            "{}{name}=pynd1.4; Secure",
+            api::HOST_COOKIE_PREFIX
+        ));
+        assert_eq!(device_cookie(&[secure]), Some("pynd1.4"));
     }
 
     #[test]

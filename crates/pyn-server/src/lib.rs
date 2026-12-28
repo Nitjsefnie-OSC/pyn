@@ -890,7 +890,10 @@ pub fn router_with_log(
     let drain = state.ready.drain.clone();
     let app = request_limits::apply(routes(state.clone()), limits);
     let app = observe::layer(app, state, log)
-        .layer(axum::middleware::from_fn_with_state(drain, shutdown::track));
+        .layer(axum::middleware::from_fn_with_state(drain, shutdown::track))
+        .layer(axum::middleware::map_response(
+            content_type::baseline_headers,
+        ));
     Router::new().fallback_service(
         tower::ServiceBuilder::new()
             .map_request(owner_path::canonicalize)
@@ -911,6 +914,10 @@ fn routes(state: AppState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             setup_api::guard,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            session_api::trusted_cookies,
         ))
         .layer(axum::middleware::from_fn(log_internal))
         .layer(axum::middleware::from_fn(observe::route_info))

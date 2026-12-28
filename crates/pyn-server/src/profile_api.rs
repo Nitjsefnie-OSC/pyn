@@ -330,7 +330,7 @@ pub(crate) fn avatar_response(headers: &HeaderMap, avatar: &Avatar, bytes: Vec<u
     );
     h.insert(
         "content-security-policy",
-        HeaderValue::from_static("default-src 'none'; sandbox"),
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; sandbox"),
     );
     res
 }

@@ -316,7 +316,7 @@ async fn first_sign_in_creates_an_account_and_opens_the_usual_session() {
             .starts_with(s.idp.issuer())
     );
     let binding = &start.set_cookies[0];
-    for attr in ["pyn_oidc=", "HttpOnly", "SameSite=Lax", "Path=/v1/oidc"] {
+    for attr in ["__Host-pyn_oidc=", "HttpOnly", "SameSite=Lax", "Path=/;"] {
         assert!(binding.contains(attr), "{binding}");
     }
     assert!(binding.contains("Secure"), "the public URL is https");
@@ -332,7 +332,7 @@ async fn first_sign_in_creates_an_account_and_opens_the_usual_session() {
     let session = done
         .set_cookies
         .iter()
-        .find(|c| c.starts_with("pyn_session="))
+        .find(|c| c.starts_with("__Host-pyn_session="))
         .expect("a session cookie");
     for attr in ["HttpOnly", "SameSite=Lax", "Path=/"] {
         assert!(session.contains(attr), "{session}");
@@ -340,7 +340,7 @@ async fn first_sign_in_creates_an_account_and_opens_the_usual_session() {
     assert!(
         done.set_cookies
             .iter()
-            .any(|c| c.starts_with("pyn_oidc=;") && c.contains("Max-Age=0")),
+            .any(|c| c.starts_with("__Host-pyn_oidc=;") && c.contains("Max-Age=0")),
         "the binding cookie is cleared"
     );
 
@@ -443,7 +443,11 @@ async fn a_provider_identity_with_no_account_is_refused_unless_accounts_are_crea
         r.location.as_deref(),
         Some("https://pyn.example/login?error=external_account_not_linked")
     );
-    assert!(!r.set_cookies.iter().any(|c| c.starts_with("pyn_session=")));
+    assert!(
+        !r.set_cookies
+            .iter()
+            .any(|c| c.starts_with("__Host-pyn_session="))
+    );
     assert!(s.store.list_accounts(None, 10).await.unwrap().is_empty());
 }
 
@@ -517,7 +521,7 @@ async fn a_signed_in_person_links_the_provider_and_can_unlink_it() {
         )
         .await;
     assert_eq!(link.status, StatusCode::OK);
-    assert!(link.set_cookies[0].starts_with("pyn_oidc="));
+    assert!(link.set_cookies[0].starts_with("__Host-pyn_oidc="));
     let url = link.json::<api::OidcLink>().url;
     let person = Person::new("sub-alice").email("alice@corp.example", true);
     let done = b.callback(&s, &url, &person).await;
@@ -529,7 +533,7 @@ async fn a_signed_in_person_links_the_provider_and_can_unlink_it() {
         !done
             .set_cookies
             .iter()
-            .any(|c| c.starts_with("pyn_session=")),
+            .any(|c| c.starts_with("__Host-pyn_session=")),
         "linking keeps the session it was started from"
     );
 

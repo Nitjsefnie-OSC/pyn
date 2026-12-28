@@ -3314,6 +3314,9 @@ pub const MOVED_TO_HEADER: &str = "x-pyn-moved-to";
 /// Dev-only identity header.
 pub const DEV_USER_HEADER: &str = "x-pyn-user";
 
+/// Put before a cookie's name when it is marked `Secure`, so no other host can set it.
+pub const HOST_COOKIE_PREFIX: &str = "__Host-";
+
 /// Cookie holding the web session.
 pub const SESSION_COOKIE: &str = "pyn_session";
 /// Prefix of the cookie holding a device proof; one cookie per account follows it with a digest of the name.

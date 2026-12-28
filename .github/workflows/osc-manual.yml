@@ -4,17 +4,17 @@
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step; job-level concurrency is dropped):
 #   - fmt-docs
-#   - clippy [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - test [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - quickstart [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - windows [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - helm [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - compose-tls [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - script-tests [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - deny [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
-#   - live [keeps its own if: ('true' == 'true') - evaluated as written on workflow_dispatch too]
+#   - clippy [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - test [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - quickstart [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - windows [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - helm [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - compose-tls [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - script-tests [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - deny [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - live [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
 #   - ci [no checkout step - no Provenance step added, none invented] [keeps its own if: (always()) - evaluated as written on workflow_dispatch too]
-# Ungated (not emitted; needs edges dropped, needs.<job>.outputs.* in if: read as 'true'): changes
+# Ungated (not emitted; needs edges dropped, if: gates on needs.<job>.outputs.* read true): changes
 # DELIBERATELY EXCLUDED (loud):
 #   - docker: not in the keep list
 #   - restore-drill: not in the keep list
@@ -64,7 +64,7 @@ jobs:
       run: make fmt-check docs-check boundary-check upgrade-check oracle-text-check
         dev-image-test ci-scope-test test-modules-check
   clippy:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -95,7 +95,7 @@ jobs:
     - name: Clippy
       run: make clippy
   test:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -139,7 +139,7 @@ jobs:
     - name: Tests
       run: make test NEXTEST_ARGS="--partition hash:${{ matrix.shard }}/3"
   quickstart:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -169,7 +169,7 @@ jobs:
     - name: Quickstart smoke
       run: make quickstart-smoke
   windows:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -182,7 +182,7 @@ jobs:
       run:
         shell: bash
     env:
-      PACKAGES: -p pyn-cli -p pyn-chunk -p pyn-diff -p pyn-git -p pyn-gitattr -p pyn-gittransport
+      PACKAGES: -p pyn-vcs -p pyn-chunk -p pyn-diff -p pyn-git -p pyn-gitattr -p pyn-gittransport
         -p pyn-gitwire -p pyn-gitwork -p pyn-hash -p pyn-merge -p pyn-object -p pyn-pack
         -p pyn-proto
       AWS_LC_SYS_PREBUILT_NASM: 1
@@ -227,7 +227,7 @@ jobs:
       run: cargo nextest run --locked $PACKAGES --partition hash:${{ matrix.shard
         }}/2
   helm:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -260,7 +260,7 @@ jobs:
     - name: Lint, render and validate the chart
       run: make helm-check
   compose-tls:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -282,7 +282,7 @@ jobs:
     - name: Compose database TLS
       run: scripts/test-compose-tls.sh
   script-tests:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -304,7 +304,7 @@ jobs:
     - name: Release and install script tests
       run: make release-test install-test
   deny:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -329,7 +329,7 @@ jobs:
     - name: Advisories, bans, licenses and sources
       run: cargo deny --locked check
   live:
-    if: '''true'' == ''true'''
+    if: 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:

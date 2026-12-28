@@ -408,7 +408,7 @@ fn clone_packed(
             files: true,
         },
     )?;
-    store.move_fetched(fetched.heads, &branch)?;
+    store.move_fetched(Some(api), fetched.heads, &branch)?;
     let Some(at) = fetched.blobs_at else {
         return Ok(BTreeMap::new());
     };

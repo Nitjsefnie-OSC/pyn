@@ -324,15 +324,15 @@ impl LocalStore {
         }))
     }
 
-    /// Whether the server has the fetched `branch`, and its commit that a push of `tip` to it builds on: the branch's tip
-    /// as last fetched, or where it was made again without it; for a branch the server lacks, new or deleted there, its
-    /// newest commit on the first-parent line.
+    /// The fetched `branch` as the server has it now, and its commit that a push of `tip` to it builds on: the branch's
+    /// tip as last fetched, or where it was made again without it; for a branch the server lacks, new or deleted there,
+    /// its newest commit on the first-parent line.
     pub(crate) fn base_on_server(
         &self,
         api: &Api,
         branch: Option<&str>,
         tip: ObjectId,
-    ) -> Result<(bool, Option<ObjectId>)> {
+    ) -> Result<(Option<api::Branch>, Option<ObjectId>)> {
         let fetched = match branch {
             Some(branch) => self.remote_tip(branch)?,
             None => None,
@@ -347,13 +347,13 @@ impl LocalStore {
                 Some(now) if self.has(&now)? && !self.reaches(now, &at)? => now,
                 _ => at,
             };
-            return Ok((true, Some(at)));
+            return Ok((Some(found), Some(at)));
         }
         let start = match self.first_parents(Some(tip), &self.on_server()?)? {
             None => Some(tip),
             Some(line) => line.base,
         };
-        Ok((false, start))
+        Ok((None, start))
     }
 
     /// Keeps `at`, which no branch of the server leads to any more, as one of the commits the server holds.
@@ -461,7 +461,8 @@ impl LocalStore {
             }
             None => (self.fetch_pages(remote, branches, haves)?, None),
         };
-        Ok((self.move_fetched(heads, current)?, pinned))
+        let api = remote.pyn_server("fetch").ok();
+        Ok((self.move_fetched(api, heads, current)?, pinned))
     }
 
     /// Stores the commits and trees of `branches` (every branch if empty) that are missing; no ref moves.
@@ -575,6 +576,7 @@ impl LocalStore {
     /// Moves the remote-tracking ref of each fetched branch, and creates the `current` local branch if it is missing.
     pub(crate) fn move_fetched(
         &self,
+        api: Option<&Api>,
         heads: Heads,
         current: &str,
     ) -> Result<Vec<(String, Fetched)>> {
@@ -588,7 +590,7 @@ impl LocalStore {
                     bail!("the server's head {head} was not among the commits it sent");
                 }
                 let fetched = self.fetched(previous, head)?;
-                self.track(&branch, previous, head, fetched)?;
+                self.track(api, &branch, (previous, head), fetched)?;
                 if branch == current && refs.resolve(&local_ref(&branch))?.is_none() {
                     refs.set_symbolic("HEAD", &local_ref(&branch))?;
                     let cloned = Reason::new(head, &self.recorder.origin);
@@ -602,21 +604,23 @@ impl LocalStore {
     }
 
     /// Moves the remote-tracking ref of `branch` to the head a push gave it.
-    fn pushed(&self, branch: &str, head: &ObjectId) -> Result<()> {
+    fn pushed(&self, api: &Api, branch: &str, head: &ObjectId) -> Result<()> {
         let reason = Reason::new(head, "update by push");
-        self.track(branch, self.remote_tip(branch)?, head, reason)
+        self.track(Some(api), branch, (self.remote_tip(branch)?, head), reason)
     }
 
-    /// Moves the remote-tracking ref of `branch` from `previous` to `head`, and keeps a tip that `head` does not hold.
+    /// Moves the remote-tracking ref of `branch` from `previous` to `head`, and keeps a tip that `head` does not hold,
+    /// unless the server says that it lacks it, as after the repository was made again under its old name.
     fn track(
         &self,
+        api: Option<&Api>,
         branch: &str,
-        previous: Option<ObjectId>,
-        head: &ObjectId,
+        (previous, head): (Option<ObjectId>, &ObjectId),
         reason: Reason,
     ) -> Result<()> {
         if let Some(previous) = previous
             && !self.reaches(*head, &previous)?
+            && !api.is_some_and(|api| lacks(api, &previous))
         {
             self.keep_deleted(&previous)?;
         }
@@ -1510,7 +1514,7 @@ pub(crate) fn lock_once_published(
     };
     let api = backend.pyn_server("lock")?;
     let up = api.branch.as_deref();
-    let (false, Some(start)) = store.base_on_server(api, up, tip)? else {
+    let (None, Some(start)) = store.base_on_server(api, up, tip)? else {
         return Ok(None);
     };
     let exclusive = || -> Result<bool> {
@@ -1612,6 +1616,13 @@ fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<Fetch
         println!("{}", arrow(f.previous, head, branch));
     }
     Ok((fetched, pinned))
+}
+
+/// Whether the server says that the repository has no commit `id`.
+fn lacks(api: &Api, id: &ObjectId) -> bool {
+    let route = api.repo_route(route("/commits/{}", &[&id.to_hex()]));
+    let asked = route.and_then(|route| api.send(api.get(&route)).map(drop));
+    asked.is_err_and(|e| is_code(&e, "commit_not_found"))
 }
 
 pub(crate) fn is_code(e: &anyhow::Error, code: &str) -> bool {
@@ -2094,7 +2105,10 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
     for (local, remote) in &pairs {
         let pushed = match push_branch(backend, ws, &store, (local, remote)) {
             // A repository made again under its old name lacks what the records say it has.
-            Err(e) if is_code(&e, "commit_not_found") && forget_deleted(&store)? => {
+            Err(e)
+                if (is_code(&e, "commit_not_found") || is_code(&e, "push_invalid"))
+                    && forget_deleted(&store)? =>
+            {
                 push_branch(backend, ws, &store, (local, remote))
             }
             pushed => pushed,
@@ -2109,6 +2123,7 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
                     println!("branch '{local}' set up to track 'origin/{remote}'.");
                 }
             }
+            Err(e) if is_code(&e, "push_invalid") => errors.push(explain_push(e, remote)),
             Err(e) => errors.push(e),
         }
     }
@@ -2203,7 +2218,7 @@ fn forget_deleted(store: &LocalStore) -> Result<bool> {
 }
 
 /// Sends the commits of the local branch `local` that the server's `branch` lacks, or makes `branch` at a commit the
-/// server has.
+/// server has. A `push_invalid` comes back as the server gave it.
 fn push_branch(
     backend: &dyn Backend,
     ws: &Workspace,
@@ -2214,32 +2229,37 @@ fn push_branch(
         bail!("src refspec {local} does not match any");
     };
     let api = backend.pyn_server("push")?;
-    let (has_branch, published) = store.base_on_server(api, Some(branch), tip)?;
+    let (found, published) = store.base_on_server(api, Some(branch), tip)?;
+    let has_branch = found.is_some();
     let on_server = published.filter(|_| has_branch);
-    if let Some(now) = &on_server
-        && store.remote_tip(branch)? != Some(*now)
-    {
-        store.pushed(branch, now)?;
-    }
+    let now = found.and_then(|found| found.commit);
+    let stale = has_branch && store.remote_tip(branch)?.map(|at| at.to_hex()) != now;
     let takes_sides = || {
         let api = backend.pyn_server("push").ok();
         api.and_then(packed::capabilities)
             .is_some_and(|c| c.push_side_commits)
     };
     let outgoing = store.outgoing_with(Some(tip), published, takes_sides)?;
-    if outgoing.is_none() && has_branch {
+    let behind = outgoing.is_none() && has_branch;
+    if behind && now == Some(tip.to_hex()) {
+        if stale {
+            store.pushed(api, branch, &tip)?;
+        }
         println!("Everything up-to-date");
         return Ok(());
     }
     let forward = forwarded::standing(store, local).filter(|f| f.destination == branch);
     let current = local == crate::branch::name(Some(ws));
-    if let Some(p) = published
-        && !store.ancestors(Some(tip))?.contains(&p)
-    {
-        if let Some(forward) = &forward {
+    let builds_on = match published {
+        Some(p) => store.reaches(tip, &p)?,
+        None => true,
+    };
+    if behind || !builds_on {
+        if let Some(forward) = forward.as_ref().filter(|_| !behind) {
             let noted = forward.to().ok().map(|to| to.to_hex());
-            let steps =
-                noted.and_then(|to| merge_again(store, (local, branch), current, short(&to)).ok());
+            let steps = noted.and_then(|to| {
+                merge_again(store, (local, branch), (current, stale), short(&to)).ok()
+            });
             if let Some(steps) = steps {
                 eprintln!(
                     "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
@@ -2273,7 +2293,7 @@ fn push_branch(
         if !there {
             return Ok(false);
         }
-        store.pushed(branch, &tip)?;
+        store.pushed(api, branch, &tip)?;
         crate::edit_base::forget_pushed(ws, store, sent)?;
         if current {
             crate::workspace_lock::take_after(
@@ -2290,7 +2310,7 @@ fn push_branch(
         if let Err(refused) = branch::create(backend, api, branch, Some(&tip.to_hex())) {
             return if arrived(&[])? { Ok(()) } else { Err(refused) };
         }
-        store.pushed(branch, &tip)?;
+        store.pushed(api, branch, &tip)?;
         println!(
             "To {}/{}\n * [new branch]      {local} -> {branch}",
             api.base,
@@ -2314,7 +2334,7 @@ fn push_branch(
     {
         check_resolved(ws, store, &outgoing, branch)?;
         let response = fast_forward_remote(backend, branch, (&head, &to))?;
-        store.pushed(branch, &to)?;
+        store.pushed(api, branch, &to)?;
         if current {
             adopt_pushed(backend, ws, store, (local, &to), pushed_paths(&response))?;
         }
@@ -2332,7 +2352,12 @@ fn push_branch(
                 Ok(Some(format!(
                     "hint: The server already has these commits, so merging them onto its head can publish them: {}, \
                      then push again.",
-                    merge_again(store, (local, branch), current, short(&tip.to_hex()))?
+                    merge_again(
+                        store,
+                        (local, branch),
+                        (current, stale),
+                        short(&tip.to_hex())
+                    )?
                 )))
             }
             _ => Ok(None),
@@ -2351,7 +2376,7 @@ fn push_branch(
         (ws, store),
         &outgoing,
         (local, branch),
-        on_server,
+        (on_server, stale),
         &again,
         &publish,
     ) {
@@ -2420,21 +2445,24 @@ fn push_branch(
         )))
     };
     let response = answer.map_err(|e| {
+        if is_code(&e, "push_invalid") {
+            return e;
+        }
         let refused = e
             .downcast_ref::<ApiError>()
             .and_then(|e| withheld(e).ok().flatten());
         if let Some(refused) = refused {
             return LockRejected(refused).into();
         }
-        let again = if is_code(&e, "lock_required") {
-            again().ok().flatten()
-        } else {
-            None
-        };
-        match (explain_push(e, branch).downcast::<LockRejected>(), again) {
-            (Ok(refused), Some(again)) => LockRejected(format!("{refused}\n{again}")).into(),
-            (Ok(refused), None) => refused.into(),
-            (Err(e), _) => e,
+        let mut hints = Vec::new();
+        if is_code(&e, "lock_required") {
+            hints.extend(stale.then(|| format!("hint: {}", fetch_first(branch))));
+            hints.extend(again().ok().flatten());
+        }
+        match explain_push(e, branch).downcast::<LockRejected>() {
+            Ok(refused) if hints.is_empty() => refused.into(),
+            Ok(refused) => LockRejected(format!("{refused}\n{}", hints.join("\n"))).into(),
+            Err(e) => e,
         }
     })?;
     let mut head = parse_id(&response.head)?;
@@ -2449,7 +2477,7 @@ fn push_branch(
         bail!("the server's head {head} is not the pushed commit {tip}");
     }
     head = tip;
-    store.pushed(branch, &head)?;
+    store.pushed(api, branch, &head)?;
     if current {
         crate::workspace_lock::take_after(
             ws,
@@ -2465,16 +2493,18 @@ fn push_branch(
     print_pushed(backend, (published, head), (local, branch), &response)
 }
 
-/// The commands that make the local branch the server's `branch` again and merge `source` into it.
+/// The commands that make the local branch the server's `branch` again and merge `source` into it; `stale` is whether
+/// `origin/<branch>` is not where the server has it.
 fn merge_again(
     store: &LocalStore,
     (local, branch): (&str, &str),
-    current: bool,
+    (current, stale): (bool, bool),
     source: &str,
 ) -> Result<String> {
+    let fetch = if stale { "`pyn fetch`, then " } else { "" };
     let first = before_reset(store, (local, branch), current)?;
     Ok(format!(
-        "run {first}`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
+        "run {fetch}{first}`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
     ))
 }
 
@@ -2861,15 +2891,20 @@ fn check_resolved(
 
 const RUN_LOCK: &str = "Run `pyn lock <path>` for each path named above, then push again.";
 
+/// What comes before a lock while `origin/<branch>` is stale: a lock is asked for with the version it has.
+fn fetch_first(branch: &str) -> String {
+    format!("Run `pyn fetch` first: the server's '{branch}' is not where origin/{branch} says.")
+}
+
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server
-/// makes the same check, onto its commit `at`. A push that changes the policy is left to the server. `publish` is the
-/// hint for a lock that the server grants only once it has the branch.
+/// makes the same check, onto its commit `at`; `stale` is whether `origin/<branch>` is elsewhere. A push that changes the
+/// policy is left to the server. `publish` is the hint for a lock that the server grants only once it has the branch.
 fn check_locks(
     backend: &dyn Backend,
     (ws, store): (&Workspace, &LocalStore),
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
-    at: Option<ObjectId>,
+    (at, stale): (Option<ObjectId>, bool),
     again: &dyn Fn() -> Result<Option<String>>,
     publish: &dyn Fn() -> Result<String>,
 ) -> Result<()> {
@@ -2949,6 +2984,9 @@ fn check_locks(
         .collect::<BTreeSet<_>>()
         .len();
     let mut hints = Vec::new();
+    if stale {
+        hints.push(fetch_first(branch));
+    }
     let withheld = begun.is_some_and(|u| gaps.iter().any(|g| u.withholds(&g.path)));
     if withheld {
         hints.push(publish()?);

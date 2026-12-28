@@ -746,8 +746,9 @@ store/
   refs/deleted/<repo>/<commit> the last fetched tip of a branch that `pyn push --delete` removed from the server, or
                                that was made again there without that commit; the server keeps the commits; `<repo>` is a
                                hash of the server's address and the repository's name, and only a command on that
-                               repository reads it; a push the server answers with `commit_not_found`, as after the
-                               repository was made again under its old name, drops them and is worked out again
+                               repository reads it; a push the server answers with `commit_not_found` or `push_invalid`,
+                               as after the repository was made again under its old name, drops them and is worked out
+                               again
 ```
 
 What it holds:
@@ -934,7 +935,9 @@ some branches exist only here, some only on the server, and the remote-tracking 
   `pyn push origin :<branch>` delete a branch on the server (whatever its state) and its remote-tracking ref.
   A push to a branch the server does not have creates it in the same push (from the first new commit's parent, which the
   server must have) and prints ` * [new branch]`; `pyn push -u origin <branch>` also sets the upstream. A branch with no commit
-  that the server lacks is created at its tip. `Everything up-to-date` means that the server has the branch: a push asks for it.
+  that the server lacks is created at its tip. `Everything up-to-date` means that the server has the branch at that very
+  commit: a push asks for it. When the server's branch is ahead or elsewhere, a push with nothing to send is refused as
+  `non-fast-forward`, also when that was not fetched yet. A refused push leaves `origin/<branch>` where it was, as in git.
 - The server judges the push of a branch it does not have by the policy and the versions at the commit the branch starts from,
   but it grants locks by the default branch's until it has the branch. When the push needs a lock that can only be had then,
   because the default branch shares the file by now or has another version of it, the refusal names the commands that publish the
@@ -951,7 +954,7 @@ some branches exist only here, some only on the server, and the remote-tracking 
 - When somebody made the server's branch again at another commit, `pyn push` moves it forward from there if the local branch has
   that commit, and is refused as `non-fast-forward` if not. The commits it had before are pushed like new ones, though the server
   has them already: an existing exclusive file they change needs your lock, and so does one that a commit of them added and a
-  later one changes.
+  later one changes. Run `pyn fetch` before you take such a lock, as the refusal says.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### The reflog

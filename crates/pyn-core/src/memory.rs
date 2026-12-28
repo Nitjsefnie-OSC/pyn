@@ -2528,8 +2528,13 @@ impl MetadataStore for MemoryMetadataStore {
             work.check_caps(repo, cap, added)?;
         }
         *st = work;
-        let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
-        let ended = st.versioned(repo, unnumbered);
+        // A file that is as it was keeps its number.
+        let unchanged = |r: &Revision| {
+            let held = head.and_then(|h| st.entry(repo, &h, &r.path));
+            !r.deleted && held == Some((r.file_mode, r.content))
+        };
+        let unnumbered = out.iter().filter(|r| !r.numbered() && !unchanged(r));
+        let ended = st.versioned(repo, unnumbered.map(|r| &r.path));
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             let by = guard.writer().account();

@@ -3125,8 +3125,19 @@ impl MetadataStore for PgMetadataStore {
                 .extend(release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?);
         }
         let by = guard.writer().account();
-        let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
-        let ended = versioned(&mut tx, repo, unnumbered).await?;
+        let unnumbered = || out.iter().filter(|r| !r.numbered());
+        let held = match &head {
+            Some(head) => {
+                let paths = unnumbered().map(|r| &r.path);
+                tree_lookup::files_in(&mut tx, repo, &mut known, head, paths).await?
+            }
+            None => HashMap::new(),
+        };
+        // A file that is as it was keeps its number.
+        let unchanged =
+            |r: &Revision| !r.deleted && held.get(&r.path) == Some(&(r.content, r.file_mode));
+        let changed = unnumbered().filter(|r| !unchanged(r)).map(|r| &r.path);
+        let ended = versioned(&mut tx, repo, changed).await?;
         store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &out, &ended).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         self.queue_moved(

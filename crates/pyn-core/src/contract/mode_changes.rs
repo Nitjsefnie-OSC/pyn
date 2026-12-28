@@ -2870,6 +2870,47 @@ pub async fn equal_content_does_not_stand_for_an_unnumbered_file(store: Store) {
     }
 }
 
+/// pyn#2767: a check-in of what a numbered shared path has already changes no file, so the path keeps its number. Other
+/// content, or the same as an executable, ends it.
+pub async fn an_identical_checkin_to_a_shared_path_keeps_its_number(store: Store) {
+    let (f, other) = (big(0), path("Source/other.txt"));
+    for (n, file_mode) in [FileMode::Regular, FileMode::Executable]
+        .into_iter()
+        .enumerate()
+    {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("identical-checkin-{n}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        let old = put_locked(&h, &f, "same").await;
+        lock_head_policy(&h, "alice").await;
+        set_policy(&h, &[], "shared").await;
+        for p in [&f, &other] {
+            let made = put(&h, p, "same").await;
+            assert!(!made.numbered());
+            let at = store.revision_at(h.svc.repo(), &made.commit, &f).await;
+            assert_eq!(
+                at.unwrap().map(|r| r.id),
+                Some(old.id),
+                "at the check-in of {p}"
+            );
+        }
+        let text = if n == 0 { "changed" } else { "same" };
+        let content = blob(&h, text).await;
+        let base = super::base_of(&h, "main", &f, Some(old.id)).await;
+        let (bob, said) = (who("bob"), "last".to_string());
+        let done = h
+            .svc
+            .checkin_based("main", &bob, &f, content, file_mode, &base, said);
+        let made = done.await.unwrap().revision;
+        let at = store.revision_at(h.svc.repo(), &made.commit, &f).await;
+        assert!(at.unwrap().is_none(), "{file_mode:?}");
+    }
+}
+
 /// `merge` did not change `f` itself, so no read of the file's history names it.
 async fn not_history(h: &Harness, store: &Store, merge: ObjectId, f: &RepoPath, ctx: &str) {
     let repo = h.svc.repo();

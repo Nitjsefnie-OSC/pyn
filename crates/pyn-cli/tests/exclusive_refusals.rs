@@ -374,6 +374,35 @@ fn putting_back_a_new_exclusive_file_asks_before_it_discards_a_later_edit() {
             env.ok(&ws, "alice", &["restore", new]);
             assert_eq!(read(&ws, new), "added", "{name}");
         }
+
+        // A local commit records the files, of which the server still has no version.
+        let ws = env.dir("store");
+        let shared = "Source/new.cpp";
+        env.ok(&ws, "alice", &["commit", "-m", "new files"]);
+        for staged in ["added", "second"] {
+            for path in [new, shared] {
+                if staged == "second" {
+                    write(&ws, path, staged);
+                    env.ok(&ws, "alice", &["add", path]);
+                }
+                write(&ws, path, "later");
+            }
+            for command in [
+                &["restore", new][..],
+                &["checkout", "--", new],
+                &["restore", "."],
+            ] {
+                let (code, err) = refused(&env, &ws, "alice", command);
+                assert!(code == 128 && err.contains(new), "{staged}: {code} {err}");
+                assert_eq!(read(&ws, new), "later", "{staged}: {command:?}");
+                assert_eq!(read(&ws, shared), "later", "{staged}: {command:?}");
+            }
+            env.ok(&ws, "alice", &["restore", shared]);
+            assert_eq!(read(&ws, shared), staged);
+            env.ok(&ws, "alice", &["checkout", "--yes", "--", new]);
+            assert_eq!(read(&ws, new), staged);
+            assert!(!read_only(&ws, new), "{staged}: a new file needs no lock");
+        }
     }
 }
 

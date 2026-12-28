@@ -156,6 +156,8 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   commits and trees; where only a larger push will do, 50000 changed files and 44 MiB. A commit merged into a branch whose branch is
   gone goes along with the merge, or through a temporary branch, deleted at the end, when the merge has no room for it.
   Where the default branch's history adds `.pyn/pyn.toml`, the commits that do not hold the adding one are normally pushed first.
+- **Progress:** when standard error is a terminal, the command counts the commits it reads, the files it sizes and uploads and the
+  commits it pushes, each out of the total. Otherwise it prints no counts.
 - **The server's version:** the rules the pushes are judged by are those of 0.4.6 and later, so an older server is refused before
   anything is sent. A server whose version is not a release number, such as a development build, counts as current. Only a
   missing capabilities route (404) means a server that is too old; any other failure of that request is reported as it is.

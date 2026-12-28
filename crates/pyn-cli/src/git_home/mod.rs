@@ -75,6 +75,7 @@ mod merge;
 mod merge_diff;
 mod merge_options;
 mod mergedrv;
+mod meter;
 mod name_rev;
 mod pack_plumbing;
 mod pack_refs;

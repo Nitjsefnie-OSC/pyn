@@ -289,7 +289,14 @@ fn restore_of_paths_alone_puts_them_back_to_the_last_commit() {
     let workspaces: [(&str, &[&str]); 2] = [("store", &[]), ("plain", &["--no-local-store"])];
     for (name, extra) in workspaces {
         let ws = clone_with(&env, name, extra);
-        for paths in [&[A][..], &["--worktree", A], &[A, B], &["Source"], &["."]] {
+        for paths in [
+            &[A][..],
+            &["--worktree", A],
+            &[A, B],
+            &["Source"],
+            &["."],
+            &[A, "."],
+        ] {
             write(&ws, A, "two");
             std::fs::remove_file(ws.join(B)).unwrap();
             env.ok(&ws, "alice", &[&["restore"][..], paths].concat());
@@ -297,6 +304,10 @@ fn restore_of_paths_alone_puts_them_back_to_the_last_commit() {
             env.ok(&ws, "alice", &["restore", B]);
             assert_eq!(read(&ws, B), "one", "{name}: {paths:?}");
         }
+
+        write(&ws, A, "two");
+        env.ok(&ws.join("Source"), "alice", &["restore", "b.cpp", ".."]);
+        assert_eq!(read(&ws, A), "one", "{name}");
 
         write(&ws, A, "staged");
         env.ok(&ws, "alice", &["add", A]);

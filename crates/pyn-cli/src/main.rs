@@ -4537,8 +4537,9 @@ fn run(cli: Cli) -> Result<()> {
                 staging::unstage(w, &cwd, &args, true)?;
             }
             let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
-            let from = (source.as_deref(), true);
-            branch::put_back(&backend, w, &cwd, from, &args, yes, &rp)?;
+            // With --staged the content is the last commit's, so nothing of an unmerged path is meant to stay.
+            let from = (source.as_deref(), true, staged || source.is_some());
+            branch::put_back(&backend, w, &cwd, from, &args, yes)?;
         }
         // Paths alone, as in git.
         Command::History(History::Restore {
@@ -4548,19 +4549,11 @@ fn run(cli: Cli) -> Result<()> {
             message,
             yes,
             ..
-        }) if own_repo && ws.as_ref().is_some_and(|w| only_paths(w, &args, &rp)) => {
+        }) if own_repo && ws.as_ref().is_some_and(|w| only_paths(w, &cwd, &args)) => {
             if message.is_some() {
                 usage_error("`restore` makes no commit here, so it takes no message");
             }
-            branch::restore_paths(
-                &backend,
-                in_workspace("restore")?,
-                &cwd,
-                None,
-                &args,
-                yes,
-                &rp,
-            )?;
+            branch::restore_paths(&backend, in_workspace("restore")?, &cwd, None, &args, yes)?;
         }
         Command::History(History::Restore {
             args,
@@ -5583,12 +5576,15 @@ fn revision_row(
 
 /// Whether `restore` was given paths alone: of two words, the second names the older revision unless it is a tracked
 /// file or folder, and always when it reads as one.
-fn only_paths(ws: &Workspace, args: &[String], rp: &dyn Fn(&str) -> Result<String>) -> bool {
+fn only_paths(ws: &Workspace, cwd: &Path, args: &[String]) -> bool {
     let [_, second] = args else {
         return true;
     };
     let tracked = || -> Result<bool> {
-        let path = rp(second)?;
+        let path = ws.repo_prefix(cwd, second)?;
+        if path.is_empty() {
+            return Ok(true);
+        }
         let folder = format!("{path}/");
         let files = rm_mv::tracked(&ws.load_state()?, &staging::Index::load(ws)?);
         Ok(files.iter().any(|f| *f == path || f.starts_with(&folder)))

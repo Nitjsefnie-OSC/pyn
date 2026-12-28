@@ -897,7 +897,7 @@ pub fn checkout_command(
             [one] => Some(named_commit(ws, one)?),
             _ => bail!("`pyn checkout <commit> -- <paths>` takes one commit"),
         };
-        return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
+        return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes);
     }
     let store = LocalStore::open(ws);
     let before = match before.as_slice() {
@@ -953,7 +953,7 @@ pub fn checkout_command(
             go(backend, api, ws, target, force)
         }
         [target] if Path::new(target).exists() || ws.root.join(target).exists() => {
-            restore_paths(backend, ws, cwd, None, &before, yes, rp)
+            restore_paths(backend, ws, cwd, None, &before, yes)
         }
         [target] if matches!(target.as_str(), "HEAD" | "@") && store.is_some() => Ok(()),
         [target]
@@ -1339,20 +1339,26 @@ pub(crate) fn restore_paths(
     source: Option<&str>,
     paths: &[String],
     yes: bool,
-    rp: &dyn Fn(&str) -> Result<String>,
 ) -> Result<()> {
-    put_back(backend, ws, cwd, (source, false), paths, yes, rp)
+    put_back(
+        backend,
+        ws,
+        cwd,
+        (source, false, source.is_some()),
+        paths,
+        yes,
+    )
 }
 
-/// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does.
+/// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does. Unless
+/// `over_unmerged`, an unmerged path is refused, since the file can hold its resolution.
 pub(crate) fn put_back(
     backend: &dyn Backend,
     ws: &Workspace,
     cwd: &Path,
-    (source, drop_missing): (Option<&str>, bool),
+    (source, drop_missing, over_unmerged): (Option<&str>, bool, bool),
     paths: &[String],
     yes: bool,
-    rp: &dyn Fn(&str) -> Result<String>,
 ) -> Result<()> {
     let api = backend.pyn_server("checkout")?;
     let mut state = ws.load_state()?;
@@ -1393,20 +1399,27 @@ pub(crate) fn put_back(
             .collect(),
         None => state.keys().map(String::as_str).collect(),
     };
+    let open = match over_unmerged {
+        true => BTreeMap::new(),
+        false => crate::merging::unmerged(ws)?,
+    };
+    let mut refused = BTreeSet::new();
     let mut chosen = BTreeSet::new();
     for arg in paths {
-        let prefix = if arg == "." && cwd == ws.root {
-            String::new()
-        } else {
-            rp(arg)?
+        let prefix = ws.repo_prefix(cwd, arg)?;
+        let inside = |p: &str| {
+            prefix.is_empty()
+                || p == prefix
+                || p.strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
         };
+        if open.keys().any(|p| inside(p)) {
+            refused.extend(open.keys().filter(|p| inside(p)));
+            continue;
+        }
         let before = chosen.len();
         for p in &known {
-            let inside = prefix.is_empty()
-                || *p == prefix
-                || p.strip_prefix(prefix.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'));
-            if inside {
+            if inside(p) {
                 chosen.insert(p.to_string());
             }
         }
@@ -1422,6 +1435,12 @@ pub(crate) fn put_back(
             ))
             .into());
         }
+    }
+    if !refused.is_empty() {
+        let lines: Vec<String> = (refused.iter())
+            .map(|p| format!("path '{p}' is unmerged"))
+            .collect();
+        return Err(crate::git_home::Refused(lines.join("\nerror: ")).into());
     }
     ws.check_paths(&chosen)?;
     ws.check_collisions(chosen.iter().chain(state.keys()))?;
@@ -1722,7 +1741,7 @@ pub fn restore_from_commit(
     let commit = id;
     if worktree {
         let typed = [typed.to_string()];
-        restore_paths(backend, ws, cwd, Some(&commit), &typed, yes, rp)?;
+        restore_paths(backend, ws, cwd, Some(&commit), &typed, yes)?;
     }
     if staged {
         let bytes = match backend.held_blob(&source.content) {

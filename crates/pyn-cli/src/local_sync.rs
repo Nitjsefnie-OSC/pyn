@@ -3132,6 +3132,8 @@ mod tests {
         assert!(text.contains("nothing was pushed"));
         let text = explain_push(api_error("lock_held"), "main").to_string();
         assert!(text.contains("locked by someone else"), "{text}");
+        // Which commits to go back over, and on which branch, is not known here.
+        assert!(!text.contains("pyn reset"), "{text}");
     }
 
     #[test]

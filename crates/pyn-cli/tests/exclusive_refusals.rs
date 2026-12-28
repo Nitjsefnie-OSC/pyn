@@ -279,6 +279,156 @@ fn restore_takes_revisions_as_listings_print_them_and_updates_the_workspace() {
 }
 
 #[test]
+fn restore_of_paths_alone_puts_them_back_to_the_last_commit() {
+    const A: &str = "Source/a.cpp";
+    const B: &str = "Source/b.cpp";
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    env.seed("alice", A, "one", None);
+    env.seed("alice", B, "one", None);
+    let workspaces: [(&str, &[&str]); 2] = [("store", &[]), ("plain", &["--no-local-store"])];
+    for (name, extra) in workspaces {
+        let ws = clone_with(&env, name, extra);
+        for paths in [
+            &[A][..],
+            &["--worktree", A],
+            &[A, B],
+            &["Source"],
+            &["."],
+            &[A, "."],
+            &[".", "Source"],
+            &[".", "."],
+            &["Source", "Source/"],
+        ] {
+            write(&ws, A, "two");
+            std::fs::remove_file(ws.join(B)).unwrap();
+            env.ok(&ws, "alice", &[&["restore"][..], paths].concat());
+            assert_eq!(read(&ws, A), "one", "{name}: {paths:?}");
+            env.ok(&ws, "alice", &["restore", B]);
+            assert_eq!(read(&ws, B), "one", "{name}: {paths:?}");
+        }
+
+        write(&ws, A, "two");
+        env.ok(&ws, "alice", &["checkout", "--", ".", "Source"]);
+        assert_eq!(read(&ws, A), "one", "{name}");
+
+        write(&ws, A, "two");
+        env.ok(&ws.join("Source"), "alice", &["restore", "b.cpp", ".."]);
+        assert_eq!(read(&ws, A), "one", "{name}");
+
+        write(&ws, A, "staged");
+        env.ok(&ws, "alice", &["add", A]);
+        write(&ws, A, "later");
+        env.ok(&ws, "alice", &["restore", A]);
+        assert_eq!(read(&ws, A), "staged", "{name}");
+
+        write(&ws, MAP, "map edited");
+        refused(&env, &ws, "alice", &["restore", MAP]);
+        assert_eq!(read(&ws, MAP), "map edited", "{name}");
+        env.ok(&ws, "alice", &["restore", "--yes", MAP]);
+        assert_eq!(read(&ws, MAP), "map one", "{name}");
+        assert!(read_only(&ws, MAP), "{name}");
+
+        let (code, err) = refused(&env, &ws, "alice", &["restore", "nofile"]);
+        assert!(code == 1 && err.contains("nofile"), "{name}: {code} {err}");
+    }
+    assert_eq!(env.ok(&env.dir("home"), "alice", &["get", MAP]), "map one");
+}
+
+#[test]
+fn putting_back_a_new_exclusive_file_asks_before_it_discards_a_later_edit() {
+    const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"**/*.umap\"]\n";
+    // Without a policy file the server's own rules decide, which make `Content/` exclusive.
+    for (policy, new) in [(None, "Content/new.umap"), (Some(POLICY), "Art/new.umap")] {
+        let env = start();
+        env.seed("alice", "Source/a.cpp", "one", None);
+        if let Some(text) = policy {
+            env.seed("alice", ".pyn/pyn.toml", text, None);
+        }
+        for (name, extra) in [("store", &[][..]), ("plain", &["--no-local-store"])] {
+            let ws = clone_with(&env, name, extra);
+            let shared = "Source/new.cpp";
+            for path in [new, shared] {
+                std::fs::create_dir_all(ws.join(path).parent().unwrap()).unwrap();
+                write(&ws, path, "added");
+                env.ok(&ws, "alice", &["add", path]);
+                write(&ws, path, "later");
+            }
+            for command in [
+                &["restore", new][..],
+                &["checkout", "--", new],
+                &["restore", "."],
+            ] {
+                let (code, err) = refused(&env, &ws, "alice", command);
+                assert!(code == 128 && err.contains(new), "{name}: {code} {err}");
+                assert_eq!(read(&ws, new), "later", "{name}: {command:?}");
+                assert_eq!(read(&ws, shared), "later", "{name}: {command:?}");
+            }
+            env.ok(&ws, "alice", &["restore", shared]);
+            assert_eq!(read(&ws, shared), "added", "{name}");
+            env.ok(&ws, "alice", &["restore", "--yes", new]);
+            assert_eq!(read(&ws, new), "added", "{name}");
+            assert!(!read_only(&ws, new), "{name}: a new file needs no lock");
+
+            std::fs::remove_file(ws.join(new)).unwrap();
+            env.ok(&ws, "alice", &["restore", new]);
+            assert_eq!(read(&ws, new), "added", "{name}");
+        }
+
+        // A local commit records the files, of which the server still has no version.
+        let ws = env.dir("store");
+        let shared = "Source/new.cpp";
+        env.ok(&ws, "alice", &["commit", "-m", "new files"]);
+        for staged in ["added", "second"] {
+            for path in [new, shared] {
+                if staged == "second" {
+                    write(&ws, path, staged);
+                    env.ok(&ws, "alice", &["add", path]);
+                }
+                write(&ws, path, "later");
+            }
+            for command in [
+                &["restore", new][..],
+                &["checkout", "--", new],
+                &["restore", "."],
+            ] {
+                let (code, err) = refused(&env, &ws, "alice", command);
+                assert!(code == 128 && err.contains(new), "{staged}: {code} {err}");
+                assert_eq!(read(&ws, new), "later", "{staged}: {command:?}");
+                assert_eq!(read(&ws, shared), "later", "{staged}: {command:?}");
+            }
+            env.ok(&ws, "alice", &["restore", shared]);
+            assert_eq!(read(&ws, shared), staged);
+            env.ok(&ws, "alice", &["checkout", "--yes", "--", new]);
+            assert_eq!(read(&ws, new), staged);
+            assert!(!read_only(&ws, new), "{staged}: a new file needs no lock");
+        }
+    }
+}
+
+#[test]
+fn restore_of_a_path_alone_needs_no_server() {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "ws", &[]);
+    for path in ["Source/a.cpp", MAP] {
+        let before = read(&ws, path);
+        write(&ws, path, "edited");
+        let out = env.run_with_vars(
+            &ws,
+            "alice",
+            &["restore", "--yes", path],
+            "UTC",
+            &[("PYN_SERVER", "http://127.0.0.1:1")],
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{path}: {err}");
+        assert_eq!(read(&ws, path), before);
+    }
+}
+
+#[test]
 fn restore_of_a_path_locked_by_another_user_names_the_holder() {
     let (env, ws) = edited_unlocked();
     env.ok(&ws, "bob", &["lock", MAP]);

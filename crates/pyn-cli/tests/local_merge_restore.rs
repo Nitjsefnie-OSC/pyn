@@ -722,6 +722,48 @@ fn no_commit_stops_before_the_merge_commit() {
 }
 
 #[test]
+fn putting_files_back_keeps_a_resolution_that_is_not_staged_yet() {
+    const A: &str = "Source/a.cpp";
+    const B: &str = "Source/b.cpp";
+    let (env, ws, direct) = seeded();
+    server_branch(&env, &direct, "feature", &[(A, "one\ntheirs\nthree\n")]);
+    commit(&env, &ws, A, "one\nours\nthree\n");
+    let stopped = env.run(&ws, "alice", &["merge", "feature"]);
+    assert_eq!(stopped.status.code(), Some(1), "{stopped:?}");
+    write(&ws, A, "by hand\n");
+    write(&ws, B, "edited\n");
+
+    for command in [
+        &["restore", A][..],
+        &["restore", "--yes", A],
+        &["restore", B, A],
+        &["restore", A, "."],
+        &["restore", "Source"],
+        &["restore", "."],
+        &["checkout", "--", A],
+        &["checkout", "--", "."],
+    ] {
+        let out = env.run(&ws, "alice", command);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command:?}: {said}");
+        assert_eq!(
+            said.trim_end(),
+            format!("error: path '{A}' is unmerged"),
+            "{command:?}"
+        );
+        assert_eq!(read(&ws, A), "by hand\n", "{command:?}");
+        assert_eq!(read(&ws, B), "edited\n", "{command:?}");
+    }
+
+    env.ok(&ws, "alice", &["restore", B]);
+    assert_eq!(read(&ws, B), "bee\n");
+    env.ok(&ws, "alice", &["add", A]);
+    write(&ws, A, "later\n");
+    env.ok(&ws, "alice", &["restore", "."]);
+    assert_eq!(read(&ws, A), "by hand\n");
+}
+
+#[test]
 fn a_merge_keeps_unrelated_edits_and_refuses_to_overwrite_the_others() {
     let (env, ws, direct) = seeded();
     server_branch(&env, &direct, "feature", &[("Source/b.cpp", "theirs\n")]);

@@ -740,17 +740,17 @@ enum Editing {
 
 #[derive(Subcommand)]
 enum History {
-    /// Bring an older revision of a file back, or with --staged take paths out of the staged changes.
+    /// Put files back to the last commit or to an older revision, or with --staged take paths out of the staged changes.
     ///
-    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file in a workspace,
-    /// `--source <commit>` puts that commit's version back to commit again. In a workspace this follows
-    /// `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to
-    /// commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on
-    /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
-    /// repository this follows `git restore`.
+    /// Paths alone go back to what is staged, else to the last commit, as in git. On a pyn server only an exclusive
+    /// file can be restored to an older revision; for a shared file in a workspace, `--source <commit>` puts that
+    /// commit's version back to commit again. In a workspace this follows `git restore --source`: the working copy
+    /// (with --staged the index) takes the revision's content, for you to commit and push. Outside a workspace, or in
+    /// one without local commits, it makes the revision the new head on the server at once, which needs the lock and
+    /// the restore permission and asks for confirmation. In a git repository this follows `git restore`.
     Restore {
-        /// A path and its older revision (or use --source), or with --staged the paths to unstage. With no server, the
-        /// paths to put back to the last commit.
+        /// The paths to put back (with --staged, to unstage), or one path and its older revision (or use --source). A
+        /// second word that reads as a revision is one, also where a file has that name.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
         args: Vec<String>,
         #[command(flatten)]
@@ -763,7 +763,8 @@ enum History {
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
         #[arg(short = 'S', long)]
         staged: bool,
-        /// Restore the work tree files (with --staged, both); on a pyn server only in a workspace with local commits.
+        /// Restore the work tree files (with --staged, both); on a pyn server a revision only in a workspace with local
+        /// commits.
         #[arg(short = 'W', long)]
         worktree: bool,
         /// Take the current branch's version of unmerged paths (a git repository only).
@@ -4559,8 +4560,23 @@ fn run(cli: Cli) -> Result<()> {
                 staging::unstage(w, &cwd, &args, true)?;
             }
             let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
-            let from = (source.as_deref(), true);
-            branch::put_back(&backend, w, &cwd, from, &args, yes, &rp)?;
+            // With --staged the content is the last commit's, so nothing of an unmerged path is meant to stay.
+            let from = (source.as_deref(), true, staged || source.is_some());
+            branch::put_back(&backend, w, &cwd, from, &args, yes)?;
+        }
+        // Paths alone, as in git.
+        Command::History(History::Restore {
+            args,
+            source: None,
+            staged: false,
+            message,
+            yes,
+            ..
+        }) if own_repo && ws.as_ref().is_some_and(|w| only_paths(w, &cwd, &args)) => {
+            if message.is_some() {
+                usage_error("`restore` makes no commit here, so it takes no message");
+            }
+            branch::restore_paths(&backend, in_workspace("restore")?, &cwd, None, &args, yes)?;
         }
         Command::History(History::Restore {
             args,
@@ -5579,6 +5595,24 @@ fn revision_row(
         cells.push(path.clone());
     }
     (cells, body.to_string())
+}
+
+/// Whether `restore` was given paths alone: of two words, the second names the older revision unless it is a tracked
+/// file or folder, and always when it reads as one.
+fn only_paths(ws: &Workspace, cwd: &Path, args: &[String]) -> bool {
+    let [_, second] = args else {
+        return true;
+    };
+    let tracked = || -> Result<bool> {
+        let path = ws.repo_prefix(cwd, second)?;
+        if path.is_empty() {
+            return Ok(true);
+        }
+        let folder = format!("{path}/");
+        let files = rm_mv::tracked(&ws.load_state()?, &staging::Index::load(ws)?);
+        Ok(files.iter().any(|f| *f == path || f.starts_with(&folder)))
+    };
+    revision_number(second).is_err() && tracked().unwrap_or(false)
 }
 
 /// The path and the older revision a `restore` names, as `<path> <revision>` or `<path> --source <revision>`.

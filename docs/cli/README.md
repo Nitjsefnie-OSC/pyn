@@ -306,7 +306,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`policy`](policy.md) | `pyn policy <COMMAND>` | Inspect policy changes before committing them. |
 | [`policy preview`](policy.md#pyn-policy-preview) | `pyn policy preview <FILE>` | Show which paths would change mode, and which locks would be released, if this policy file were committed. |
 | [`policy lint`](policy.md#pyn-policy-lint) | `pyn policy lint [--policy <POLICY>]` | List tracked paths where `lockable` in `.gitattributes` and `exclusive` in `.pyn/pyn.toml` disagree (git repositories). |
-| [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Bring an older revision of a file back, or with --staged take paths out of the staged changes. |
+| [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Put files back to the last commit or to an older revision, or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
 | [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
 | [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |

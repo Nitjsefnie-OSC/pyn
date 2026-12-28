@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::lines::version_at;
+use crate::local_branch_merge::unfiled_policy;
+use crate::policy::Policy;
 use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
@@ -897,7 +899,7 @@ pub fn checkout_command(
             [one] => Some(named_commit(ws, one)?),
             _ => bail!("`pyn checkout <commit> -- <paths>` takes one commit"),
         };
-        return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
+        return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes);
     }
     let store = LocalStore::open(ws);
     let before = match before.as_slice() {
@@ -953,7 +955,7 @@ pub fn checkout_command(
             go(backend, api, ws, target, force)
         }
         [target] if Path::new(target).exists() || ws.root.join(target).exists() => {
-            restore_paths(backend, ws, cwd, None, &before, yes, rp)
+            restore_paths(backend, ws, cwd, None, &before, yes)
         }
         [target] if matches!(target.as_str(), "HEAD" | "@") && store.is_some() => Ok(()),
         [target]
@@ -1339,20 +1341,39 @@ pub(crate) fn restore_paths(
     source: Option<&str>,
     paths: &[String],
     yes: bool,
-    rp: &dyn Fn(&str) -> Result<String>,
 ) -> Result<()> {
-    put_back(backend, ws, cwd, (source, false), paths, yes, rp)
+    put_back(
+        backend,
+        ws,
+        cwd,
+        (source, false, source.is_some()),
+        paths,
+        yes,
+    )
 }
 
-/// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does.
+/// The policy that gives a file the server has no version of yet its mode: the last commit's, else the one the server
+/// applies to commits without a policy file. When neither can be read every such file is exclusive. None with no server.
+fn policy_of_new_files(ws: &Workspace, api: &Api) -> Result<Option<Policy>> {
+    let declared = match LocalStore::open(ws) {
+        // Exclusive rules are a server's to enforce.
+        Some(store) if store.standalone() => return Ok(None),
+        Some(store) => store.declared_policy_at_tip(&name(Some(ws)))?,
+        None => ws.policy(),
+    };
+    let policy = declared.or_else(|| unfiled_policy(api).ok().flatten());
+    Ok(Some(policy.unwrap_or_else(Policy::none)))
+}
+
+/// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does. Unless
+/// `over_unmerged`, an unmerged path is refused, since the file can hold its resolution.
 pub(crate) fn put_back(
     backend: &dyn Backend,
     ws: &Workspace,
     cwd: &Path,
-    (source, drop_missing): (Option<&str>, bool),
+    (source, drop_missing, over_unmerged): (Option<&str>, bool, bool),
     paths: &[String],
     yes: bool,
-    rp: &dyn Fn(&str) -> Result<String>,
 ) -> Result<()> {
     let api = backend.pyn_server("checkout")?;
     let mut state = ws.load_state()?;
@@ -1393,24 +1414,26 @@ pub(crate) fn put_back(
             .collect(),
         None => state.keys().map(String::as_str).collect(),
     };
+    let open = match over_unmerged {
+        true => BTreeMap::new(),
+        false => crate::merging::unmerged(ws)?,
+    };
+    let mut refused = BTreeSet::new();
     let mut chosen = BTreeSet::new();
     for arg in paths {
-        let prefix = if arg == "." && cwd == ws.root {
-            String::new()
-        } else {
-            rp(arg)?
-        };
-        let before = chosen.len();
-        for p in &known {
-            let inside = prefix.is_empty()
-                || *p == prefix
+        let prefix = ws.repo_prefix(cwd, arg)?;
+        let inside = |p: &str| {
+            prefix.is_empty()
+                || p == prefix
                 || p.strip_prefix(prefix.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'));
-            if inside {
-                chosen.insert(p.to_string());
-            }
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if open.keys().any(|p| inside(p)) {
+            refused.extend(open.keys().filter(|p| inside(p)));
+            continue;
         }
-        if chosen.len() == before && !chosen.iter().any(|c| *c == prefix) {
+        let mut found = known.iter().filter(|p| inside(p)).peekable();
+        if found.peek().is_none() {
             if staged.get(&prefix).is_some_and(|e| e.deleted) {
                 bail!(
                     "the deletion of {prefix} is staged; take it back with `pyn restore --staged {prefix}` first, \
@@ -1422,6 +1445,13 @@ pub(crate) fn put_back(
             ))
             .into());
         }
+        chosen.extend(found.map(|p| p.to_string()));
+    }
+    if !refused.is_empty() {
+        let lines: Vec<String> = (refused.iter())
+            .map(|p| format!("path '{p}' is unmerged"))
+            .collect();
+        return Err(crate::git_home::Refused(lines.join("\nerror: ")).into());
     }
     ws.check_paths(&chosen)?;
     ws.check_collisions(chosen.iter().chain(state.keys()))?;
@@ -1430,8 +1460,24 @@ pub(crate) fn put_back(
         let held: BTreeSet<&str> = s.iter().map(|e| e.path.as_str()).collect();
         (chosen, gone) = chosen.into_iter().partition(|p| held.contains(p.as_str()));
     }
-    let locks = api.list_locks()?;
-    let me = backend.whoami()?;
+    // A local commit records a file the server has no version of as shared, whatever the policy says.
+    let is_new = |p: &&String| {
+        let known = state.get(*p);
+        snap.is_none() && known.is_some_and(|k| k.revision == Some(0) && k.mode != "exclusive")
+    };
+    let new: BTreeSet<String> = chosen.iter().filter(is_new).cloned().collect();
+    if !new.is_empty()
+        && let Some(policy) = policy_of_new_files(ws, api)?
+    {
+        for path in &new {
+            if let Some(known) = state.get_mut(path) {
+                known.mode = mode_name(policy.mode_for(path)).to_string();
+            }
+        }
+    }
+    // The locks only decide what is read-only, so what the local store holds comes back without the server too.
+    let locks = api.list_locks().unwrap_or_default();
+    let me = backend.whoami().unwrap_or_default();
     let mut targets = Vec::new();
     for path in &chosen {
         let (entry, revision, incoming) = match &snap {
@@ -1450,7 +1496,8 @@ pub(crate) fn put_back(
                 let k = state
                     .get(path)
                     .with_context(|| format!("{path} is not tracked"))?;
-                let mode = if k.mode == "exclusive" {
+                // A new file needs no lock, so it stays writable.
+                let mode = if k.mode == "exclusive" && !new.contains(path) {
                     api::Mode::Exclusive
                 } else {
                     api::Mode::Shared
@@ -1721,7 +1768,7 @@ pub fn restore_from_commit(
     let commit = id;
     if worktree {
         let typed = [typed.to_string()];
-        restore_paths(backend, ws, cwd, Some(&commit), &typed, yes, rp)?;
+        restore_paths(backend, ws, cwd, Some(&commit), &typed, yes)?;
     }
     if staged {
         let bytes = match backend.held_blob(&source.content) {
@@ -1778,7 +1825,7 @@ fn losing_targets(
     let mut lost = Vec::new();
     for (entry, _, incoming) in targets {
         let known = state.get(&entry.path);
-        let counts = incoming.is_some() || (known.is_some() && entry.mode == api::Mode::Exclusive);
+        let counts = incoming.is_some() || known.is_some_and(|k| k.mode == "exclusive");
         if counts && loses_content(ws, known, &entry.path, *incoming)? {
             lost.push(entry.path.clone());
         }

@@ -258,7 +258,9 @@ fn a_conflict_marks_the_file_and_keeps_the_entry() {
     );
 
     // Put right and dropped, the work goes on.
-    t.pyn_ok(&["checkout", "--", "t"]);
+    t.refuses(&["checkout", "--", "t"], 1);
+    t.refuses(&["restore", "t"], 1);
+    t.step(&["restore", "--staged", "--worktree", "t"]);
     t.pyn_ok(&["add", "t"]);
     t.pyn_ok(&["restore", "--staged", "gone"]);
     t.pyn_ok(&["checkout", "--", "gone"]);

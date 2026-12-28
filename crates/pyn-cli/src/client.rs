@@ -282,9 +282,6 @@ pub fn ok(resp: Reply) -> Result<Reply> {
             if e.code == "account_pending_deletion" {
                 message.push_str(" (run `pyn account restore`)");
             }
-            if e.code == "agent_not_allowed" {
-                message.push_str("; this one has to be done by the person, not an agent");
-            }
             if e.code == "agent_tokens_blocked" {
                 message = format!(
                     "the organization that owns this repository does not allow agent tokens ({message})"

@@ -704,9 +704,10 @@ async fn a_lock_naming_a_base_commit_also_needs_contents_read() {
     .await;
     let locks_only = r.json::<api::CreatedToken>().token;
     let uri = "/v1/repos/alice/game/checkout";
+    // Full length, so it cannot be a prefix of a commit the test made.
     let (bare, based) = (
         json!({"path": "Content/m.umap"}),
-        json!({"path": "Content/m.umap", "base_commit": "abcd"}),
+        json!({"path": "Content/m.umap", "base_commit": "0".repeat(64)}),
     );
 
     let r = send(&w.app, &locks_only, "POST", uri, Some(based.clone())).await;

@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::lines::version_at;
+use crate::local_branch_merge::unfiled_policy;
+use crate::policy::Policy;
 use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
@@ -1350,6 +1352,20 @@ pub(crate) fn restore_paths(
     )
 }
 
+/// The policy that gives a file the workspace has no record of its mode: the last commit's, else the one the server
+/// applies to commits without a policy file. When neither can be read every such file is exclusive.
+fn policy_of_new_files(ws: &Workspace, api: &Api) -> Result<Policy> {
+    let declared = match LocalStore::open(ws) {
+        // Exclusive rules are a server's to enforce.
+        Some(store) if store.standalone() => return Ok(Policy::shared()),
+        Some(store) => store.declared_policy_at_tip(&name(Some(ws)))?,
+        None => ws.policy(),
+    };
+    Ok(declared
+        .or_else(|| unfiled_policy(api).ok().flatten())
+        .unwrap_or_else(Policy::none))
+}
+
 /// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does. Unless
 /// `over_unmerged`, an unmerged path is refused, since the file can hold its resolution.
 pub(crate) fn put_back(
@@ -1367,6 +1383,14 @@ pub(crate) fn put_back(
         None => Index::load(ws)?.entries,
         Some(_) => BTreeMap::new(),
     };
+    let new: BTreeSet<&String> = (staged.iter())
+        .filter(|(path, entry)| !entry.deleted && !state.contains_key(*path))
+        .map(|(path, _)| path)
+        .collect();
+    let policy = match new.is_empty() {
+        true => Policy::none(),
+        false => policy_of_new_files(ws, api)?,
+    };
     for (path, entry) in &staged {
         if entry.deleted {
             state.remove(path);
@@ -1376,7 +1400,7 @@ pub(crate) fn put_back(
             revision: Some(0),
             hash: String::new(),
             legacy: false,
-            mode: mode_name(api::Mode::Shared).to_string(),
+            mode: mode_name(policy.mode_for(path)).to_string(),
             file_mode: entry.file_mode,
             base: None,
             exclusive_hash: None,
@@ -1417,13 +1441,8 @@ pub(crate) fn put_back(
             refused.extend(open.keys().filter(|p| inside(p)));
             continue;
         }
-        let before = chosen.len();
-        for p in &known {
-            if inside(p) {
-                chosen.insert(p.to_string());
-            }
-        }
-        if chosen.len() == before && !chosen.iter().any(|c| *c == prefix) {
+        let mut found = known.iter().filter(|p| inside(p)).peekable();
+        if found.peek().is_none() {
             if staged.get(&prefix).is_some_and(|e| e.deleted) {
                 bail!(
                     "the deletion of {prefix} is staged; take it back with `pyn restore --staged {prefix}` first, \
@@ -1435,6 +1454,7 @@ pub(crate) fn put_back(
             ))
             .into());
         }
+        chosen.extend(found.map(|p| p.to_string()));
     }
     if !refused.is_empty() {
         let lines: Vec<String> = (refused.iter())
@@ -1470,7 +1490,8 @@ pub(crate) fn put_back(
                 let k = state
                     .get(path)
                     .with_context(|| format!("{path} is not tracked"))?;
-                let mode = if k.mode == "exclusive" {
+                // A new file needs no lock, so it stays writable.
+                let mode = if k.mode == "exclusive" && !new.contains(path) {
                     api::Mode::Exclusive
                 } else {
                     api::Mode::Shared
@@ -1798,7 +1819,7 @@ fn losing_targets(
     let mut lost = Vec::new();
     for (entry, _, incoming) in targets {
         let known = state.get(&entry.path);
-        let counts = incoming.is_some() || (known.is_some() && entry.mode == api::Mode::Exclusive);
+        let counts = incoming.is_some() || known.is_some_and(|k| k.mode == "exclusive");
         if counts && loses_content(ws, known, &entry.path, *incoming)? {
             lost.push(entry.path.clone());
         }

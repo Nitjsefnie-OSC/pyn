@@ -296,6 +296,9 @@ fn restore_of_paths_alone_puts_them_back_to_the_last_commit() {
             &["Source"],
             &["."],
             &[A, "."],
+            &[".", "Source"],
+            &[".", "."],
+            &["Source", "Source/"],
         ] {
             write(&ws, A, "two");
             std::fs::remove_file(ws.join(B)).unwrap();
@@ -304,6 +307,10 @@ fn restore_of_paths_alone_puts_them_back_to_the_last_commit() {
             env.ok(&ws, "alice", &["restore", B]);
             assert_eq!(read(&ws, B), "one", "{name}: {paths:?}");
         }
+
+        write(&ws, A, "two");
+        env.ok(&ws, "alice", &["checkout", "--", ".", "Source"]);
+        assert_eq!(read(&ws, A), "one", "{name}");
 
         write(&ws, A, "two");
         env.ok(&ws.join("Source"), "alice", &["restore", "b.cpp", ".."]);
@@ -326,6 +333,48 @@ fn restore_of_paths_alone_puts_them_back_to_the_last_commit() {
         assert!(code == 1 && err.contains("nofile"), "{name}: {code} {err}");
     }
     assert_eq!(env.ok(&env.dir("home"), "alice", &["get", MAP]), "map one");
+}
+
+#[test]
+fn putting_back_a_new_exclusive_file_asks_before_it_discards_a_later_edit() {
+    const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"**/*.umap\"]\n";
+    // Without a policy file the server's own rules decide, which make `Content/` exclusive.
+    for (policy, new) in [(None, "Content/new.umap"), (Some(POLICY), "Art/new.umap")] {
+        let env = start();
+        env.seed("alice", "Source/a.cpp", "one", None);
+        if let Some(text) = policy {
+            env.seed("alice", ".pyn/pyn.toml", text, None);
+        }
+        for (name, extra) in [("store", &[][..]), ("plain", &["--no-local-store"])] {
+            let ws = clone_with(&env, name, extra);
+            let shared = "Source/new.cpp";
+            for path in [new, shared] {
+                std::fs::create_dir_all(ws.join(path).parent().unwrap()).unwrap();
+                write(&ws, path, "added");
+                env.ok(&ws, "alice", &["add", path]);
+                write(&ws, path, "later");
+            }
+            for command in [
+                &["restore", new][..],
+                &["checkout", "--", new],
+                &["restore", "."],
+            ] {
+                let (code, err) = refused(&env, &ws, "alice", command);
+                assert!(code == 128 && err.contains(new), "{name}: {code} {err}");
+                assert_eq!(read(&ws, new), "later", "{name}: {command:?}");
+                assert_eq!(read(&ws, shared), "later", "{name}: {command:?}");
+            }
+            env.ok(&ws, "alice", &["restore", shared]);
+            assert_eq!(read(&ws, shared), "added", "{name}");
+            env.ok(&ws, "alice", &["restore", "--yes", new]);
+            assert_eq!(read(&ws, new), "added", "{name}");
+            assert!(!read_only(&ws, new), "{name}: a new file needs no lock");
+
+            std::fs::remove_file(ws.join(new)).unwrap();
+            env.ok(&ws, "alice", &["restore", new]);
+            assert_eq!(read(&ws, new), "added", "{name}");
+        }
+    }
 }
 
 #[test]

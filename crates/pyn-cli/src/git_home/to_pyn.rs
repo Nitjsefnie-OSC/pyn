@@ -24,6 +24,7 @@ use super::convert_history::{Change, History};
 use super::convert_model::Ruled;
 use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
 use super::convert_storage;
+use super::meter::Meter;
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -56,6 +57,12 @@ struct Rewrite {
     commits: HashMap<ObjectId, ObjectId>,
     tree_bytes: HashMap<ObjectId, usize>,
     unverifiable: usize,
+}
+
+/// A count of the work done, for whoever waits at a terminal.
+fn progress(label: &'static str, total: usize) -> Meter<std::io::Stderr> {
+    let shown = std::io::stderr().is_terminal() || test_settings().progress;
+    Meter::new(shown.then(std::io::stderr), label, total)
 }
 
 struct Problems(Vec<String>);
@@ -318,6 +325,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
     };
     let mut problems = Problems(Vec::new());
     let mut roots = 0;
+    let mut meter = progress("Reading commits", order.len());
     for id in &order {
         let (_, parsed) = read_commit(git, id)?;
         let shown = id.to_hex();
@@ -368,6 +376,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
                 Err(e) => problems.add(format!("commit {shown}: {e}")),
             }
         }
+        meter.add(1);
         let Some(mapped) = parsed
             .parents
             .iter()
@@ -395,6 +404,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
             restores,
         );
     }
+    drop(meter);
     history.finish();
     if roots > 1 {
         problems.add(format!(
@@ -815,6 +825,7 @@ fn check_storage(
     }
     // A larger file is kept in pieces that versions share, so of those only the largest says what is new at least.
     let (mut needed, mut largest) = (0u64, Vec::new());
+    let mut meter = progress("Checking file sizes", rw.blobs.len());
     for old in rw.blobs.keys() {
         match git.repo.blob(old) {
             Ok(bytes) if bytes.len() > SMALL_OBJECT => {
@@ -824,11 +835,14 @@ fn check_storage(
             }
             Ok(bytes) => needed += bytes.len() as u64,
             Err(e) => {
+                drop(meter);
                 eprintln!("warning: could not size the files to check the storage limits ({e:#})");
                 return;
             }
         }
+        meter.add(1);
     }
+    drop(meter);
     needed += convert_storage::distinct_bytes(&largest);
     if let Some(why) = convert_storage::over(needed, &found) {
         fatal(&format!("{why}. Nothing was changed"));
@@ -972,6 +986,8 @@ struct TestSettings {
     seconds: Option<u64>,
     /// Whether to send a plan that is refused.
     force: bool,
+    /// Whether to show the progress without a terminal.
+    progress: bool,
 }
 
 fn test_settings() -> TestSettings {
@@ -984,6 +1000,7 @@ fn test_settings() -> TestSettings {
         commits: value("commits=").and_then(|n| n.parse().ok()),
         seconds: value("seconds=").and_then(|n| n.parse().ok()),
         force: value("force").is_some(),
+        progress: value("progress").is_some(),
     }
 }
 
@@ -1168,6 +1185,7 @@ fn refuse_irregular(dir: &Path) -> Result<()> {
 
 fn upload_blobs(backend: &PynServer, git: &GitHome, rw: &Rewrite, scratch: &Path) -> Result<usize> {
     let mut sent = 0;
+    let mut meter = progress("Uploading files", rw.blobs.len());
     for (old, new) in &rw.blobs {
         let bytes = git.repo.blob(old)?;
         let stored = if bytes.len() > SMALL_OBJECT {
@@ -1184,6 +1202,7 @@ fn upload_blobs(backend: &PynServer, git: &GitHome, rw: &Rewrite, scratch: &Path
             bail!("the server stored a file as {stored}, not {new}");
         }
         sent += 1;
+        meter.add(1);
     }
     Ok(sent)
 }
@@ -1554,6 +1573,11 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             stranded: Vec::new(),
             touched: &touched,
         };
+        let pushed = |step: &Step| match step {
+            Step::Push { commits, .. } => commits.len(),
+            Step::Create { .. } | Step::Drop { .. } => 0,
+        };
+        let mut meter = progress("Pushing commits", plan.steps.iter().map(pushed).sum());
         for (at, step) in plan.steps.iter().enumerate() {
             let locked = plan.locks.get(&at).map_or(&[][..], Vec::as_slice);
             let sent = sender.send_locked(step, locked, &default);
@@ -1563,7 +1587,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 eprintln!("forced: stopped at step {at}, planned {first:?}{early}");
             }
             sent?;
+            meter.add(pushed(step));
         }
+        drop(meter);
         let on_server: BTreeMap<String, Option<String>> = server_branches(api)?
             .unwrap_or_default()
             .into_iter()

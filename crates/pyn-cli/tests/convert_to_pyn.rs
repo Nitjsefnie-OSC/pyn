@@ -665,6 +665,53 @@ fn a_history_past_the_storage_limit_is_refused_before_the_repository_is_created(
 }
 
 #[test]
+fn a_move_counts_its_work_only_for_a_terminal() {
+    let env = start_with_accounts(&["alice"]);
+    let limit = ["admin", "limits", "set", "alice", "--storage", "1M"];
+    env.ok(&env.dir("root"), "root", &limit);
+    let moved = |name: &str, setting: &str| {
+        let dir = env.dir(name);
+        let run = |args: &[&str]| {
+            let vars = [
+                ("GIT_AUTHOR_NAME", "Ann"),
+                ("GIT_AUTHOR_EMAIL", "ann@example.com"),
+                ("GIT_COMMITTER_NAME", "Cy"),
+                ("GIT_COMMITTER_EMAIL", "cy@example.com"),
+                ("PYN_TEST_CONVERT", setting),
+            ];
+            let out = env.run_with_vars(&dir, "alice", args, "UTC", &vars);
+            ok(&out);
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        run(&["init-git", "-b", "main"]);
+        for (path, message) in [("a.txt", "first"), ("b.txt", "second")] {
+            write(&dir, path, path.as_bytes());
+            run(&["add", path]);
+            run(&["commit", "-m", message]);
+        }
+        let repo = format!("alice/{name}");
+        let mut args = vec!["--repo", &repo, "convert", "--home", "pyn", "--yes"];
+        args.extend(MAIN);
+        run(&args)
+    };
+
+    let shown = moved("counted", "progress");
+    let mut rest = shown.as_str();
+    for done in [
+        "Reading commits: 100% (2/2), done.\n",
+        "Checking file sizes: 100% (2/2), done.\n",
+        "Uploading files: 100% (2/2), done.\n",
+        "Pushing commits: 100% (2/2), done.\n",
+    ] {
+        let (_, after) = rest.split_once(done).expect(&shown);
+        rest = after;
+    }
+
+    let silent = moved("silent", "");
+    assert!(!silent.contains('%'), "{silent}");
+}
+
+#[test]
 fn an_empty_message_is_refused_before_the_repository_is_created() {
     let env = start_empty();
     let dir = plain(&env, "blank");

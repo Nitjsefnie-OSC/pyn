@@ -1,0 +1,42 @@
+# The tests of `pyn convert` on the head, and on the commit that adds only the tests.
+name: OSC adv 2876
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: '40-character SHA after the change'
+        required: true
+        type: string
+      red_ref:
+        description: '40-character SHA with the tests alone'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  convert:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, tests-alone]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ matrix.side == 'head' && inputs.target_ref || inputs.red_ref }}
+    - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
+        components: clippy
+    - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        shared-key: test
+        save-if: false
+    - run: cargo test --locked --no-fail-fast -p pyn-vcs -- convert
+    - if: always()
+      run: cargo clippy --locked -p pyn-vcs --all-targets -- -D warnings

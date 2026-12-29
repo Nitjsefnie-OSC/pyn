@@ -213,6 +213,7 @@ impl AccessService {
                 token.is_some_and(|t| {
                     &t.user == user
                         && t.revoked_at.is_none()
+                        && !t.unusable
                         && t.expires_at.is_none_or(|end| end > now)
                 })
             }

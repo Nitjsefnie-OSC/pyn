@@ -55,7 +55,7 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
             .await
             .unwrap_err(),
         access
-            .remove_role_with_events(&repo, &alice, Role::Writer, None)
+            .remove_role_with_events(&repo, &alice, Role::Writer.into(), None)
             .await
             .unwrap_err(),
         access

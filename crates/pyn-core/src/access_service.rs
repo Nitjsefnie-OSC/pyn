@@ -9,12 +9,13 @@ use crate::access::needs::*;
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, AgentTarget, Credential,
     GrantLevel, GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation,
-    OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode, RepoAccess,
-    Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord,
-    ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId,
-    TokenRecord, TokenResource, VerificationRecord, account, grant_delta, invite,
-    last_use_is_stale, server_invite, service_credential, session, ssh, token, verification,
+    InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, ORG_DELETE_MARK_SECONDS,
+    OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode,
+    RepoAccess, Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord,
+    TeamRecord, TokenId, TokenRecord, TokenResource, VerificationRecord, account, grant_delta,
+    invite, last_use_is_stale, server_invite, service_credential, session, ssh, token,
+    verification,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -142,7 +143,7 @@ pub use webhooks::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgMemberChange {
     /// Done; carries the role the person held before.
-    Done(OrgRole),
+    Done(MaybeKnown<OrgRole>),
     NotMember,
     LastOwner,
 }
@@ -189,7 +190,7 @@ pub enum OrgDeleteMark {
 /// Builds the event of a membership change inside the store's transaction from the role the change replaced (none when
 /// there was none); `None` raises no event.
 pub type MembershipEvent<'a> =
-    &'a (dyn Fn(Option<Role>) -> Result<Option<EventDraft>> + Send + Sync);
+    &'a (dyn Fn(Option<MaybeKnown<Role>>) -> Result<Option<EventDraft>> + Send + Sync);
 
 /// Persistence for users, organizations, roles and tokens.
 #[async_trait]
@@ -218,7 +219,7 @@ pub trait AccessStore: Send + Sync {
         repo: &RepoId,
         user: &UserId,
         member_of: Option<&UserId>,
-        expected: Option<Role>,
+        expected: Option<MaybeKnown<Role>>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace>;
@@ -229,11 +230,16 @@ pub trait AccessStore: Send + Sync {
         &self,
         repo: &RepoId,
         user: &UserId,
-        expected: Role,
+        expected: MaybeKnown<Role>,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool>;
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
+
+    /// `role_of`, telling a role this release does not know from none.
+    async fn direct_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<MaybeKnown<Role>>> {
+        Ok(self.role_of(repo, user).await?.map(MaybeKnown::Known))
+    }
 
     async fn members(&self, repo: &RepoId) -> Result<Vec<(UserId, Role)>>;
 
@@ -645,7 +651,7 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         slug: &str,
         role: Role,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         self.set_team_role_with_events(repo, org, slug, role, None)
             .await
     }
@@ -658,7 +664,7 @@ pub trait AccessStore: Send + Sync {
         slug: &str,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<Option<MaybeKnown<Role>>>;
 
     /// Takes the team's role on the repository away, returning the role it held.
     async fn remove_team_role(
@@ -666,7 +672,7 @@ pub trait AccessStore: Send + Sync {
         repo: &RepoId,
         org: &UserId,
         slug: &str,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         self.remove_team_role_with_events(repo, org, slug, None)
             .await
     }
@@ -678,13 +684,22 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         slug: &str,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<Option<MaybeKnown<Role>>>;
+
+    /// The team's role in the repository, telling one this release does not know from none.
+    async fn team_role(&self, repo: &RepoId, slug: &str) -> Result<Option<MaybeKnown<Role>>> {
+        let grants = self.team_grants(repo).await?;
+        Ok(grants
+            .into_iter()
+            .find_map(|(t, role)| (t == slug).then_some(MaybeKnown::Known(role))))
+    }
 
     /// The repository's team grants as (team slug, role), ordered by slug.
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>>;
 
     /// The team's repository roles, ordered by repository.
-    async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>>;
+    async fn team_repos(&self, org: &UserId, slug: &str)
+    -> Result<Vec<(RepoId, MaybeKnown<Role>)>>;
 
     /// The highest role the user's teams hold on the repository.
     async fn team_role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
@@ -695,13 +710,18 @@ pub trait AccessStore: Send + Sync {
     /// The role every member of the owning organization holds on the repository, if one is set.
     async fn base_role(&self, repo: &RepoId) -> Result<Option<Role>>;
 
+    /// `base_role`, telling one this release does not know from none.
+    async fn stored_base_role(&self, repo: &RepoId) -> Result<Option<MaybeKnown<Role>>> {
+        Ok(self.base_role(repo).await?.map(MaybeKnown::Known))
+    }
+
     /// Sets or clears (`None`) the base role of a repository `org` owns, returning the previous one.
     async fn set_base_role(
         &self,
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         self.set_base_role_with_events(repo, org, role, None).await
     }
 
@@ -712,7 +732,7 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         role: Option<Role>,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<Option<MaybeKnown<Role>>>;
 
     /// The organization's repositories that have a base role, with it, ordered by repository.
     async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>>;
@@ -2143,8 +2163,13 @@ impl AccessService {
         &self,
         repo: &RepoId,
         actor: &UserId,
-        describe: impl Fn(Option<Role>) -> Option<(&'static str, String)> + Send + Sync + 'static,
-    ) -> Result<Option<Box<dyn Fn(Option<Role>) -> Result<Option<EventDraft>> + Send + Sync>>> {
+        describe: impl Fn(Option<MaybeKnown<Role>>) -> Option<(&'static str, String)>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<
+        Option<Box<dyn Fn(Option<MaybeKnown<Role>>) -> Result<Option<EventDraft>> + Send + Sync>>,
+    > {
         let Some(registry) = &self.registry else {
             return Ok(None);
         };
@@ -2185,7 +2210,7 @@ impl AccessService {
         let events = self
             .member_event(repo, actor, move |before| match before {
                 None => Some(("member_added", added.clone())),
-                Some(old) if old != role => {
+                Some(old) if old != MaybeKnown::Known(role) => {
                     Some(("role_changed", format!("{who}: {old} -> {role}")))
                 }
                 Some(_) => None,
@@ -2330,6 +2355,11 @@ impl AccessService {
         }
         if record.expires_at.is_some_and(|t| t <= now) {
             return Err(unauthenticated("token expired"));
+        }
+        if record.unusable {
+            return Err(unauthenticated(
+                "the token holds a value this server does not know",
+            ));
         }
         if self.token_owner_gone(&record).await? {
             return Err(unauthenticated("the token's owner no longer exists"));
@@ -2922,6 +2952,7 @@ impl AccessService {
             sign_in: t.sign_in,
             agent: t.agent,
             agents_blocked_by: Default::default(),
+            unusable: false,
         };
         match &t.started_by {
             None => self.store.create_token(record.clone()).await?,
@@ -3058,11 +3089,36 @@ impl AccessService {
 
     /// A role can be given only by someone who already holds everything it grants.
     async fn require_can_grant(&self, actor: &Principal, repo: &RepoId, role: Role) -> Result<()> {
-        let granted = self.store.role_definitions(repo).await?.get(role).clone();
-        for p in granted {
-            actor.require(p)?;
+        let definitions = self.store.role_definitions(repo).await?;
+        // No credential can be shown to hold what this release does not know, so a narrowed one is refused too.
+        if definitions.holds_unknown(role)
+            && (actor.narrowed || !self.above_rank(actor, repo).await?)
+        {
+            return Err(PynError::Forbidden(Permission::ManageRoles));
+        }
+        for p in definitions.get(role) {
+            actor.require(*p)?;
         }
         Ok(())
+    }
+
+    /// Whether rank does not bind `actor` here: exempt from it, or the owner of a user-owned repository.
+    async fn above_rank(&self, actor: &Principal, repo: &RepoId) -> Result<bool> {
+        Ok(self.exempt_from_rank(actor, repo).await?
+            || self.owns_personal_repo(repo, &actor.user).await?)
+    }
+
+    /// For an actor bound by rank: `current` may be taken away only if they could give it.
+    async fn require_outranks(
+        &self,
+        actor: &Principal,
+        repo: &RepoId,
+        current: MaybeKnown<Role>,
+    ) -> Result<()> {
+        match current {
+            MaybeKnown::Known(role) => self.require_can_grant(actor, repo, role).await,
+            MaybeKnown::Unknown => Err(PynError::Forbidden(Permission::ManageRoles)),
+        }
     }
 
     /// Whether `actor` is a server admin or an owner of the organization that owns `repo`.
@@ -3092,7 +3148,7 @@ impl AccessService {
         actor: &Principal,
         repo: &RepoId,
         user: &UserId,
-        current: Option<Role>,
+        current: Option<MaybeKnown<Role>>,
     ) -> Result<()> {
         if actor.user == *user || self.exempt_from_rank(actor, repo).await? {
             return Ok(());
@@ -3104,18 +3160,18 @@ impl AccessService {
         {
             return Err(PynError::Forbidden(Permission::ManageUsers));
         }
-        if let Some(current) = current {
-            let held = self
-                .store
-                .role_definitions(repo)
-                .await?
-                .get(current)
-                .clone();
-            for p in held {
-                actor.require(p)?;
+        match current {
+            None => Ok(()),
+            Some(current) if self.owns_personal_repo(repo, &actor.user).await? => {
+                if let MaybeKnown::Known(role) = current {
+                    for p in self.store.role_definitions(repo).await?.get(role) {
+                        actor.require(*p)?;
+                    }
+                }
+                Ok(())
             }
+            Some(current) => self.require_outranks(actor, repo, current).await,
         }
-        Ok(())
     }
 
     /// Gives an existing account `role`; an unknown name is `UserNotFound` and nothing is written. A role another request
@@ -3130,7 +3186,7 @@ impl AccessService {
         actor.require(Permission::ManageUsers)?;
         self.ensure_repo_writable(repo).await?;
         self.require_can_grant(actor, repo, role).await?;
-        let before = self.store.role_of(repo, user).await?;
+        let before = self.store.direct_role(repo, user).await?;
         self.require_can_change(actor, repo, user, before).await?;
         let org = self.require_grantable(repo, user).await?;
         if !self.store.user_exists(user).await? {
@@ -3143,7 +3199,7 @@ impl AccessService {
         let events = self
             .member_event(repo, &actor.user, move |before| match before {
                 None => Some(("member_added", format!("{who} added as {role}"))),
-                Some(old) if old != role => {
+                Some(old) if old != MaybeKnown::Known(role) => {
                     Some(("role_changed", format!("{who}: {old} -> {role}")))
                 }
                 Some(_) => None,
@@ -3179,7 +3235,7 @@ impl AccessService {
     ) -> Result<()> {
         actor.require(Permission::ManageUsers)?;
         self.ensure_repo_writable(repo).await?;
-        let current = self.store.role_of(repo, user).await?;
+        let current = self.store.direct_role(repo, user).await?;
         self.require_can_change(actor, repo, user, current).await?;
         if self.owns_personal_repo(repo, user).await? {
             return Err(PynError::LastAdmin(user.to_string()));
@@ -3225,7 +3281,7 @@ impl AccessService {
         repo: &RepoId,
         actor: Actor<'_>,
         user: &UserId,
-        before: Option<Role>,
+        before: Option<MaybeKnown<Role>>,
         role: Role,
     ) -> Result<()> {
         match before {
@@ -3234,7 +3290,7 @@ impl AccessService {
                 self.record(repo, actor, AuditAction::MemberAdded, detail)
                     .await
             }
-            Some(old) if old != role => {
+            Some(old) if old != MaybeKnown::Known(role) => {
                 let detail = format!("{user}: {old} -> {role}");
                 self.record(repo, actor, AuditAction::RoleChanged, detail)
                     .await
@@ -3338,12 +3394,15 @@ impl AccessService {
                 "admin must keep manage_users and manage_roles".into(),
             ));
         }
-        let before = self.store.role_definitions(repo).await?.get(role).clone();
+        let definitions = self.store.role_definitions(repo).await?;
+        let before = definitions.get(role).clone();
         if before == permissions {
             return Ok(());
         }
-        let exempt = self.exempt_from_rank(actor, repo).await?
-            || self.owns_personal_repo(repo, &actor.user).await?;
+        let exempt = self.above_rank(actor, repo).await?;
+        if definitions.holds_unknown(role) && !exempt {
+            return Err(PynError::Forbidden(Permission::ManageRoles));
+        }
         // What it holds now covers rank, what it gains covers granting; a narrowed token is exempt from rank only.
         for p in before.union(&permissions) {
             if !exempt || (actor.narrowed && !before.contains(p)) {

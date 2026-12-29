@@ -3,7 +3,7 @@
 use super::*;
 use crate::repo::RepoRecord;
 
-fn shown(role: Option<Role>) -> String {
+fn shown(role: Option<MaybeKnown<Role>>) -> String {
     role.map_or("none".to_string(), |r| r.to_string())
 }
 
@@ -28,17 +28,18 @@ impl AccessService {
         if let Some(role) = role {
             self.require_can_grant(actor, repo, role).await?;
         }
-        if let Some(current) = self.store.base_role(repo).await?
+        if let Some(current) = self.store.stored_base_role(repo).await?
             && !self.exempt_from_rank(actor, repo).await?
         {
-            self.require_can_grant(actor, repo, current).await?;
+            self.require_outranks(actor, repo, current).await?;
         }
+        let new = role.map(MaybeKnown::Known);
         let events = self
             .member_event(repo, &actor.user, move |before| {
-                (before != role).then(|| {
+                (before != new).then(|| {
                     (
                         "base_role_changed",
-                        format!("base role: {} -> {}", shown(before), shown(role)),
+                        format!("base role: {} -> {}", shown(before), shown(new)),
                     )
                 })
             })
@@ -47,8 +48,8 @@ impl AccessService {
             .store
             .set_base_role_with_events(repo, &org, role, events.as_deref())
             .await?;
-        if before != role {
-            let detail = format!("base role: {} -> {}", shown(before), shown(role));
+        if before != new {
+            let detail = format!("base role: {} -> {}", shown(before), shown(new));
             self.record(repo, actor.into(), AuditAction::BaseRoleChanged, detail)
                 .await?;
         }

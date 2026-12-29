@@ -8,10 +8,10 @@ use chrono::{Duration, TimeZone, Utc};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission,
-    Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource, ServerInvitation,
-    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
-    SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
+    InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
+    Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
+    SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
 };
 use crate::clock::Clock;
 use crate::fixtures::new_token;
@@ -7340,14 +7340,14 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
             .set_org_role(&acme, &user("bob"), OrgRole::Owner, None)
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member)
+        OrgMemberChange::Done(OrgRole::Member.into())
     );
     assert_eq!(
         store
             .set_org_role(&acme, &user("alice"), OrgRole::Member, None)
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Owner),
+        OrgMemberChange::Done(OrgRole::Owner.into()),
         "with a second owner the first may step down"
     );
     assert_eq!(
@@ -7362,7 +7362,7 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
             .remove_org_member(&acme, &user("alice"), &[])
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member)
+        OrgMemberChange::Done(OrgRole::Member.into())
     );
     assert_eq!(store.org_role(&acme, &user("alice")).await.unwrap(), None);
     assert!(store.user_exists(&user("alice")).await.unwrap());
@@ -7403,7 +7403,7 @@ pub async fn removing_an_organization_member_drops_their_roles_in_the_given_repo
             .remove_org_member(&acme, &user("bob"), &[game.clone(), tools.clone()])
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member)
+        OrgMemberChange::Done(OrgRole::Member.into())
     );
     assert_eq!(store.role_of(&game, &user("bob")).await.unwrap(), None);
     assert_eq!(store.role_of(&tools, &user("bob")).await.unwrap(), None);
@@ -7539,7 +7539,7 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
             .set_team_role(&game, &acme, "art", Role::Writer)
             .await
             .unwrap(),
-        Some(Role::Reader)
+        Some(Role::Reader.into())
     );
     store
         .set_team_role(&game, &acme, "eng", Role::Maintainer)
@@ -7558,7 +7558,10 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     );
     assert_eq!(
         store.team_repos(&acme, "art").await.unwrap(),
-        [(game.clone(), Role::Writer), (tools.clone(), Role::Reader)]
+        [
+            (game.clone(), Role::Writer.into()),
+            (tools.clone(), Role::Reader.into())
+        ]
     );
     assert_eq!(
         store.team_role_of(&game, &user("bob")).await.unwrap(),
@@ -7607,7 +7610,7 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     );
     assert_eq!(
         store.remove_team_role(&game, &acme, "eng").await.unwrap(),
-        Some(Role::Maintainer)
+        Some(Role::Maintainer.into())
     );
     assert_eq!(
         store.remove_team_role(&game, &acme, "eng").await.unwrap(),
@@ -10606,7 +10609,14 @@ pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: 
         (Some(Role::Reader), Role::Writer, Done, Some(Role::Writer)),
     ] {
         let replaced = store
-            .replace_role_with_events(&repo, &bob, None, expected, role, None)
+            .replace_role_with_events(
+                &repo,
+                &bob,
+                None,
+                expected.map(MaybeKnown::Known),
+                role,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -10622,11 +10632,11 @@ pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: 
                 &repo,
                 &bob,
                 None,
-                Some(Role::Reader),
+                Some(Role::Reader.into()),
                 Role::Admin,
                 None
             ),
-            store.remove_role_with_events(&repo, &bob, Role::Reader, None),
+            store.remove_role_with_events(&repo, &bob, Role::Reader.into(), None),
         );
         let (promoted, removed) = (promoted.unwrap() == Done, removed.unwrap());
         assert!(promoted != removed, "exactly one sees the reader role");
@@ -11830,7 +11840,7 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
             .set_org_role(&two, &alice, OrgRole::Owner, Some(2))
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member),
+        OrgMemberChange::Done(OrgRole::Member.into()),
         "under the cap"
     );
     assert!(
@@ -11839,7 +11849,7 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
                 .set_org_role(&two, &alice, OrgRole::Owner, Some(0))
                 .await
                 .unwrap(),
-            OrgMemberChange::Done(OrgRole::Owner)
+            OrgMemberChange::Done(MaybeKnown::Known(OrgRole::Owner))
         ),
         "already an owner is not counted again"
     );

@@ -88,7 +88,7 @@ pub use access::fixtures;
 pub use access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, AgentTarget, Credential,
     GrantLevel, GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, NewAccount,
+    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, MaybeKnown, NewAccount,
     ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission,
     Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource, SESSION_IDLE,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,

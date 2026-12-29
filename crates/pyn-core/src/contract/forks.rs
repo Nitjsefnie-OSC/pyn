@@ -584,6 +584,7 @@ pub async fn a_fork_names_its_source_only_to_a_caller_who_may_know_of_it(
             sign_in,
             agent: None,
             agents_blocked_by: Default::default(),
+            unusable: false,
         })
     };
     let access_session = |name: &str| {

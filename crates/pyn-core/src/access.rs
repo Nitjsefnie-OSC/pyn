@@ -112,7 +112,10 @@ impl FromStr for Role {
 
 /// What each role grants. Starts from the defaults; a repository owner can override any role.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoleDefinitions(BTreeMap<Role, BTreeSet<Permission>>);
+pub struct RoleDefinitions {
+    granted: BTreeMap<Role, BTreeSet<Permission>>,
+    partial: BTreeSet<Role>,
+}
 
 impl RoleDefinitions {
     pub fn defaults() -> Self {
@@ -130,21 +133,33 @@ impl RoleDefinitions {
         ]
         .into();
         let admin: BTreeSet<_> = Permission::ALL.into();
-        Self(BTreeMap::from([
-            (Role::Reader, reader),
-            (Role::Writer, writer),
-            (Role::Maintainer, maintainer),
-            (Role::Admin, admin),
-        ]))
+        Self {
+            granted: BTreeMap::from([
+                (Role::Reader, reader),
+                (Role::Writer, writer),
+                (Role::Maintainer, maintainer),
+                (Role::Admin, admin),
+            ]),
+            partial: BTreeSet::new(),
+        }
     }
 
     pub fn get(&self, role: Role) -> &BTreeSet<Permission> {
         static NONE: BTreeSet<Permission> = BTreeSet::new();
-        self.0.get(&role).unwrap_or(&NONE)
+        self.granted.get(&role).unwrap_or(&NONE)
     }
 
     pub fn set(&mut self, role: Role, permissions: BTreeSet<Permission>) {
-        self.0.insert(role, permissions);
+        self.granted.insert(role, permissions);
+    }
+
+    /// Records that `role` also holds permissions this release does not know.
+    pub fn mark_unknown(&mut self, role: Role) {
+        self.partial.insert(role);
+    }
+
+    pub fn holds_unknown(&self, role: Role) -> bool {
+        self.partial.contains(&role)
     }
 }
 
@@ -431,6 +446,8 @@ pub struct TokenRecord {
     pub agent: Option<AgentAccess>,
     /// The organizations that do not allow agent tokens, as read when the token was identified; never stored.
     pub agents_blocked_by: BTreeSet<UserId>,
+    /// A stored value that narrows the token is unknown to this server: it is listed but never accepted.
+    pub unusable: bool,
 }
 
 /// What an agent token may do, within what its person may at that moment.
@@ -1646,6 +1663,28 @@ impl FromStr for AccountKind {
     }
 }
 
+/// A stored role; `Unknown` is one a newer release wrote, which gives nothing although its record is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaybeKnown<T> {
+    Known(T),
+    Unknown,
+}
+
+impl<T> From<T> for MaybeKnown<T> {
+    fn from(value: T) -> Self {
+        Self::Known(value)
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for MaybeKnown<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Known(value) => value.fmt(f),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
 /// A person's standing in an organization. A member gets no repository access from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2178,6 +2217,7 @@ pub mod fixtures {
             sign_in: false,
             agent: None,
             agents_blocked_by: Default::default(),
+            unusable: false,
         }
     }
 
@@ -2287,6 +2327,7 @@ mod tests {
                 sign_in: false,
                 agent: None,
                 agents_blocked_by: Default::default(),
+                unusable: false,
             }),
         };
         use GrantLevel::*;
@@ -2364,6 +2405,7 @@ mod tests {
                 sign_in: false,
                 agent: None,
                 agents_blocked_by: Default::default(),
+                unusable: false,
             }),
         };
         let (acme, beta) = (UserId::new("acme"), UserId::new("beta"));

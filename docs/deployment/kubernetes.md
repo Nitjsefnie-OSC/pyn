@@ -255,17 +255,31 @@ helm install pyn       deploy/helm/pyn -n pyn -f values.yaml --set mode=router -
 
 Two slots share one database, so a migration runs while the other release is still serving. Every migration must leave the schema usable by the previous release's server (decision #1821): changes are staggered over two releases, **expand** in release N (add only: new columns nullable or with a default, new tables and indexes) and **contract** in N+1 or later (drop or rename what N stopped using). A rollback to the previous release is safe only until its contract step has shipped; the release notes say when that point passes. Never swap back to a slot whose release predates a contract migration that already ran. Restoring a backup is the only way back past it ([backups](backups.md#restore)). v0.4.8 is the one exception to the stagger: it cannot be rolled back to v0.4.7 or run beside it ([upgrading to v0.4.8](operations.md#upgrading-to-v048)).
 
-The same holds for values in existing columns: a release never writes a value that the previous release cannot parse. A new setting value, role, scope, state or kind takes two releases: N reads it, N+1 is the first to write it. Until then N neither offers it nor accepts it in a request.
+The same holds for values in existing columns: a release never writes a value that the previous release cannot read. A value in the table below needs one release: the release that adds it may write it at once, as long as the previous release is one that reads unknown values as described here (every release after v0.4.8). Any other new setting value, state or kind takes two releases: N reads it, N+1 is the first to write it. Until then N neither offers it nor accepts it in a request.
 
-A server still copes with the unknown values it is most likely to meet after a rollback. It lists and verifies an audit action it does not know exactly as it is stored, and these values do not stop it from starting: it logs a warning and uses the strictest value it knows.
+A server copes with these unknown values, which only ever give less access than the newer release meant. It logs a warning for each, does not fail a list over one, and also lists and verifies an audit action it does not know exactly as it is stored.
 
 | Stored value it does not know | What the server does |
 | --- | --- |
 | `registration` | registration is closed |
 | `access_mode` | the server is private |
 | a scope of a service credential | the credential works without that scope |
+| a resource or level of a token grant | the token works without that grant |
+| a token's repository access or agent access | the token is listed but refused |
+| a permission of a role | the role works without that permission; only an organization owner, a server administrator or, for their own repository, the owning account may give that role, or change or remove it for someone else |
+| a role in a repository, team, organization or invitation | it gives nothing, and is left out of member and invitation lists; a role in a repository may be replaced or removed only by those above |
+| a repository's visibility | the repository is private |
+| a repository's restriction | the repository is disabled |
+| a watch level | the person is treated as not watching |
+| a member creation setting | only rules allow creating repositories |
+| the scope or effect of a repository creation rule | an allow is ignored; anything else denies |
+| the subject kind of a repository creation rule that denies | only owners create repositories |
 
-The stored value stays as it is until an administrator changes it. Elsewhere a request that reads an unknown value fails, and v0.4.6 and earlier fail on all of them, the audit log and the start included: this is a safety net, not a reason to skip the rule.
+The stored value stays as it is until someone sets that record to a value the server knows or removes it: editing a role's permissions or an organization's other settings keeps what it does not know. An organization invitation can still be cancelled by naming the person. An invitation to a repository or to the server with an unknown role, and a repository creation rule with an unknown subject kind or effect, can only be changed by the newer release.
+
+A change that needs a new column value to be allowed by the database still ships that migration as an expand step. Two changes are not covered and take two releases: a new permission that takes something away, and a new role meant to restrict. An unknown role in a repository is ignored, so the person's team or base role still applies, which may give more.
+
+Elsewhere a request that reads an unknown value fails. v0.4.8 and earlier fail on most of the values above, and v0.4.6 and earlier on all of them, the audit log and the start included: do not roll back to one after a newer value has been written.
 
 One setting limits a rollback without any contract step: a release from before repositories could [choose their default branch](../concepts/branches.md#changing-the-default-branch) reads policy from `main`. Do not roll back to one, or swap to a slot running one, while any repository has another default branch.
 

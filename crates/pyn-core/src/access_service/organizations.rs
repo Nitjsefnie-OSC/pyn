@@ -478,7 +478,7 @@ impl AccessService {
         let max_owned = self.owned_org_cap(user).await?;
         let change = self.store.set_org_role(org, user, role, max_owned).await?;
         let old = self.member_change(org, user, change)?;
-        if old != role {
+        if old != MaybeKnown::Known(role) {
             let detail = format!("{user}: {old} -> {role}");
             self.record(
                 AuditScope::Org(org.clone()),
@@ -510,7 +510,7 @@ impl AccessService {
         if let Some(registry) = &self.registry {
             for repo in registry.list_repos(Some(org)).await? {
                 ids.push(repo.id.clone());
-                if self.store.role_of(&repo.id, user).await?.is_some() {
+                if self.store.direct_role(&repo.id, user).await?.is_some() {
                     granted.push(repo);
                 }
             }
@@ -553,7 +553,7 @@ impl AccessService {
         let mut dropped = Vec::new();
         if let Some(registry) = &self.registry {
             for repo in registry.list_repos(Some(org)).await? {
-                let Some(role) = self.store.role_of(&repo.id, user).await? else {
+                let Some(role) = self.store.direct_role(&repo.id, user).await? else {
                     continue;
                 };
                 match self
@@ -576,7 +576,7 @@ impl AccessService {
         org: &UserId,
         user: &UserId,
         change: OrgMemberChange,
-    ) -> Result<OrgRole> {
+    ) -> Result<MaybeKnown<OrgRole>> {
         match change {
             OrgMemberChange::Done(old) => Ok(old),
             OrgMemberChange::NotMember => Err(PynError::OrgMemberNotFound {

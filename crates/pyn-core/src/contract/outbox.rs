@@ -10,7 +10,7 @@ use crate::is_repository_event;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
     AccessConfig, AccessService, Area, AuditAction, AuditQuery, AuditScope, Credential,
-    DeliveryQuery, EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock,
+    DeliveryQuery, EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock, MaybeKnown,
     MemoryLimitEvents, NewSubscription, ObjectBackend, Principal, PynError, Registration,
     RegistrationMode, RepoId, RepoUpdate, Repositories, Role, Rules, Space, TotpAlgorithm, UserId,
     WatchLevel, WebhookSettings,
@@ -1077,7 +1077,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
             .collect::<Vec<_>>()
     };
 
-    let failing = |_: Option<Role>| Err(PynError::InvalidRequest("no event".into()));
+    let failing = |_: Option<MaybeKnown<Role>>| Err(PynError::InvalidRequest("no event".into()));
     let err = access_store
         .set_role_with_events(&record.id, &bob, Role::Writer, Some(&failing))
         .await
@@ -1087,7 +1087,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
     assert!(queued().await.is_empty());
 
     let seen = std::sync::Mutex::new(Vec::new());
-    let first = |before: Option<Role>| {
+    let first = |before: Option<MaybeKnown<Role>>| {
         seen.lock().unwrap().push(before);
         Ok(Some(draft("member_added")))
     };
@@ -1099,11 +1099,11 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         .set_role_with_events(&record.id, &bob, Role::Reader, Some(&first))
         .await
         .unwrap();
-    assert_eq!(*seen.lock().unwrap(), [None, Some(Role::Writer)]);
+    assert_eq!(*seen.lock().unwrap(), [None, Some(Role::Writer.into())]);
     assert_eq!(queued().await.len(), 2);
 
     access_store
-        .remove_role_with_events(&record.id, &bob, Role::Reader, Some(&failing))
+        .remove_role_with_events(&record.id, &bob, Role::Reader.into(), Some(&failing))
         .await
         .unwrap_err();
     assert_eq!(
@@ -1117,7 +1117,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         (Role::Reader, false, None, 3),
     ] {
         let done = access_store
-            .remove_role_with_events(&record.id, &bob, expected, Some(&first))
+            .remove_role_with_events(&record.id, &bob, expected.into(), Some(&first))
             .await
             .unwrap();
         assert_eq!(done, removed);
@@ -1126,7 +1126,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
     }
     assert_eq!(
         *seen.lock().unwrap(),
-        [None, Some(Role::Writer), Some(Role::Reader)]
+        [None, Some(Role::Writer.into()), Some(Role::Reader.into())]
     );
 
     let defaults = access_store.role_definitions(&record.id).await.unwrap();

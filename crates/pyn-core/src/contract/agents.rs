@@ -1335,7 +1335,7 @@ pub async fn the_persons_rights_are_an_agents_ceiling(
         .await
         .unwrap();
     w.store
-        .remove_role_with_events(&shared.id, &alice, Role::Reader, None)
+        .remove_role_with_events(&shared.id, &alice, Role::Reader.into(), None)
         .await
         .unwrap();
     for who in &agents {

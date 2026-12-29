@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::str::FromStr;
 
+use crate::newer_values::known;
 use futures_util::TryStreamExt;
 use pyn_core::branch::{DEFAULT_BRANCH, conflicts};
 use pyn_core::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
@@ -541,7 +542,8 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
         id: RepoId::new(row.get::<String, _>("id")),
         owner: UserId::new(row.get::<String, _>("owner")),
         name: row.get("name"),
-        visibility: Visibility::from_str(row.get("visibility"))?,
+        visibility: known("visibility", row.get("visibility"), "private")
+            .unwrap_or(Visibility::Private),
         settings: RepoSettings {
             lease_hours: stored(row.get::<i32, _>("lease_hours"), "lease_hours")?,
             max_locks: row
@@ -565,14 +567,13 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
             icon: profile::image_of(row, "icon")?,
         },
         fork_of: row.get::<Option<String>, _>("fork_of").map(RepoId::new),
-        restriction: match row.get::<Option<String>, _>("restriction") {
-            Some(mode) => Some(RepoRestriction {
-                mode: RestrictionMode::from_str(&mode)?,
+        restriction: row
+            .get::<Option<String>, _>("restriction")
+            .map(|mode| RepoRestriction {
+                mode: known("restriction", &mode, "disabled").unwrap_or(RestrictionMode::Disabled),
                 reason: row.get("restriction_reason"),
                 at: row.get("restricted_at"),
             }),
-            None => None,
-        },
     })
 }
 

@@ -293,7 +293,8 @@ impl LocalStore {
         self.move_branch((branch, "resetting"), Expect::Id(from), &to, reason)
     }
 
-    /// Records the staged changes as one commit on the local branch; `None` when they change nothing.
+    /// Records the staged changes as one commit on the local branch; `None` when they change nothing and that is not
+    /// allowed.
     /// `before_move` gets the written commit while the branch is still where it was.
     pub fn commit_staged(
         &self,
@@ -302,7 +303,11 @@ impl LocalStore {
         message: &str,
         author: &Signature,
         who: &Signature,
-        (headers, before_move): (Vec<Header>, impl FnOnce(&ObjectId) -> Result<()>),
+        (headers, allow_empty, before_move): (
+            Vec<Header>,
+            bool,
+            impl FnOnce(&ObjectId) -> Result<()>,
+        ),
     ) -> Result<Option<Made>> {
         let parent = self.tip(branch)?;
         let parent_tree = self.tree_of(parent)?;
@@ -313,7 +318,7 @@ impl LocalStore {
         self.record(
             (branch, action),
             parent,
-            (parent_tree, parent_tree),
+            (parent_tree, parent_tree, allow_empty),
             staged,
             |tree| Commit {
                 tree,
@@ -336,14 +341,18 @@ impl LocalStore {
         staged: &[Staged],
         message: &str,
         (author, who): (&Signature, &Signature),
-        (headers, before_move): (Vec<Header>, impl FnOnce(&ObjectId) -> Result<()>),
+        (headers, allow_empty, before_move): (
+            Vec<Header>,
+            bool,
+            impl FnOnce(&ObjectId) -> Result<()>,
+        ),
     ) -> Result<Option<Made>> {
         let old = self.repo().commit(&tip)?;
         let parent_tree = self.tree_of(old.parents.first().copied())?;
         self.record(
             (branch, "commit (amend)"),
             Some(tip),
-            (Some(old.tree), parent_tree),
+            (Some(old.tree), parent_tree, allow_empty),
             staged,
             |tree| {
                 let mut kept: Vec<Header> = old
@@ -386,13 +395,13 @@ impl LocalStore {
     }
 
     /// Writes the commit `make` builds on the tree `base` plus `staged` and moves the branch to it from `from`; `None`
-    /// when that tree equals `parent_tree` (or is empty with no parent) and the commit merges nothing. The reflog calls
+    /// when that tree equals `parent_tree` (or is empty with no parent), the commit merges nothing and `allow_empty` is off. The reflog calls
     /// it `action`.
     fn record(
         &self,
         (branch, action): (&str, &str),
         from: Option<ObjectId>,
-        (base, parent_tree): (Option<ObjectId>, Option<ObjectId>),
+        (base, parent_tree, allow_empty): (Option<ObjectId>, Option<ObjectId>, bool),
         staged: &[Staged],
         make: impl FnOnce(ObjectId) -> Commit,
         before_move: impl FnOnce(&ObjectId) -> Result<()>,
@@ -428,7 +437,8 @@ impl LocalStore {
         }
         let (tree, trees) = build_trees(&files)?;
         let record = make(tree);
-        if record.parents.len() < 2
+        if !allow_empty
+            && record.parents.len() < 2
             && (parent_tree == Some(tree) || (parent_tree.is_none() && files.is_empty()))
         {
             return Ok(None);

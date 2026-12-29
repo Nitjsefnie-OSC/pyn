@@ -61,6 +61,8 @@ struct Rewrite {
     commits: HashMap<ObjectId, ObjectId>,
     tree_bytes: HashMap<ObjectId, usize>,
     unverifiable: usize,
+    /// Some commit, not a merge, changes no file.
+    empty: bool,
 }
 
 /// A count of the work done, for whoever waits at a terminal.
@@ -326,6 +328,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
         commits: HashMap::new(),
         tree_bytes: HashMap::new(),
         unverifiable: 0,
+        empty: false,
     };
     let mut problems = Problems(Vec::new());
     let mut roots = 0;
@@ -350,11 +353,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
         if changed > MAX_COMMIT_CHANGES {
             problems.add(format!("commit {shown} changes {changed} files; the server takes at most {MAX_COMMIT_CHANGES} in one commit"));
         }
-        if parsed.parents.len() < 2 && changed == 0 {
-            problems.add(format!(
-                "commit {shown} changes no file; the server does not store empty commits"
-            ));
-        }
+        rw.empty |= parsed.parents.len() < 2 && changed == 0;
         let mut changes = Vec::with_capacity(changed);
         for c in diff {
             let path = String::from_utf8_lossy(&c.path);
@@ -963,6 +962,18 @@ fn server_version(api: &Api) -> Result<String> {
     }
 }
 
+/// Stops when the history has commits that change no file and the server does not take them.
+fn refuse_empty_commits(api: &Api, rw: &Rewrite) -> Result<()> {
+    if rw.empty && !packed::capabilities(api).is_some_and(|c| c.push_empty_commits) {
+        fatal(&format!(
+            "the history has commits that change no file, which the server at {} does not take; upgrade it first. \
+             Nothing was changed",
+            api.base
+        ));
+    }
+    Ok(())
+}
+
 /// Stops when the server judges a push by older rules than the ones a move is planned by.
 fn refuse_old_server(api: &Api) -> Result<()> {
     let version = server_version(api)?;
@@ -1340,6 +1351,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     }
     let tips: Vec<ObjectId> = heads.values().copied().collect();
     let (rw, history) = analyse(&git, &tips)?;
+    refuse_empty_commits(&api, &rw)?;
     let tip_tree = read_commit(&git, &current_tip)?.1.tree;
     let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
     warn_lfs_in_commit(&git, &current_tip)?;

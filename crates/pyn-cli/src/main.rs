@@ -2601,12 +2601,6 @@ fn run(cli: Cli) -> Result<()> {
         && git.is_none()
         && let Some(flag) = opts.first_given()
     {
-        if flag == "--allow-empty" {
-            usage_error(
-                "`pyn commit --allow-empty` is not supported on a pyn server: it refuses a pushed commit \
-                 that changes no file",
-            );
-        }
         usage_error(&format!(
             "`pyn commit {flag}` applies to a git repository, not a pyn server: commits there are immutable \
              and `--file` is the content file"
@@ -4229,7 +4223,8 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                merging::finish(&backend, backend.pyn_server("commit")?, w, message)?;
+                let api = backend.pyn_server("commit")?;
+                merging::finish(&backend, api, w, message, flags.allow_empty())?;
             } else {
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
                 staging::commit(&backend, w, message.as_deref(), take, &flags)?;

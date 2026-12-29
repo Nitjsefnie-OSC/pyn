@@ -22,7 +22,7 @@ pub struct GitCommitArgs {
     /// Read the commit message from a file (`-` is standard input); `--file` does the same on a git repository.
     #[arg(short = 'F', value_name = "FILE")]
     message_file: Option<PathBuf>,
-    /// Commit even when nothing changed (a git repository only).
+    /// Commit even when nothing changed.
     #[arg(long)]
     allow_empty: bool,
     /// The author, as `Name <email>`.
@@ -107,7 +107,6 @@ impl GitCommitArgs {
     /// The first flag that was given, for the refusal on a pyn server (which takes `--amend` with the local store).
     pub fn first_given(&self) -> Option<&'static str> {
         let flags = [
-            ("--allow-empty", self.allow_empty),
             ("--signoff", self.signoff),
             ("--edit", self.edit),
             ("--allow-empty-message", self.allow_empty_message),
@@ -124,6 +123,10 @@ impl GitCommitArgs {
 
     pub fn amend(&self) -> bool {
         self.amend
+    }
+
+    pub fn allow_empty(&self) -> bool {
+        self.allow_empty
     }
 
     pub fn no_edit(&self) -> bool {

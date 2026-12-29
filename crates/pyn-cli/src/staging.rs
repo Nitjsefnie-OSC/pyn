@@ -817,7 +817,13 @@ pub fn commit(
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;
     crate::unmerged::refuse_commit(ws)?;
-    if index.entries.is_empty() {
+    if index.entries.is_empty() && flags.allow_empty() && LocalStore::open(ws).is_none() {
+        bail!(
+            "`pyn commit --allow-empty` needs the local store: without it a commit is published as a change to \
+             files; use a workspace cloned with `--local-store`"
+        );
+    }
+    if index.entries.is_empty() && !flags.allow_empty() {
         if take.paths.is_empty() {
             eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
         } else {
@@ -1118,7 +1124,7 @@ pub fn amend(
         &changes,
         message,
         (&author, &who),
-        (restored, record),
+        (restored, flags.allow_empty(), record),
     )?
     else {
         eprintln!(
@@ -1165,7 +1171,7 @@ fn commit_local(
         message,
         &author,
         &who,
-        (restored, record),
+        (restored, flags.allow_empty(), record),
     )?
     else {
         // What is staged is in HEAD already, as after a commit that was killed before it recorded this.

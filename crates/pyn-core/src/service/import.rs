@@ -8,8 +8,7 @@ use pyn_object::{Algorithm, FileMode, ObjectId, parse_tree};
 
 use super::enforce::Admission;
 use super::push::{
-    Bounds, Pushed, changed_nothing, first_parent_line, invalid, not_on_line, restored,
-    settle_restore, strays,
+    Bounds, Pushed, first_parent_line, invalid, not_on_line, restored, settle_restore, strays,
 };
 use super::tree_walk::{Found, Parsed, TreeWalk, Version};
 use super::{RepoService, changeset_id, check_file_mode};
@@ -679,9 +678,6 @@ impl Judge<'_> {
             };
             let parent_tree = first.map(|n| Ok(self.commit(n)?.tree)).transpose()?;
             let (mut changes, sent) = self.diff(parent_tree, record.tree, total)?;
-            if changes.is_empty() && second.is_none() {
-                return Err(changed_nothing(record.id));
-            }
             let (mut pointed, mut kept) = (Vec::new(), Vec::new());
             let mut state = match (first, second) {
                 (Some(first), Some(second)) => {
@@ -907,7 +903,7 @@ impl RepoService {
         let applied = policy.clone().zip(judged.policy);
         let audit = self.push_audit(
             who,
-            (branch, None),
+            (branch, None, None),
             judged.merges,
             applied.as_ref().map(|(_, id)| *id),
             super::push::briefs_of(&judged.commits),

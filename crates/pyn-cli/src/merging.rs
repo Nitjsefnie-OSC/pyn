@@ -801,7 +801,7 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
         return abort(backend, api, ws);
     }
     if args.continue_merge {
-        return finish(backend, api, ws, None);
+        return finish(backend, api, ws, None, false);
     }
     if in_progress(ws) {
         bail!(
@@ -1555,12 +1555,13 @@ pub fn finish(
     api: &Api,
     ws: &Workspace,
     message: Option<String>,
+    allow_empty: bool,
 ) -> Result<()> {
     let Some(state) = load(ws)? else {
         bail!("there is no merge in progress");
     };
     if state.local.is_some() {
-        return crate::local_merge::finish(backend, ws, message);
+        return crate::local_merge::finish(backend, ws, message, allow_empty);
     }
     let index = Index::load(ws)?;
     check_resolved(&state, &index)?;

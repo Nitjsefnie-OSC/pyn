@@ -215,7 +215,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, push_edited_from, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, push_edited_from, push_empty_commits, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409, also for a [first push](#the-first-push-is-an-import) when a commit was made while it was being checked), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -358,9 +358,10 @@ repository is readable without credentials). A client that keeps commits and tre
   is `push_unsupported`. On any other branch the policy file is an ordinary file, not parsed, until a merge brings it to the
   default branch. Several policy commits in one push are applied one after the other against the
   final head.
-- Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; a commit with one
-  parent that changes no file; a submodule entry; the policy file's removal from the default branch; and a message without its
+- Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; a submodule entry; the policy file's removal from the default branch; and a message without its
   final newline.
+  A commit that changes no file is accepted (`push_empty_commits` in the capabilities): it makes no revision, needs no lock
+  and is listed like any other commit.
   A name or message that is not UTF-8 is accepted: the exact bytes are stored and the commit keeps its id, and the name,
   email and message fields in the API are those bytes decoded lossily (invalid bytes and NUL become U+FFFD).
 - The pusher needs the `checkin` permission. A commit's author need not match the pusher, as in git; the authenticated pusher is
@@ -593,7 +594,7 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   stops it at that commit, with its clean changes and the markers in the working tree, `--ours` being the fetched side and
   `--theirs` the commit being applied. `pyn commit` or `pyn pull --continue` records the resolved commit (with its author and
   message, unless `-m` is given) and replays the next ones, stopping again at the next conflict; a commit that becomes empty is
-  dropped. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
+  dropped, and one that was made empty is kept. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
 - **Abort.** `pyn pull --abort` (or `pyn merge --abort`) puts the files the pull touched back to the local tip, forgets the
   record and leaves the branch, the local commits and the store as they were; a change in the working tree to any other file is
   never touched. A file that was [newer than the branch](workspace.md#working-in-a-workspace) goes back to that revision, and
@@ -712,8 +713,8 @@ name a later commit to rewrite only the newest ones. Published history is never 
   rules: an exclusive path only the replayed commit changed is taken, and one both sides changed (the commit and the commits
   before it in the new order) is always a conflict, even when the person holds its lock; it is resolved with `pyn checkout
   --ours|--theirs`, `pyn add` and `pyn rebase --continue`, and `pyn lock <path>` unless the side taken is the file as
-  the server's tip has it. A commit that changes nothing in the new order is
-  dropped and said so.
+  the server's tip has it. A commit that becomes empty in the new order is
+  dropped and said so; one that was made empty is kept.
 - **Stopping.** A conflict stops the run in the same `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves
   only when the whole run is done. `pyn rebase --continue` (or `pyn commit`) records the resolved commit (a squashed one with
   the combined message) and goes on, `--skip` drops it, and `--abort` (or `pyn merge --abort`) puts the files back and leaves the
@@ -744,7 +745,7 @@ The CLI follows git where it has an equivalent; the differences are listed below
   while the committer stays the signed-in account and the audit actor is the pusher. They survive `pyn push` and show in
   `pyn log --commits`, `log --format=%an` and `show`. A workspace without the local store, a path commit and a merge
   conclusion refuse them. `--amend` (with `-m`, `-F` or `--no-edit`) replaces an unpublished local tip ([local
-  commits](workspace.md#local-commits)). The rest of git's flags (`-s`, `--allow-empty`,
+  commits](workspace.md#local-commits)). `--allow-empty` records a commit that changes no file and needs the local store. The rest of git's flags (`-s`,
   `--allow-empty-message`, `--cleanup`, `--reset-author`, `--trailer`, `-C`, ...) are a usage error (`129`) naming the flag;
   [the full list](git/commits-and-branches.md#commit-flags-on-a-git-home) says which a git repository takes.
 - `pyn show [<commit>]` prints `commit <full hash>`, `Author: <name> <<email>>`, `Date:` and the message, then what the commit changed against its parent (the newest if none is named).

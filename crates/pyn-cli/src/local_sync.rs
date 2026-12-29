@@ -1671,7 +1671,7 @@ pub fn pull(
     }
     match control {
         Some(Control::Abort) => return local_merge::abort(backend, ws),
-        Some(Control::Continue) => return local_merge::finish(backend, ws, None),
+        Some(Control::Continue) => return local_merge::finish(backend, ws, None, false),
         Some(Control::Skip) => return local_merge::skip(backend, ws),
         None => merging::refuse_during_merge(ws, "pull")?,
     }
@@ -2000,7 +2000,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "push_unsupported" => (
             format!(" ! [rejected]        {branch} -> {branch} (not supported yet)"),
-            "The server does not accept this kind of commit yet, for example one that changes nothing or a submodule.",
+            "The server does not accept this kind of commit yet, for example a submodule, or one that changes nothing on an older server.",
         ),
         "push_too_large" => (
             format!(" ! [rejected]        {branch} -> {branch} (too many file changes)"),

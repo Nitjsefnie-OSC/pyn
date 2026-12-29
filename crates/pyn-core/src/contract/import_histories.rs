@@ -1560,6 +1560,31 @@ pub async fn a_lock_change_lands_with_its_audit_entry_or_not_at_all(
     );
 }
 
+/// Pushes a file and then two commits that change none, which are one entry with no path.
+async fn audits_an_empty_push(h: &Harness) {
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(h, "x").await);
+    let root = build(&files, None, "add", 1);
+    let one = build(&files, Some(root.id), "one", 2);
+    let two = build(&files, Some(one.id), "two", 3);
+    let push = async |sent: PushObjects| {
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", sent)
+            .await
+            .unwrap();
+    };
+    push(objects(&[&root])).await;
+    let before = trail(&h.svc).await;
+    push(objects(&[&one, &two])).await;
+    let added = trail(&h.svc).await.split_off(before.len());
+    let detail = format!("main at {} (push)", two.id);
+    assert_eq!(added, [("Known(Checkin)".to_string(), None, detail)]);
+}
+
+pub async fn a_push_of_only_empty_commits_is_audited(store: Store) {
+    audits_an_empty_push(&harness(store)).await;
+}
+
 /// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
 pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
     let apart = harness(meta.clone());
@@ -1571,7 +1596,7 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
         .unwrap();
 
     let together = RepoId::new("together");
-    let h = keeping_its_log(&apart, together.clone(), meta, audit);
+    let h = keeping_its_log(&apart, together.clone(), meta.clone(), audit.clone());
     let g = history(&h).await;
     h.svc
         .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
@@ -1590,6 +1615,7 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
         .unwrap();
     events.reverse();
     assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
+    audits_an_empty_push(&keeping_its_log(&apart, RepoId::new("empty"), meta, audit)).await;
 }
 
 /// A message is held once for its commit, so the longest on commits that change the most files is taken; long paths are

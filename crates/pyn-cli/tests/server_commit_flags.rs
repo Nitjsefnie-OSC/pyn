@@ -125,15 +125,59 @@ fn an_exclusive_path_commits_offline_with_a_message_file_and_names_the_holder() 
     assert!(String::from_utf8_lossy(&out.stderr).contains("locked by bob"));
 }
 
+fn subjects(env: &Env, ws: &Path) -> Vec<String> {
+    let log = env.ok(ws, "alice", &["log", "--format=%s"]);
+    log.lines().map(str::to_string).collect()
+}
+
 #[test]
-fn allow_empty_is_refused_because_the_server_refuses_empty_commits() {
-    for extra in [&["--local-store"][..], &["--no-local-store"]] {
-        let (env, ws) = seeded(extra);
-        let out = env.run(&ws, "alice", &["commit", "--allow-empty", "-m", "x"]);
-        assert_eq!(out.status.code(), Some(129));
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("not supported on a pyn server"), "{err}");
-    }
+fn an_empty_commit_is_pushed_and_fetched_without_any_lock() {
+    let (env, ws) = seeded(&["--local-store"]);
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&ws, "bob", &["lock", "Content/m.umap"]);
+    let tree = git(&ws, &["rev-parse", "main^{tree}"]);
+    env.ok(&ws, "alice", &["commit", "--allow-empty", "-m", "rebuild"]);
+    assert_eq!(git(&ws, &["rev-parse", "main^{tree}"]), tree);
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["verify"]);
+    env.ok(&other, "alice", &["pull"]);
+    assert_eq!(subjects(&env, &other)[0], "rebuild");
+    env.ok(&other, "alice", &["show", "HEAD"]);
+}
+
+#[test]
+fn an_amend_keeps_a_commit_empty_only_when_asked_to() {
+    let (env, ws) = seeded(&["--local-store"]);
+    env.ok(&ws, "alice", &["commit", "--allow-empty", "-m", "one"]);
+    let tip = git(&ws, &["rev-parse", "main"]);
+    let out = env.run(&ws, "alice", &["commit", "--amend", "-m", "two"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(git(&ws, &["rev-parse", "main"]), tip);
+    env.ok(
+        &ws,
+        "alice",
+        &["commit", "--amend", "--allow-empty", "-m", "two"],
+    );
+    assert_eq!(subjects(&env, &ws)[0], "two");
+}
+
+#[test]
+fn a_rebase_and_a_pull_keep_a_commit_that_was_made_empty() {
+    let (env, ws) = seeded(&["--local-store"]);
+    env.ok(&ws, "alice", &["commit", "--allow-empty", "-m", "nothing"]);
+    env.seed("alice", "Source/a.cpp", "theirs", Some(1));
+    env.ok(&ws, "alice", &["pull", "--rebase"]);
+    assert_eq!(subjects(&env, &ws)[0], "nothing");
+    env.ok(&ws, "alice", &["rebase", "--no-ff", "HEAD~1"]);
+    assert_eq!(subjects(&env, &ws)[0], "nothing");
+    env.ok(&ws, "alice", &["push"]);
+}
+
+#[test]
+fn allow_empty_needs_the_local_store() {
+    let (env, ws) = seeded(&["--no-local-store"]);
+    let err = env.fails(&ws, "alice", &["commit", "--allow-empty", "-m", "x"]);
+    assert!(err.contains("needs the local store"), "{err}");
 }
 
 #[test]

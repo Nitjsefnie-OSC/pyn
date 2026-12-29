@@ -2676,6 +2676,9 @@ pub struct ServerCapabilities {
     /// A push may say what its exclusive edits were made from (`edited_from`), and the server checks it.
     #[serde(default)]
     pub push_edited_from: bool,
+    /// A push may carry commits that change no file; an older server refuses them.
+    #[serde(default)]
+    pub push_empty_commits: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3839,6 +3842,7 @@ mod tests {
             agent_tokens: true,
             push_import: true,
             push_edited_from: true,
+            push_empty_commits: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

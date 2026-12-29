@@ -18905,7 +18905,7 @@
             }
           },
           "422": {
-            "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch (not in the first push to a repository with no commits)",
+            "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, the removal of the policy file from the default branch, or a policy change on a merged branch (not in the first push to a repository with no commits)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32837,6 +32837,10 @@
           "push_edited_from": {
             "type": "boolean",
             "description": "A push may say what its exclusive edits were made from (`edited_from`), and the server checks it."
+          },
+          "push_empty_commits": {
+            "type": "boolean",
+            "description": "A push may carry commits that change no file; an older server refuses them."
           },
           "push_import": {
             "type": "boolean",

@@ -4614,6 +4614,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; anyone_who_can_read_comments_and_the_events_are_ordered);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_edited_closed_and_reopened);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_merges_by_fast_forward_or_merge_commit);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_of_only_empty_commits_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_draft_cannot_merge_until_it_is_ready);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_head_already_in_the_base_merges_without_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conflicted_pull_request_reports_the_paths_and_refuses_to_merge);
@@ -4693,6 +4694,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_with_merges_and_exclusive_edits_needs_no_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_takes_commits_that_change_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_only_empty_commits_is_audited);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commits_list_in_git_order_whatever_order_they_arrived);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_push_after_an_import_is_judged_as_any_push);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_changed_on_a_side_branch_is_in_effect_after_the_import);
@@ -4743,6 +4746,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_exclusive_revision_is_based_on_the_branchs_pointer);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_push_leaves_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_refuses_what_it_cannot_record);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_records_commits_that_change_no_file);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_commit_keeps_its_author_time_and_non_utf8_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_is_checked_against_its_hashes_trees_and_objects);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_unlisted_path_is_exclusive_in_a_push);

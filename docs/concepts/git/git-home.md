@@ -152,7 +152,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   not possible the move is refused before anything is sent, naming the commit: more than 2000 commits or 50 merges follow it.
   Rewrite the default branch's history so that no commit touches `.pyn/pyn.toml` and keep the file in the folder untracked.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
-  or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
+  or in the folder: a submodule entry, a merge of more than two parents, a commit that changes no file when the server is too old to take one, a commit that changes more than
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
   UTF-8, or empty), a path or branch name the server does not take (a Windows device name, a
   file in `.pyn/local_only/`, a branch named as the folder of another), one path in two spellings, a `.pyn/pyn.toml` that is not valid, more than one

@@ -148,6 +148,19 @@ pub fn start_without_merge_removals() -> Env {
     )
 }
 
+/// A server with no repositories that does not say it takes commits changing no file.
+pub fn start_without_empty_commits() -> Env {
+    build_full(
+        false,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoEmptyCommits,
+    )
+}
+
 /// A server with `alice/game` registered that gives shared versions no revision number.
 pub fn start_without_shared_numbers() -> Env {
     build_full(
@@ -230,6 +243,7 @@ enum Flavor {
     NoMergeRemovals,
     Exclusive,
     NoSharedNumbers,
+    NoEmptyCommits,
     NoIssues,
 }
 
@@ -460,6 +474,7 @@ async fn recorded(
         | Flavor::UploadCap(_)
         | Flavor::NoMergeRemovals
         | Flavor::NoSharedNumbers
+        | Flavor::NoEmptyCommits
         | Flavor::Exclusive => false,
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
@@ -470,6 +485,10 @@ async fn recorded(
     }
     if flavor == Flavor::None && path == "/v1/capabilities" {
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
+        return axum::Json(old).into_response();
+    }
+    if flavor == Flavor::NoEmptyCommits && path == "/v1/capabilities" {
+        let old = serde_json::json!({"local_commits": true, "version": "0.4.8"});
         return axum::Json(old).into_response();
     }
     let response = front.handle(req, next).await;

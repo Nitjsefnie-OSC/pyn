@@ -864,6 +864,60 @@ impl Built {
     }
 }
 
+pub async fn a_push_records_commits_that_change_no_file(store: Store) {
+    let h = harness(store);
+    let root = build(&Files::new(), None, "start", 1);
+    let again = build(&Files::new(), Some(root.id), "again", 2);
+    let revs = h
+        .svc
+        .push_commits(&who("alice"), "main", objects(&[&root, &again]))
+        .await
+        .unwrap();
+    assert!(revs.is_empty());
+    assert_eq!(head(&h, "main").await, Some(again.id));
+
+    let map = "Content/a.umap";
+    let mut files = Files::new();
+    set(&mut files, map, blob(&h, "m").await);
+    let added = build(&files, Some(again.id), "add", 3);
+    h.svc
+        .checkout(&path(map), &user("alice"), None)
+        .await
+        .unwrap();
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&added]))
+        .await
+        .unwrap();
+
+    // Another person's lock does not stop a commit that changes nothing.
+    let held = Some(crate::RevisionId(1));
+    h.svc
+        .checkout(&path(map), &user("bob"), held)
+        .await
+        .unwrap();
+    let empty = build(&files, Some(added.id), "rebuild", 4);
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&empty]))
+        .await
+        .unwrap();
+    assert_eq!(head(&h, "main").await, Some(empty.id));
+    assert_eq!(h.svc.history(&path(map)).await.unwrap().len(), 1);
+
+    let listed = h.svc.commits(None, None).await.unwrap().commits;
+    let listed: Vec<_> = listed.iter().map(|c| c.id).collect();
+    assert_eq!(listed, [empty.id, added.id, again.id, root.id]);
+    let stored = h.svc.get_commit(&empty.id).await.unwrap();
+    assert_eq!(stored.raw, empty.raw);
+    let changed = h.svc.commit_versions(std::slice::from_ref(&stored)).await;
+    assert!(changed.unwrap().remove(0).is_empty());
+    let page = h.svc.fetch(&Default::default()).await.unwrap();
+    let ids: Vec<_> = page.commits.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [root.id, again.id, added.id, empty.id]);
+    let report = h.svc.verify(None, true).await.unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(report.commits, 4);
+}
+
 pub async fn a_push_refuses_what_it_cannot_record(store: Store) {
     let h = harness(store);
     let (x, y) = (blob(&h, "x").await, blob(&h, "y").await);
@@ -875,13 +929,6 @@ pub async fn a_push_refuses_what_it_cannot_record(store: Store) {
         .push_commits(&who("alice"), "main", objects(&[&base]))
         .await
         .unwrap();
-
-    refused(
-        &h,
-        "empty commit",
-        &[&build(&files, Some(base.id), "empty", 2)],
-    )
-    .await;
 
     let mut changed = files.clone();
     set(&mut changed, "Source/a.cpp", y);

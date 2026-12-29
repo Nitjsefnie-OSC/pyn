@@ -393,3 +393,16 @@ impl Built {
         }
     }
 }
+
+pub async fn a_first_push_takes_commits_that_change_no_file(store: Store) {
+    let h = harness(store);
+    let root = build(&Files::new(), None, "start", 1);
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(&h, "x").await);
+    let added = build(&files, Some(root.id), "add", 2);
+    let empty = build(&files, Some(added.id), "again", 3);
+    push(&h, "alice", &[&root, &added, &empty]).await.unwrap();
+    assert_eq!(head(&h).await, Some(empty.id));
+    assert_eq!(h.svc.commits(None, None).await.unwrap().commits.len(), 3);
+    verified(&h).await;
+}

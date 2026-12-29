@@ -376,6 +376,36 @@ pub async fn a_pull_request_is_edited_closed_and_reopened(store: Store) {
     );
 }
 
+pub async fn a_pull_request_of_only_empty_commits_merges(store: Store) {
+    let h = harness(store);
+    put_on(&h, "main", "alice", &path("Source/a.txt"), "a0\n", None).await;
+    branch_at(&h, "f").await;
+    let base = h.svc.head_of("main").await.unwrap().unwrap();
+    let tree = h.svc.get_commit(&base).await.unwrap().tree;
+    let raw = super::push::commit_raw(tree, vec![base], b"rebuild\n", 1, 1);
+    let empty = super::push::built_from(raw, Vec::new());
+    h.svc
+        .push_commits(&who("alice"), "f", super::push::objects(&[&empty]))
+        .await
+        .unwrap();
+
+    let pull = h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
+    let detail = h.svc.pull_detail(pull.number).await.unwrap();
+    assert_eq!(
+        detail.mergeability.unwrap().outcome,
+        MergeOutcome::FastForward
+    );
+    assert_eq!((detail.commits, detail.changed_files), (1, 0));
+    assert!(h.svc.pull_diff(1, 3).await.unwrap().files.is_empty());
+    let merged = h
+        .svc
+        .merge_pull(&writer("bob"), 1, MergePull::default())
+        .await
+        .unwrap();
+    assert_eq!(merged.merge_commit, Some(empty.id));
+    assert_eq!(h.svc.head_of("main").await.unwrap(), Some(empty.id));
+}
+
 pub async fn a_pull_request_merges_by_fast_forward_or_merge_commit(store: Store) {
     let h = with_branch(store).await;
     let pull = h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();

@@ -9,7 +9,7 @@ use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::{Env, start_empty, start_with_accounts};
+use common::{Env, start_empty, start_with_accounts, start_without_empty_commits};
 use pyn_proto as api;
 
 pub(crate) const NEW: &str = "alice/moved";
@@ -340,10 +340,6 @@ fn what_the_server_does_not_store_is_refused_before_anything_changes() {
     git(&sub, &["commit", "-q", "-m", "submodule"]);
     refused(&env, &sub, 128, "submodule entry 'vendor'");
 
-    let empty = plain(&env, "empty");
-    git(&empty, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
-    refused(&env, &empty, 128, "changes no file");
-
     let octopus = plain(&env, "octopus");
     for b in ["one", "two", "three"] {
         git(&octopus, &["checkout", "-q", "-b", b, "main"]);
@@ -369,6 +365,49 @@ fn what_the_server_does_not_store_is_refused_before_anything_changes() {
     let busy = plain(&env, "busy");
     std::fs::write(busy.join(".git/MERGE_HEAD"), "0".repeat(40)).unwrap();
     refused(&env, &busy, 128, "MERGE_HEAD");
+}
+
+/// A history whose root, a later commit and a branch of its own change no file.
+fn with_empty_commits(env: &Env) -> PathBuf {
+    let dir = env.dir("empties");
+    git(
+        &env.dir("home"),
+        &["init", "-q", "-b", "main", dir.to_str().unwrap()],
+    );
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    commit(&dir, "src/a.txt", b"one\n", "first");
+    git(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "build again"],
+    );
+    git(&dir, &["checkout", "-q", "-b", "topic"]);
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "on topic"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    dir
+}
+
+#[test]
+fn a_history_with_commits_that_change_no_file_is_converted_whole() {
+    let env = start_empty();
+    let dir = with_empty_commits(&env);
+    let want = lines(&git(&dir, &["log", "--all", "--format=%s"]));
+    ok(&convert(&env, &dir, &MAIN));
+    let held: BTreeSet<String> = server_commits(&env, NEW)
+        .values()
+        .map(|raw| {
+            let text = String::from_utf8_lossy(raw);
+            text.trim_end().rsplit('\n').next().unwrap().to_string()
+        })
+        .collect();
+    assert!(want.iter().all(|s| held.contains(s)), "{held:?}");
+    env.ok(&dir, "alice", &["verify"]);
+}
+
+#[test]
+fn a_server_that_does_not_take_empty_commits_is_refused_before_anything_is_sent() {
+    let env = start_without_empty_commits();
+    let dir = with_empty_commits(&env);
+    refused(&env, &dir, 128, "change no file");
 }
 
 #[test]

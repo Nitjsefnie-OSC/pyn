@@ -292,7 +292,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
         } else if args.skip {
             local_merge::skip(backend, ws)
         } else {
-            local_merge::finish(backend, ws, None)
+            local_merge::finish(backend, ws, None, false)
         };
     }
     merging::refuse_during_merge(ws, command)?;

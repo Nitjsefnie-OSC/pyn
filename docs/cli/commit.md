@@ -28,7 +28,7 @@ pyn commit [OPTIONS] [PATHS]...
 - `-a, --all`: Stage every changed tracked file first, as in git; new files are not included.
 - `-u, --untracked`: Stage the untracked files that are not ignored first (a pyn extension; git's `commit -u` is `--untracked-files`).
 - `-F <FILE>`: Read the commit message from a file (`-` is standard input); `--file` does the same on a git repository.
-- `--allow-empty`: Commit even when nothing changed (a git repository only).
+- `--allow-empty`: Commit even when nothing changed.
 - `--author <AUTHOR>`: The author, as `Name <email>`.
 - `--date <DATE>`: The author date: `<seconds> <+hhmm>`, ISO 8601, RFC 2822 or a day.
 - `-s, --signoff`: Add a `Signed-off-by:` line for the committer (a git repository only).

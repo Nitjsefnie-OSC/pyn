@@ -132,12 +132,11 @@ pub(super) fn invalid(what: impl Into<String>) -> PynError {
     PynError::PushInvalid(what.into())
 }
 
-/// Where a pushed commit sits: on the default branch, after a policy file exists, and whether it is a merge.
+/// Where a pushed commit sits: on the default branch, and after a policy file exists.
 #[derive(Clone, Copy)]
 struct Stage {
     on_default: bool,
     has_policy: bool,
-    merge: bool,
 }
 
 /// The revisions a push made and the shared versions its policy commits stranded.
@@ -502,7 +501,6 @@ impl RepoService {
                     Stage {
                         on_default,
                         has_policy,
-                        merge: record.parents.len() > 1,
                     },
                 )
                 .await?;
@@ -621,7 +619,15 @@ impl RepoService {
             )
             .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
-        let audit = self.push_audit(who, (branch, made), merges, None, briefs_of(&commits));
+        let moved = commits_ids.last().copied();
+        let moved = moved.filter(|head| !created && Some(*head) != tip);
+        let audit = self.push_audit(
+            who,
+            (branch, made, moved),
+            merges,
+            None,
+            briefs_of(&commits),
+        );
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .write_push(who, branch, commits, now, cap, events, guard, audit)
@@ -690,12 +696,12 @@ impl RepoService {
         Ok(written)
     }
 
-    /// The entries a push audits: the branch it creates at a commit, each revision it makes, each merge it brings in,
-    /// and for an import the locks released by the policy it applies, `policy`, and that policy.
+    /// The entries a push audits: the branch it creates, its revisions and merges, and an import's policy and released
+    /// locks. A push that has none of these but moved the branch to `moved` audits that.
     pub(super) fn push_audit(
         &self,
         who: &Principal,
-        (branch, created): (&str, Option<ObjectId>),
+        (branch, created, moved): (&str, Option<ObjectId>, Option<ObjectId>),
         merges: Vec<(ObjectId, ObjectId)>,
         policy: Option<ObjectId>,
         briefs: HashMap<ObjectId, String>,
@@ -753,6 +759,13 @@ impl RepoService {
                     written.released.len()
                 );
                 events.push(event(AuditAction::PolicyChanged, Some(&path), detail));
+            }
+            if written.revisions.is_empty()
+                && events.is_empty()
+                && let Some(head) = moved
+            {
+                let detail = format!("{branch} at {head} (push)");
+                events.push(event(AuditAction::Checkin, None, detail));
             }
             events
         })
@@ -843,7 +856,6 @@ impl RepoService {
         let stage = Stage {
             on_default: false,
             has_policy: false,
-            merge: record.parents.len() > 1,
         };
         let (mut items, _) = self
             .revisions_of(&record, &changes, &rules, who, stage)
@@ -1132,11 +1144,7 @@ impl RepoService {
         let Stage {
             on_default,
             has_policy,
-            merge,
         } = at;
-        if changes.is_empty() && !merge {
-            return Err(changed_nothing(record.id));
-        }
         let message: Arc<str> = record
             .message
             .strip_suffix('\n')
@@ -1258,12 +1266,6 @@ pub(super) fn settle_restore(
     }
     item.restored_from = Some(RevisionId(revision));
     Ok(())
-}
-
-pub(super) fn changed_nothing(commit: ObjectId) -> PynError {
-    unsupported(format!(
-        "commit {commit} changes no file; empty commits are not supported yet"
-    ))
 }
 
 pub(super) fn not_on_line(commit: ObjectId) -> PynError {

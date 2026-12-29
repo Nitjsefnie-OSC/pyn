@@ -98,6 +98,7 @@ mod policy_lint;
 mod pr;
 mod probe;
 mod profile;
+mod push_tags;
 mod pyn_server;
 mod quiet;
 mod reader_gone;
@@ -303,7 +304,7 @@ enum Branching {
     /// Propose, discuss and merge changes between branches as pull requests.
     #[command(subcommand)]
     Pr(pr::PrCommand),
-    /// Create, list and delete tags; on a pyn server they stay in the local store and are never pushed.
+    /// Create, list and delete tags; on a pyn server `pyn push` publishes them.
     Tag(git_home::TagArgs),
     /// Save uncommitted changes, list them and put them back.
     Stash(git_home::StashArgs),
@@ -360,8 +361,8 @@ enum Syncing {
     Pull(git_home::PullArgs),
     /// Upload commits and refs to a git remote, or publish local commits to the pyn server.
     ///
-    /// On a pyn server the only remote is `origin`, a push is never forced, and the only options are `-u` and `-d`
-    /// (`:<branch>` deletes too). A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
+    /// On a pyn server the only remote is `origin`, `--force` moves tags and never a branch, and the other options are
+    /// `-u`, `-d` (`:<name>` deletes too) and `--tags`. A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
     /// already publishes. In a repository with no server, the first push that sends a branch to the `origin` that
     /// `pyn remote add` recorded connects it to that server; a push that fails or stops leaves it local.
     Push(git_home::PushArgs),
@@ -2308,7 +2309,6 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
         return Ok((None, false));
     }
     let command = match &cli.command {
-        Command::Branching(Branching::Tag(_)) => "tag --server".to_string(),
         Command::Workspaces(Workspaces::Convert(_)) => "convert --home git".to_string(),
         _ => first_subcommand().unwrap_or_default(),
     };
@@ -2318,7 +2318,6 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
 /// Commands that need nobody else, so a repository with no server has them.
 fn works_alone(command: &Command) -> bool {
     match command {
-        Command::Branching(Branching::Tag(args)) => !args.server,
         Command::Branching(Branching::Pr(_)) => false,
         Command::Branching(_)
         | Command::Inspection(Inspection::Diff { .. })
@@ -3563,6 +3562,7 @@ fn run(cli: Cli) -> Result<()> {
                     local_sync::delete_remote(&backend, None, &request)?
                 }
                 None if request.set_upstream
+                    || request.force
                     || request.repository.is_some()
                     || !request.refspecs.is_empty() =>
                 {

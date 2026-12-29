@@ -1,12 +1,12 @@
 ---
 title: "pyn tag"
-description: "Create, list and delete tags; on a pyn server they stay in the local store and are never pushed."
+description: "Create, list and delete tags; on a pyn server `pyn push` publishes them."
 audience: user
 ---
 
 # pyn tag
 
-Create, list and delete tags; on a pyn server they stay in the local store and are never pushed.
+Create, list and delete tags; on a pyn server `pyn push` publishes them.
 
 See also: [Tags and signing](../concepts/git/tags-and-signing.md).
 
@@ -30,4 +30,3 @@ pyn tag [OPTIONS] [NAMES]...
 - `-s, --sign`: Make a signed annotated tag with `user.signingkey` (a git repository only).
 - `-u, --local-user <KEYID>`: Make a signed annotated tag with this key id (a git repository only).
 - `--no-sign`: Do not sign, whatever `tag.gpgsign` says.
-- `--server`: Use the server's tags, which are immutable and shared, instead of the local store's. A workspace without the local store always does.

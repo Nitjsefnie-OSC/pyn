@@ -55,7 +55,8 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   are [stashes](../stash.md) (put them back or drop them first).
 - **The server's [tags](../branches.md#tags)** come along too, on the same commits, and stay on the server. One with a message
   becomes an annotated tag whose tagger and time are the account that made it on the server and when. The command lists those
-  that it leaves out: a tag on a commit that is on no branch, and one whose name a local tag of another commit has.
+  that it leaves out: a tag on a commit that is on no branch, one whose name a local tag of another commit has, and one
+  this disk cannot hold (names that differ only in case on Windows or macOS, names Windows refuses).
 - **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
   modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, the reflog, and the record of which
   revision each file is at. Files that were read-only because of

@@ -1,4 +1,4 @@
-//! `pyn tag` on a pyn server workspace: tags are refs in the local store, never pushed, and `show` and `diff` resolve them.
+//! `pyn tag` on a pyn server workspace: tags are refs in the local store, and `show` and `diff` resolve them.
 
 use std::path::Path;
 
@@ -58,7 +58,7 @@ pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Resu
     if args.sign || args.local_user.is_some() {
         bail!("signed tags need a git repository; a pyn server workspace has no signing key");
     }
-    if args.server || ws.and_then(LocalStore::open).is_none() {
+    if ws.and_then(LocalStore::open).is_none() {
         return crate::server_tags::run(backend, ws, args);
     }
     let store = open(ws)?;

@@ -12,7 +12,7 @@ use super::refwrite::TAGS;
 use super::signing::{SignFlag, signer_for};
 use super::stage::{clean_message, identity};
 
-/// Create, list and delete tags. On a pyn server they live in the local store and are never pushed.
+/// Create, list and delete tags. On a pyn server they are local until `pyn push` publishes them.
 #[derive(Debug, Args)]
 pub struct TagArgs {
     /// `<name> [<commit>]` creates a tag; with -d the tags to delete; with -l the patterns to list.
@@ -41,16 +41,12 @@ pub struct TagArgs {
     /// Do not sign, whatever `tag.gpgsign` says.
     #[arg(long, overrides_with_all = ["sign", "local_user"])]
     pub(crate) no_sign: bool,
-    /// Use the server's tags, which are immutable and shared, instead of the local store's. A workspace without the local
-    /// store always does.
-    #[arg(long)]
-    pub(crate) server: bool,
 }
 
 impl TagArgs {
-    /// Whether it makes or deletes a tag of the local store.
+    /// Whether it makes or deletes a tag.
     pub(crate) fn writes(&self) -> bool {
-        !self.server && !self.list && !self.names.is_empty()
+        !self.list && !self.names.is_empty()
     }
 
     /// Refuses the flag mixes git rejects with a usage error: `-l` with `-d`, and create-only flags when listing or deleting.
@@ -231,12 +227,6 @@ fn create(git: &GitHome, args: &TagArgs, name: &str, target: Option<&str>) -> Re
 
 pub fn tag(git: &GitHome, args: TagArgs) -> Result<()> {
     args.check_modes();
-    if args.server {
-        return Err(crate::backend::NeedsPynServer {
-            feature: "tag --server".into(),
-        }
-        .into());
-    }
     if args.delete {
         return delete(
             &git.repo,

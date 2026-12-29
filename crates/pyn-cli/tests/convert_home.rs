@@ -299,6 +299,7 @@ fn server_tag(env: &Env, name: &str, target: &str, message: Option<&str>) {
             name: name.into(),
             target: Some(target.into()),
             message: message.map(Into::into),
+            force: false,
         })
         .send()
         .unwrap();
@@ -347,10 +348,39 @@ fn the_servers_tags_come_along() {
     );
     assert!(out.contains(" 5 tags,"), "{out}");
     assert_eq!(on(&["tag"]), "clash\ndir\nplain\nrel/1\nsame\n");
+    let repo = open(&ws);
+    let noted = repo.refs().resolve("refs/tags/rel/1").unwrap().unwrap();
+    let body = repo.objects().read(&noted).unwrap().data;
+    let tagger = pyn_object::Tag::parse(repo.algorithm(), &body)
+        .unwrap()
+        .tagger
+        .unwrap();
+    assert_eq!(
+        tagger.offset_minutes, 0,
+        "as `pyn fetch` builds it, so the ids agree"
+    );
     assert_eq!(tag(&ws, "plain"), (head, None));
     assert_eq!(tag(&ws, "same"), (head, None));
     let said = ("alice".to_string(), "the first\n\nmore\n".to_string());
     assert_eq!(tag(&ws, "rel/1"), (head, Some(said)));
+}
+
+#[test]
+fn server_tags_that_differ_only_in_case_do_not_stop_the_conversion() {
+    let (env, ws) = fixture();
+    let main = server_state(&env).heads["main"].clone();
+    server_tag(&env, "case", &main, None);
+    server_tag(&env, "Case", &main, Some("upper"));
+    let folds = ws.join(".PYN").exists();
+
+    let out = env.ok(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    let made = if folds { 1 } else { 2 };
+    assert!(out.contains(&format!(" {made} tags,")), "{out}");
+    assert_eq!(
+        out.contains("Tags that are on the server only:"),
+        folds,
+        "{out}"
+    );
 }
 
 #[test]
@@ -499,12 +529,13 @@ fn outside_a_server_workspace_it_fails() {
     assert!(!dir.join(".git").exists());
 }
 
-struct Proxy {
-    url: String,
-    fail: Arc<AtomicBool>,
+pub(crate) struct Proxy {
+    pub url: String,
+    pub fail: Arc<AtomicBool>,
 }
 
-fn proxy(upstream: &str) -> Proxy {
+/// Passes requests on to `upstream`; while `fail` is set, one that holds `what` gets a 500.
+pub(crate) fn proxy(upstream: &str, what: &'static str) -> Proxy {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let fail = Arc::new(AtomicBool::new(false));
@@ -512,13 +543,27 @@ fn proxy(upstream: &str) -> Proxy {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let (flag, upstream) = (flag.clone(), upstream.clone());
-            std::thread::spawn(move || relay(conn, &upstream, &flag));
+            std::thread::spawn(move || relay(conn, &upstream, &flag, what));
         }
     });
     Proxy { url, fail }
 }
 
-fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
+fn dechunk(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(at) = body.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&body[..at]).unwrap();
+        let size = usize::from_str_radix(size, 16).unwrap();
+        if size == 0 {
+            break;
+        }
+        out.extend_from_slice(&body[at + 2..at + 2 + size]);
+        body = &body[at + 4 + size..];
+    }
+    out
+}
+
+fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool, what: &str) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
     let (head_end, length) = loop {
@@ -530,18 +575,24 @@ fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
                 .lines()
                 .find_map(|l| l.strip_prefix("content-length:"))
                 .map_or(0, |v| v.trim().parse::<usize>().unwrap());
-            break (at + 4, length);
+            let chunked = head.contains("transfer-encoding: chunked");
+            break (at + 4, (!chunked).then_some(length));
         }
     };
-    while raw.len() < head_end + length {
+    while length.map_or(!raw.ends_with(b"0\r\n\r\n"), |l| raw.len() < head_end + l) {
         let n = conn.read(&mut buf).unwrap();
         raw.extend_from_slice(&buf[..n]);
+    }
+    if length.is_none() {
+        let decoded = dechunk(&raw[head_end..]);
+        raw.truncate(head_end);
+        raw.extend(decoded);
     }
     let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
     let mut lines = head.lines();
     let mut first = lines.next().unwrap().split(' ');
     let (method, path) = (first.next().unwrap(), first.next().unwrap());
-    if fail.load(Ordering::SeqCst) && path.contains("/objects/") {
+    if fail.load(Ordering::SeqCst) && String::from_utf8_lossy(&raw).contains(what) {
         let _ = write!(
             conn,
             "HTTP/1.1 500 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
@@ -555,7 +606,9 @@ fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
     );
     for line in lines.filter(|l| !l.is_empty()) {
         let (k, v) = line.split_once(": ").unwrap();
-        if !["host", "content-length", "connection"].contains(&k.to_ascii_lowercase().as_str()) {
+        if !["host", "content-length", "connection", "transfer-encoding"]
+            .contains(&k.to_ascii_lowercase().as_str())
+        {
             req = req.header(k, v);
         }
     }
@@ -579,7 +632,7 @@ fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
 #[test]
 fn a_server_error_midway_leaves_the_workspace_as_it_was() {
     let (env, _) = fixture();
-    let proxy = proxy(&env.url);
+    let proxy = proxy(&env.url, "/objects/");
     let ws = env.dir("via-proxy");
     let config = env.dir("proxy-config");
     let run = |args: &[&str]| {

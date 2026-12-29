@@ -150,7 +150,7 @@ pyn commit -m "First version"
   lacks, as git does), and `--staged` unstages paths. Revision
   numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
-  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify`, `tag --server` and the like. With
+  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify` and the like. With
   `--json` the error has the code `no_server` ([errors](../cli-json.md#errors)). `pyn files` lists the last commit's files
   with the mode `.pyn/pyn.toml` gives each (no locks, no revisions) and `pyn get <path> --commit <commit>` reads a commit
   from the store, also in a linked work tree. With `--repo owner/name` on the command line (`PYN_REPO` does not count)
@@ -713,7 +713,7 @@ says there is nothing to push, and `pyn merge` and `pyn restore` are made by the
 `pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
 until then.
 
-A workspace with no setting and no store (one made by `pyn convert --home pyn`, or before local commits)
+A workspace with no setting and no store (one made by `pyn convert --home pyn` of a repository without tags, or before local commits; with tags the conversion fetches them into a new store, unless `local_store` is `false`)
 starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,
 `reset` or `rebase`, and says so. That needs the server and a workspace that is up to date with it; otherwise the command
 fails and asks for `pyn update`. `fetch` and `pull` also start it when they can, and otherwise only update the files. A workspace cloned with `--no-local-store` by pyn 0.4.5 or older recorded no setting, so
@@ -894,7 +894,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked
   files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
-  name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
+  name for a commit. Another clone sees a tag once it is pushed (`pyn push origin <tag>` or `--tags`); see [server tags](branches.md#tags).
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the
   lock's base: the server's tip once the branch (or the pull or merge in progress) has taken it in, otherwise the commit of
   the revision the file was last updated to. A local version based on an older revision than the server's head is refused with

@@ -1,4 +1,4 @@
-//! Tags: immutable names that point at a commit. A tag never moves; deleting it frees the name.
+//! Tags: names that point at a commit. A tag moves only when forced; deleting it frees the name.
 
 use chrono::{DateTime, Utc};
 use pyn_object::ObjectId;

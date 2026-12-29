@@ -259,7 +259,8 @@ fn log_ref_keeps_what_the_server_has_by_the_name() {
     env.ok(&ws, "alice", &["switch", "-c", "gone"]);
     commit(&env, &ws, "Source/a.cpp", "two", "kept");
     env.ok(&ws, "alice", &["push", "-u", "origin", "gone"]);
-    env.ok(&ws, "alice", &["tag", "--server", "v1.0", "gone"]);
+    env.ok(&ws, "alice", &["tag", "v1.0", "gone"]);
+    env.ok(&ws, "alice", &["push", "origin", "v1.0"]);
     env.ok(&ws, "alice", &["push", "--delete", "gone"]);
     env.ok(&ws, "alice", &["switch", "main"]);
     // The first workspace does not fetch this one, so its `origin/main` stays behind.

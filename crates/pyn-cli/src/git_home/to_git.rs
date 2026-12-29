@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
+use pyn_git::Expect;
 use pyn_git::{ConfigFile, Index, IndexEntry};
 use pyn_gitwork::Repo;
 use pyn_object::{Commit, FileMode, Kind, ObjectId, Tag, hash_object, parse_tree};
@@ -446,7 +447,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         Ok(())
     };
     let heads = fetch_all(backend, &target)?;
-    let mut plan = match &store {
+    let plan = match &store {
         Some(s) => merge_store(s, &target, heads, &current)?,
         None => Plan {
             heads,
@@ -458,8 +459,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     let tips: Vec<ObjectId> = plan.heads.values().chain(&plan.tagged).copied().collect();
     let commits = reach(&target, &tips)?;
     let api = backend.pyn_server("convert")?;
-    let (shared, left) = convert_tags::from_server(api, &target, &commits, &plan.tags)?;
-    plan.tags.extend(shared);
+    let (shared, mut left) = convert_tags::from_server(api, &target, &commits, &plan.tags)?;
     let downloaded = fill_blobs(backend, &target, store.as_ref(), &tips)?;
     let refs = target.refs();
     for (branch, id) in &plan.heads {
@@ -467,6 +467,14 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     }
     for (name, id) in &plan.tags {
         refs.update(name, id)?;
+    }
+    let mut made = plan.tags.len();
+    for (name, id) in &shared {
+        // a name this disk cannot hold, or already holds under another case, leaves only that tag out
+        match refs.update_checked(name, Expect::Absent, id) {
+            Ok(()) => made += 1,
+            Err(e) => left.add(name.trim_start_matches("refs/tags/"), e.to_string()),
+        }
     }
     refs.set_symbolic("HEAD", &format!("refs/heads/{current}"))?;
     drop(target);
@@ -523,7 +531,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         ws.root.display(),
         plan.heads.len(),
         commits.len(),
-        plan.tags.len()
+        made
     );
     ignores.finish(&ws.root);
     if let Some(left) = left.list("Tags that are on the server only:") {

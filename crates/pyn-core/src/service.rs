@@ -4340,6 +4340,20 @@ impl RepoService {
         self.meta.list_tags(&self.repo).await
     }
 
+    /// The tags by name, each with its commit's time, read in one batch.
+    pub async fn tags_with_times(&self) -> Result<Vec<(Tag, Option<DateTime<Utc>>)>> {
+        let tags = self.tags().await?;
+        let found = self.commit_subjects(tags.iter().map(|t| t.commit)).await?;
+        let times: HashMap<_, _> = found.into_iter().map(|c| (c.id, c.created_at)).collect();
+        Ok(tags
+            .into_iter()
+            .map(|t| {
+                let at = times.get(&t.commit).copied();
+                (t, at)
+            })
+            .collect())
+    }
+
     /// A tag by name.
     pub async fn tag(&self, name: &str) -> Result<Tag> {
         self.meta
@@ -4348,8 +4362,8 @@ impl RepoService {
             .ok_or_else(|| PynError::TagNotFound(name.to_string()))
     }
 
-    /// Makes the immutable tag `name` at `target` (a branch, tag, commit id or abbreviation; the default branch's head if
-    /// `None`). A name never moves: it must be unused and not a folder of another tag's name.
+    /// Makes the tag `name` at `target` (a branch, tag, commit id or abbreviation; the default branch's head if `None`).
+    /// The name must be unused and not a folder of another tag's name; only `move_tag` moves one.
     pub async fn create_tag(
         &self,
         who: &Principal,
@@ -4378,6 +4392,47 @@ impl RepoService {
         )
         .await?;
         Ok(tag)
+    }
+
+    /// `create_tag` that moves a taken name instead. A move is audited as the old tag deleted and the new one created.
+    pub async fn move_tag(
+        &self,
+        who: &Principal,
+        name: &str,
+        target: Option<&str>,
+        message: Option<&str>,
+    ) -> Result<Tag> {
+        who.require(Permission::Checkin)?;
+        self.ensure_writable().await?;
+        let Some(current) = self.meta.get_tag(&self.repo, name).await? else {
+            return self.create_tag(who, name, target, message).await;
+        };
+        let at = self
+            .start_point(target)
+            .await?
+            .ok_or_else(|| PynError::InvalidRequest("there is no commit to tag yet".into()))?;
+        if current.commit == at && current.message.as_deref() == message {
+            return Ok(current);
+        }
+        let now = self.clock.now();
+        let old = self
+            .meta
+            .move_tag(&self.repo, name, &at, message, &who.user, now)
+            .await?;
+        for (action, commit) in [
+            (AuditAction::TagDeleted, old.commit),
+            (AuditAction::TagCreated, at),
+        ] {
+            self.record_repo(who.into(), action, format!("{name} at {commit}"))
+                .await?;
+        }
+        Ok(Tag {
+            name: name.to_string(),
+            commit: at,
+            message: message.map(str::to_string),
+            created_at: now,
+            created_by: who.user.clone(),
+        })
     }
 
     /// Removes the name; the commit stays.

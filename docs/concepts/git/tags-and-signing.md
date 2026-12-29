@@ -18,9 +18,9 @@ byte as git writes it. There is no editor, so `-a` needs `-m`. `-f` replaces a t
 
 On a pyn server workspace with `local_store` on, `pyn tag` has the same create, list (`-l`), `-a`/`-m`, `-f` and `-d` forms, with the
 tag refs kept in the local store (`refs/tags/` there). The tagger is the signed-in account with the same email as a [local commit](../workspace.md#local-commits), `HEAD` is
-the workspace branch's local tip, and the commit is `HEAD~N`, a hash or another tag. Tags are local only: `pyn push` and
-`pyn pull` neither send nor fetch them, the server's own immutable [tags](../branches.md#tags) are a separate list, reached with `pyn tag --server` (a workspace without
-the store uses it automatically). `pyn show`, `pyn diff` and `pyn log` accept a tag name
+the workspace branch's local tip, and the commit is `HEAD~N`, a hash or another tag. `pyn push origin <tag>` and `pyn push --tags` publish tags,
+and `pyn fetch`, `pull` and `clone` bring them down; see [server tags](../branches.md#tags) for how that differs from git (a
+workspace without the store works on the server's tags directly). `pyn show`, `pyn diff` and `pyn log` accept a tag name
 wherever they take a commit (`log v1..v2`, `log v1~2`, `log ^v1 HEAD`). Signing (`-s`, `-u`) needs a git home.
 
 ## Signing

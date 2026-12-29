@@ -800,6 +800,7 @@ fn tags_move_with_their_commits_and_what_stays_is_listed_first() {
     ]
     .map(|(name, message, at)| (name.to_string(), message.map(String::from), at.to_string()));
     assert_eq!(held, want);
+    assert_eq!(on(&["tag"]), "light\nnested\nold\nrel/1\nsigned\n");
 
     // and back again
     drop(repo);
@@ -825,6 +826,42 @@ fn tags_move_with_their_commits_and_what_stays_is_listed_first() {
         ));
     }
     assert_eq!(back, want);
+}
+
+#[test]
+fn a_move_with_tags_makes_no_local_store_when_it_is_off() {
+    let env = start_empty();
+    let dir = fixture(&env, "sha1");
+    let off = ["config", "set", "--global", "local_store", "false"];
+    ok(&env.run(&env.dir("home"), "alice", &off));
+    let args = [
+        &["--repo", NEW, "convert", "--home", "pyn", "--yes"][..],
+        &AS_MAIN,
+    ]
+    .concat();
+    let out = ok(&env.run(&dir, "alice", &args));
+    assert!(out.contains(" 1 tags,"), "{out}");
+    assert!(!dir.join(".pyn/local_only/store").exists());
+}
+
+#[test]
+fn a_server_error_on_one_tag_leaves_the_other_tags_to_move() {
+    let env = start_empty();
+    let dir = fixture(&env, "sha1");
+    git(&dir, &["tag", "broken"]);
+    git(&dir, &["tag", "z"]);
+    let proxy = crate::convert_home::proxy(&env.url, "\"name\":\"broken\"");
+    proxy.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let mut args = vec!["--server", proxy.url.as_str(), "--repo", NEW];
+    args.extend(["convert", "--home", "pyn", "--yes"]);
+    args.extend(AS_MAIN);
+    let out = ok(&env.run(&dir, "alice", &args));
+    assert!(out.contains(" 2 tags,"), "{out}");
+    assert!(out.contains("  broken: the server refused it"), "{out}");
+    let tags: Vec<api::Tag> = get(&env, &format!("/v1/repos/{NEW}/tags"));
+    let names: Vec<_> = tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["v1", "z"]);
 }
 
 #[test]

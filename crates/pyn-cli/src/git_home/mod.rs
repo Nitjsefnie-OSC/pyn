@@ -160,6 +160,7 @@ pub use commit::GitCommitArgs;
 pub(crate) use commit::append_trailer;
 pub use config_flags::{ConfigFlags, run as config_flags};
 pub(crate) use config_flags::{effective_readable, effective_store, effective_store_readable};
+pub(crate) use convert_tags::{read as read_tag, tag_object};
 pub use count_objects::CountObjectsArgs;
 pub use decorate::DecorateArgs;
 pub use describe::DescribeArgs;

@@ -637,8 +637,8 @@ already published. Nothing is sent: the result is an unpublished commit like any
 ### Tags
 
 `pyn tag` in a workspace with the local store creates, lists and deletes lightweight and annotated tags as refs in the store, the
-forms and output being those of a [git home](git/tags-and-signing.md#tags). A tag of the store is never pushed or fetched; the server's own
-[tags](branches.md#tags) are separate and reached with `pyn tag --server`. `pyn show <tag>` prints an annotated tag's message before the commit, and `pyn diff`
+forms and output being those of a [git home](git/tags-and-signing.md#tags). `pyn push` publishes them and `pyn fetch` brings the server's down
+([tags](branches.md#tags)). `pyn show <tag>` prints an annotated tag's message before the commit, and `pyn diff`
 takes a tag wherever it takes a commit. `pyn log` takes tags as revisions and in ranges (`v1..v2`, `v1..`, `^v1 HEAD`, with `~N`/`^`); a tag of an unpublished local commit stops with a message to push first, as the listing is the server's history, and a path named like a tag is a path unless `--` follows the revisions.
 
 ### Revert

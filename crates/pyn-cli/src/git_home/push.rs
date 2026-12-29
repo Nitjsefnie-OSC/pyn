@@ -108,6 +108,9 @@ pub struct PushArgs {
 pub struct ServerPush {
     pub set_upstream: bool,
     pub delete: bool,
+    pub tags: bool,
+    /// Moves tags only; a branch push is never forced.
+    pub force: bool,
     pub repository: Option<String>,
     pub refspecs: Vec<String>,
 }
@@ -118,6 +121,8 @@ impl PushArgs {
         ServerPush {
             set_upstream: std::mem::take(&mut self.set_upstream),
             delete: std::mem::take(&mut self.delete),
+            tags: std::mem::take(&mut self.tags),
+            force: std::mem::take(&mut self.force),
             repository: self.repository.take(),
             refspecs: std::mem::take(&mut self.refspecs),
         }

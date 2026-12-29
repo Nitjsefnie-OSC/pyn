@@ -2982,6 +2982,34 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(tag)
     }
 
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Tag> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        if st.commit_record(repo, at).is_none() {
+            return Err(PynError::CommitNotFound(at.to_string()));
+        }
+        let all = st.tags.entry(repo.clone()).or_default();
+        let Some(tag) = all.iter_mut().find(|t| t.name == name) else {
+            return Err(PynError::TagNotFound(name.to_string()));
+        };
+        let moved = Tag {
+            name: name.to_string(),
+            commit: *at,
+            message: message.map(str::to_string),
+            created_at: now,
+            created_by: by.clone(),
+        };
+        Ok(std::mem::replace(tag, moved))
+    }
+
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;

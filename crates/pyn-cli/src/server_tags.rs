@@ -1,4 +1,4 @@
-//! `pyn tag --server`: the repository's immutable tags on the pyn server, shared by everyone who can read it.
+//! `pyn tag` without a local store: the tags are the server's own, shared by everyone who can read the repository.
 
 use anyhow::{Result, bail};
 use globset::Glob;
@@ -16,11 +16,6 @@ use crate::workspace::Workspace;
 
 pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Result<()> {
     let api = backend.pyn_server("tag")?;
-    if args.force {
-        bail!(
-            "a server tag never moves; delete it with `pyn tag --server -d <name>` and make it again"
-        );
-    }
     if args.delete {
         return delete(api, &args.names);
     }
@@ -43,6 +38,7 @@ pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Resu
         name: name.clone(),
         target,
         message,
+        force: args.force,
     };
     let made: api::Tag = api
         .send(

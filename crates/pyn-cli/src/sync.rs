@@ -384,6 +384,9 @@ fn fill_clone(
         Some(_) => crate::local_store::refresh_fetched(&ws)?,
         None => crate::local_store::refresh(backend, &ws)?,
     }
+    if let (Ok(api), Some(store)) = (backend.pyn_server("clone"), LocalStore::open(&ws)) {
+        crate::push_tags::follow(api, &store)?;
+    }
     Ok(state.len())
 }
 

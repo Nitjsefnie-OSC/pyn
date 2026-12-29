@@ -496,7 +496,6 @@ fn what_needs_a_server_says_so_without_asking() {
         &["locks"],
         &["audit"],
         &["pr", "list"],
-        &["tag", "--server"],
     ] {
         let (code, err) = s.fails(args);
         assert_eq!(code, 128, "{args:?}: {err}");

@@ -1223,6 +1223,18 @@ impl MetadataStore for BudgetGateStore {
             .await
     }
 
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::Result<crate::Tag> {
+        self.inner.move_tag(repo, name, at, message, by, now).await
+    }
+
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> crate::Result<()> {
         self.inner.delete_tag(repo, name).await
     }

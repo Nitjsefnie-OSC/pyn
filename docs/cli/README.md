@@ -144,7 +144,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr reviewers`](pr.md#pyn-pr-reviewers) | `pyn pr reviewers [--remove] <NUMBER> <USERS>...` | Ask people to review a pull request, or withdraw the request with `--remove`. |
 | [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
-| [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [--server] [NAMES]...` | Create, list and delete tags; on a pyn server they stay in the local store and are never pushed. |
+| [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [NAMES]...` | Create, list and delete tags; on a pyn server `pyn push` publishes them. |
 | [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save uncommitted changes, list them and put them back. |
 | [`stash push`](stash.md#pyn-stash-push) | `pyn stash push [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [PATHS]...` | Save the local changes (the default). |
 | [`stash list`](stash.md#pyn-stash-list) | `pyn stash list` | List the stashes, newest first. |

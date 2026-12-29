@@ -4127,6 +4127,56 @@ impl MetadataStore for PgMetadataStore {
         }
     }
 
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Tag> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
+        let known: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1 AND id = $2)")
+                .bind(repo.as_str())
+                .bind(at.to_hex())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+        if !known {
+            return Err(PynError::CommitNotFound(at.to_string()));
+        }
+        let old = sqlx::query(
+            "SELECT name, commit_id, message, created_at, created_by FROM repo_tags
+             WHERE repo = $1 AND name = $2 FOR UPDATE",
+        )
+        .bind(repo.as_str())
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(old) = old.as_ref().map(tag_from).transpose()? else {
+            return Err(PynError::TagNotFound(name.to_string()));
+        };
+        sqlx::query(
+            "UPDATE repo_tags SET commit_id = $3, message = $4, created_at = $5, created_by = $6
+             WHERE repo = $1 AND name = $2",
+        )
+        .bind(repo.as_str())
+        .bind(name)
+        .bind(at.to_hex())
+        .bind(message)
+        .bind(now)
+        .bind(by.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(old)
+    }
+
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;

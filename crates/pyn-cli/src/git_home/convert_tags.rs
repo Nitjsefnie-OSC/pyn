@@ -30,7 +30,7 @@ struct Moving {
 pub(super) struct Left(Vec<(String, String)>);
 
 impl Left {
-    fn add(&mut self, name: &str, why: String) {
+    pub fn add(&mut self, name: &str, why: String) {
         self.0.push((name.to_string(), why));
     }
 
@@ -53,8 +53,22 @@ pub(super) struct Tags {
     pub left: Left,
 }
 
+/// The annotated tag of a server tag with a message, the same object wherever it is built. The server keeps no
+/// tagger: who made the tag and when stand for it, in UTC.
+pub(crate) fn tag_object(tag: &api::Tag, commit: ObjectId, message: &str) -> Tag {
+    let mut tagger = signature_of(&tag.created_by, None, tag.created_at.timestamp());
+    tagger.offset_minutes = 0;
+    Tag {
+        object: commit,
+        kind: Kind::Commit,
+        name: tag.name.clone().into_bytes(),
+        tagger: Some(tagger),
+        message: format!("{}\n", message.trim_end_matches('\n')).into_bytes(),
+    }
+}
+
 /// The commit a tag leads to, the message of an annotated one without its signature, and whether it has a signature.
-fn read(repo: &Repo, id: ObjectId) -> Result<(ObjectId, Option<String>, bool)> {
+pub(crate) fn read(repo: &Repo, id: ObjectId) -> Result<(ObjectId, Option<String>, bool)> {
     let (mut at, mut message, mut signed) = (id, None, false);
     loop {
         let object = repo.objects().read(&at)?;
@@ -154,11 +168,13 @@ impl Tags {
                 name: tag.name.clone(),
                 target: Some(converted(commits, &tag.commit)?.to_hex()),
                 message: tag.message.clone(),
+                force: false,
             };
             let call = api.request(Method::POST, &api.repo_route("/tags")?);
             match api.send(call.json(&body)) {
                 Ok(_) => self.moving.push(tag),
-                Err(e) if status_of(&e).is_some_and(|s| (400..500).contains(&s)) => self
+                // any answer is about this tag; with none, no later one would arrive
+                Err(e) if status_of(&e).is_some() => self
                     .left
                     .add(&tag.name, format!("the server refused it ({e:#})")),
                 Err(e) => return Err(e.context(format!("making the tag '{}' failed", tag.name))),
@@ -208,21 +224,10 @@ pub(super) fn from_server(
             );
             continue;
         }
-        let id = match tag.message {
+        let id = match &tag.message {
             None => commit,
             Some(text) => {
-                let made = Tag {
-                    object: commit,
-                    kind: Kind::Commit,
-                    name: tag.name.into_bytes(),
-                    tagger: Some(signature_of(
-                        &tag.created_by,
-                        None,
-                        tag.created_at.timestamp(),
-                    )),
-                    message: format!("{text}\n").into_bytes(),
-                };
-                let body = made.encode(target.algorithm())?;
+                let body = tag_object(&tag, commit, text).encode(target.algorithm())?;
                 target.objects().write(Kind::Tag, &body)?
             }
         };

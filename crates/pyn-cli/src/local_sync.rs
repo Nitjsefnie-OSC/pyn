@@ -19,7 +19,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
-use crate::client::ApiError;
+use crate::client::{ApiError, HttpError};
 use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
@@ -35,6 +35,7 @@ use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
 use crate::policy::{POLICY_PATH, Policy};
+use crate::push_tags::Ref;
 use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -1615,6 +1616,18 @@ fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<Fetch
         }
         println!("{}", arrow(f.previous, head, branch));
     }
+    let api = backend.pyn_server("fetch")?;
+    let tags = crate::push_tags::follow(api, &store)?;
+    if !tags.is_empty() && !shown {
+        println!(
+            "From {}/{}",
+            api.base,
+            api.repo.as_deref().unwrap_or_default()
+        );
+    }
+    for name in tags {
+        println!(" * [new tag]         {name} -> {name}");
+    }
     Ok((fetched, pinned))
 }
 
@@ -2051,12 +2064,18 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
     {
         bail!("'{remote}' does not appear to be a remote; the server is `origin`");
     }
-    if req.delete || req.refspecs.iter().any(|r| r.starts_with(':')) {
+    if req.delete {
+        if req.tags {
+            eprintln!("fatal: options '--delete' and '--tags' cannot be used together");
+            crate::workspace_lock::exit(128);
+        }
         return delete_remote(backend, Some(&store), &req).map(|()| false);
     }
+    let api = backend.pyn_server("push")?;
+    let sorted = crate::push_tags::sort(api, &store, &branch::name(Some(ws)), &req)?;
     let current = branch::name(Some(ws));
     let mut follow_after = false;
-    let pairs: Vec<(String, String)> = if req.refspecs.is_empty() {
+    let pairs: Vec<(String, String)> = if req.refspecs.is_empty() && !req.tags {
         if branch::is_detached(Some(ws)) {
             bail!("You are not currently on a branch; name the branch to push, or switch to one");
         }
@@ -2082,25 +2101,23 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         };
         vec![(current.clone(), remote)]
     } else {
-        req.refspecs
-            .iter()
-            .map(|r| {
-                if r.starts_with('+') {
-                    bail!("a forced push is not available on a pyn server");
-                }
-                let (src, dst) = r.split_once(':').unwrap_or((r, r));
-                let dst = dst.strip_prefix("refs/heads/").unwrap_or(dst);
-                let src = src.strip_prefix("refs/heads/").unwrap_or(src);
-                Ok((src.to_string(), dst.to_string()))
-            })
-            .collect::<Result<_>>()?
+        sorted.branches
     };
+    if req.force && !pairs.is_empty() {
+        crate::usage_error(
+            "a forced push of a branch is not available on a pyn server; `--force` moves tags",
+        );
+    }
     // Like git, every refspec is checked before anything is sent, then every branch is tried and each refusal is reported.
     for (local, _) in &pairs {
-        if store.tip(local)?.is_none() {
+        if !local.starts_with(TAG_SOURCE) && store.tip(local).ok().flatten().is_none() {
             return Err(Rejected(format!("error: src refspec {local} does not match any")).into());
         }
     }
+    let doomed = match sorted.deletes.is_empty() {
+        true => Vec::new(),
+        false => crate::push_tags::doomed(api, &sorted.deletes)?,
+    };
     let (mut sent, mut errors) = (false, Vec::new());
     for (local, remote) in &pairs {
         let pushed = match push_branch(backend, ws, &store, (local, remote)) {
@@ -2116,10 +2133,10 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         match pushed {
             Ok(()) => {
                 sent = true;
-                if req.set_upstream || follow_after {
+                if (req.set_upstream || follow_after) && !local.starts_with(TAG_SOURCE) {
                     store.set_upstream(local, Some(remote))?;
                 }
-                if req.set_upstream {
+                if req.set_upstream && !local.starts_with(TAG_SOURCE) {
                     println!("branch '{local}' set up to track 'origin/{remote}'.");
                 }
             }
@@ -2127,8 +2144,22 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
             Err(e) => errors.push(e),
         }
     }
+    if !sorted.tags.is_empty() {
+        match crate::push_tags::publish(api, &store, &sorted.tags) {
+            Ok(changed) if !changed && pairs.is_empty() && sorted.deletes.is_empty() => {
+                println!("Everything up-to-date");
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(e),
+        }
+    } else if req.tags && pairs.is_empty() && sorted.deletes.is_empty() {
+        println!("Everything up-to-date");
+    }
+    if let Err(e) = delete_all(api, Some(&store), &doomed) {
+        errors.push(e);
+    }
     if errors.is_empty() {
-        return Ok(true);
+        return Ok(!pairs.is_empty());
     }
     if sent {
         crate::standalone::connected(ws)?;
@@ -2153,7 +2184,7 @@ fn join_refusals(mut errors: Vec<anyhow::Error>) -> anyhow::Error {
     }
 }
 
-/// `push --delete <branch>` and `push origin :<branch>`: removes branches from the server.
+/// `push --delete <name>` and `push origin :<name>`: removes branches and tags from the server.
 pub fn delete_remote(
     backend: &dyn Backend,
     store: Option<&LocalStore>,
@@ -2163,44 +2194,88 @@ pub fn delete_remote(
     if req.refspecs.is_empty() && req.repository.as_deref().is_none_or(|r| r == "origin") {
         bail!("--delete doesn't make sense without any refs");
     }
-    let mut first = true;
     let mut specs = req.refspecs.clone();
     if specs.is_empty()
         && let Some(only) = req.repository.clone().filter(|r| r != "origin")
     {
         specs.push(only);
     }
-    for spec in &specs {
-        let name = spec.strip_prefix(':').unwrap_or(spec);
-        let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-        let fetched = match store {
-            Some(store) => store.remote_tip(name)?,
-            None => None,
+    delete_all(api, store, &crate::push_tags::doomed(api, &specs)?)
+}
+
+/// Removes each ref on its own, as git does.
+fn delete_all(api: &Api, store: Option<&LocalStore>, doomed: &[Ref]) -> Result<()> {
+    let url = format!("{}/{}", api.base, api.repo.as_deref().unwrap_or_default());
+    let (mut header, mut refused) = (false, Vec::new());
+    for doomed in doomed {
+        let (name, sent) = match doomed {
+            Ref::Branch(name) => (name, delete_branch(api, store, name)),
+            Ref::Tag(name) => (name, delete_tag(api, name)),
         };
-        if store.is_some() && fetched.is_none() {
-            bail!("error: unable to delete '{name}': remote ref does not exist");
+        match sent {
+            Ok(()) => {
+                if !std::mem::replace(&mut header, true) {
+                    println!("To {url}");
+                }
+                println!(" - [deleted]         {name}");
+            }
+            Err(e) => {
+                refused.push(format!(" ! [remote rejected] {name} ({e:#})"));
+                // The server was not reached, so no later ref would be.
+                if !e.is::<ApiError>() && !e.is::<HttpError>() {
+                    break;
+                }
+            }
         }
-        let route = api.repo_route(route("/branches/{*}", &[&name]))?;
-        api.send(
-            api.request(Method::DELETE, &route)
-                .query(&[("force", true)]),
-        )?;
-        if let (Some(store), Some(at)) = (store, fetched) {
-            store.keep_deleted(&at)?;
-            store
-                .repo()
-                .refs()
-                .delete(&tracking_ref(name), Expect::Any)?;
-        }
-        if first {
-            println!(
-                "To {}/{}",
-                api.base,
-                api.repo.as_deref().unwrap_or_default()
-            );
-            first = false;
-        }
-        println!(" - [deleted]         {name}");
+    }
+    if refused.is_empty() {
+        return Ok(());
+    }
+    refused.push(format!("error: failed to push some refs to '{url}'"));
+    Err(Rejected(refused.join("\n")).into())
+}
+
+fn delete_tag(api: &Api, name: &str) -> Result<()> {
+    let route = api.repo_route(route("/tags/{*}", &[&name]))?;
+    api.send(api.request(Method::DELETE, &route))?;
+    Ok(())
+}
+
+const TAG_SOURCE: &str = "refs/tags/";
+
+/// The commit a push of `local` sends: a branch's tip, or what a lightweight tag source points at.
+fn source_tip(store: &LocalStore, local: &str, branch: &str) -> Result<Option<ObjectId>> {
+    let Some(tag) = local.strip_prefix(TAG_SOURCE) else {
+        return store.tip(local);
+    };
+    let Some(id) = store.repo().refs().resolve(local)? else {
+        return Ok(None);
+    };
+    if store.repo().objects().read(&id)?.kind != Kind::Commit {
+        return Err(Rejected(format!(
+            " ! [remote rejected] {tag} -> {branch} (not a commit)"
+        ))
+        .into());
+    }
+    Ok(Some(id))
+}
+
+fn delete_branch(api: &Api, store: Option<&LocalStore>, name: &str) -> Result<()> {
+    let fetched = match store {
+        Some(store) => store.remote_tip(name)?,
+        None => None,
+    };
+    let route = api.repo_route(route("/branches/{*}", &[&name]))?;
+    api.send(
+        api.request(Method::DELETE, &route)
+            .query(&[("force", true)]),
+    )?;
+    if let (Some(store), Some(at)) = (store, fetched) {
+        store.keep_deleted(&at)?;
+        store
+            .repo()
+            .refs()
+            .delete(&tracking_ref(name), Expect::Any)?;
     }
     Ok(())
 }
@@ -2225,7 +2300,7 @@ fn push_branch(
     store: &LocalStore,
     (local, branch): (&str, &str),
 ) -> Result<()> {
-    let Some(tip) = store.tip(local)? else {
+    let Some(tip) = source_tip(store, local, branch)? else {
         bail!("src refspec {local} does not match any");
     };
     let api = backend.pyn_server("push")?;
@@ -2312,9 +2387,10 @@ fn push_branch(
         }
         store.pushed(api, branch, &tip)?;
         println!(
-            "To {}/{}\n * [new branch]      {local} -> {branch}",
+            "To {}/{}\n * [new branch]      {} -> {branch}",
             api.base,
-            api.repo.as_deref().unwrap_or_default()
+            api.repo.as_deref().unwrap_or_default(),
+            local.strip_prefix(TAG_SOURCE).unwrap_or(local)
         );
         return Ok(());
     };
@@ -3079,6 +3155,7 @@ fn print_pushed(
         api.base,
         api.repo.as_deref().unwrap_or_default()
     );
+    let local = local.strip_prefix(TAG_SOURCE).unwrap_or(local);
     if response.created {
         println!(" * [new branch]      {local} -> {branch}");
     } else {

@@ -712,6 +712,122 @@ fn a_move_counts_its_work_only_for_a_terminal() {
 }
 
 #[test]
+fn tags_move_with_their_commits_and_what_stays_is_listed_first() {
+    let env = start_empty();
+    let dir = env.dir("tagged");
+    let run = |args: &[&str]| {
+        let vars = [
+            ("GIT_AUTHOR_NAME", "Ann"),
+            ("GIT_AUTHOR_EMAIL", "ann@example.com"),
+            ("GIT_COMMITTER_NAME", "Cy"),
+            ("GIT_COMMITTER_EMAIL", "cy@example.com"),
+        ];
+        env.run_with_vars(&dir, "alice", args, "UTC", &vars)
+    };
+    let on = |args: &[&str]| ok(&run(args));
+    let commit = |path: &str, message: &str| {
+        write(&dir, path, path.as_bytes());
+        on(&["add", path]);
+        on(&["commit", "-m", message]);
+    };
+    on(&["init-git", "-b", "main"]);
+    commit("a.txt", "first");
+    on(&["tag", "light"]);
+    commit("b.txt", "second");
+    on(&["tag", "-m", "release one", "-m", "with more", "rel/1"]);
+    on(&["tag", "-m", "of a tag", "nested", "rel/1"]);
+    on(&["tag", "-m", "late", "old", "light"]);
+    on(&["switch", "-c", "gone"]);
+    commit("c.txt", "third");
+    on(&["tag", "stray"]);
+    on(&["switch", "main"]);
+    on(&["branch", "-D", "gone"]);
+    let long = "x".repeat(201);
+    on(&["tag", &long]);
+    let repo = pyn_gitwork::Repo::open(&dir, None, None).unwrap();
+    let head = repo.head_commit().unwrap().unwrap();
+    let tree = repo.commit(&head).unwrap().tree;
+    repo.refs().update("refs/tags/tree", &tree).unwrap();
+    let signed = pyn_object::Tag {
+        object: head,
+        kind: pyn_object::Kind::Commit,
+        name: b"signed".to_vec(),
+        tagger: Some(repo.commit(&head).unwrap().committer),
+        message:
+            b"signed one\n-----BEGIN PGP SIGNATURE-----\n\nabcd\n-----END PGP SIGNATURE-----\n"
+                .to_vec(),
+    };
+    let body = signed.encode(repo.algorithm()).unwrap();
+    let signed = repo.objects().write(pyn_object::Kind::Tag, &body).unwrap();
+    repo.refs().update("refs/tags/signed", &signed).unwrap();
+
+    let asked = [&["--repo", NEW, "convert", "--home", "pyn"][..], &MAIN].concat();
+    let out = run(&asked);
+    assert_eq!(out.status.code(), Some(128));
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    let refused = format!("  {long}: the server takes no tag of this name");
+    let stays: [&str; 3] = [
+        "  stray: it is on commit ",
+        "  tree: it is on a tree, not on a commit",
+        &refused,
+    ];
+    for said in ["makes 5 tags", "(4 here)", "signatures (1)"]
+        .iter()
+        .chain(&stays)
+    {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(get_status(&env, &format!("/v1/repos/{NEW}")), 404);
+
+    let out = on(&[&asked[..], &["--yes"]].concat());
+    for said in [" 5 tags,"].iter().chain(&stays) {
+        assert!(out.contains(said), "{said}: {out}");
+    }
+    let tags: Vec<api::Tag> = get(&env, &format!("/v1/repos/{NEW}/tags"));
+    let held: Vec<(String, Option<String>, String)> = tags
+        .into_iter()
+        .map(|t| {
+            let at: api::Commit = get(&env, &format!("/v1/repos/{NEW}/commits/{}", t.commit));
+            (t.name, t.message, at.message.trim_end().to_string())
+        })
+        .collect();
+    let want = [
+        ("light", None, "first"),
+        ("nested", Some("of a tag"), "second"),
+        ("old", Some("late"), "first"),
+        ("rel/1", Some("release one\n\nwith more"), "second"),
+        ("signed", Some("signed one"), "second"),
+    ]
+    .map(|(name, message, at)| (name.to_string(), message.map(String::from), at.to_string()));
+    assert_eq!(held, want);
+
+    // and back again
+    drop(repo);
+    std::fs::rename(dir.join(".git"), dir.join(".git.orig")).unwrap();
+    on(&["convert", "--home", "git", "--yes"]);
+    let repo = pyn_gitwork::Repo::open(&dir, None, None).unwrap();
+    let mut back = Vec::new();
+    for (full, id) in repo.refs().list("refs/tags/").unwrap() {
+        let object = repo.objects().read(&id).unwrap();
+        let (at, message) = match object.kind {
+            pyn_object::Kind::Commit => (id, None),
+            _ => {
+                let tag = pyn_object::Tag::parse(repo.algorithm(), &object.data).unwrap();
+                let text = String::from_utf8(tag.message).unwrap();
+                (tag.object, Some(text.trim_end().to_string()))
+            }
+        };
+        let subject = String::from_utf8(repo.commit(&at).unwrap().message).unwrap();
+        back.push((
+            full.replace("refs/tags/", ""),
+            message,
+            subject.trim_end().to_string(),
+        ));
+    }
+    assert_eq!(back, want);
+}
+
+#[test]
 fn an_empty_message_is_refused_before_the_repository_is_created() {
     let env = start_empty();
     let dir = plain(&env, "blank");

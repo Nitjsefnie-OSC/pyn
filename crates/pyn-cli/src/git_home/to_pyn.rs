@@ -25,6 +25,7 @@ use super::convert_history::{Change, History};
 use super::convert_model::Ruled;
 use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
 use super::convert_storage;
+use super::convert_tags::Tags;
 use super::meter::Meter;
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
@@ -171,7 +172,7 @@ fn unverified_warning(commits: usize) -> String {
 }
 
 /// The new id the conversion gave `id`.
-fn converted(map: &HashMap<ObjectId, ObjectId>, id: &ObjectId) -> Result<ObjectId> {
+pub(super) fn converted(map: &HashMap<ObjectId, ObjectId>, id: &ObjectId) -> Result<ObjectId> {
     map.get(id)
         .copied()
         .with_context(|| format!("object {id} was not converted"))
@@ -917,8 +918,8 @@ fn name_branches(heads: &BTreeMap<String, ObjectId>, choice: &Choice) -> BTreeMa
         .collect()
 }
 
-/// Whether the server refuses a branch name git takes.
-fn unnameable(name: &str) -> bool {
+/// Whether the server refuses a branch or tag name git takes.
+pub(super) fn unnameable(name: &str) -> bool {
     name.len() > MAX_BRANCH_BYTES
         || name.starts_with('-')
         || matches!(name, "HEAD" | "@")
@@ -934,7 +935,7 @@ fn too_old(version: &str) -> bool {
     matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) < OLDEST_SERVER)
 }
 
-fn status_of(e: &anyhow::Error) -> Option<u16> {
+pub(super) fn status_of(e: &anyhow::Error) -> Option<u16> {
     let api = e.downcast_ref::<ApiError>().map(|a| a.status);
     api.or_else(|| {
         e.downcast_ref::<crate::client::HttpError>()
@@ -1500,7 +1501,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         );
     }
     check_storage(&git, &rw, &api, (&owner, &name), existing.is_some());
-    let tags = git.repo.refs().list("refs/tags/")?.len();
+    let mut tags = Tags::read(&git.repo, |id| rw.commits.contains_key(id))?;
     let ids = if rw.from == TARGET {
         "Object ids stay as they are (SHA-256)".to_string()
     } else {
@@ -1520,11 +1521,11 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     confirm(
         &format!(
             "This moves the git repository at {} to {repo} on {base}{}.\n\
-             It pushes {} branches with {} commits. {about_default}\n\
+             It pushes {} branches with {} commits and makes {} tags. {about_default}\n\
              {ids}.\n\
              The folder keeps its `.git`, unchanged and unused{old_git}.\n\
-             What is not carried over: tags ({tags} here; `pyn tag --server` makes them on the server), stashes, the index (staged changes), \
-             hooks, remotes and any other git configuration. Files on disk are left as they are.{about_ignore}{warning}",
+             What is not carried over: stashes, the index (staged changes), hooks, remotes and any other git configuration. \
+             Files on disk are left as they are.{about_ignore}{}{warning}",
             root.display(),
             if existing.is_some() {
                 " (it exists and is empty)"
@@ -1532,7 +1533,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 " (created first)"
             },
             heads.len(),
-            history.len()
+            history.len(),
+            tags.len(),
+            tags.describe()
         ),
         args.yes,
     );
@@ -1641,6 +1644,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 );
             }
         }
+        let mut meter = progress("Creating tags", tags.len());
+        tags.send(api, &rw.commits, || meter.add(1))?;
         Ok((uploaded, sender.stranded))
     })();
     let (uploaded, mut stranded) = match sent {
@@ -1725,17 +1730,18 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     .inspect_err(stopped)?;
 
     println!(
-        "converted {} to {repo} on {base}: {} branches, {} commits, {uploaded} files uploaded, workspace on '{workspace_branch}'",
+        "converted {} to {repo} on {base}: {} branches, {} commits, {} tags, {uploaded} files uploaded, workspace on '{workspace_branch}'",
         root.display(),
         heads.len(),
-        history.len()
+        history.len(),
+        tags.len()
     );
     crate::stranded::print(
         "Branches keeping their own shared version of a file that is now exclusive:",
         &stranded,
     );
-    if tags > 0 {
-        println!("{tags} tags stay in .git; convert does not copy them to the server");
+    if let Some(left) = tags.left.list("Tags that are in .git only:") {
+        println!("{left}");
     }
     if signed {
         println!(

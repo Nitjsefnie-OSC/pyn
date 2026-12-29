@@ -1003,7 +1003,7 @@ impl Report<'_> {
         match blocked {
             Blocked::Branches(_) => text.push_str(
                 "\nLeave each listed branch out of the move: keep its commits under a tag (`pyn tag --no-sign \
-                 keep/<branch> <branch>`; tags stay in .git), switch off it, delete it (`pyn branch -D <branch>`), and \
+                 keep/<branch> <branch>`; a tag on commits that do not move stays in .git), switch off it, delete it (`pyn branch -D <branch>`), and \
                  make its changes on the server afterwards.",
             ),
             Blocked::Default(_) => {

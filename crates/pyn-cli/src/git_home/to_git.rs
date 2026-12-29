@@ -13,6 +13,7 @@ use pyn_object::{Commit, FileMode, Kind, ObjectId, Tag, hash_object, parse_tree}
 use pyn_proto as api;
 
 use super::GitHome;
+use super::convert_tags;
 use super::restore_ignore;
 use super::stage::{raw_mode, stat_fields};
 use crate::backend::Backend;
@@ -88,7 +89,9 @@ fn confirm(ws: &Workspace, yes: bool) {
          the shared and exclusive modes (`.pyn/pyn.toml` stays as local state a git repository ignores), changes\n\
          staged with `pyn add`, and the record of which revision each file is at. Files on disk are left as they\n\
          are; changes not yet committed show as git changes. The `.pyn/ignore` rules go to a new `.gitignore`\n\
-         (to `.git/info/exclude` if there is one already), and the personal ones to `.git/info/exclude`.",
+         (to `.git/info/exclude` if there is one already), and the personal ones to `.git/info/exclude`.\n\
+         The server's tags come along, and stay on the server too. One with a message becomes an annotated tag, made by\n\
+         the account and at the time that the server has for it.",
         ws.root.display()
     );
     if yes {
@@ -221,6 +224,8 @@ fn copy_commits(from: &Repo, to: &Repo, tip: &ObjectId) -> Result<usize> {
 struct Plan {
     heads: BTreeMap<String, ObjectId>,
     tags: Vec<(String, ObjectId)>,
+    /// The commits the tags lead to, which may be on no branch.
+    tagged: Vec<ObjectId>,
     unpublished: Vec<String>,
 }
 
@@ -260,7 +265,7 @@ fn merge_store(
             }
         }
     }
-    let mut tags = Vec::new();
+    let (mut tags, mut tagged) = (Vec::new(), Vec::new());
     for (name, id) in from.refs().list("refs/tags/")? {
         let mut at = id;
         loop {
@@ -275,6 +280,7 @@ fn merge_store(
                 }
                 Kind::Commit => {
                     copy_commits(from, target, &at)?;
+                    tagged.push(at);
                     break;
                 }
                 other => bail!("tag {name} points at a {}, which is not kept", other.name()),
@@ -285,6 +291,7 @@ fn merge_store(
     Ok(Plan {
         heads,
         tags,
+        tagged,
         unpublished,
     })
 }
@@ -439,16 +446,20 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         Ok(())
     };
     let heads = fetch_all(backend, &target)?;
-    let plan = match &store {
+    let mut plan = match &store {
         Some(s) => merge_store(s, &target, heads, &current)?,
         None => Plan {
             heads,
             tags: Vec::new(),
+            tagged: Vec::new(),
             unpublished: Vec::new(),
         },
     };
-    let tips: Vec<ObjectId> = plan.heads.values().copied().collect();
-    let commits = reach(&target, &tips)?.len();
+    let tips: Vec<ObjectId> = plan.heads.values().chain(&plan.tagged).copied().collect();
+    let commits = reach(&target, &tips)?;
+    let api = backend.pyn_server("convert")?;
+    let (shared, left) = convert_tags::from_server(api, &target, &commits, &plan.tags)?;
+    plan.tags.extend(shared);
     let downloaded = fill_blobs(backend, &target, store.as_ref(), &tips)?;
     let refs = target.refs();
     for (branch, id) in &plan.heads {
@@ -508,11 +519,16 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     crate::workspace_lock::release();
     remove(&local.join("state"));
     println!(
-        "converted {} to a git repository: {} branches, {commits} commits, {downloaded} files downloaded, HEAD on '{current}'",
+        "converted {} to a git repository: {} branches, {} commits, {} tags, {downloaded} files downloaded, HEAD on '{current}'",
         ws.root.display(),
-        plan.heads.len()
+        plan.heads.len(),
+        commits.len(),
+        plan.tags.len()
     );
     ignores.finish(&ws.root);
+    if let Some(left) = left.list("Tags that are on the server only:") {
+        println!("{left}");
+    }
     for u in &plan.unpublished {
         println!("kept unpublished local work: {u}");
     }

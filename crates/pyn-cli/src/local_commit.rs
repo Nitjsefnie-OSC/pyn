@@ -143,7 +143,7 @@ fn configured(store: &LocalStore, role: &str) -> Result<Signature> {
     )
 }
 
-fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
+pub(crate) fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
     let name = clean(user);
     let email = match email.map(clean).filter(|e| !e.is_empty()) {
         Some(e) => e,

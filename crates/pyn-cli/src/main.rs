@@ -53,6 +53,7 @@ mod git_log_options;
 mod http_transport;
 mod incoming;
 mod init_pyn;
+mod issue;
 mod json_out;
 mod limits;
 mod lines;
@@ -173,7 +174,7 @@ struct Cli {
     /// `--server` was typed on the command line, not taken from `PYN_SERVER`.
     #[arg(skip)]
     server_typed: bool,
-    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, audit --collisions and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     /// Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md.
@@ -304,6 +305,12 @@ enum Branching {
     /// Propose, discuss and merge changes between branches as pull requests.
     #[command(subcommand)]
     Pr(pr::PrCommand),
+    /// Open, discuss and close a repository's issues.
+    #[command(subcommand)]
+    Issue(issue::IssueCommand),
+    /// List and manage the labels of a repository's issues.
+    #[command(subcommand)]
+    Label(issue::LabelCommand),
     /// Create, list and delete tags; on a pyn server `pyn push` publishes them.
     Tag(git_home::TagArgs),
     /// Save uncommitted changes, list them and put them back.
@@ -1906,7 +1913,7 @@ fn json_supported(command: &Command) -> bool {
             | Command::Identity(Identity::Doctor)
             | Command::Identity(Identity::Version { check: true })
             | Command::Workspaces(Workspaces::Status(_))
-            | Command::Branching(Branching::Branch(_))
+            | Command::Branching(Branching::Branch(_) | Branching::Issue(_) | Branching::Label(_))
             | Command::History(History::Log { .. })
             | Command::Locking(Locking::Locks { .. })
             | Command::Locking(Locking::Lock { .. })
@@ -2318,7 +2325,7 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
 /// Commands that need nobody else, so a repository with no server has them.
 fn works_alone(command: &Command) -> bool {
     match command {
-        Command::Branching(Branching::Pr(_)) => false,
+        Command::Branching(Branching::Pr(_) | Branching::Issue(_) | Branching::Label(_)) => false,
         Command::Branching(_)
         | Command::Inspection(Inspection::Diff { .. })
         | Command::Plumbing(Plumbing::Show { .. })
@@ -3647,6 +3654,8 @@ fn run(cli: Cli) -> Result<()> {
             merging::merge_command(&backend, ws.as_ref(), args)?
         }
         Command::Branching(Branching::Pr(cmd)) => pr::pr_command(&backend, cmd)?,
+        Command::Branching(Branching::Issue(cmd)) => issue::issue_command(&backend, cmd)?,
+        Command::Branching(Branching::Label(cmd)) => issue::label_command(&backend, cmd)?,
         Command::Branching(Branching::Branch(args)) => {
             branch::branch_command(&backend, ws.as_ref(), args)?
         }

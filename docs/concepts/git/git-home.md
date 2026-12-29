@@ -272,7 +272,7 @@ command stops and leaves no repository behind.
 | `init` | See above. `pyn init` starts a pyn repository; `pyn init-git` starts a git one. |
 | `login`, `logout`, `register`, `password`, `account`, `profile`, `key`, `token`, `user`, `org`, `invitation`, `team`, `repo`, `watch`, `unwatch`, `watching`, `activity`, `usage`, `setup`, `admin`, `whoami`, `version`, `member`, `role`, `invite` | Run as anywhere else; see [Refused commands](#refused-commands). |
 | `lock`, `unlock`, `locks` | The Git LFS Locks API client, see [Git LFS](lfs.md). |
-| `policy`, `audit`, `verify`, `summary`, `pr` | Refuse; see [Refused commands](#refused-commands). |
+| `policy`, `audit`, `verify`, `summary`, `pr`, `issue`, `label` | Refuse; see [Refused commands](#refused-commands). |
 | `config`, `clone` | Unchanged: they do not depend on the repository's home. A clone from a pyn server made inside a git repository is its own pyn workspace; a clone from a git URL is its own git repository. |
 
 Revisions are `HEAD`, `@`, a branch, a tag (annotated tags are followed to their commit), a full or abbreviated id of 4 or
@@ -313,7 +313,7 @@ home that has them:
 fatal: `pyn policy` needs a pyn server, and this repository is a git repository; `pyn convert --home pyn` will move it to one
 ```
 
-These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify`, `summary` and `pr`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, or on a pyn server when the run names a repository there, see [Git LFS](lfs.md).
+These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify`, `summary`, `pr`, `issue` and `label`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, or on a pyn server when the run names a repository there, see [Git LFS](lfs.md).
 
 The account and server-level commands run from anywhere, including inside a git repository, because they address a server
 through the global config (`--server`, `PYN_SERVER`, the user config file) and not the repository in the working directory:

@@ -1,14 +1,42 @@
 ---
 title: "Issues"
-description: "Issues over the API: who reads and writes them, internal issues, labels, assignees and limits."
+description: "Issues from the CLI and the API: who reads and writes them, internal issues, labels, assignees and limits."
 audience: user
 ---
 
 # Issues
 
-An **issue** records a bug, a task or an idea next to the code of a repository. Issues are reached through the HTTP API (the
-Issues routes of the [API reference](../generated/openapi.json)). Provisional: the CLI commands, the web pages, milestones,
-sub-issues and search are not built yet.
+An **issue** records a bug, a task or an idea next to the code of a repository. Issues are reached with [`pyn issue`](../cli/issue.md)
+and [`pyn label`](../cli/label.md), or through the HTTP API (the Issues routes of the
+[API reference](../generated/openapi.json)). Provisional: the web pages, milestones, sub-issues and search are not built yet.
+
+## Command line
+
+```sh
+pyn issue create -t "Crash on start" -F report.md --type bug -l ui -a @me
+pyn issue list                      # open issues; --state closed|all, --author, --assignee, --label, --type, --limit
+pyn issue view 12                   # or '#12', quoted so the shell does not read a comment
+pyn issue comment 12 -b "Seen on Linux too"
+pyn issue comment 12 -b "Ours to fix first" --internal
+pyn issue edit 12 --add-label bug --remove-assignee @me
+pyn issue close 12 --reason "not planned" --comment "Works as intended"
+pyn issue reopen 12
+pyn label create bug -c d73a4a -d "Something is broken"
+```
+
+The names and options follow `gh issue` and `gh label`, with these differences:
+
+- A label's color is `--label-color`, because `--color` colors pyn's output. A new label is `ededed` unless given one.
+- `--label` filters a list by one label.
+- `--internal` (and `--public` on `edit`) sets who sees an issue or a comment.
+- `create` takes its title and description from the options; it opens no editor.
+
+Labels and assignees are set after the issue is opened or edited, one at a time. When the server refuses one, the command
+fails and says so; the issue and the changes made before it stay.
+
+The commands work with a sign-in from `pyn login` and with a token that has the `issues` resource. They need a pyn server
+with issues: an older one (v0.4.8 and before) answers that it does not have them. With `--json` they print the documents
+in [CLI JSON output](../cli-json.md).
 
 ## The record
 

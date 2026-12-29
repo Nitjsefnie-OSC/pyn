@@ -33,6 +33,19 @@ impl std::fmt::Display for HeldBy {
     }
 }
 
+/// A command that failed after it had changed `issue`, which the error document then carries.
+#[derive(Debug)]
+pub struct Partly {
+    pub message: String,
+    pub issue: Box<api::Issue>,
+}
+
+impl std::fmt::Display for Partly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// `fields` (a JSON object) with the version added.
 pub fn document(fields: Value) -> Value {
     let mut doc = json!({ "version": VERSION });
@@ -76,6 +89,9 @@ pub fn error_doc(e: &anyhow::Error, message: &str) -> Value {
     };
     if let (Some(held), Some(fields)) = (e.downcast_ref::<HeldBy>(), err.as_object_mut()) {
         fields.insert("lock".into(), json!(held.0));
+    }
+    if let (Some(partly), Some(fields)) = (e.downcast_ref::<Partly>(), err.as_object_mut()) {
+        fields.insert("issue".into(), json!(partly.issue));
     }
     json!({ "version": VERSION, "error": err })
 }

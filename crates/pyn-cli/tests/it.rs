@@ -273,6 +273,7 @@ mod local_pick;
 mod local_read;
 mod lock_paths;
 // Driven by `/bin/sh` editor scripts.
+mod issues;
 #[cfg(unix)]
 mod local_rebase;
 #[cfg(unix)]

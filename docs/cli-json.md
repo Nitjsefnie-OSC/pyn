@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `audit --collisions` and `admin access-session end|list`. Any other
+Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `issue` and `label` (every subcommand), `audit --collisions` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -47,6 +47,13 @@ field here means what it means there.
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
+| `issue list` | `{"version", "issues": [IssueSummary], "total": number}` (`total` counts every match, past `--limit` too) |
+| `issue view <n>` | `{"version", "issue": Issue, "comments": [IssueComment], "events": [IssueEvent]}` |
+| `issue create`, `edit`, `close`, `reopen` | `{"version", "issue": Issue}` |
+| `issue comment <n>` | `{"version", "comment": IssueComment}` |
+| `label list` | `{"version", "labels": [IssueLabel]}` |
+| `label create`, `edit` | `{"version", "label": IssueLabel}` |
+| `label delete <name> --yes` | `{"version", "deleted": name}` |
 | `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
 `Agent` is `{id, name, repository_access, permissions, full_access, expires_at, access}`, present when the credential is an
@@ -252,8 +259,11 @@ command has without `--json`:
 ```
 
 `code` and `status` are the server's (`lock_held`, `forbidden`, `not_repo_member`, and the rest of the API's stable codes).
-`lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. Failures that did not come from the
+`lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. `issue` (an `Issue`, as it now is)
+appears when `issue create`, `edit`, `close` or `reopen` failed after changing it: the issue was opened, edited, closed
+or reopened and a label, assignee or comment was refused, so do not run the whole command again. Failures that did not come from the
 server (no server reachable, no repository named) have `code` `error` and no `status`, except a command that needs a pyn
 server run in a repository with no server or in a git repository (`whoami`, `lock`, `locks` and the rest), whose `code` is
 `no_server`, and a refused
-[plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. Treat `message` as text for people.
+[plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. `issue` and `label` against a server without issues have `code`
+`issues_unsupported`. Treat `message` as text for people.

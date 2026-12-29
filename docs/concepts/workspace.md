@@ -150,7 +150,7 @@ pyn commit -m "First version"
   lacks, as git does), and `--staged` unstages paths. Revision
   numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
-  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify` and the like. With
+  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `issue`, `label`, `audit`, `verify` and the like. With
   `--json` the error has the code `no_server` ([errors](../cli-json.md#errors)). `pyn files` lists the last commit's files
   with the mode `.pyn/pyn.toml` gives each (no locks, no revisions) and `pyn get <path> --commit <commit>` reads a commit
   from the store, also in a linked work tree. With `--repo owner/name` on the command line (`PYN_REPO` does not count)

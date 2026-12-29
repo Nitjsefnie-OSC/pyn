@@ -40,7 +40,7 @@ in [CLI JSON output](../cli-json.md).
 
 ## The record
 
-An issue has a number per repository (`#1`, `#2`, ...; [pull requests](pull-requests.md) number separately), a `title` (one line,
+An issue has a number per repository (`#1`, `#2`, ...; [pull requests](pull-requests.md) number separately and are written `!1`), a `title` (one line,
 1 to 256 characters), a `body` (up to 64 KiB), a `type` (`epic`, `issue`, `task` or `bug`), a state (`open` or `closed`, a
 closed one with a reason: `completed`, `not_planned` or `duplicate`), its author, up to 10 assignees and up to 50 labels.
 Comments and a timeline of changes hang off it.

@@ -175,7 +175,7 @@ pub struct MergePullRequest {
     /// `allow` (the default), `never` or `only`, as for a merge.
     #[serde(default)]
     pub fast_forward: Option<MergeFastForward>,
-    /// The merge commit's message; `Merge pull request #N from <head>` if omitted.
+    /// The merge commit's message; `Merge pull request !N from <head>` if omitted.
     #[serde(default)]
     pub message: Option<String>,
     /// The base branch's commit the caller saw; a different head is `409 merge_stale`.

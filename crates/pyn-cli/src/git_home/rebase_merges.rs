@@ -445,6 +445,10 @@ mod tests {
             label_from_oneline("Merge pull request #4 from me/topic"),
             "me/topic"
         );
+        assert_eq!(
+            label_from_oneline("Merge pull request !4 from me/topic"),
+            "me/topic"
+        );
         assert_eq!(label_from_oneline("A plain subject"), "A plain subject");
     }
 }

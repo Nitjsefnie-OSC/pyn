@@ -14,7 +14,7 @@ and a repository can require approvals before a merge. Provisional: required che
 
 ## The record
 
-A pull request has a number per repository (1, 2, ...), a `title` (one line, up to 256 characters), a `body` (Markdown, up to
+A pull request has a number per repository (`!1`, `!2`, ...; [issues](issues.md) number separately and are written `#1`), a `title` (one line, up to 256 characters), a `body` (Markdown, up to
 64 KiB), a `draft` flag, the `base` branch that moves when it merges, the `head` branch whose commits it proposes, its author,
 its times, and a state:
 
@@ -72,7 +72,7 @@ Merging writes the merge as `merge` does and then records the pull request as me
 (`merge_commit`: the merge commit, or the head's own commit for a fast-forward). The request chooses the method through the
 existing `fast_forward` setting: `allow` (the default: fast-forward when possible, a merge commit otherwise), `never` (always a
 merge commit) or `only` (refuse with `not_fast_forward` unless it fast-forwards). A `message` sets the merge commit's message
-(`Merge pull request #N from <head>` by default). `expect_target` and `expect_head` name the commits the caller saw as the
+(`Merge pull request !N from <head>` by default). `expect_target` and `expect_head` name the commits the caller saw as the
 heads of the base and head branches; if either moved, nothing is written and the answer is `409 merge_stale`.
 
 A merge is refused when:
@@ -210,7 +210,9 @@ A pull request that does not exist is `404 pull_request_not_found`. The other co
 
 ## Command line
 
-`pyn pr` runs against the repository of the workspace (or `--repo owner/name`):
+`pyn pr` runs against the repository of the workspace (or `--repo owner/name`). A number is taken as `12` or `!12`, and
+output writes `!12`. Bash and zsh may read `!` as history expansion, so quote it (`'!12'`) or leave it off. Merge commits
+made before this notation keep `#12` in their message.
 
 ```
 pyn pr create --title "Add b" [--body TEXT | --body-file FILE] [--draft] [--base main] [--head feature]

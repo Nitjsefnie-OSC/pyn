@@ -256,7 +256,7 @@ async fn put(h: &Harness, branch: &str, p: &RepoPath, text: &str, legacy: bool) 
 
 /// The repository a shape starts from: `Source/base.txt` on main, `target` there already when the shape needs a
 /// version to replace, and for a shape that merges, `text` at `target` on branch `f` (main moved on as well when it
-/// diverges), with pull request #1 for a pull shape. `legacy` writes `target` the way an older server could.
+/// diverges), with pull request !1 for a pull shape. `legacy` writes `target` the way an older server could.
 async fn prepare(h: &Harness, shape: Shape, target: &RepoPath, text: &str, legacy: bool) {
     owner_put(h, "main", &path("Source/base.txt"), "base").await;
     let exclusive = h.svc.mode_for(target) == Mode::Exclusive;

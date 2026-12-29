@@ -28046,7 +28046,7 @@
               "string",
               "null"
             ],
-            "description": "The merge commit's message; `Merge pull request #N from <head>` if omitted."
+            "description": "The merge commit's message; `Merge pull request !N from <head>` if omitted."
           }
         }
       },

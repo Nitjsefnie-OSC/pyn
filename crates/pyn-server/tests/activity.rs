@@ -414,7 +414,7 @@ async fn activity_shows_pull_requests_to_those_who_read_the_repository() {
     assert_eq!(reviewed.kind, api::ActivityKind::Pull);
     assert_eq!(reviewed.actor.as_deref(), Some("carol"));
     assert!(reviewed.actor_public.is_some());
-    assert_eq!(reviewed.detail, "#1 Add f (request_changes)");
+    assert_eq!(reviewed.detail, "!1 Add f (request_changes)");
     assert_eq!(
         reviewed.pull,
         Some(api::ActivityPull {
@@ -423,7 +423,7 @@ async fn activity_shows_pull_requests_to_those_who_read_the_repository() {
             review_state: Some("request_changes".into()),
         })
     );
-    assert_eq!(pulls.entries[4].detail, "#1 Add f");
+    assert_eq!(pulls.entries[4].detail, "!1 Add f");
     assert!(page(app, bob, "?kind=pull").await.entries.is_empty());
 
     let all = page(app, alice, "").await;

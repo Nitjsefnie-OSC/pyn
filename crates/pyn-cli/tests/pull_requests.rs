@@ -35,7 +35,7 @@ fn a_pull_request_is_opened_listed_discussed_and_merged() {
         "alice",
         &["pr", "create", "--title", "Add b", "--body", "why not"],
     );
-    assert_eq!(out.trim(), "opened #1 feature -> main");
+    assert_eq!(out.trim(), "opened !1 feature -> main");
     let err = env.fails(&ws, "alice", &["pr", "create", "--title", "Again"]);
     assert!(err.contains("pull_request_exists"), "{err}");
 
@@ -47,12 +47,12 @@ fn a_pull_request_is_opened_listed_discussed_and_merged() {
     );
     assert_eq!(
         rows[1],
-        ["#1", "open", "alice", "0", "feature -> main", "Add b"]
+        ["!1", "open", "alice", "0", "feature -> main", "Add b"]
     );
 
     env.ok(&ws, "bob", &["pr", "comment", "1", "--body", "looks good"]);
-    let shown = env.ok(&ws, "alice", &["pr", "show", "1", "--commits"]);
-    assert!(shown.contains("#1 Add b"), "{shown}");
+    let shown = env.ok(&ws, "alice", &["pr", "show", "!1", "--commits"]);
+    assert!(shown.contains("!1 Add b"), "{shown}");
     assert!(
         shown.contains("open by alice: feature into main"),
         "{shown}"
@@ -80,7 +80,7 @@ fn a_pull_request_is_opened_listed_discussed_and_merged() {
     env.ok(&ws, "alice", &["pr", "reopen", "1"]);
 
     let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
-    assert!(merged.starts_with("merged #1 into main as "), "{merged}");
+    assert!(merged.starts_with("merged !1 into main as "), "{merged}");
     let main = clone(&env, "main-ws");
     assert!(main.join("Source/b.cpp").exists());
     let again = env.fails(&ws, "alice", &["pr", "merge", "1"]);
@@ -126,7 +126,7 @@ fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
     let err = env.fails(&ws, "alice", &["pr", "candidates", "1", "--team", "art"]);
     assert!(err.contains("team_not_found"), "{err}");
     let out = env.ok(&ws, "alice", &["pr", "reviewers", "1", "bob"]);
-    assert_eq!(out.trim(), "review requested on #1 from bob");
+    assert_eq!(out.trim(), "review requested on !1 from bob");
     let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
     assert!(shown.contains("review requested from bob"), "{shown}");
     assert!(
@@ -150,7 +150,7 @@ fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
         ],
     );
     assert!(
-        out.starts_with("commented on #1 Source/a.cpp:2 (thread "),
+        out.starts_with("commented on !1 Source/a.cpp:2 (thread "),
         "{out}"
     );
     let thread: String = out
@@ -204,7 +204,7 @@ fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
     );
 
     let out = env.ok(&ws, "bob", &["pr", "review", "1", "--approve"]);
-    assert!(out.starts_with("approved #1 at "), "{out}");
+    assert!(out.starts_with("approved !1 at "), "{out}");
     let reviews = env.ok(&ws, "alice", &["pr", "reviews", "1"]);
     let rows = cell_rows(&reviews);
     assert_eq!(rows[0], ["ID", "REVIEW", "COMMIT", "SUBMITTED", "REVIEWER"]);
@@ -221,7 +221,7 @@ fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
     assert!(!shown.contains("merge blocked"), "{shown}");
 
     let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
-    assert!(merged.starts_with("merged #1 into main"), "{merged}");
+    assert!(merged.starts_with("merged !1 into main"), "{merged}");
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn other_peoples_locks_block_the_merge_until_they_are_removed() {
         ],
     );
     let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
-    assert!(merged.starts_with("merged #1 into main as "), "{merged}");
+    assert!(merged.starts_with("merged !1 into main as "), "{merged}");
     let locks = env.ok(&main, "bob", &["locks"]);
     assert!(
         !locks.contains("Content/m.umap"),
@@ -313,20 +313,20 @@ fn a_draft_is_edited_made_ready_and_merged() {
             body.to_str().unwrap(),
         ],
     );
-    assert_eq!(out.trim(), "edited #1");
+    assert_eq!(out.trim(), "edited !1");
     let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
-    assert!(shown.contains("#1 Add b"), "{shown}");
+    assert!(shown.contains("!1 Add b"), "{shown}");
     assert!(shown.contains("draft by alice"), "{shown}");
     assert!(shown.contains("the why"), "{shown}");
 
     let out = env.ok(&ws, "alice", &["pr", "ready", "1"]);
-    assert_eq!(out.trim(), "#1 is ready for review");
+    assert_eq!(out.trim(), "!1 is ready for review");
     assert_eq!(
         cell_rows(&env.ok(&ws, "alice", &["pr", "list"]))[1][1],
         "open"
     );
     let out = env.ok(&ws, "alice", &["pr", "ready", "1", "--undo"]);
-    assert_eq!(out.trim(), "#1 is a draft");
+    assert_eq!(out.trim(), "!1 is a draft");
     assert_eq!(
         cell_rows(&env.ok(&ws, "alice", &["pr", "list"]))[1][1],
         "draft"
@@ -334,5 +334,5 @@ fn a_draft_is_edited_made_ready_and_merged() {
     env.ok(&ws, "alice", &["pr", "ready", "1"]);
 
     let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
-    assert!(merged.starts_with("merged #1 into main"), "{merged}");
+    assert!(merged.starts_with("merged !1 into main"), "{merged}");
 }

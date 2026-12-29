@@ -32,7 +32,7 @@ Goal: propose the changes on a branch, get them reviewed, and merge them into th
    pyn pr create --title "Add the castle level" --body "First pass at the layout."
    ```
 
-   You see `opened #12 castle-level -> main`. `--draft` opens it as a draft, which cannot merge until `pyn pr ready 12`.
+   You see `opened !12 castle-level -> main`. `--draft` opens it as a draft, which cannot merge until `pyn pr ready 12`.
 
 3. Optionally, ask for reviews:
 
@@ -68,7 +68,7 @@ Goal: propose the changes on a branch, get them reviewed, and merge them into th
    pyn pr review 12 --request-changes --body "The door on line 40 is blocked."
    ```
 
-   You see `approved #12 at <commit>` or `requested changes #12 at <commit>`.
+   You see `approved !12 at <commit>` or `requested changes !12 at <commit>`.
 
 ## Merge
 
@@ -91,7 +91,7 @@ Goal: propose the changes on a branch, get them reviewed, and merge them into th
    pyn pr merge 12
    ```
 
-   You see `merged #12 into main as <commit>`. `--no-ff` always makes a merge commit, `--ff-only` refuses unless it
+   You see `merged !12 into main as <commit>`. `--no-ff` always makes a merge commit, `--ff-only` refuses unless it
    fast-forwards, and `-m` sets the message.
 
    - `pull_locks_held`: someone else holds a lock on a changed path. Wait for them, or, with `force_unlock`, remove the

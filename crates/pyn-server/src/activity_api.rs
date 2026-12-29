@@ -83,9 +83,9 @@ fn entry_dto(a: Activity) -> api::RecentActivity {
 fn pull_detail(p: &PullActivity) -> String {
     match p.action {
         PullActivityAction::Reviewed(state) => {
-            format!("#{} {} ({})", p.number, p.title, state.as_str())
+            format!("!{} {} ({})", p.number, p.title, state.as_str())
         }
-        _ => format!("#{} {}", p.number, p.title),
+        _ => format!("!{} {}", p.number, p.title),
     }
 }
 

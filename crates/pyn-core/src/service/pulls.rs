@@ -31,7 +31,7 @@ pub struct OpenPull {
 #[derive(Debug, Clone, Default)]
 pub struct MergePull {
     pub fast_forward: FastForward,
-    /// The merge commit's message; `Merge pull request #N from <head>` when `None`.
+    /// The merge commit's message; `Merge pull request !N from <head>` when `None`.
     pub message: Option<String>,
     /// The commit the caller saw as the base branch's head; a different head is `merge_stale`.
     pub expect_target: Option<ObjectId>,
@@ -459,7 +459,7 @@ impl RepoService {
         }
         let message = request
             .message
-            .unwrap_or_else(|| format!("Merge pull request #{number} from {}", p.head));
+            .unwrap_or_else(|| format!("Merge pull request !{number} from {}", p.head));
         let target = self.branch(&p.base).await?;
         let report = self
             .merge_into(

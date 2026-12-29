@@ -254,13 +254,13 @@ pub enum PynError {
     LabelNotFound(u64),
     #[error("a label named {0:?} already exists")]
     LabelExists(String),
-    #[error("pull request #{0} not found")]
+    #[error("pull request !{0} not found")]
     PullRequestNotFound(u64),
-    #[error("pull request #{0} already proposes these branches and is still open")]
+    #[error("pull request !{0} already proposes these branches and is still open")]
     PullRequestExists(u64),
-    #[error("pull request #{number} is {state}")]
+    #[error("pull request !{number} is {state}")]
     PullRequestNotOpen { number: u64, state: String },
-    #[error("pull request #{0} is a draft; mark it ready before merging")]
+    #[error("pull request !{0} is a draft; mark it ready before merging")]
     PullRequestDraft(u64),
     #[error(
         "exclusive paths the pull request changes are locked by others: {}; they must release the locks first",
@@ -268,7 +268,7 @@ pub enum PynError {
     )]
     PullLocksHeld(Vec<HeldPath>),
     #[error(
-        "pull request #{number} has {approvals} of the {required} approvals the repository requires"
+        "pull request !{number} has {approvals} of the {required} approvals the repository requires"
     )]
     PullApprovalsRequired {
         number: u64,
@@ -285,9 +285,9 @@ pub enum PynError {
     PolicyChanged,
     #[error("the role changed while this edit was checked; read it and send it again")]
     RoleChanged,
-    #[error("changes are requested on pull request #{number} by {}", users_list(.by))]
+    #[error("changes are requested on pull request !{number} by {}", users_list(.by))]
     PullChangesRequested { number: u64, by: Vec<UserId> },
-    #[error("the head of pull request #{0} moved since that commit; reload it and try again")]
+    #[error("the head of pull request !{0} moved since that commit; reload it and try again")]
     PullHeadMoved(u64),
     #[error("review {0} not found")]
     ReviewNotFound(u64),

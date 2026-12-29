@@ -60,7 +60,7 @@ fn on_line(p: &str, side: Side, line: u32, body: &str) -> LineComment {
     }
 }
 
-/// `Source/a.txt` on main, and pull request #1 by alice from `f`, which changes `a.txt` and adds `b.txt`.
+/// `Source/a.txt` on main, and pull request !1 by alice from `f`, which changes `a.txt` and adds `b.txt`.
 async fn proposed(store: Store) -> Harness {
     let h = harness(store);
     put_on(

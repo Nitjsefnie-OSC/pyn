@@ -546,7 +546,7 @@ pub async fn a_pull_request_merges_by_fast_forward_or_merge_commit(store: Store)
         .await
         .unwrap();
     assert_eq!(commit.parents.len(), 2);
-    assert_eq!(commit.message, "Merge pull request #2 from g");
+    assert_eq!(commit.message, "Merge pull request !2 from g");
 }
 
 pub async fn a_draft_cannot_merge_until_it_is_ready(store: Store) {

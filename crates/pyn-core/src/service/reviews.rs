@@ -323,7 +323,7 @@ impl RepoService {
         self.record_repo(
             who.into(),
             AuditAction::PullReviewSubmitted,
-            format!("#{number} {} at {}", review.state.as_str(), review.commit),
+            format!("!{number} {} at {}", review.state.as_str(), review.commit),
         )
         .await?;
         Ok(review)
@@ -364,7 +364,7 @@ impl RepoService {
             who.into(),
             AuditAction::PullReviewDismissed,
             format!(
-                "#{number} {} by {}: {}",
+                "!{number} {} by {}: {}",
                 review.state.as_str(),
                 review.reviewer,
                 brief(&message)

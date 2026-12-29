@@ -184,8 +184,8 @@ async fn every_lock_transition_is_in_the_stream_in_order() {
         .unwrap();
     let held = svc.checkout(&a, &alice.user, Some(rev.id)).await.unwrap();
     w.clock.advance(Duration::days(30));
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 1);
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 1);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 0);
     svc.checkout(&a, &bob.user, Some(rev.id)).await.unwrap();
 
     let page = w.page("game", &format!("?after={}", head.cursor)).await;
@@ -415,8 +415,8 @@ async fn renewal_over_the_api_and_the_expiring_warning_reach_the_stream() {
     assert!(renewed.at_limit.is_empty());
 
     w.clock.advance(Duration::minutes(7 * 60 + 45));
-    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 1);
-    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap().done, 1);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap().done, 0);
     let page = w.page("game", &format!("?after={head}")).await;
     assert_eq!(kinds(&page), ["lock.acquired", "lock.expiring"]);
     assert!(

@@ -485,10 +485,10 @@ async fn the_sweep_removes_a_lapsed_upload_without_a_request() {
     create(&w, &w.bob, &bytes).await;
     patch(&w, &w.bob, &url, 0, &bytes[..300]).await;
 
-    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap().done, 0);
     w.clock.advance(Duration::hours(25));
-    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 1);
-    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap().done, 1);
+    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap().done, 0);
     let r = create(&w, &w.bob, &bytes).await;
     assert_eq!(r.offset(), 0, "the upload starts over");
 }

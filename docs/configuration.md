@@ -75,6 +75,7 @@ keep needs at least `PYN_DATABASE_URL` (the server does not start without it) an
 | `PYN_WEBHOOKS_CONCURRENCY` | Webhook sends in flight at once in one server; default 16, at least 1 |
 | `PYN_UPDATE_CHECK` | `on` or `off` (default): `on` makes the server ask `api.github.com` about once a day for the latest pyn releases, so administrators can see whether a newer one exists (`GET /v1/admin/update`); off, nothing is contacted. Any other value stops the server |
 | `PYN_PUBLIC_URL` | Where the web app lives, for links in emails, the `Secure` flag of cookies (an `https://` address sets it) and the host of [private commit addresses](concepts/access/accounts.md#your-commit-email) (`users.noreply.<host>`; `users.noreply.pyn.invalid` for an IP address); default `http://<PYN_ADDR>`; the address given in first-run setup replaces it |
+| `PYN_METRICS_LISTEN` | Serves [metrics](#metrics) on `GET /metrics` at this address (`host:port`), on a listener of its own; unset or empty (the default) serves none. It must differ from `PYN_ADDR` and `PYN_TLS_ADDR`. Port `0` takes a free port, named in the `metrics listening on` log line |
 | `PYN_CERT_CHECK_INTERVAL_SECS` | How often the server handshakes with the host of an `https://` `PYN_PUBLIC_URL` to read the TLS certificate's expiry and report it in `GET /v1/admin/settings` as `certificate`; default 21600 (6 hours), `0` turns it off, otherwise 60 to 604800 (anything else stops the server at start). Nothing is checked for an http address or a localhost or loopback host. See [deployment](deployment/https.md#the-server-watches-the-certificate) |
 | `PYN_WEBAUTHN_RP_ID` | The WebAuthn relying-party id for [passkeys](concepts/access/sign-in.md#passkeys-and-security-keys) when it is not `PYN_PUBLIC_URL`'s host: a parent domain of that host (`example.com` for `https://git.example.com`). Default: the host. Passkeys need a public address with a host name over `https://` (or `localhost`); without one the server offers authenticator apps only. An id that is not a parent of the host turns passkeys off and is logged at start |
 | `PYN_ALLOWED_ORIGINS` | Comma-separated origins (`scheme://host[:port]`, no path) besides `PYN_PUBLIC_URL`'s that may sign in and send cookie-authenticated writes, such as the Vite dev server (`make dev` allows `http://localhost:5173` and `http://127.0.0.1:5173`); default none; an invalid entry stops the server at start. See [access](concepts/access/sign-in.md#web-sessions) |
@@ -270,6 +271,46 @@ It reads the environment, and the files the real start reads: the policy file na
 Each problem is one line on standard output, naming the variable and what is expected (`PYN_S3_PATH_STYLE must be true or false`). A secret is never printed: for `PYN_SECRET_KEY`, `PYN_SETUP_TOKEN`, the bootstrap file's secrets and password, `PYN_SMTP_PASSWORD`, the S3 keys, `PYN_OIDC_CLIENT_SECRET` and the user information in `PYN_DATABASE_URL` or `PYN_S3_ENDPOINT` the output says only what is wrong with the value, never the value. When the configuration is clean it prints `configuration ok` and exits 0; otherwise it prints `N problem(s) found` and exits 1. The last line always lists what was not checked, because it needs the network or the filesystem: that the database is reachable, that the bucket exists and its keys work, that `PYN_DATA_DIR` is writable, and that the address is free to bind.
 
 Every start, and `--check-config`, also reports each environment variable that begins with `PYN_` and that the server does not read, with a "did you mean" suggestion when a known name is within two edits (a misspelt `PYN_PUBLIC_URL` gets `did you mean PYN_PUBLIC_URL?`). In `--check-config` the line starts with `warning:`; at start it is a log warning. It never stops the server. Variables owned by other parts of pyn that share the environment (the CLI's `PYN_TOKEN`, `PYN_SERVER` and `PYN_REPO`, and the Compose, web container and installer variables such as `PYN_SERVER_VERSION`, `PYN_SITE` and `PYN_CADDY_IMAGE`) are not reported.
+
+## Metrics
+
+With `PYN_METRICS_LISTEN` set (for example `127.0.0.1:9090`) the server answers `GET /metrics` there in the
+OpenMetrics text format that Prometheus and VictoriaMetrics scrape. The API port never serves it. The listener has no
+authentication and no TLS: keep it on a private network and never route a proxy to it.
+
+The names and labels below are a stable contract; metrics and label values are only added. Labels hold fixed words and
+route templates, never an owner, repository, account, path or address. Counters restart at zero with the process, and
+each copy reports only what it did itself, except where noted.
+
+| Metric | Type | Labels and meaning |
+| --- | --- | --- |
+| `pyn_build_info` | info | `version` |
+| `pyn_http_requests_total` | counter | `method` (`other` for an unusual one), `route` (the route template, such as `/v1/repos/{owner}/{name}`; `unmatched` for no route or a request refused before routing), `status`. Health probes are not counted |
+| `pyn_http_request_duration_seconds` | histogram | `method`, `route`: time until the answer starts, not until a download ends. Long polls wait on purpose |
+| `pyn_ready` | gauge | `check` (`metadata_store`, `object_store`): 1 when the [readiness check](deployment/operations.md#health-and-monitoring) passes |
+| `pyn_draining` | gauge | 1 while the server shuts down |
+| `pyn_db_pool_connections` | gauge | `pool` (`serving`, `background`), `state` (`idle`, `used`). PostgreSQL only |
+| `pyn_db_pool_max_connections` | gauge | `pool`. PostgreSQL only |
+| `pyn_object_store_operations_total` | counter | `operation` (`put`, `read`, `stat`, `delete`, `list`, `assemble`), `result` (`ok`, `error`: the store failed, including an upload that broke off) |
+| `pyn_object_store_up` | gauge | 1 when the last probe of the store passed. S3 only |
+| `pyn_lock_operations_total` | counter | `operation`: `acquire`, `renew`, `release`, `force_release` (as the audit log records them) and `expire` (locks the sweep removed, for a lapsed lease or an ended agent token) |
+| `pyn_job_runs_total` | counter | `job`, `result` (`ok`, `error`) |
+| `pyn_job_last_success_timestamp_seconds` | gauge | `job`; absent until the job has succeeded |
+| `pyn_webhook_delivery_attempts_total` | counter | `result` (`delivered`, `failed`) |
+| `pyn_webhook_deliveries_pending` | gauge | Deliveries of enabled webhooks still waiting. Read from the database, so every copy reports the same figure: take the maximum, not the sum. While a read is slow the last figure stands; absent after a failed one |
+| `pyn_mail_messages_total` | counter | `result` (`sent`, `failed`): messages handed to the mailer (`log` included) |
+| `pyn_certificate_days_left` | gauge | Days until the certificate at `PYN_PUBLIC_URL` expires; absent until a check has read one |
+| `pyn_certificate_state` | gauge | `state` (`ok`, `expiring`, `expired`, `unreachable`, `unchecked`): 1 for the current one |
+
+| `job` | What it does | How often |
+| --- | --- | --- |
+| `lock_expiry` | Warns about and removes lapsed locks, applies pending policy changes; `error` when any of them fails | 5 seconds |
+| `access_session` | Ends expired access sessions, limits and sign-ups | 1 minute |
+| `removal_queue` | Retries removing the objects of deleted repositories, owners and avatars; `error` while any removal still fails | 10 minutes |
+| `upload_sweep` | Drops abandoned resumable uploads; `error` when a folder cannot be removed | 10 minutes |
+| `account_deletion` | Purges accounts whose recovery window ended | 1 hour |
+| `webhook_delivery` | Claims and sends due deliveries (`ok` means the pass ran, whatever the receivers answered); absent with `PYN_WEBHOOK_WORKER=false` | 5 seconds |
+| `webhook_purge` | Removes old webhook events | 1 hour |
 
 ## Log fields
 

@@ -106,6 +106,19 @@ done
   exit 1
 }
 
+# Metrics are off by default; on, they get a port, annotations and a policy, and no Service points at them.
+for want in PYN_METRICS_LISTEN 'kind: NetworkPolicy' 'prometheus.io/port'; do
+  ! grep -q -- "$want" "$out/defaults.yaml" || { echo "defaults: unexpected '$want'" >&2; exit 1; }
+done
+for want in 'value: "0.0.0.0:9100"' 'containerPort: 9100' 'kind: NetworkPolicy' 'port: metrics' \
+  "prometheus.io/port: \"9100\"" 'example.com/team: vcs'; do
+  grep -q -- "$want" "$out/metrics.yaml" || { echo "metrics: expected '$want'" >&2; exit 1; }
+done
+grep -q 'app.kubernetes.io/name: vmagent' "$out/metrics.yaml" || { echo "metrics: no default scraper" >&2; exit 1; }
+grep -q 'app: prometheus' "$out/metrics-scraper.yaml" || { echo "metrics: the scraper labels are not used" >&2; exit 1; }
+! grep -q 'vmagent' "$out/metrics-scraper.yaml" || { echo "metrics: the default scraper is merged in" >&2; exit 1; }
+! grep -q 'targetPort: metrics' "$out/metrics.yaml" || { echo "a Service points at the metrics port" >&2; exit 1; }
+
 # A private authority for an https web.apiUrl reaches the web pod, and only it.
 helm template pyn "$chart" --set-json 'web.extraVolumes=[{"name":"api-ca","configMap":{"name":"pyn-api-ca"}}]' \
   --set-json 'web.extraVolumeMounts=[{"name":"api-ca","mountPath":"/etc/pyn/ca","readOnly":true}]' \

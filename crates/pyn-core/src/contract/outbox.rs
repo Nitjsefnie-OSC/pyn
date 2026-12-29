@@ -1325,8 +1325,8 @@ pub async fn lock_events_read_back_by_repository_and_cursor(
     assert_eq!(hooks.lock_events_head().await.unwrap(), second);
 
     w.clock.advance(Duration::days(30));
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 1);
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 1);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 0);
     let swept = hooks
         .lock_events_after(other.record.id.as_str(), start, 100)
         .await
@@ -1370,22 +1370,26 @@ pub async fn an_expiring_lease_raises_one_event_across_servers(
         .checkout(&path, &alice.user, None)
         .await
         .unwrap();
-    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap().done, 0);
 
     w.clock.advance(Duration::minutes(7 * 60 + 45));
     let (one, two) = tokio::join!(w.repos.warn_expiring_locks(), copy.warn_expiring_locks());
-    assert_eq!(one.unwrap() + two.unwrap(), 1, "one warning per lease");
-    assert_eq!(copy.warn_expiring_locks().await.unwrap(), 0);
+    assert_eq!(
+        one.unwrap().done + two.unwrap().done,
+        1,
+        "one warning per lease"
+    );
+    assert_eq!(copy.warn_expiring_locks().await.unwrap().done, 0);
 
     game.service
         .renew(std::slice::from_ref(&path), &alice.user)
         .await
         .unwrap();
     w.clock.advance(Duration::minutes(7 * 60 + 45));
-    assert_eq!(copy.warn_expiring_locks().await.unwrap(), 1);
+    assert_eq!(copy.warn_expiring_locks().await.unwrap().done, 1);
     w.clock.advance(Duration::hours(1));
-    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 1);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap().done, 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 1);
 
     let events = hooks
         .lock_events_after(game.record.id.as_str(), start, 100)
@@ -1459,7 +1463,7 @@ pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
         for expected in [1 + free, 0] {
             let warned = w.repos.warn_expiring_locks().await;
             assert!(
-                matches!(warned, Ok(n) if n == expected),
+                matches!(warned, Ok(p) if p.done == expected && p.failed > 0),
                 "{fault:?}: {warned:?}, not {expected}"
             );
         }
@@ -1469,7 +1473,7 @@ pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
         for expected in [1 + free + ended, 0] {
             let swept = w.repos.sweep_expired_locks().await;
             assert!(
-                matches!(swept, Ok(n) if n == expected),
+                matches!(swept, Ok(p) if p.done == expected && p.failed > 0),
                 "{fault:?}: {swept:?}, not {expected}"
             );
         }
@@ -1479,7 +1483,7 @@ pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
         let held = usize::try_from(held).unwrap();
         let left = held - free;
         for expected in [left.min(500), left.saturating_sub(500)] {
-            assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), expected);
+            assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, expected);
         }
         bad_total += held;
         assert_eq!(lock_events(&hooks, bad, "lock.expired").await, bad_total);
@@ -1529,14 +1533,14 @@ pub async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event(
 
     w.clock.advance(Duration::minutes(45));
     let warned = w.repos.warn_expiring_locks().await;
-    assert!(matches!(warned, Ok(1)), "{warned:?}");
+    assert!(matches!(warned, Ok(p) if p.done == 1), "{warned:?}");
 
     w.clock.advance(Duration::hours(1));
     let now = w.clock.now();
     let kept = meta.remove_unregistered_lapsed_locks(game, now).await;
     assert_eq!(kept.unwrap(), 0, "a registered repository keeps its locks");
     for expected in [500, 2, 0] {
-        assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), expected);
+        assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, expected);
     }
     for (repo, expected) in [(game, 1), (gone, 0), (never, 0)] {
         let expired = lock_events(&hooks, repo, "lock.expired").await;

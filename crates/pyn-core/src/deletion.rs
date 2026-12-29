@@ -37,6 +37,13 @@ pub struct RemovalSweep {
     pub failed: usize,
 }
 
+/// What one pass of a sweep did; a failed item is logged and tried again by the next pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SweepPass {
+    pub done: usize,
+    pub failed: usize,
+}
+
 /// A deletion scheduled for an account: it stays disabled until `purge_at`, then is purged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountDeletion {

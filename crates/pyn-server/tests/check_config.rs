@@ -51,6 +51,23 @@ fn a_clean_environment_is_ok_and_says_what_it_did_not_check() {
 }
 
 #[test]
+fn the_metrics_address_is_never_one_the_api_listens_on() {
+    let off = check(&[("PYN_METRICS_LISTEN", "")]);
+    assert!(off.status.success(), "{}", out(&off));
+    let own = check(&[("PYN_METRICS_LISTEN", "127.0.0.1:9090")]);
+    assert!(own.status.success(), "{}", out(&own));
+    for bad in ["127.0.0.1:7878", "9090"] {
+        let output = check(&[("PYN_METRICS_LISTEN", bad)]);
+        assert_eq!(output.status.code(), Some(1), "{bad}: {}", out(&output));
+        assert!(
+            problems(&output)[0].starts_with("PYN_METRICS_LISTEN"),
+            "{}",
+            out(&output)
+        );
+    }
+}
+
+#[test]
 fn without_a_database_the_check_and_the_start_refuse() {
     let command = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_pyn-server"))

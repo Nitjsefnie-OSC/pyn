@@ -59,6 +59,19 @@ Which to point at what:
   to keep serving or show its own error page.
 - A Kubernetes `livenessProbe` and `startupProbe`: `/healthz`.
 
+For rates, errors, latency and background work, set `PYN_METRICS_LISTEN` and have Prometheus or VictoriaMetrics scrape
+it; the server sends nothing anywhere itself. The names are listed under [metrics](../configuration.md#metrics). Scrape
+each copy on its own, not through a balancer. Things worth an alert:
+
+- `pyn_ready == 0` for a few minutes, or the target not answering.
+- A rising share of `pyn_http_requests_total` with a `5..` status.
+- `time() - pyn_job_last_success_timestamp_seconds` well past the job's interval.
+- `pyn_webhook_deliveries_pending` that keeps growing, or `failed` mail and object store operations.
+- `pyn_certificate_days_left` under 14.
+
+With Docker Compose, add `PYN_METRICS_LISTEN=0.0.0.0:9090` to the server's environment and put the scraper on the same
+network without publishing the port. For Kubernetes see [the chart's metrics](kubernetes.md#metrics).
+
 Watch free space on the `pyn-objects` and `pyn-db` volumes (with an S3 bucket, `GET /v1/admin/settings` reports whether
 the store answers). Content leaves the store only when its repository, account or organization is deleted, and
 [limits](../concepts/limits.md) on stored content are off by default.

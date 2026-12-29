@@ -55,6 +55,7 @@ mod limits_api;
 pub mod lock_stream_api;
 pub mod lock_waiters;
 mod merge_api;
+pub mod metrics;
 pub mod migrate_objects;
 pub mod observe;
 mod oidc_api;

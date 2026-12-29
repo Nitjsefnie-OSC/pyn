@@ -108,8 +108,8 @@ pub(crate) fn note_account(user: &UserId) {
 
 /// What the matched route tells the access log: its template and the repository it names.
 #[derive(Clone)]
-struct RouteInfo {
-    template: String,
+pub(crate) struct RouteInfo {
+    pub(crate) template: String,
     repo: Option<String>,
 }
 
@@ -171,7 +171,7 @@ pub(crate) async fn request_log(
         .await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if config.access && !probe {
-        let route = response.extensions_mut().remove::<RouteInfo>();
+        let route = response.extensions().get::<RouteInfo>().cloned();
         let bytes = response.body().size_hint().exact();
         let client_ip = config.client.then_some(client.0).flatten();
         span.in_scope(|| {

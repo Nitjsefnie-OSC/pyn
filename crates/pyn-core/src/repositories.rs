@@ -11,7 +11,7 @@ use crate::access_service::{AccessService, OwnerLimits};
 use crate::audit::{Actor, AuditAction, AuditDetail, AuditScope, AuditStore, NewAuditEvent};
 use crate::clock::Clock;
 use crate::deletion::{
-    AVATAR_GRACE_HOURS, QueuedRemoval, REMOVAL_SETTLE_HOURS, Removal, RemovalSweep,
+    AVATAR_GRACE_HOURS, QueuedRemoval, REMOVAL_SETTLE_HOURS, Removal, RemovalSweep, SweepPass,
 };
 use crate::error::{PynError, Result};
 use crate::holder::{AgentCaller, AgentView};
@@ -186,17 +186,24 @@ fn by_repository(page: Vec<(RepoId, Lock)>) -> BTreeMap<RepoId, Vec<RepoPath>> {
 }
 
 impl Repositories {
-    /// Drops the resumable LFS uploads that lapsed and removes the folders of ended ones. Returns how many lapsed.
-    pub async fn sweep_tus_sessions(&self) -> Result<usize> {
+    /// Drops the resumable LFS uploads that lapsed and removes the folders of ended ones. `done` counts the lapsed
+    /// uploads, `failed` the folders left.
+    pub async fn sweep_tus_sessions(&self) -> Result<SweepPass> {
         let taken = self.meta.tus_take_expired(None, self.clock.now()).await?;
+        let mut failed = 0;
         for (repo, id) in self.meta.tus_removals_due(None).await? {
-            self.remove_upload_folder(&repo, id).await;
+            if !self.remove_upload_folder(&repo, id).await {
+                failed += 1;
+            }
         }
-        Ok(taken.len())
+        Ok(SweepPass {
+            done: taken.len(),
+            failed,
+        })
     }
 
     /// Removes one upload folder and its pending record; a failure is logged and tried again by the next sweep.
-    async fn remove_upload_folder(&self, repo: &crate::RepoId, id: crate::UploadId) {
+    async fn remove_upload_folder(&self, repo: &crate::RepoId, id: crate::UploadId) -> bool {
         let done = async {
             if let Some(record) = self.meta.get_repo(repo).await? {
                 let space = Space::repo(&self.scope_of(&record).await?, Area::Upload(id));
@@ -204,11 +211,13 @@ impl Repositories {
             }
             self.meta.tus_removal_done(repo, &id).await
         };
-        if let Err(e) = done.await {
-            let hold = Duration::seconds(crate::TUS_REMOVAL_HOLD_SECS);
-            let _ = self.meta.tus_removal_hold(repo, &id, hold).await;
-            tracing::warn!(%repo, upload = %id, error = %e, "could not remove an upload folder; it will be retried");
-        }
+        let Err(e) = done.await else {
+            return true;
+        };
+        let hold = Duration::seconds(crate::TUS_REMOVAL_RETRY_SECS);
+        let _ = self.meta.tus_removal_hold(repo, &id, hold).await;
+        tracing::warn!(%repo, upload = %id, error = %e, "could not remove an upload folder; it will be retried");
+        false
     }
 
     /// Retries the queued object removals; nothing belonging to a repository or account that exists is removed,
@@ -288,10 +297,10 @@ impl Repositories {
     }
 
     /// Applies the change of policy of each repository whose default branch holds a policy file newer than the one applied
-    /// (a copy that stopped between the commit and the change). Run it at start and in the sweep; returns how many.
+    /// (a copy that stopped between the commit and the change). Run it at start and in the sweep.
     /// A repository that fails is logged and tried again by the next run.
-    pub async fn settle_pending_policies(&self) -> Result<usize> {
-        let mut settled = 0;
+    pub async fn settle_pending_policies(&self) -> Result<SweepPass> {
+        let mut pass = SweepPass::default();
         let mut left_out: BTreeSet<RepoId> = BTreeSet::new();
         loop {
             let except: Vec<RepoId> = left_out.iter().cloned().collect();
@@ -305,7 +314,7 @@ impl Repositories {
                     Swept::Open { address, service } => {
                         match service.settle_pending_policy().await {
                             Ok(()) => {
-                                settled += 1;
+                                pass.done += 1;
                                 true
                             }
                             Err(e) => {
@@ -314,36 +323,43 @@ impl Repositories {
                                     error = %e,
                                     "a change of policy could not be applied; it will be tried again"
                                 );
+                                pass.failed += 1;
                                 false
                             }
                         }
                     }
-                    Swept::Missing | Swept::Failed => false,
+                    Swept::Missing => false,
+                    Swept::Failed => {
+                        pass.failed += 1;
+                        false
+                    }
                 };
                 if !done {
                     left_out.insert(repo);
                 }
             }
             if !full || left_out.len() == except.len() {
-                return Ok(settled);
+                return Ok(pass);
             }
         }
     }
 
     /// Removes the leases that ran out, queueing `lock.expired` for each, and the locks of agent tokens that ended
-    /// without releasing them; returns how many were removed. A lock or repository that fails is logged and tried again
+    /// without releasing them. A lock or repository that fails is logged and tried again
     /// by the next run; leases left under a repository that is not registered go without an event.
-    pub async fn sweep_expired_locks(&self) -> Result<usize> {
+    pub async fn sweep_expired_locks(&self) -> Result<SweepPass> {
         let removed = self.remove_lapsed_locks().await;
         let orphaned = self.access.release_orphaned_agent_locks().await;
         if let (Err(_), Err(e)) = (&removed, &orphaned) {
             tracing::error!(error = %e, "the locks of ended agent tokens could not be released");
         }
-        Ok(removed? + usize::try_from(orphaned?).unwrap_or(usize::MAX))
+        let mut pass = removed?;
+        pass.done += usize::try_from(orphaned?).unwrap_or(usize::MAX);
+        Ok(pass)
     }
 
-    async fn remove_lapsed_locks(&self) -> Result<usize> {
-        let mut removed = 0;
+    async fn remove_lapsed_locks(&self) -> Result<SweepPass> {
+        let mut pass = SweepPass::default();
         let mut left_out: BTreeSet<RepoId> = BTreeSet::new();
         loop {
             let except: Vec<RepoId> = left_out.iter().cloned().collect();
@@ -358,10 +374,11 @@ impl Repositories {
                     Swept::Open { address, service } => {
                         for path in paths {
                             match service.expire_lock(&path).await {
-                                Ok(true) => removed += 1,
+                                Ok(true) => pass.done += 1,
                                 Ok(false) | Err(PynError::RepoNotFound(_)) => {}
                                 Err(e) => {
                                     failed = true;
+                                    pass.failed += 1;
                                     tracing::error!(
                                         repository = address.as_str(),
                                         path = %path,
@@ -375,9 +392,10 @@ impl Repositories {
                     Swept::Missing => {
                         let now = self.clock.now();
                         match self.meta.remove_unregistered_lapsed_locks(&repo, now).await {
-                            Ok(n) => removed += usize::try_from(n).unwrap_or(usize::MAX),
+                            Ok(n) => pass.done += usize::try_from(n).unwrap_or(usize::MAX),
                             Err(e) => {
                                 failed = true;
+                                pass.failed += 1;
                                 tracing::error!(
                                     repository = %repo,
                                     error = %e,
@@ -386,25 +404,28 @@ impl Repositories {
                             }
                         }
                     }
-                    Swept::Failed => failed = true,
+                    Swept::Failed => {
+                        failed = true;
+                        pass.failed += 1;
+                    }
                 }
                 if failed {
                     left_out.insert(repo);
                 }
             }
             if !full || left_out.len() == except.len() {
-                return Ok(removed);
+                return Ok(pass);
             }
         }
     }
 
-    /// Queues `lock.expiring` for each live lease ending within the lead that has none yet; returns how many. A lock or
+    /// Queues `lock.expiring` for each live lease ending within the lead that has none yet. A lock or
     /// repository that fails is logged and tried again by the next run.
-    pub async fn warn_expiring_locks(&self) -> Result<usize> {
+    pub async fn warn_expiring_locks(&self) -> Result<SweepPass> {
+        let mut pass = SweepPass::default();
         if self.expiring_lead <= chrono::Duration::zero() {
-            return Ok(0);
+            return Ok(pass);
         }
-        let mut warned = 0;
         let mut left_out: BTreeSet<RepoId> = BTreeSet::new();
         loop {
             let except: Vec<RepoId> = left_out.iter().cloned().collect();
@@ -419,10 +440,11 @@ impl Repositories {
                     Swept::Open { address, service } => {
                         for path in paths {
                             match service.warn_expiring(&path, self.expiring_lead).await {
-                                Ok(true) => warned += 1,
+                                Ok(true) => pass.done += 1,
                                 Ok(false) | Err(PynError::RepoNotFound(_)) => {}
                                 Err(e) => {
                                     failed = true;
+                                    pass.failed += 1;
                                     tracing::error!(
                                         repository = address.as_str(),
                                         path = %path,
@@ -433,14 +455,18 @@ impl Repositories {
                             }
                         }
                     }
-                    Swept::Missing | Swept::Failed => failed = true,
+                    Swept::Missing => failed = true,
+                    Swept::Failed => {
+                        failed = true;
+                        pass.failed += 1;
+                    }
                 }
                 if failed {
                     left_out.insert(repo);
                 }
             }
             if !full || left_out.len() == except.len() {
-                return Ok(warned);
+                return Ok(pass);
             }
         }
     }

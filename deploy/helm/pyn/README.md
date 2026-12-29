@@ -33,6 +33,11 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 
 `server.canary.enabled` (standalone only, no chart Ingress) renders the server as an Argo Rollouts `Rollout` with `<release>-server-stable` and `-canary` Services and the Traefik `TraefikService` `<release>-server-weighted` that your own `IngressRoute` references. See [canary releases](https://docs.pynlab.cloud/server/main/deployment/kubernetes#canary-releases).
 
+## Metrics
+
+Off by default. `server.metrics.enabled` adds the port, the scrape annotations and a NetworkPolicy
+(`server.metrics.scraper`) to the server pods: see `docs/deployment/kubernetes.md`.
+
 ## Secrets
 
 | Value | Default Secret and key | Setting |

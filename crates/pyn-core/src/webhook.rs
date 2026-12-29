@@ -481,6 +481,9 @@ pub trait WebhookStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Vec<DueDelivery>>;
 
+    /// Pending deliveries of enabled subscriptions, leased or not.
+    async fn delivery_backlog(&self) -> Result<u64>;
+
     /// Records a delivered attempt. `None` when the delivery does not exist; a delivery no longer pending is returned unchanged.
     async fn mark_delivered(
         &self,

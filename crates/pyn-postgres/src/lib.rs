@@ -152,6 +152,15 @@ pub struct PoolSettings {
     pub tls: DatabaseTls,
 }
 
+/// How full one connection pool is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolUsage {
+    pub name: &'static str,
+    pub open: u32,
+    pub idle: u32,
+    pub max: u32,
+}
+
 /// Characters of a message a listing reads to form its subject; a first paragraph longer than this counts as cut.
 const SUBJECT_PREFIX_CHARS: usize = 8192;
 
@@ -1877,6 +1886,21 @@ impl PgMetadataStore {
     /// The pool of the current workload, for host tooling and tests.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The serving pool and, when there is one, the background pool.
+    pub fn pool_usage(&self) -> Vec<PoolUsage> {
+        let usage = |name, pool: &PgPool| PoolUsage {
+            name,
+            open: pool.size(),
+            idle: u32::try_from(pool.num_idle()).unwrap_or(u32::MAX),
+            max: pool.options().get_max_connections(),
+        };
+        let mut pools = vec![usage("serving", &self.pool.serving)];
+        if let Some(background) = &self.pool.background {
+            pools.push(usage("background", background));
+        }
+        pools
     }
 
     pub fn scratch_schema(&self) -> Option<&str> {

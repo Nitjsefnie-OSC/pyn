@@ -234,7 +234,26 @@ pub fn drain_delay_value(value: Option<&str>) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
-/// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
+/// Empty or unset serves no metrics; the address is never one the API listens on (port 0 takes a free port).
+fn parse_metrics(c: &mut Collector, api: &[&str]) -> Option<String> {
+    let addr = var("PYN_METRICS_LISTEN").filter(|a| !a.is_empty())?;
+    if let Err(e) = check_addr(&addr) {
+        c.fail(
+            "PYN_METRICS_LISTEN",
+            e.replace("PYN_ADDR", "PYN_METRICS_LISTEN"),
+        );
+        return None;
+    }
+    if !addr.ends_with(":0") && api.contains(&addr.as_str()) {
+        c.fail(
+            "PYN_METRICS_LISTEN",
+            "PYN_METRICS_LISTEN must differ from PYN_ADDR and PYN_TLS_ADDR",
+        );
+        return None;
+    }
+    Some(addr)
+}
+
 /// `PYN_TLS_ADDR`, `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE` come together or not at all; an empty address turns it off.
 fn parse_tls(c: &mut Collector, plain: &str) -> Option<(String, TlsServer)> {
     let (addr, cert, key) = (
@@ -271,6 +290,7 @@ fn parse_tls(c: &mut Collector, plain: &str) -> Option<(String, TlsServer)> {
     Some((addr, server))
 }
 
+/// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
 fn check_addr(addr: &str) -> Result<(), String> {
     let ok = addr
         .rsplit_once(':')
@@ -384,6 +404,8 @@ pub struct Settings {
     pub update_check: bool,
     pub cert_interval: Option<Duration>,
     pub tls: Option<(String, TlsServer)>,
+    /// Where `/metrics` is served; `None` (the default) serves none.
+    pub metrics_listen: Option<String>,
 }
 
 impl Settings {
@@ -619,6 +641,10 @@ impl Settings {
             )
             .unwrap_or(None);
         let tls = parse_tls(c, &addr);
+        let api: Vec<&str> = std::iter::once(addr.as_str())
+            .chain(tls.as_ref().map(|(a, _)| a.as_str()))
+            .collect();
+        let metrics_listen = parse_metrics(c, &api);
         Self {
             addr,
             logging,
@@ -657,6 +683,7 @@ impl Settings {
             update_check,
             cert_interval,
             tls,
+            metrics_listen,
         }
     }
 

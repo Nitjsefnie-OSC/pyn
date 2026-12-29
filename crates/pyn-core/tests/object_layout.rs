@@ -624,7 +624,7 @@ async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_removes_the_parts(
     };
     assert_eq!(part_keys(&w).await, 2);
     w.clock.advance(chrono::Duration::hours(25));
-    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 2);
+    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap().done, 2);
     assert_eq!(part_keys(&w).await, 0);
 }
 
@@ -677,10 +677,10 @@ impl ObjectBackend for FailsOnce {
 #[tokio::test]
 async fn the_sweep_removes_the_folder_of_a_finished_upload_a_stopped_server_left() {
     let w = world();
-    let backend: Arc<dyn ObjectBackend> = Arc::new(FailsOnce(w.backend.clone(), true.into()));
+    let backend = Arc::new(FailsOnce(w.backend.clone(), true.into()));
     let repos = Repositories::new(
         w.meta.clone(),
-        backend,
+        backend.clone(),
         w.audit.clone(),
         w.access.clone(),
         w.clock.clone(),
@@ -730,7 +730,14 @@ async fn the_sweep_removes_the_folder_of_a_finished_upload_a_stopped_server_left
         .tus_removal_hold(&pending[0].0, &pending[0].1, chrono::Duration::zero())
         .await
         .unwrap();
-    repos.sweep_tus_sessions().await.unwrap();
+    backend.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(repos.sweep_tus_sessions().await.unwrap().failed, 1);
+    assert_eq!(part_keys().await, 2);
+    w.meta
+        .tus_removal_hold(&pending[0].0, &pending[0].1, chrono::Duration::zero())
+        .await
+        .unwrap();
+    assert_eq!(repos.sweep_tus_sessions().await.unwrap().failed, 0);
     assert_eq!(part_keys().await, 0);
     assert!(w.meta.tus_owned_uploads().await.unwrap().is_empty());
     let _ = rec;

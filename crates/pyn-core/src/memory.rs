@@ -8749,6 +8749,17 @@ impl WebhookStore for MemoryWebhookStore {
         Ok(out)
     }
 
+    async fn delivery_backlog(&self) -> Result<u64> {
+        let s = self.state.locked();
+        let pending = s.deliveries.iter().filter(|d| {
+            d.status == DeliveryStatus::Pending
+                && s.subscriptions
+                    .get(&d.subscription_id)
+                    .is_some_and(|sub| sub.enabled)
+        });
+        Ok(pending.count() as u64)
+    }
+
     async fn mark_delivered(
         &self,
         delivery_id: &str,

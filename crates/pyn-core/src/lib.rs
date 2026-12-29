@@ -144,7 +144,7 @@ pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
     AVATAR_GRACE_HOURS, AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep,
     NAME_RESERVATION_DAYS, NameReservation, PurgeBlockers, QueuedRemoval, REMOVAL_SETTLE_HOURS,
-    Removal, RemovalSweep,
+    Removal, RemovalSweep, SweepPass,
 };
 pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
@@ -231,8 +231,9 @@ pub use service::{
     FileDiff, FileEntry, FileLines, Folders, LINES_MAX, LockLimit, LockView, POLICY_UPGRADE_ACTOR,
     PathChange, PolicyPreview, PushObjects, Pushed, Recorded, RepoService, RepoServiceContext,
     RestoreSource, ServiceConfig, Snapshot, SnapshotEntry, TUS_APPEND_LEASE_MINUTES,
-    TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS, TUS_SESSION_TTL_HOURS, Taking, TusAppended,
-    TusError, TusStatus, UnmergedChange, VERIFY_BUDGET, is_lfs_oid,
+    TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS, TUS_REMOVAL_RETRY_SECS,
+    TUS_SESSION_TTL_HOURS, Taking, TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET,
+    is_lfs_oid,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{

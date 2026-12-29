@@ -1,0 +1,32 @@
+{{- if and (ne .Values.mode "router") .Values.server.metrics.enabled .Values.server.metrics.networkPolicy }}
+{{- $sel := dict "root" . "component" "server" }}
+# Anyone may reach the API ports, as without a policy; only the scraper reaches the metrics port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pyn.fullname" . }}-server
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  podSelector:
+    matchLabels: {{ include "pyn.selectorLabels" $sel | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: http
+        {{- if include "pyn.internalTls" . }}
+        - protocol: TCP
+          port: tls
+        {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.server.metrics.scraper.namespace }}
+          podSelector:
+            matchLabels: {{ .Values.server.metrics.scraper.podLabels | default (dict "app.kubernetes.io/name" "vmagent") | toYaml | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: metrics
+{{- end }}

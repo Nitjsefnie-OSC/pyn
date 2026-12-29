@@ -726,6 +726,18 @@ impl WebhookStore for PgMetadataStore {
             .collect()
     }
 
+    async fn delivery_backlog(&self) -> Result<u64> {
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_deliveries d
+             JOIN webhook_subscriptions s ON s.id = d.subscription_id
+             WHERE d.status = 'pending' AND s.enabled",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(u64::try_from(pending).unwrap_or(0))
+    }
+
     async fn mark_delivered(
         &self,
         delivery_id: &str,

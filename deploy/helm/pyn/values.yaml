@@ -177,6 +177,17 @@ server:
   service:
     port: 7878
     annotations: {}
+  # /metrics on a port of its own (PYN_METRICS_LISTEN), with prometheus.io annotations. No Service or route points at it.
+  metrics:
+    enabled: false
+    port: 9090
+    # A NetworkPolicy on the server pods: the API ports stay open to all, the metrics port to the scraper only.
+    # Turn it off if your own policies must decide who reaches the API, since policies only add up.
+    networkPolicy: true
+    scraper:
+      namespace: monitoring
+      # Empty selects app.kubernetes.io/name=vmagent.
+      podLabels: {}
   # Release the server by canary: an Argo Rollouts Rollout (controller 1.10) in place of the Deployment, with stable and
   # canary Services and a weighted Traefik v3 TraefikService your own IngressRoute points at. Mode standalone without
   # ingress.enabled only. strategy.rollingUpdate still bounds surge. Read the Kubernetes page before turning it on or off.

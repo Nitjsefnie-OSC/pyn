@@ -1,0 +1,6 @@
+server:
+  metrics:
+    enabled: true
+    port: 9100
+podAnnotations:
+  example.com/team: vcs

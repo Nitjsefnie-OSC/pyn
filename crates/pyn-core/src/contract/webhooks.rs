@@ -258,6 +258,41 @@ pub async fn a_lapsed_lease_makes_a_delivery_claimable_again(store: Webhooks) {
     assert_eq!(b[0].delivery.claimed_until, Some(t0() + lease + lease));
 }
 
+pub async fn the_backlog_counts_pending_deliveries_of_enabled_subscriptions(store: Webhooks) {
+    let a = store
+        .create_subscription(sub("a", &[], true), t0())
+        .await
+        .unwrap();
+    let b = store
+        .create_subscription(sub("b", &[], true), t0())
+        .await
+        .unwrap();
+    assert_eq!(store.delivery_backlog().await.unwrap(), 0);
+    store.append_event("x", PAYLOAD, t0()).await.unwrap();
+    assert_eq!(store.delivery_backlog().await.unwrap(), 2);
+    let due = store
+        .claim_due(1, Duration::minutes(1), t0())
+        .await
+        .unwrap();
+    assert_eq!(store.delivery_backlog().await.unwrap(), 2);
+    store
+        .mark_delivered(&due[0].delivery.id, Some(200), t0())
+        .await
+        .unwrap();
+    assert_eq!(store.delivery_backlog().await.unwrap(), 1);
+    let off = SubscriptionUpdate {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    let other = if due[0].subscription.id == a.id {
+        b.id
+    } else {
+        a.id
+    };
+    store.update_subscription(other, off, t0()).await.unwrap();
+    assert_eq!(store.delivery_backlog().await.unwrap(), 0);
+}
+
 pub async fn a_disabled_subscription_is_not_claimed(store: Webhooks) {
     let s = store
         .create_subscription(sub("s", &[], true), t0())
@@ -994,6 +1029,7 @@ macro_rules! webhook_contract_tests {
         $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; racing_claimers_never_receive_the_same_delivery);
         $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; a_lapsed_lease_makes_a_delivery_claimable_again);
         $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; a_disabled_subscription_is_not_claimed);
+        $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; the_backlog_counts_pending_deliveries_of_enabled_subscriptions);
         $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; failures_are_rescheduled_with_backoff_then_the_delivery_fails);
         $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; a_delivered_delivery_is_settled);
         $crate::webhook_contract_tests!(@one $factory; [$(#[$attr])*]; redeliver_resets_a_delivery_and_keeps_its_id);

@@ -54,7 +54,12 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
+      {{- $annotations := deepCopy (default dict .Values.podAnnotations) }}
+      {{- if .Values.server.metrics.enabled }}
+      {{- $scrape := dict "prometheus.io/scrape" "true" "prometheus.io/port" (toString .Values.server.metrics.port) "prometheus.io/path" "/metrics" }}
+      {{- $annotations = merge $annotations $scrape }}
+      {{- end }}
+      {{- with $annotations }}
       annotations: {{ toYaml . | nindent 8 }}
       {{- end }}
     spec:
@@ -81,7 +86,15 @@ spec:
             - name: tls
               containerPort: 7879
             {{- end }}
+            {{- if .Values.server.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.server.metrics.port }}
+            {{- end }}
           env:
+            {{- if .Values.server.metrics.enabled }}
+            - name: PYN_METRICS_LISTEN
+              value: "0.0.0.0:{{ .Values.server.metrics.port }}"
+            {{- end }}
             {{- if include "pyn.internalTls" . }}
             - name: PYN_TLS_ADDR
               value: "0.0.0.0:7879"

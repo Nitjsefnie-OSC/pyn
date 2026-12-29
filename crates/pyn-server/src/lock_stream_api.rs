@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::caller::RepoReader;
 use crate::client::Client;
 use crate::lock_waiters::{HeadFn, LockWaiters};
+use crate::metrics::Metrics;
 use crate::outsiders::Hide;
 use crate::shutdown::Drain;
 use crate::{ApiResult, AppState, RepoAddress};
@@ -131,20 +132,43 @@ pub(crate) async fn lock_events(
 
 /// Every `every`, applies owed changes of policy, raises `lock.expiring` for leases inside the warning lead and removes lapsed ones with `lock.expired`,
 /// so a stream shows both when they happen. Each lease's events are claimed in the store, so every copy may run it.
-pub fn spawn_sweep(repos: Arc<Repositories>, every: Duration, drain: Drain) -> JoinHandle<()> {
+pub fn spawn_sweep(
+    repos: Arc<Repositories>,
+    every: Duration,
+    drain: Drain,
+    metrics: Arc<Metrics>,
+) -> JoinHandle<()> {
+    metrics.job_started("lock_expiry");
     tokio::spawn(pyn_core::workload::background(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
-            if let Err(e) = repos.warn_expiring_locks().await {
-                tracing::error!(error = %e, "lock expiring sweep failed");
+            let mut ok = true;
+            match repos.warn_expiring_locks().await {
+                Ok(pass) => ok &= pass.failed == 0,
+                Err(e) => {
+                    tracing::error!(error = %e, "lock expiring sweep failed");
+                    ok = false;
+                }
             }
-            if let Err(e) = repos.sweep_expired_locks().await {
-                tracing::error!(error = %e, "lock expiry sweep failed");
+            match repos.sweep_expired_locks().await {
+                Ok(pass) => {
+                    metrics.locks_expired(pass.done);
+                    ok &= pass.failed == 0;
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "lock expiry sweep failed");
+                    ok = false;
+                }
             }
-            if let Err(e) = repos.settle_pending_policies().await {
-                tracing::error!(error = %e, "policy sweep failed");
+            match repos.settle_pending_policies().await {
+                Ok(pass) => ok &= pass.failed == 0,
+                Err(e) => {
+                    tracing::error!(error = %e, "policy sweep failed");
+                    ok = false;
+                }
             }
+            metrics.job_run("lock_expiry", ok);
         }
     }))
 }

@@ -199,6 +199,15 @@ The pods mount only `ca.crt`, `tls.crt` and `tls.key`, never the authority's key
 - Canary releases route over port 7878, so that hop is not covered ([between the parts](../security.md#between-the-parts-of-an-install)).
 - To opt out, set `internalTls.enabled: false`: no `Job`, no port 7879, and the web pods call the plain port again.
 
+## Metrics
+
+`server.metrics.enabled` serves [`/metrics`](../configuration.md#metrics) on `server.metrics.port` (9090) of each server
+pod, with `prometheus.io/*` annotations for discovery. No Service or Ingress points at it. With
+`server.metrics.networkPolicy` (the default) a NetworkPolicy admits only the pods of `server.metrics.scraper` (by
+default `vmagent` in the `monitoring` namespace) to that port and leaves the API ports open to all. Policies only add
+up, so if your own policies restrict who reaches the API, turn it off and add the rule for the metrics port to them.
+It needs a network plugin that enforces NetworkPolicy; without one any pod in the cluster can read the metrics.
+
 ## Upgrading
 
 Without slots, an upgrade is a rolling update:

@@ -2243,7 +2243,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     note().await;
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
     assert_eq!(meta.applied_policy(&gone).await.unwrap(), None);
-    assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+    assert_eq!(copy().settle_pending_policies().await.unwrap().done, 0);
     assert!(meta.pending_policies(10, &[]).await.unwrap().is_empty());
 
     unmark(&owed).await;
@@ -2256,7 +2256,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     let first = history().await;
     for start in [copy(), copy()] {
         let swept = start.settle_pending_policies().await.unwrap();
-        assert!(swept <= 1);
+        assert!(swept.done <= 1);
     }
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
     assert!(meta.pending_policies(10, &[]).await.unwrap().is_empty());
@@ -2273,7 +2273,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     };
     let applied = owed_svc.audit(&query).await.unwrap().remove(0);
     assert_eq!(applied.actor, super::user("alice"), "{applied:?}");
-    assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+    assert_eq!(copy().settle_pending_policies().await.unwrap().done, 0);
 
     // A repository whose record or policy cannot be read leaves the others to the same pass.
     let hooked = super::HookedMeta::over(meta.clone());
@@ -2288,10 +2288,12 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
         );
         hooked.fail(Some((owed.clone(), fault.clone())));
         let swept = copy_on(faulty.clone()).settle_pending_policies().await;
-        assert!(matches!(swept, Ok(1)), "{fault:?}: {swept:?}");
+        let one_failed = matches!(swept, Ok(p) if p.done == 1 && p.failed == 1);
+        assert!(one_failed, "{fault:?}: {swept:?}");
         assert_eq!(meta.pending_policies(10, &[]).await.unwrap(), except);
         hooked.fail(None);
         let swept = copy_on(faulty.clone()).settle_pending_policies().await;
-        assert!(matches!(swept, Ok(1)), "{fault:?} over: {swept:?}");
+        let all_done = matches!(swept, Ok(p) if p.done == 1 && p.failed == 0);
+        assert!(all_done, "{fault:?} over: {swept:?}");
     }
 }

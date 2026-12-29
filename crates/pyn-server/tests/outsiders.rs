@@ -390,9 +390,9 @@ async fn the_lock_stream_names_nobody_to_an_outsider() {
         ok(&w.app, &w.hank, Method::POST, &uri, Some(body)).await;
     }
     w.clock.advance(Duration::hours(8) - Duration::minutes(10));
-    assert!(w.repos.warn_expiring_locks().await.unwrap() > 0);
+    assert!(w.repos.warn_expiring_locks().await.unwrap().done > 0);
     w.clock.advance(Duration::hours(1));
-    assert!(w.repos.sweep_expired_locks().await.unwrap() > 0);
+    assert!(w.repos.sweep_expired_locks().await.unwrap().done > 0);
 
     let member = w.get(&w.hank, "locks/events?after=0").await;
     let events = member["events"].as_array().unwrap();

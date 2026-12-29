@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
+use crate::metrics::Metrics;
 use chrono::{DateTime, Duration, Utc};
 use futures_util::StreamExt;
 use pyn_core::{
@@ -71,6 +72,7 @@ pub struct DeliveryWorker {
     key: Option<SecretKey>,
     server: String,
     access: Option<Arc<AccessService>>,
+    metrics: Arc<Metrics>,
     config: WorkerConfig,
 }
 
@@ -93,8 +95,15 @@ impl DeliveryWorker {
             key,
             server,
             access: None,
+            metrics: Arc::default(),
             config,
         }
+    }
+
+    /// Counts attempts and passes into `metrics`.
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// Sends the address `access` gives at each delivery, so one recorded at setup applies without a restart.
@@ -120,6 +129,8 @@ impl DeliveryWorker {
             .collect()
             .await;
         let delivered = outcomes.iter().filter(|ok| **ok).count();
+        self.metrics
+            .deliveries(delivered, claimed.saturating_sub(delivered));
         Ok(RunStats {
             claimed,
             delivered,
@@ -207,18 +218,23 @@ impl DeliveryWorker {
 
     /// Runs passes on this process until draining starts. Several server copies may each run one: claims are exclusive.
     pub fn spawn(self: Arc<Self>, drain: crate::shutdown::Drain) -> tokio::task::JoinHandle<()> {
+        self.metrics.job_started("webhook_delivery");
+        self.metrics.job_started("webhook_purge");
         tokio::spawn(pyn_core::workload::background(async move {
             let mut next_purge = self.clock.now();
             while !drain.is_draining() {
                 let now = self.clock.now();
                 let mut busy = false;
-                match self.run_once().await {
+                let pass = self.run_once().await;
+                self.metrics.job_run("webhook_delivery", pass.is_ok());
+                match pass {
                     Ok(stats) => busy = stats.claimed >= self.config.claim_size() as usize,
                     Err(error) => tracing::warn!(%error, "webhook delivery pass failed"),
                 }
                 if now >= next_purge {
-                    if let Err(error) = self.store.purge(pyn_core::webhook::retention(), now).await
-                    {
+                    let purged = self.store.purge(pyn_core::webhook::retention(), now).await;
+                    self.metrics.job_run("webhook_purge", purged.is_ok());
+                    if let Err(error) = purged {
                         tracing::warn!(%error, "webhook retention purge failed");
                     }
                     next_purge = pyn_core::clock::saturating_add(now, Duration::hours(1));

@@ -59,6 +59,7 @@ mod lock_events;
 mod lock_stream;
 mod mailer;
 mod me_scope;
+mod metrics;
 mod migrate_objects;
 mod oidc;
 mod openapi;

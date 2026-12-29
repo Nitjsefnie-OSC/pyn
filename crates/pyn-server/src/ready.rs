@@ -78,6 +78,28 @@ fn check(name: &str, failure: Option<String>) -> api::ReadinessCheck {
     }
 }
 
+/// The checks behind `/readyz`.
+pub(crate) async fn checks(s: &AppState) -> Vec<api::ReadinessCheck> {
+    let metadata = s
+        .ready
+        .metadata(async {
+            s.repos
+                .lock_events_head()
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .await;
+    let degraded = s.storage.settings().status == api::StorageStatus::Degraded;
+    vec![
+        check("metadata_store", metadata),
+        check(
+            "object_store",
+            degraded.then(|| "the last probe of the store failed".to_string()),
+        ),
+    ]
+}
+
 /// Check that the server is ready to serve requests
 ///
 /// 200 when the metadata store answers and the object store's last probe passed; 503 otherwise, and 503 `draining` during shutdown.
@@ -92,24 +114,7 @@ pub(crate) async fn readyz(State(s): State<AppState>) -> (StatusCode, Json<api::
         };
         return (StatusCode::SERVICE_UNAVAILABLE, Json(report));
     }
-    let metadata = s
-        .ready
-        .metadata(async {
-            s.repos
-                .lock_events_head()
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })
-        .await;
-    let degraded = s.storage.settings().status == api::StorageStatus::Degraded;
-    let checks = vec![
-        check("metadata_store", metadata),
-        check(
-            "object_store",
-            degraded.then(|| "the last probe of the store failed".to_string()),
-        ),
-    ];
+    let checks = checks(&s).await;
     let ok = checks
         .iter()
         .all(|c| c.status == api::ReadinessCheckStatus::Ok);

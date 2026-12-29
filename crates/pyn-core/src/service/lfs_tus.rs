@@ -22,6 +22,8 @@ pub const TUS_SESSION_TTL_HOURS: i64 = 24;
 pub const TUS_APPEND_LEASE_MINUTES: i64 = 60;
 /// How long a removal waits for whoever still works on the folder to renew it, and before a failed one is tried again.
 pub const TUS_REMOVAL_HOLD_SECS: i64 = 600;
+/// The wait after a failed folder removal; shorter than the sweep's interval, so every pass tries it and reports it.
+pub const TUS_REMOVAL_RETRY_SECS: i64 = 300;
 /// How often the server that joins a finished upload renews the hold on its folder.
 const TUS_JOIN_RENEW_SECS: u64 = 120;
 /// Open uploads one user may hold at a time.
@@ -95,7 +97,7 @@ impl RepoService {
         let done = match self.backend.delete_root(&space).await {
             Ok(()) => self.meta.tus_removal_done(&self.repo, &id).await,
             Err(e) => {
-                let hold = Duration::seconds(TUS_REMOVAL_HOLD_SECS);
+                let hold = Duration::seconds(TUS_REMOVAL_RETRY_SECS);
                 let _ = self.meta.tus_removal_hold(&self.repo, &id, hold).await;
                 Err(e)
             }

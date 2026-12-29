@@ -8,11 +8,11 @@ use pyn_diff::{Layout, Op, Ws};
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
-use super::compare::{ChangeKind, Changed};
+use super::compare::{COMPARE_MAX_PATHS, ChangeKind, Changed};
 use super::tree_walk::Version;
 use crate::error::{PynError, Result};
 use crate::rules::Mode;
-use crate::types::{Lock, RepoPath};
+use crate::types::{LinkChange, Lock, RepoPath};
 
 /// Largest side, in bytes, whose lines are diffed; a bigger file is listed with `too_large` and no hunks.
 pub const DIFF_MAX_FILE_BYTES: u64 = 1 << 20;
@@ -96,6 +96,8 @@ pub struct Diff {
     /// The commit the changes are measured from: the merge base, or the base commit for a direct diff.
     pub from_commit: Option<ObjectId>,
     pub files: Vec<FileDiff>,
+    /// The submodules changed, which `files` does not list.
+    pub submodules: Vec<LinkChange>,
     /// More paths changed than listed.
     pub truncated: bool,
 }
@@ -107,6 +109,8 @@ pub struct CommitDiff {
     /// The first parent; `None` for a root commit, whose paths are all added.
     pub parent: Option<ObjectId>,
     pub files: Vec<FileDiff>,
+    /// The submodules changed, which `files` does not list.
+    pub submodules: Vec<LinkChange>,
     /// More paths changed than listed.
     pub truncated: bool,
 }
@@ -246,6 +250,9 @@ impl RepoService {
         let (files, truncated) = self
             .file_diffs(&head_commit, from.as_ref(), options.context)
             .await?;
+        let (submodules, links_truncated) = self
+            .link_diff(from.as_ref(), &head_commit, COMPARE_MAX_PATHS)
+            .await?;
         Ok(Diff {
             base: base_name,
             base_commit,
@@ -253,7 +260,8 @@ impl RepoService {
             head_commit,
             from_commit: from,
             files,
-            truncated,
+            submodules,
+            truncated: truncated || links_truncated,
         })
     }
 
@@ -264,11 +272,15 @@ impl RepoService {
         let found = self.get_commit(commit).await?;
         let parent = found.parents.first().copied();
         let (files, truncated) = self.file_diffs(commit, parent.as_ref(), context).await?;
+        let (submodules, links_truncated) = self
+            .link_diff(parent.as_ref(), commit, COMPARE_MAX_PATHS)
+            .await?;
         Ok(CommitDiff {
             commit: *commit,
             parent,
             files,
-            truncated,
+            submodules,
+            truncated: truncated || links_truncated,
         })
     }
 

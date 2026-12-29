@@ -116,6 +116,7 @@ impl World {
             adopted: Vec::new(),
             lines: Vec::new(),
             taken: Vec::new(),
+            links: Vec::new(),
             items: Vec::new(),
             author: Person::for_user(&alice().user, None),
             message: "keep main's policy".into(),

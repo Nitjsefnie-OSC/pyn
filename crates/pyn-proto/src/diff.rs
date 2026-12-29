@@ -86,6 +86,18 @@ pub struct DiffFile {
     pub hunks: Vec<DiffHunk>,
 }
 
+/// A submodule that differs between two sides: a link to a commit of another repository, not a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SubmoduleChange {
+    pub path: String,
+    /// The commit id on the old side; absent where the path holds no submodule there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// The commit id on the new side; absent where the path holds no submodule there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+}
+
 /// The changes of a head against a base, with line hunks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RepoDiff {
@@ -99,6 +111,9 @@ pub struct RepoDiff {
     pub from_commit: Option<String>,
     /// Ordered by path.
     pub files: Vec<DiffFile>,
+    /// The submodules changed, which `files` does not list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleChange>,
     /// More paths changed than listed.
     pub truncated: bool,
 }
@@ -112,6 +127,9 @@ pub struct CommitDiff {
     pub parent: Option<String>,
     /// Ordered by path.
     pub files: Vec<DiffFile>,
+    /// The submodules changed, which `files` does not list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleChange>,
     /// More paths changed than listed.
     pub truncated: bool,
 }

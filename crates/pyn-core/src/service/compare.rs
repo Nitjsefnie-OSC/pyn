@@ -6,7 +6,7 @@ use super::RepoService;
 use super::fetch::FETCH_MAX_EXAMINED;
 use super::tree_walk::Version;
 use crate::error::Result;
-use crate::types::RepoPath;
+use crate::types::{LinkChange, RepoPath};
 
 /// Most commits each side of a comparison counts; past it the count stops here and `counts_capped` is set.
 pub const COMPARE_MAX_COMMITS: usize = 1_000;
@@ -38,6 +38,8 @@ pub struct Comparison {
     pub behind: u32,
     pub counts_capped: bool,
     pub changes: Vec<PathChange>,
+    /// The submodules the head changes, which `changes` does not list.
+    pub submodules: Vec<LinkChange>,
     pub changes_truncated: bool,
 }
 
@@ -70,6 +72,10 @@ impl RepoService {
         let (changed, changes_truncated) = self
             .changed_paths(merge_base.as_ref(), &head_commit)
             .await?;
+        let (submodules, links_truncated) = self
+            .link_diff(merge_base.as_ref(), &head_commit, COMPARE_MAX_PATHS)
+            .await?;
+        let changes_truncated = changes_truncated || links_truncated;
         let changes = changed
             .into_iter()
             .map(|c| PathChange {
@@ -87,6 +93,7 @@ impl RepoService {
             behind: crate::types::count_u32(behind.len().min(COMPARE_MAX_COMMITS)),
             counts_capped,
             changes,
+            submodules,
             changes_truncated,
         })
     }

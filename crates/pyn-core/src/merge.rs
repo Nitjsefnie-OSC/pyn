@@ -7,7 +7,7 @@ use crate::error::{PynError, Result};
 use crate::rules::Mode;
 use crate::stranded::{ConversionNote, StrandedVersion};
 use crate::types::ChangesetItem;
-use crate::types::{Person, RepoPath, Revision, RevisionId};
+use crate::types::{LinkChange, Person, RepoPath, Revision, RevisionId};
 
 /// Files larger than this are never merged as text: changed on both sides, they are a whole-file conflict.
 pub const MAX_TEXT_MERGE: u64 = 8 * 1024 * 1024;
@@ -114,6 +114,8 @@ pub struct MergeReport {
     /// Paths the target has and the merged result does not.
     pub removed: Vec<RepoPath>,
     pub conflicts: Vec<Conflict>,
+    /// The submodules the merge moves in the target, and those in conflict.
+    pub submodules: Vec<LinkChange>,
     /// The commit the merge wrote: the merge commit, or the source's commit for a fast-forward.
     pub commit: Option<ObjectId>,
     /// Versions the policy a merge into the default branch brought stranded; empty otherwise.
@@ -154,6 +156,8 @@ pub struct MergeWrite {
     pub lines: Vec<Revision>,
     /// Versions no revision names that the merge takes into its tree.
     pub taken: Vec<TreeChange>,
+    /// Submodules the merge takes into its tree; no revision, pointer or count follows them.
+    pub links: Vec<TreeChange>,
     /// New revisions appended to paths' lines.
     pub items: Vec<ChangesetItem>,
     pub author: Person,

@@ -52,6 +52,9 @@ is `400 invalid_request` (list a folder below it, or page through the file list 
 | `lock` | the live lock and its holder, on files only |
 | `locked_count` | on folders only: how many live locks are held at any depth under the folder, so a client can badge it without reading the lock list; `0` when read at a tag or commit, where no locks are shown. Absent (null) on files, which carry `lock` |
 
+The folder's [submodules](commits.md#submodule-entries) are in `submodules`, not in `entries`, each with `name`, `path`,
+`commit` (the id it links to) and `last_commit`. A folder holding only submodules is listed like any other.
+
 `last_commit` answers for every file, shared ones included, and is what a client shows as an entry's last change. It is read
 from the commit index, so a listing costs the same however long the history is.
 

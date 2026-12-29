@@ -863,6 +863,7 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
         adopted,
         lines: Vec::new(),
         taken: Vec::new(),
+        links: Vec::new(),
         items: Vec::new(),
         author: Person::for_user(&alice, None),
         message: "merge".into(),

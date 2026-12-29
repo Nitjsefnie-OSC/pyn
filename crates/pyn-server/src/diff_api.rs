@@ -94,6 +94,7 @@ pub(crate) async fn diff_dto(
         head_commit: d.head_commit.to_hex(),
         from_commit: d.from_commit.map(|c| c.to_hex()),
         files,
+        submodules: d.submodules.into_iter().map(crate::link_dto).collect(),
         truncated: d.truncated,
     })
 }
@@ -170,6 +171,7 @@ pub(crate) async fn commit_diff(
         commit: d.commit.to_hex(),
         parent: d.parent.map(|p| p.to_hex()),
         files: files_dto(&s, &principal, d.files).await?,
+        submodules: d.submodules.into_iter().map(crate::link_dto).collect(),
         truncated: d.truncated,
     }))
 }

@@ -11,7 +11,7 @@ use std::str::FromStr;
 use crate::newer_values::known;
 use futures_util::TryStreamExt;
 use pyn_core::branch::{DEFAULT_BRANCH, conflicts};
-use pyn_core::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
+use pyn_core::commit_record::{CommitDraft, LinkGuard, TreeChange, TreeEdit, draft_commit};
 use pyn_core::enforce::{PathHistory, changed_by_push, push_bases};
 use pyn_core::log_order::{CommitCursor, LogNode, after_cursor, corrected_times, log_order};
 use pyn_core::merge::{MergeWrite, MergeWritten};
@@ -804,6 +804,27 @@ async fn append_revision(
         released.extend(delete_lock(tx, repo, path.as_str()).await?);
     }
     Ok(created)
+}
+
+/// `InvalidRequest` when writing files at `paths` over `tree` would drop a submodule.
+async fn keeps_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    tree: ObjectId,
+    paths: &[RepoPath],
+) -> Result<()> {
+    let mut guard = LinkGuard::new(tree, paths);
+    while let Some(id) = guard.wanted() {
+        let body: Vec<u8> =
+            sqlx::query_scalar("SELECT body FROM trees WHERE repo = $1 AND id = $2")
+                .bind(repo.as_str())
+                .bind(id.to_hex())
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+        guard.supply(&body)?;
+    }
+    Ok(())
 }
 
 /// The commit that appending `items` after `parent` (a commit id) makes, with the trees it adds.
@@ -3139,6 +3160,7 @@ impl MetadataStore for PgMetadataStore {
             check_storage(&mut tx, repo, cap, added).await?;
         }
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
+        let written: Vec<RepoPath> = items.iter().map(|i| i.revision.path.clone()).collect();
         let mut out = Vec::with_capacity(items.len());
         let mut released = Vec::new();
         for item in items {
@@ -3159,6 +3181,11 @@ impl MetadataStore for PgMetadataStore {
         if let Some(writer) = &writer {
             released
                 .extend(release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?);
+        }
+        // After the stale checks, so a file replaced by a submodule reads as moved.
+        if let Some(head) = &head {
+            let root = known.tree_of(&mut tx, repo, head).await?;
+            keeps_links(&mut tx, repo, root, &written).await?;
         }
         let by = guard.writer().account();
         let unnumbered = || out.iter().filter(|r| !r.numbered());
@@ -3755,6 +3782,7 @@ impl MetadataStore for PgMetadataStore {
             })
             .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
+            .chain(merge.links)
             .collect();
         let added = object_record::name_objects(
             &mut tx,

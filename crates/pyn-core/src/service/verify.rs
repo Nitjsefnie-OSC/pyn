@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use pyn_object::ObjectId;
+use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
 use crate::audit::{AuditQuery, AuditScope, AuditStore, LogStart};
@@ -523,6 +523,16 @@ impl RepoService {
             }
             if !full {
                 break;
+            }
+        }
+        let (links, _) = self.link_diff(None, head, usize::MAX).await?;
+        budget.spend(links.len());
+        for link in links {
+            if let Some(id) = link.new {
+                files.insert(
+                    link.path.clone(),
+                    as_change(link.path, FileMode::Gitlink, id),
+                );
             }
         }
         // Pointers that put a file where the tree has a folder are damage too.

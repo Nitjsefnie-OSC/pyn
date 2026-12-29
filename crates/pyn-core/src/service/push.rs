@@ -604,19 +604,17 @@ impl RepoService {
         let now = self.clock.now();
         let cap = self.storage_cap().await?;
         self.ensure_writable().await?;
+        let admission = Admission {
+            path: WritePath::Push,
+            branch,
+            stamp: Some(stamp),
+            present,
+            removed,
+            exclusive,
+            pull: None,
+        };
         let guard = self
-            .admit(
-                who,
-                Admission {
-                    path: WritePath::Push,
-                    branch,
-                    stamp: Some(stamp),
-                    present,
-                    removed,
-                    exclusive,
-                    pull: None,
-                },
-            )
+            .admit(who, admission.linking(walk.take_links()?))
             .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
         let moved = commits_ids.last().copied();
@@ -971,7 +969,7 @@ impl RepoService {
                     return Ok(None);
                 }
                 tree = entry.id;
-            } else if entry.mode.is_tree() {
+            } else if !entry.mode.is_file() {
                 return Ok(None);
             } else {
                 return self.check_new_policy(who, &entry.id).await.map(Some);
@@ -1061,7 +1059,7 @@ impl RepoService {
         Ok(Some(walk.keep_tree(id, entries)))
     }
 
-    /// The files `new` adds, changes or removes against `parent`; a submodule is refused.
+    /// The files `new` adds, changes or removes against `parent`; submodules are not files.
     async fn diff_pushed(
         &self,
         parent: Option<ObjectId>,

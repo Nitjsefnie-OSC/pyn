@@ -95,12 +95,12 @@ use crate::stranded::StrandedVersion;
 use crate::sync::{Locked, RwLocked};
 use crate::tag::{Tag, validate_tag_name};
 use crate::tree::{
-    ACTIVITY_ACTIONS, EntryKind, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
+    ACTIVITY_ACTIONS, EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
 };
 use crate::types::{
     AccountId, ChangesetItem, Commit, CommitFilter, ExpectedHead, HeadFile, Lock,
-    MAX_CHANGESET_ITEMS, NewRevision, RepoId, RepoPath, Revision, RevisionId, UserId,
-    validate_message,
+    MAX_CHANGESET_ITEMS, NewRevision, RepoId, RepoPath, Revision, RevisionId, SubmoduleEntry,
+    UserId, validate_message,
 };
 use pyn_gitattr::attributes::Attributes;
 use pyn_gitattr::lockable::{self, Disagreement};
@@ -2341,7 +2341,22 @@ impl RepoService {
         {
             return Err(PynError::NotExclusive(path.clone()));
         }
+        self.refuse_submodules(branch, &[path]).await?;
         self.ensure_file(branch, path, who, folders).await
+    }
+
+    /// A submodule is kept and not worked with: nothing is locked or written over one.
+    async fn refuse_submodules(&self, branch: &str, paths: &[&RepoPath]) -> Result<()> {
+        let held = match self.head_of(branch).await? {
+            Some(tip) => self.link_among(&tip, paths).await?,
+            None => None,
+        };
+        match held {
+            Some(path) => Err(PynError::InvalidRequest(format!(
+                "{path} is a submodule, not a file"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Takes or renews the lease and audits it; no mode check. A `base` is compared in the store's grant.
@@ -2634,6 +2649,7 @@ impl RepoService {
             None
         };
         self.head(path).await?;
+        self.refuse_submodules(branch, &[path]).await?;
         let (rules, stamp) = self.judge(branch).await?;
         let on_default = stamp.on_default;
         let seen = self.seen(path, base).await?;
@@ -2899,6 +2915,8 @@ impl RepoService {
             check_file_mode(&e.path, e.file_mode)?;
             self.head(&e.path).await?;
         }
+        let written: Vec<&RepoPath> = entries.iter().map(|e| &e.path).collect();
+        self.refuse_submodules(branch, &written).await?;
         let now = self.clock.now();
         let changeset = changeset_id()?;
         let cap = self.storage_cap().await?;
@@ -3251,7 +3269,7 @@ impl RepoService {
                 break;
             };
             if names.peek().is_none() {
-                return Ok((!entry.mode.is_tree()).then_some((entry.id, entry.mode)));
+                return Ok(entry.mode.is_file().then_some((entry.id, entry.mode)));
             }
             if !entry.mode.is_tree() {
                 break;
@@ -3459,7 +3477,36 @@ impl RepoService {
         for (path, lock) in std::mem::take(&mut locks) {
             fold(&path, None, None, Some(lock))?;
         }
+        // A folder holding nothing but submodules has no file to fold it from.
+        let held = match tip {
+            Some(tip) => self.folder_entries(tip, dir).await?,
+            None => None,
+        };
+        let mut links = false;
+        for e in held.iter().flatten() {
+            let Ok(name) = std::str::from_utf8(&e.name) else {
+                continue;
+            };
+            links |= e.mode == FileMode::Gitlink;
+            if e.mode.is_tree() {
+                let child = children.entry((EntryKind::Folder, name.to_string()));
+                if let std::collections::btree_map::Entry::Vacant(v) = child {
+                    v.insert(TreeEntry {
+                        name: name.to_string(),
+                        path: RepoPath::from_stored(format!("{prefix}{name}"))?,
+                        kind: EntryKind::Folder,
+                        mode: EntryMode::Shared,
+                        file_mode: None,
+                        last_change: None,
+                        last_commit: None,
+                        lock: None,
+                        locked_count: Some(0),
+                    });
+                }
+            }
+        }
         if children.is_empty()
+            && !links
             && let Some(dir) = dir
         {
             let held = match tip {
@@ -3481,6 +3528,64 @@ impl RepoService {
             }
         }
         Ok(children.into_values().collect())
+    }
+
+    /// The entries of the folder `dir` in `commit`'s tree; `None` when it holds no such folder.
+    async fn folder_entries(
+        &self,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<Option<Vec<pyn_object::TreeEntry>>> {
+        let id = match dir {
+            Some(dir) => match self.entry_at(commit, dir.as_str()).await? {
+                Some((id, mode)) if mode.is_tree() => Some(id),
+                _ => None,
+            },
+            None => {
+                let found = self.meta.get_commit(&self.repo, commit).await?;
+                found.map(|c| c.tree)
+            }
+        };
+        let Some(id) = id else { return Ok(None) };
+        let body = self.tree_body(&id).await?;
+        let entries = parse_tree(self.algorithm(), &body)
+            .map_err(|e| PynError::HistoryCorrupt(format!("tree {id} cannot be read: {e}")))?;
+        Ok(Some(entries))
+    }
+
+    /// The submodules directly in `dir` (the root when `None`) as of `at`, by name.
+    pub async fn tree_links(
+        &self,
+        at: &ReadAt,
+        dir: Option<&RepoPath>,
+    ) -> Result<Vec<SubmoduleEntry>> {
+        let Some(tip) = at.commit.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let prefix = dir.map_or(String::new(), |d| format!("{d}/"));
+        let mut out = Vec::new();
+        for e in self.folder_entries(tip, dir).await?.into_iter().flatten() {
+            if e.mode != FileMode::Gitlink {
+                continue;
+            }
+            let Ok(name) = String::from_utf8(e.name) else {
+                continue;
+            };
+            out.push(SubmoduleEntry {
+                path: RepoPath::from_stored(format!("{prefix}{name}"))?,
+                name,
+                commit: e.id,
+                last_commit: None,
+            });
+        }
+        if !out.is_empty() {
+            let changed = self.meta.last_changes(&self.repo, tip, dir).await?;
+            for link in &mut out {
+                link.last_commit = changed.get(&(link.name.clone(), false)).copied();
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
     }
 
     /// Counts, live locks and the newest `activity_limit` file and lock events. The counts are stored per commit.

@@ -276,7 +276,7 @@ impl<'a> Walk<'a> {
             };
             at = (found.mode, found.id);
         }
-        Ok((!at.0.is_tree()).then_some(at))
+        Ok(at.0.is_file().then_some(at))
     }
 
     /// At most `limit` files that differ between the trees, by path bytewise descending, from before `below` and
@@ -311,7 +311,9 @@ impl<'a> Walk<'a> {
                     if e.mode.is_tree() {
                         key.push(b'/');
                     }
-                    if let Some(slot) = names.entry(key).or_default().get_mut(side) {
+                    if e.mode != FileMode::Gitlink
+                        && let Some(slot) = names.entry(key).or_default().get_mut(side)
+                    {
                         *slot = Some((e.mode, e.id));
                     }
                 }

@@ -268,5 +268,6 @@ pub(crate) async fn compare(
             .collect(),
         max_changes: u32::try_from(COMPARE_MAX_PATHS).unwrap_or(u32::MAX),
         truncated: c.changes_truncated,
+        submodules: c.submodules.into_iter().map(crate::link_dto).collect(),
     }))
 }

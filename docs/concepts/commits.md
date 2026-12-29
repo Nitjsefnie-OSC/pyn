@@ -133,6 +133,29 @@ the folders on the changed paths are rewritten. A repository's state as of a com
 Each revision also records the git file mode of its content, so a snapshot shows a path as it was when it changed. Asking
 for an old commit reads old revisions and never changes any file's history.
 
+## Submodule entries
+
+A tree may hold a submodule entry (mode `160000`), so a history that has or once had one can move to a PYN server. The
+server keeps the entry and does not work with it. `submodules` in the capabilities says it takes one; an older server
+refuses the push with `push_unsupported`.
+
+- The entry names a commit of another repository, which the server does not hold. A SHA-256 id is stored as it is. A SHA-1
+  id is stored as its 20 bytes followed by 12 zero bytes, and the API shows it as its 40 hex digits (decision #2926).
+- It is not a file: no content, no storage, no revision, and it is not counted as a file. It cannot be checked out, and a
+  commit of a file over it (or over a folder holding one) through the API is `invalid_request`. A push may replace it
+  with a file, or a file with it; replacing an exclusive file needs the lock a deletion needs.
+- Its name follows the same rules as a file's: one no client can write is refused with `invalid_path`.
+- A live lock someone else holds on its path, taken before the entry was there, stops a push, merge or fast-forward that
+  adds, moves or removes it (`lock_held`).
+- A [folder listing](browsing.md#folder-listing), a [diff](diff.md), a [comparison](branches.md) and a merge report list it
+  in `submodules`, apart from the files. History, the file list, snapshots and archives hold files only; a commit that only
+  moves a submodule is in the commit list with no revisions.
+- A [merge](merging.md#submodules) takes the side that changed it.
+
+A server older than this (v0.4.8) does not list submodules, so moving back to one hides them without removing them. A
+merge made on it also **drops a submodule change the merged branch made**, and records the branch as merged, so merging
+again after the upgrade does not bring the change back. After such a rollback, set the submodule again with a new commit.
+
 ## API
 
 | Request | Returns |
@@ -358,7 +381,7 @@ repository is readable without credentials). A client that keeps commits and tre
   is `push_unsupported`. On any other branch the policy file is an ordinary file, not parsed, until a merge brings it to the
   default branch. Several policy commits in one push are applied one after the other against the
   final head.
-- Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; a submodule entry; the policy file's removal from the default branch; and a message without its
+- Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; the policy file's removal from the default branch; and a message without its
   final newline.
   A commit that changes no file is accepted (`push_empty_commits` in the capabilities): it makes no revision, needs no lock
   and is listed like any other commit.

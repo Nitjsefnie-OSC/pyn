@@ -16346,7 +16346,7 @@
             }
           },
           "409": {
-            "description": "not_fast_forward when only a fast-forward was asked for",
+            "description": "not_fast_forward when only a fast-forward was asked for; merge_conflict when both sides changed a submodule",
             "content": {
               "application/json": {
                 "schema": {
@@ -24991,6 +24991,13 @@
           "status": {
             "$ref": "#/components/schemas/CompareStatus"
           },
+          "submodules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubmoduleChange"
+            },
+            "description": "The submodules the head changes, which `changes` does not list."
+          },
           "truncated": {
             "type": "boolean",
             "description": "`changes` is incomplete: more paths changed than listed, or more commits than `max_commits`."
@@ -25595,6 +25602,13 @@
               "null"
             ],
             "description": "The first parent the changes are measured from; null for a root commit, whose paths are all added."
+          },
+          "submodules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubmoduleChange"
+            },
+            "description": "The submodules changed, which `files` does not list."
           },
           "truncated": {
             "type": "boolean",
@@ -28792,6 +28806,13 @@
               "$ref": "#/components/schemas/StrandedVersion"
             },
             "description": "Shared versions on other branches that the policy file a merge into the default branch brought stranded;\nempty for a preview and for every other merge."
+          },
+          "submodules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubmoduleChange"
+            },
+            "description": "The submodules the merge moves in the target."
           },
           "target": {
             "type": "string"
@@ -32308,6 +32329,13 @@
           "head_commit": {
             "type": "string"
           },
+          "submodules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubmoduleChange"
+            },
+            "description": "The submodules changed, which `files` does not list."
+          },
           "truncated": {
             "type": "boolean",
             "description": "More paths changed than listed."
@@ -33635,6 +33663,10 @@
             ],
             "description": "The commit the server binary was built from; null when the build did not record one."
           },
+          "submodules": {
+            "type": "boolean",
+            "description": "Pushed trees may hold submodule entries, which are kept and not worked with; an older server refuses them."
+          },
           "version": {
             "type": "string",
             "description": "The server's release version; empty when an older server did not report one."
@@ -34661,6 +34693,32 @@
           }
         }
       },
+      "SubmoduleChange": {
+        "type": "object",
+        "description": "A submodule that differs between two sides: a link to a commit of another repository, not a file.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "new": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit id on the new side; absent where the path holds no submodule there."
+          },
+          "old": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit id on the old side; absent where the path holds no submodule there."
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
       "Tag": {
         "type": "object",
         "description": "A tag: a name pointing at a commit. It moves only when forced; deleting it frees the name.",
@@ -35047,6 +35105,13 @@
           "ref": {
             "$ref": "#/components/schemas/ReadRef",
             "description": "What the read was made at: the `ref` or `branch` asked for, resolved."
+          },
+          "submodules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeSubmodule"
+            },
+            "description": "The submodules directly in the folder, by name; they are not among `entries`."
           }
         }
       },
@@ -35057,6 +35122,35 @@
           "exclusive",
           "mixed"
         ]
+      },
+      "TreeSubmodule": {
+        "type": "object",
+        "description": "A submodule in a listed folder: a link to a commit of another repository, not a file.",
+        "required": [
+          "name",
+          "path",
+          "commit"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The id of the commit it links to."
+          },
+          "last_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit that last changed the link, as `TreeEntry.last_commit`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The last path segment."
+          },
+          "path": {
+            "type": "string"
+          }
+        }
       },
       "TwoFactorFactor": {
         "type": "object",

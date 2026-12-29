@@ -120,6 +120,7 @@ async fn history(store: &PgMetadataStore, repo: &RepoId) {
         adopted: side,
         lines: Vec::new(),
         taken: Vec::new(),
+        links: Vec::new(),
         items: Vec::new(),
         author: Person::for_user(&UserId::new("alice"), None),
         message: "merge".into(),

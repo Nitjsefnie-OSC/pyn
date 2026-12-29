@@ -155,7 +155,7 @@ async fn indexed(
                         })
                         .wanted
                         .push((path, rest)),
-                    None if !entry.mode.is_tree() => {
+                    None if entry.mode.is_file() => {
                         made.push((path, i64::try_from(slot.current()).unwrap_or_default()));
                     }
                     _ => {}

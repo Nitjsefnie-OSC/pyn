@@ -633,6 +633,7 @@ impl Backend for GitHome {
                 entries: Vec::new(),
                 commits: Vec::new(),
                 at,
+                submodules: Vec::new(),
             });
         };
         let mut tree = self.repo.commit(&head)?.tree;
@@ -679,6 +680,7 @@ impl Backend for GitHome {
             entries,
             commits: Vec::new(),
             at,
+            submodules: Vec::new(),
         })
     }
 

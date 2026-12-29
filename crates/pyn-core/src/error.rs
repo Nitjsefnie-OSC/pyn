@@ -241,6 +241,8 @@ pub enum PynError {
     },
     #[error("merge conflicts in {}; resolve them and send the resolutions", paths_list(.0))]
     MergeConflict(Vec<RepoPath>),
+    #[error("merge conflicts in the submodules {}; merge the branches in a clone and push the merge commit", paths_list(.0))]
+    SubmoduleConflict(Vec<RepoPath>),
     #[error("{0} moved since the merge was computed; merge again")]
     MergeStale(String),
     #[error("issue #{0} not found")]
@@ -698,7 +700,7 @@ impl PynError {
             Self::InvalidTagName(_) => "invalid_tag_name",
             Self::BranchNotMerged(_) => "branch_not_merged",
             Self::DefaultBranchPolicy { .. } => "default_branch_policy_differs",
-            Self::MergeConflict(_) => "merge_conflict",
+            Self::MergeConflict(_) | Self::SubmoduleConflict(_) => "merge_conflict",
             Self::MergeStale(_) => "merge_stale",
             Self::IssueNotFound(_) => "issue_not_found",
             Self::IssuesRestricted(_) => "issues_restricted",

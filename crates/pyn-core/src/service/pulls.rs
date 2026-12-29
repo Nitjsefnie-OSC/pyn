@@ -233,7 +233,7 @@ impl RepoService {
 
     async fn pull_mergeability(&self, p: &PullRequest) -> Result<PullMergeability> {
         let report = self
-            .merge_preview(&MergeRequest {
+            .merge_outlook(&MergeRequest {
                 source: p.head.clone(),
                 target: Some(p.base.clone()),
                 fast_forward: FastForward::Allow,
@@ -242,13 +242,28 @@ impl RepoService {
                 resolutions: Vec::new(),
             })
             .await?;
+        let mut conflicts: Vec<_> = report
+            .conflicts
+            .into_iter()
+            .map(|c| (c.path, c.mode, c.kind))
+            .collect();
+        let links: Vec<_> = report.submodules.iter().filter(|l| l.conflict).collect();
+        if !links.is_empty() {
+            let base = self.branch(&p.base).await?;
+            let rules = self.merge_rules(&base, &report.source).await?;
+            conflicts.extend(links.into_iter().map(|l| {
+                // No new kind: an older client would not read it.
+                let kind = match (l.old, l.new) {
+                    (Some(_), Some(_)) => ConflictKind::Binary,
+                    _ => ConflictKind::DeleteModify,
+                };
+                (l.path.clone(), rules.mode_for(&l.path), kind)
+            }));
+            conflicts.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         Ok(PullMergeability {
             outcome: report.outcome,
-            conflicts: report
-                .conflicts
-                .into_iter()
-                .map(|c| (c.path, c.mode, c.kind))
-                .collect(),
+            conflicts,
         })
     }
 
@@ -258,6 +273,7 @@ impl RepoService {
             .files
             .iter()
             .flat_map(|f| std::iter::once(&f.path).chain(f.old_path.as_ref()))
+            .chain(diff.submodules.iter().map(|l| &l.path))
             .map(|p| pyn_object::fold_key(p.as_str()))
             .collect();
         let mut held = Vec::new();

@@ -522,6 +522,9 @@ pub struct BranchComparison {
     pub max_changes: u32,
     /// `changes` is incomplete: more paths changed than listed, or more commits than `max_commits`.
     pub truncated: bool,
+    /// The submodules the head changes, which `changes` does not list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleChange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -720,6 +723,9 @@ pub struct MergeReport {
     /// empty for a preview and for every other merge.
     #[serde(default)]
     pub stranded: Vec<StrandedVersion>,
+    /// The submodules the merge moves in the target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleChange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1159,6 +1165,19 @@ pub struct TreeEntry {
     pub locked_count: Option<u64>,
 }
 
+/// A submodule in a listed folder: a link to a commit of another repository, not a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TreeSubmodule {
+    /// The last path segment.
+    pub name: String,
+    pub path: String,
+    /// The id of the commit it links to.
+    pub commit: String,
+    /// The commit that last changed the link, as `TreeEntry.last_commit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TreeListing {
     /// The listed folder; empty for the root.
@@ -1171,6 +1190,9 @@ pub struct TreeListing {
     /// What the read was made at: the `ref` or `branch` asked for, resolved.
     #[serde(rename = "ref")]
     pub at: ReadRef,
+    /// The submodules directly in the folder, by name; they are not among `entries`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<TreeSubmodule>,
 }
 
 /// A file or lock event from the audit log.
@@ -2679,6 +2701,9 @@ pub struct ServerCapabilities {
     /// A push may carry commits that change no file; an older server refuses them.
     #[serde(default)]
     pub push_empty_commits: bool,
+    /// Pushed trees may hold submodule entries, which are kept and not worked with; an older server refuses them.
+    #[serde(default)]
+    pub submodules: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3846,6 +3871,7 @@ mod tests {
             push_import: true,
             push_edited_from: true,
             push_empty_commits: true,
+            submodules: false,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

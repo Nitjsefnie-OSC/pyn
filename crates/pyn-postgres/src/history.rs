@@ -242,7 +242,7 @@ async fn files_among(
                 .find(|e| e.name.as_slice() == name.as_bytes());
             match (entry, rest) {
                 (Some(e), Some(rest)) if e.mode.is_tree() => below.push((root, path, e.id, rest)),
-                (Some(e), None) if !e.mode.is_tree() => {
+                (Some(e), None) if e.mode.is_file() => {
                     found.insert((root, path.to_string()));
                 }
                 _ => {}

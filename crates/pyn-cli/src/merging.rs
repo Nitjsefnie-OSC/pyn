@@ -629,17 +629,7 @@ fn unmerged_label(kind: api::MergeConflictKind) -> &'static str {
     }
 }
 
-fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String>) {
-    println!("Merging {source} into {}", report.target);
-    match report.outcome {
-        api::MergeOutcome::UpToDate => println!("Already up to date."),
-        api::MergeOutcome::FastForward => println!("Fast-forward"),
-        api::MergeOutcome::Merge => println!("Merge commit"),
-        api::MergeOutcome::Conflicted => println!("Conflicts"),
-    }
-    if report.virtual_base {
-        println!("The histories cross-merged; the merge is made against a virtual base.");
-    }
+fn preview_rows(report: &api::MergeReport, gone: &BTreeSet<String>) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = report
         .changes
         .iter()
@@ -659,6 +649,28 @@ fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String
             c.path.clone(),
         ]
     }));
+    rows.extend(report.submodules.iter().map(|s| {
+        let how = match s.new {
+            None => "removed submodule",
+            Some(_) => "submodule",
+        };
+        vec![how.to_string(), s.path.clone()]
+    }));
+    rows
+}
+
+fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String>) {
+    println!("Merging {source} into {}", report.target);
+    match report.outcome {
+        api::MergeOutcome::UpToDate => println!("Already up to date."),
+        api::MergeOutcome::FastForward => println!("Fast-forward"),
+        api::MergeOutcome::Merge => println!("Merge commit"),
+        api::MergeOutcome::Conflicted => println!("Conflicts"),
+    }
+    if report.virtual_base {
+        println!("The histories cross-merged; the merge is made against a virtual base.");
+    }
+    let rows = preview_rows(report, gone);
     if !rows.is_empty() {
         println!("{}", crate::table::shown(&["RESULT", "PATH"], &rows));
     }
@@ -899,6 +911,7 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
                 .changes
                 .iter()
                 .map(|c| &c.path)
+                .chain(report.submodules.iter().map(|s| &s.path))
                 .chain(&gone)
                 .collect();
             for path in listed {
@@ -1692,6 +1705,21 @@ pub fn has_markers(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_submodule_change_is_never_read_as_nothing() {
+        let report: api::MergeReport = serde_json::from_value(serde_json::json!({
+            "target": "main", "target_commit": null, "source": "s", "bases": [], "virtual_base": false,
+            "outcome": "merge", "changes": [], "conflicts": [], "commit": null,
+            "submodules": [
+                {"path": "lib", "old": "1", "new": "2"},
+                {"path": "old", "old": "1"},
+            ],
+        }))
+        .unwrap();
+        let rows = preview_rows(&report, &BTreeSet::new());
+        assert_eq!(rows, [["submodule", "lib"], ["removed submodule", "old"]]);
+    }
 
     #[test]
     fn markers_are_recognised_only_when_both_ends_are_there() {

@@ -954,15 +954,6 @@ pub async fn a_push_refuses_what_it_cannot_record(store: Store) {
     )
     .await;
 
-    let mut gitlink = files.clone();
-    gitlink.insert("Source/sub".into(), (FileMode::Gitlink, x));
-    refused(
-        &h,
-        "submodule",
-        &[&build(&gitlink, Some(base.id), "submodule", 2)],
-    )
-    .await;
-
     assert_eq!(h.svc.commits(None, None).await.unwrap().commits.len(), 1);
 
     let ok = build(&changed, Some(base.id), "fine", 2);

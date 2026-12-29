@@ -1,5 +1,6 @@
 //! The files a commit holds, read from its trees. Revision rows only add the numbers.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 
 use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, cmp_entries, hash_object, parse_tree};
@@ -7,7 +8,7 @@ use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, cmp_entries, hash_object, 
 use super::RepoService;
 use super::tree_walk::{Delta, Version, compare};
 use crate::error::{PynError, Result};
-use crate::types::{HeadFile, RepoPath, Revision};
+use crate::types::{HeadFile, LinkChange, RepoPath, Revision};
 
 /// Most folders whose bodies one store call reads ahead.
 const TREES_AHEAD: usize = 500;
@@ -143,10 +144,7 @@ impl RepoService {
                 })?;
                 let below = self.parsed_tree(&entry.id, &body)?;
                 open.push((path, below.into()));
-            } else if entry.mode != FileMode::Gitlink
-                && path.starts_with(prefix)
-                && path.as_str() > after
-            {
+            } else if entry.mode.is_file() && path.starts_with(prefix) && path.as_str() > after {
                 out.push(HeadFile {
                     path: RepoPath::from_stored(path)?,
                     content: entry.id,
@@ -215,7 +213,7 @@ impl RepoService {
                         (Some(e), Some(rest)) if e.mode.is_tree() => {
                             below.entry(e.id).or_default().push((path, rest));
                         }
-                        (Some(e), None) if !e.mode.is_tree() && e.mode != FileMode::Gitlink => {
+                        (Some(e), None) if e.mode.is_file() => {
                             out.push(HeadFile {
                                 path: path.clone(),
                                 content: e.id,
@@ -263,7 +261,7 @@ impl RepoService {
                     return Ok(None);
                 }
                 at = entry.id;
-            } else if !entry.mode.is_tree() && entry.mode != FileMode::Gitlink {
+            } else if entry.mode.is_file() {
                 let revision = self.meta.revision_at(&self.repo, commit, path).await?;
                 let revision = matching(revision, entry.id, entry.mode);
                 revision.iter().try_for_each(Revision::verify)?;
@@ -307,7 +305,7 @@ impl RepoService {
                 open.push((format!("{path}/"), below));
                 continue;
             }
-            let file = |v: Version| v.filter(|(_, mode)| *mode != FileMode::Gitlink);
+            let file = |v: Version| v.filter(|(_, mode)| mode.is_file());
             let (old, new) = (file(d.old), file(d.new));
             if old.is_none() && new.is_none() {
                 continue;
@@ -319,6 +317,104 @@ impl RepoService {
                 path: RepoPath::from_stored(path)?,
                 old,
                 new,
+            });
+        }
+        Ok((out, false))
+    }
+
+    /// The entry of any kind that `commit` holds at `path`, a folder or a submodule too.
+    pub(super) async fn entry_at(&self, commit: &ObjectId, path: &str) -> Result<Version> {
+        match self.root_of(commit).await? {
+            Some(root) => self.entry_under(root, path, &mut HashMap::new()).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The first of `paths` that `commit` holds a submodule at; each folder is read once.
+    pub(super) async fn link_among(
+        &self,
+        commit: &ObjectId,
+        paths: &[&RepoPath],
+    ) -> Result<Option<RepoPath>> {
+        let Some(root) = self.root_of(commit).await? else {
+            return Ok(None);
+        };
+        let mut read = HashMap::new();
+        for path in paths {
+            let found = self.entry_under(root, path.as_str(), &mut read).await?;
+            if matches!(found, Some((_, FileMode::Gitlink))) {
+                return Ok(Some((*path).clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn entry_under(
+        &self,
+        root: ObjectId,
+        path: &str,
+        read: &mut HashMap<ObjectId, Vec<TreeEntry>>,
+    ) -> Result<Version> {
+        let mut at = (root, FileMode::Tree);
+        for name in path.split('/') {
+            if !at.1.is_tree() {
+                return Ok(None);
+            }
+            let entries = match read.entry(at.0) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(open) => open.insert(self.entries_of(&at.0).await?),
+            };
+            let Some(e) = entries.iter().find(|e| e.name == name.as_bytes()) else {
+                return Ok(None);
+            };
+            at = (e.id, e.mode);
+        }
+        Ok(Some(at))
+    }
+
+    /// The submodules that differ from the tree of `from` (none when `None`) to that of `to`, in path order, at most
+    /// `limit`; the flag says there are more.
+    pub(super) async fn link_diff(
+        &self,
+        from: Option<&ObjectId>,
+        to: &ObjectId,
+        limit: usize,
+    ) -> Result<(Vec<LinkChange>, bool)> {
+        let from = match from {
+            Some(c) => self.root_of(c).await?,
+            None => None,
+        };
+        let to = self.root_of(to).await?;
+        let mut out = Vec::new();
+        let mut open: Vec<(String, VecDeque<Delta>)> = Vec::new();
+        if from != to {
+            open.push((String::new(), self.level(from, to).await?));
+        }
+        while let Some((dir, deltas)) = open.last_mut() {
+            let Some(d) = deltas.pop_front() else {
+                open.pop();
+                continue;
+            };
+            let path = format!("{dir}{}", utf8(&d.name)?);
+            if d.tree {
+                let below = self.level(d.old.map(|o| o.0), d.new.map(|n| n.0)).await?;
+                open.push((format!("{path}/"), below));
+                continue;
+            }
+            let link =
+                |v: Version| v.and_then(|(id, mode)| (mode == FileMode::Gitlink).then_some(id));
+            let (old, new) = (link(d.old), link(d.new));
+            if old == new {
+                continue;
+            }
+            if out.len() >= limit {
+                return Ok((out, true));
+            }
+            out.push(LinkChange {
+                path: RepoPath::from_stored(path)?,
+                old,
+                new,
+                conflict: false,
             });
         }
         Ok((out, false))

@@ -76,7 +76,7 @@ async fn entry(pool: &PgPool, repo: &RepoId, tree: ObjectId, path: &str) -> Resu
         };
         at = (found.mode, found.id);
     }
-    Ok((!at.0.is_tree()).then_some(at))
+    Ok(at.0.is_file().then_some(at))
 }
 
 /// The commit that last changed the file `held` at `at`, or gave it its current exclusive revision: the index's

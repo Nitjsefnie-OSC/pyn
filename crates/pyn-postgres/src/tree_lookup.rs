@@ -46,7 +46,7 @@ pub(crate) async fn files_in(
                     (Some(e), Some(rest)) if e.mode.is_tree() => {
                         below.entry(e.id).or_default().push((path, rest));
                     }
-                    (Some(e), None) if !e.mode.is_tree() => {
+                    (Some(e), None) if e.mode.is_file() => {
                         out.insert(path.clone(), (e.id, e.mode));
                     }
                     _ => {}

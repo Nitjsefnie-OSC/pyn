@@ -212,7 +212,7 @@ pub fn changed_files(
                 continue;
             };
             let file = |e: Option<&TreeEntry>| {
-                let e = e.filter(|e| !e.mode.is_tree())?;
+                let e = e.filter(|e| e.mode.is_file())?;
                 Some((e.mode, e.id))
             };
             let folder = |e: Option<&TreeEntry>| e.filter(|e| e.mode.is_tree()).map(|e| e.id);

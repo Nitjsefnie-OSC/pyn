@@ -1,7 +1,7 @@
 //! Compares the trees of pushed commits. A small push can name the same folder in so many places that the folders to visit
 //! never end, so what one push visits, and what is kept to visit a folder again, is bounded.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -9,7 +9,10 @@ use pyn_object::{FileMode, ObjectId, TreeEntry, cmp_entries};
 
 use super::push::unsupported;
 use crate::error::{PynError, Result};
-use crate::types::{MAX_IMPORT_FOLDERS, MAX_PATH_BYTES, MAX_PUSH_FOLDERS};
+use crate::types::{
+    MAX_IMPORT_CHANGES, MAX_IMPORT_FOLDERS, MAX_PATH_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_FOLDERS,
+    RepoPath,
+};
 
 /// Entries of parsed trees, and differences between trees, kept for the next visit.
 const KEPT: usize = 250_000;
@@ -86,6 +89,9 @@ pub(super) struct TreeWalk {
     root: Option<Pair>,
     path: String,
     open: Vec<Open>,
+    /// The submodules changed by any walk, each with whether the new tree holds one.
+    links: BTreeSet<(String, bool)>,
+    max_links: usize,
 }
 
 impl TreeWalk {
@@ -102,6 +108,12 @@ impl TreeWalk {
             root: None,
             path: String::new(),
             open: Vec::new(),
+            links: BTreeSet::new(),
+            max_links: if import {
+                MAX_IMPORT_CHANGES
+            } else {
+                MAX_PUSH_CHANGES
+            },
         }
     }
 
@@ -135,15 +147,38 @@ impl TreeWalk {
                 self.visit(1)?;
                 return Ok(Some(Found::Folder(pair)));
             }
-            if let Some((id, mode)) = d.new.or(d.old) {
-                if mode == FileMode::Gitlink {
-                    return Err(unsupported(format!("{} is a submodule", self.path)));
+            let link =
+                |v: Version| v.and_then(|(id, mode)| (mode == FileMode::Gitlink).then_some(id));
+            let (old, new) = (link(d.old), link(d.new));
+            if old != new {
+                self.links.insert((self.path.clone(), new.is_some()));
+                if self.links.len() > self.max_links {
+                    return Err(PynError::PushTooLarge(format!(
+                        "a push changes at most {} submodules; this one changes more",
+                        self.max_links
+                    )));
                 }
-                let removed = d.new.is_none();
+            }
+            let file = |v: Version| v.filter(|(_, mode)| mode.is_file());
+            if let Some((id, mode)) = file(d.new).or(file(d.old)) {
+                let removed = file(d.new).is_none();
                 return Ok(Some(Found::File { id, mode, removed }));
             }
         }
         Ok(None)
+    }
+
+    pub fn take_links(&mut self) -> Result<Vec<(RepoPath, bool)>> {
+        std::mem::take(&mut self.links)
+            .into_iter()
+            .map(|(path, present)| {
+                let path = match present {
+                    true => RepoPath::new(path)?,
+                    false => RepoPath::from_stored(path)?,
+                };
+                Ok((path, present))
+            })
+            .collect()
     }
 
     fn visit(&mut self, folders: usize) -> Result<()> {

@@ -34,6 +34,8 @@ type Pointed = (u32, u32);
 
 /// What an import writes and what its admission checks.
 pub(super) struct Judged {
+    /// The submodules the commits change, each with whether one is left there.
+    links: Vec<(RepoPath, bool)>,
     pub commits: Vec<PushedCommit>,
     /// Each merge commit of the branch's own line, with its second parent.
     pub merges: Vec<(ObjectId, ObjectId)>,
@@ -817,7 +819,9 @@ impl Judge<'_> {
                 .map(|((path, _), _)| path.clone())
                 .collect()
         };
+        let links = self.walk.take_links()?;
         Ok(Judged {
+            links,
             merges,
             present: pick(|t, _| t.0),
             removed: pick(|t, _| t.1),
@@ -899,7 +903,8 @@ impl RepoService {
             removed: judged.removed,
             exclusive: judged.exclusive,
             pull: None,
-        };
+        }
+        .linking(judged.links);
         let applied = policy.clone().zip(judged.policy);
         let audit = self.push_audit(
             who,

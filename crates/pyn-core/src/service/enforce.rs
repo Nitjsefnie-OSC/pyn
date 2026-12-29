@@ -34,10 +34,24 @@ pub(super) struct Admission<'a> {
     pub present: Vec<RepoPath>,
     /// Paths the write removes from the branch.
     pub removed: Vec<RepoPath>,
-    /// Exclusive paths whose pointer the write moves.
+    /// Exclusive paths whose pointer the write moves, and the submodules it changes: another's live lock stops it.
     pub exclusive: Vec<RepoPath>,
     /// Only for `WritePath::PullMerge`.
     pub pull: Option<PullReview<'a>>,
+}
+
+impl Admission<'_> {
+    /// Adds the submodules the write changes, each with whether it leaves one there.
+    pub(super) fn linking(mut self, links: impl IntoIterator<Item = (RepoPath, bool)>) -> Self {
+        for (path, present) in links {
+            match present {
+                true => self.present.push(path.clone()),
+                false => self.removed.push(path.clone()),
+            }
+            self.exclusive.push(path);
+        }
+        self
+    }
 }
 
 /// Revisions followed back looking for one written over a file no revision names.

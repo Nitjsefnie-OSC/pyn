@@ -41,6 +41,9 @@ At most 1000 changed paths are listed (`truncated` otherwise), found as [compare
 Text diffs run off the request threads, at most `PYN_MAX_CONCURRENT_MERGES` at a time, and the request counts with the other
 expensive reads ([limits](limits.md)).
 
+[Submodules](commits.md#submodule-entries) are not in `files`: both diffs list each changed one in `submodules` with its
+`path` and the commit ids `old` and `new`, one of them absent where it was added or removed.
+
 ## A commit's changes
 
 `GET /v1/repos/{owner}/{name}/commits/{commit}/diff` shows what one commit changed, without a second request for its parent.

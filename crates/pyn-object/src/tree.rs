@@ -38,6 +38,20 @@ impl FileMode {
     pub fn is_tree(self) -> bool {
         self == Self::Tree
     }
+
+    /// Whether the entry names a blob: neither a folder nor a submodule.
+    pub fn is_file(self) -> bool {
+        !matches!(self, Self::Tree | Self::Gitlink)
+    }
+}
+
+/// A submodule entry's commit id as shown: a SHA-1 id kept in a SHA-256 tree has 12 zero bytes after it (pyn#2926).
+pub fn link_hex(id: &ObjectId) -> String {
+    let mut hex = id.to_hex();
+    if id.algorithm() == Algorithm::Sha256 && id.as_bytes().ends_with(&[0; 12]) {
+        hex.truncate(40);
+    }
+    hex
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,4 +130,20 @@ pub fn parse_tree(algorithm: Algorithm, body: &[u8]) -> Result<Vec<TreeEntry>, E
         return Err(Error::DuplicateName);
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_padded_sha1_id_shows_as_40_hex_digits() {
+        let mut bytes = [0; 32];
+        bytes[..20].fill(0xab);
+        let padded = ObjectId::from_bytes(Algorithm::Sha256, &bytes).unwrap();
+        assert_eq!(link_hex(&padded), "ab".repeat(20));
+        bytes[31] = 1;
+        let whole = ObjectId::from_bytes(Algorithm::Sha256, &bytes).unwrap();
+        assert_eq!(link_hex(&whole), whole.to_hex());
+    }
 }

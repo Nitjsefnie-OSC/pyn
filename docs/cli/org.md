@@ -124,6 +124,8 @@ pyn org audit [OPTIONS] <NAME>
 
 ### Options
 
+- `--request-id <REQUEST_ID>`: Only events this request caused.
+- `--operation-id <OPERATION_ID>`: Only events of this operation: one command, or one action in the web app.
 - `--before <BEFORE>`: Only entries older than this id.
 - `--limit <LIMIT>`: Default: `50`.
 

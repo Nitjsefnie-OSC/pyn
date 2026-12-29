@@ -631,6 +631,24 @@
         "operationId": "admin_audit",
         "parameters": [
           {
+            "name": "request_id",
+            "in": "query",
+            "description": "only events this request caused",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "query",
+            "description": "only events of this user action",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "before",
             "in": "query",
             "description": "events older than this id",
@@ -6880,6 +6898,24 @@
             }
           },
           {
+            "name": "request_id",
+            "in": "query",
+            "description": "only events this request caused",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "query",
+            "description": "only events of this user action",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "before",
             "in": "query",
             "description": "events older than this id",
@@ -10848,6 +10884,24 @@
             "name": "action",
             "in": "query",
             "description": "checkout, release, checkin, delete, restore, force_unlock, member_added, member_removed, role_changed, role_permissions_changed, team_access_set, team_access_removed, token_created, token_revoked, repo_created, repo_updated, repo_storage_cap_changed, repo_deleted, invite_created, invite_revoked, policy_changed, mode_converted or version_stranded",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "description": "only events this request caused",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "query",
+            "description": "only events of this user action",
             "required": false,
             "schema": {
               "type": "string"
@@ -24713,6 +24767,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "operation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user action the event belongs to; see `request_id`."
+          },
           "path": {
             "type": [
               "string",
@@ -24725,6 +24786,13 @@
               "null"
             ],
             "description": "The hash of the preceding event in the same log; absent for the first."
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The request that caused the event. Absent for background work and for events older servers wrote. Not covered\nby `hash`."
           },
           "times": {
             "type": "object",
@@ -26941,6 +27009,20 @@
           "id": {
             "type": "string",
             "description": "Unique per event; a redelivery keeps it."
+          },
+          "operation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user action that caused the event; absent for background work."
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The request that caused the event; absent for background work."
           },
           "server": {
             "type": "string",

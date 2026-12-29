@@ -300,6 +300,8 @@ fn an_event_from_before_acting_admin_still_verifies_against_its_frozen_hash() {
         previous: None,
         hash: "4faf45d2108cab101ce1e890a016c314cfde33485307de1eace154d4e0edef8a".into(),
         hash_version: None,
+        request_id: None,
+        operation_id: None,
     };
     assert!(e.verify(&scope).is_ok());
     e.acting_admin = Some(UserId::new("bob"));
@@ -328,6 +330,8 @@ fn an_event_with_named_times_verifies_against_its_frozen_v3_hash() {
         previous: None,
         hash: "301790ac764932125ec69f766e5469541bd5f9bc732b2ec1142e46e22b10dc7d".into(),
         hash_version: None,
+        request_id: None,
+        operation_id: None,
     };
     assert!(e.verify(&scope).is_ok());
     e.times.clear();
@@ -349,6 +353,8 @@ fn an_unknown_audit_version_is_rejected_not_inferred() {
         previous: None,
         hash: "4faf45d2108cab101ce1e890a016c314cfde33485307de1eace154d4e0edef8a".into(),
         hash_version: Some(1),
+        request_id: None,
+        operation_id: None,
     };
     assert!(e.verify(&scope).is_ok());
     for version in [0, 2, 3, 4] {

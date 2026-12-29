@@ -1445,6 +1445,8 @@ pub(crate) fn audit_entry_dto(e: pyn_core::AuditEvent, with_path: bool) -> api::
         times: e.times,
         hash: e.hash,
         previous: e.previous,
+        request_id: e.request_id,
+        operation_id: e.operation_id,
     }
 }
 
@@ -3177,11 +3179,23 @@ async fn get_policy(
     }))
 }
 
+/// An id to filter an audit log by; only a well formed one can match.
+pub(crate) fn id_filter(name: &str, id: Option<String>) -> Result<Option<String>, PynError> {
+    match id {
+        Some(id) if !observe::well_formed(&id) => Err(PynError::InvalidRequest(format!(
+            "{name} is 1 to 128 visible ASCII characters"
+        ))),
+        id => Ok(id),
+    }
+}
+
 #[derive(Deserialize)]
 struct AuditQueryParams {
     path: Option<String>,
     actor: Option<String>,
     action: Option<String>,
+    request_id: Option<String>,
+    operation_id: Option<String>,
     before: Option<i64>,
     limit: Option<usize>,
 }
@@ -3190,6 +3204,8 @@ struct AuditQueryParams {
     params(RepoAddress, ("path" = Option<String>, Query, description = "only events for this path"),
            ("actor" = Option<String>, Query, description = "only events by this user"),
            ("action" = Option<String>, Query, description = "checkout, release, checkin, delete, restore, force_unlock, member_added, member_removed, role_changed, role_permissions_changed, team_access_set, team_access_removed, token_created, token_revoked, repo_created, repo_updated, repo_storage_cap_changed, repo_deleted, invite_created, invite_revoked, policy_changed, mode_converted or version_stranded"),
+           ("request_id" = Option<String>, Query, description = "only events this request caused"),
+           ("operation_id" = Option<String>, Query, description = "only events of this user action"),
            ("before" = Option<i64>, Query, description = "events older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 500")),
     responses((status = 200, body = api::AuditPage), (status = 403, body = api::ErrorBody, description = "needs view_audit")))]
@@ -3203,6 +3219,8 @@ async fn audit(
         path: q.path.map(RepoPath::from_stored).transpose()?,
         actor: q.actor.map(pyn_core::UserId::new),
         action: q.action.map(|a| a.parse::<AuditAction>()).transpose()?,
+        request_id: id_filter("request_id", q.request_id)?,
+        operation_id: id_filter("operation_id", q.operation_id)?,
         before: q.before,
         limit: limit + 1,
         ..AuditQuery::default()

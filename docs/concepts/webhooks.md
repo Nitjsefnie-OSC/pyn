@@ -219,6 +219,7 @@ Every request carries `Content-Type: application/json` and:
 | `Pyn-Delivery` | The delivery id; the same on every retry. |
 | `Pyn-Event` | The event type. |
 | `Pyn-Server` | The server's public URL, as in the event's `server` field. |
+| `Pyn-Request-Id`, `Pyn-Operation-Id` | The event's `request_id` and `operation_id`, when it has them. The signature covers the body fields, not these headers. |
 
 A receiver ignores any signature label it does not know: another scheme can be added beside `v1` under a new label.
 Verify by recomputing the HMAC over the raw body for any `v1`, comparing in constant time, and rejecting a `t` more than

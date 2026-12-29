@@ -816,6 +816,10 @@ pub struct Event {
     pub server: String,
     /// The envelope version, `1` today.
     pub version: u32,
+    /// The request that caused the event; absent for background work.
+    pub request_id: Option<String>,
+    /// The user action that caused the event; absent for background work.
+    pub operation_id: Option<String>,
     /// The payload for `type`.
     #[schema(value_type = Object)]
     pub data: EventData,
@@ -834,6 +838,8 @@ impl Event {
             created_at,
             server: server.into(),
             version: EVENT_VERSION,
+            request_id: None,
+            operation_id: None,
             data,
         }
     }
@@ -847,6 +853,10 @@ struct Wire {
     created_at: DateTime<Utc>,
     server: String,
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_id: Option<String>,
     data: Value,
 }
 
@@ -858,6 +868,8 @@ impl Serialize for Event {
             created_at: self.created_at,
             server: self.server.clone(),
             version: self.version,
+            request_id: self.request_id.clone(),
+            operation_id: self.operation_id.clone(),
             data: self.data.to_value().map_err(serde::ser::Error::custom)?,
         }
         .serialize(serializer)
@@ -875,6 +887,8 @@ impl<'de> Deserialize<'de> for Event {
             created_at: wire.created_at,
             server: wire.server,
             version: wire.version,
+            request_id: wire.request_id,
+            operation_id: wire.operation_id,
             data,
         })
     }

@@ -237,9 +237,9 @@ impl Drop for ReservationGuard {
         };
         let (meta, repo) = (self.meta.clone(), self.repo.clone());
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
+            rt.spawn(crate::correlation::carry(async move {
                 let _ = meta.release_upload(&repo, hold).await;
-            });
+            }));
         }
     }
 }
@@ -276,9 +276,9 @@ impl Drop for FailedOnDrop {
         }
         let (meta, repo) = (self.meta.clone(), self.repo.clone());
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
+            rt.spawn(crate::correlation::carry(async move {
                 let _ = meta.record_failed_upload(&repo, bytes).await;
-            });
+            }));
         }
     }
 }

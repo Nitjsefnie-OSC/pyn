@@ -78,7 +78,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`org list`](org.md#pyn-org-list) | `pyn org list` | List the organizations you belong to. |
 | [`org show`](org.md#pyn-org-show) | `pyn org show <NAME>` | Show an organization, and its members if you belong to it. |
 | [`org delete`](org.md#pyn-org-delete) | `pyn org delete [--yes] <NAME>` | Delete an organization that owns no repositories. Its audit log is kept. |
-| [`org audit`](org.md#pyn-org-audit) | `pyn org audit [--before <BEFORE>] [--limit <LIMIT>] <NAME>` | Show an organization's audit log, newest first (owners only). |
+| [`org audit`](org.md#pyn-org-audit) | `pyn org audit [--request-id <REQUEST_ID>] [--operation-id <OPERATION_ID>] [--before <BEFORE>] [OPTIONS] <NAME>` | Show an organization's audit log, newest first (owners only). |
 | [`org member`](org.md#pyn-org-member) | `pyn org member <COMMAND>` | List and change an organization's members. |
 | [`org member list`](org.md#pyn-org-member-list) | `pyn org member list <ORG>` | List an organization's members. |
 | [`org member add`](org.md#pyn-org-member-add) | `pyn org member add [--role <ROLE>] <ORG> <USER>` | Invite an existing account to an organization (owners only); a server administrator may be able to add directly. |
@@ -329,7 +329,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`policy lint`](policy.md#pyn-policy-lint) | `pyn policy lint [--policy <POLICY>]` | List tracked paths where `lockable` in `.gitattributes` and `exclusive` in `.pyn/pyn.toml` disagree (git repositories). |
 | [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Put files back to the last commit or to an older revision, or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
-| [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
+| [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
 | [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |
 | [`verify`](verify.md) | `pyn verify [-v] [PATH]` | Check that history is intact: every revision's hash and its link to the one before, and the audit log's chain. |
 | [`token`](token.md) | `pyn token <COMMAND>` | Manage your API tokens. |

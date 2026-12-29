@@ -265,11 +265,11 @@ impl Storing {
             .await
             .map_err(|e| PynError::Storage(e.to_string()))?;
         let repo = self.repo.clone();
-        self.tasks.spawn(async move {
+        self.tasks.spawn(crate::observe::follow(async move {
             let stored = store_content(&repo, &frame).await;
             drop(held);
             stored
-        });
+        }));
         Ok(())
     }
 
@@ -590,7 +590,7 @@ pub(crate) async fn fetch_packed(
     let (frames_tx, frames_rx) = mpsc::channel::<Outgoing>(IN_FLIGHT);
     let (body_tx, body_rx) = mpsc::channel(IN_FLIGHT);
     tokio::task::spawn_blocking(move || encode(frames_rx, body_tx));
-    tokio::spawn(async move {
+    tokio::spawn(crate::observe::follow(async move {
         let send = |item: Outgoing| {
             let tx = frames_tx.clone();
             async move { tx.send(item).await.is_ok() }
@@ -650,7 +650,7 @@ pub(crate) async fn fetch_packed(
             tracing::warn!(error = %e, "a packed fetch stopped part way");
             let _ = frames_tx.send(Err(e.to_string())).await;
         }
-    });
+    }));
     let stream = futures_util::stream::unfold(body_rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
     });

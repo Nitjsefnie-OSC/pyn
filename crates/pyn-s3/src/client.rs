@@ -242,6 +242,9 @@ impl Client {
             .header("x-amz-date", &amz_date)
             .header("x-amz-content-sha256", &call.payload_sha256)
             .header("authorization", auth);
+        for (name, id) in pyn_core::correlation::outbound_headers() {
+            req = req.header(name, id);
+        }
         if let Some(r) = &call.range {
             req = req.header("range", r);
         }

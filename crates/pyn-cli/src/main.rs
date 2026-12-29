@@ -826,13 +826,19 @@ enum History {
         /// An action such as checkout (taking a lock), release, restore, force_unlock, member_added, role_changed, token_created or repo_updated.
         #[arg(long)]
         action: Option<String>,
+        /// Only events this request caused.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Only events of this operation: one command, or one action in the web app.
+        #[arg(long)]
+        operation_id: Option<String>,
         /// Show events older than this id.
         #[arg(long)]
         before: Option<i64>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
         /// Instead of the log, list the branch's paths that differ only by case or Unicode form (needs only read access; takes `--json`).
-        #[arg(long, conflicts_with_all = ["path", "actor", "action", "before", "limit"])]
+        #[arg(long, conflicts_with_all = ["path", "actor", "action", "request_id", "operation_id", "before", "limit"])]
         collisions: bool,
     },
     /// Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an
@@ -1246,6 +1252,12 @@ enum OrgCommand {
     /// Show an organization's audit log, newest first (owners only).
     Audit {
         name: String,
+        /// Only events this request caused.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Only events of this operation: one command, or one action in the web app.
+        #[arg(long)]
+        operation_id: Option<String>,
         /// Only entries older than this id.
         #[arg(long)]
         before: Option<i64>,
@@ -1619,6 +1631,38 @@ enum RoleCommand {
         #[arg(long, value_delimiter = ',', required = true)]
         permissions: Vec<String>,
     },
+}
+
+/// The `--request-id` and `--operation-id` filters of an audit log.
+struct IdFilter {
+    request_id: Option<String>,
+    operation_id: Option<String>,
+}
+
+impl IdFilter {
+    fn apply(&self, mut req: transport::Call) -> transport::Call {
+        for (key, value) in [
+            ("request_id", &self.request_id),
+            ("operation_id", &self.operation_id),
+        ] {
+            if let Some(v) = value {
+                req = req.query(&[(key, v)]);
+            }
+        }
+        req
+    }
+
+    /// A server without these filters ignores them; its unfiltered answer is refused rather than shown.
+    fn check(&self, page: &api::AuditPage) -> Result<()> {
+        let matches = |want: &Option<String>, got: &Option<String>| want.is_none() || want == got;
+        let all = page.entries.iter().all(|e| {
+            matches(&self.request_id, &e.request_id) && matches(&self.operation_id, &e.operation_id)
+        });
+        if !all {
+            bail!("this server cannot filter the audit log by id; upgrade the server");
+        }
+        Ok(())
+    }
 }
 
 fn fatal_message(error: &anyhow::Error) -> String {
@@ -4836,6 +4880,8 @@ fn run(cli: Cli) -> Result<()> {
             path,
             actor,
             action,
+            request_id,
+            operation_id,
             before,
             limit,
         }) => {
@@ -4852,7 +4898,13 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(b) = before {
                 req = req.query(&[("before", b)]);
             }
+            let ids = IdFilter {
+                request_id,
+                operation_id,
+            };
+            req = ids.apply(req);
             let page: api::AuditPage = api.send(req)?.json()?;
+            ids.check(&page)?;
             let rows: Vec<Vec<String>> = page
                 .entries
                 .iter()
@@ -6410,6 +6462,8 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
         }
         OrgCommand::Audit {
             name,
+            request_id,
+            operation_id,
             before,
             limit,
         } => {
@@ -6419,7 +6473,13 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
             if let Some(b) = before {
                 req = req.query(&[("before", b)]);
             }
+            let ids = IdFilter {
+                request_id,
+                operation_id,
+            };
+            req = ids.apply(req);
             let page: api::AuditPage = api.send(req)?.json()?;
+            ids.check(&page)?;
             let rows: Vec<Vec<String>> = page
                 .entries
                 .iter()

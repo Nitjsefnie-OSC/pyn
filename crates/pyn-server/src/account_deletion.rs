@@ -46,7 +46,7 @@ pub fn spawn(
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
-            let ok = run_once(&access).await;
+            let ok = crate::observe::job("account_deletion", run_once(&access)).await;
             metrics.job_run("account_deletion", ok);
         }
     }))

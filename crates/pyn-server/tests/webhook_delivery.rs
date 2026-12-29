@@ -120,6 +120,29 @@ async fn only_delivery(rig: &Rig) -> pyn_core::Delivery {
 }
 
 #[tokio::test]
+async fn a_delivery_names_its_events_ids_in_headers_when_they_are_opaque() {
+    let rig = rig(&["whsec_one"], None).await;
+    let body = r#"{"id":"e2","request_id":"alice@example.com","operation_id":"123e4567-e89b-42d3-a456-426614174000"}"#;
+    rig.store
+        .append_event("repository.created", body, t0())
+        .await
+        .unwrap();
+    let sender = Scripted::replying(vec![]);
+    worker(&rig, sender.clone(), None).run_once().await.unwrap();
+
+    let sent = sender.sent();
+    let with = sent.iter().find(|r| r.body == body.as_bytes()).unwrap();
+    assert_eq!(
+        header(with, "Pyn-Operation-Id"),
+        "123e4567-e89b-42d3-a456-426614174000"
+    );
+    let names = |r: &OutgoingRequest| r.headers.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+    assert!(!names(with).contains(&"Pyn-Request-Id"));
+    let without = sent.iter().find(|r| r.body != body.as_bytes()).unwrap();
+    assert!(!names(without).contains(&"Pyn-Operation-Id"));
+}
+
+#[tokio::test]
 async fn a_delivery_is_signed_with_every_active_secret_and_marked_delivered() {
     let rig = rig(&["whsec_one", "whsec_two"], None).await;
     let sender = Scripted::replying(vec![Ok(204)]);

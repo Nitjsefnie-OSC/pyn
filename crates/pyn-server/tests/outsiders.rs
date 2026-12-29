@@ -419,6 +419,9 @@ async fn the_lock_stream_names_nobody_to_an_outsider() {
         .find(|e| e["event"]["type"] == "lock.forced")
         .unwrap();
     assert_eq!(forced["event"]["data"]["actor"], "alice");
+    for id in ["request_id", "operation_id"] {
+        assert!(forced["event"][id].is_string(), "{id}: {forced}");
+    }
     for (who, cred) in w.outsiders() {
         let seen = w.get(&cred, "locks/events?after=0").await;
         assert!(!seen.to_string().contains(HOLDER), "{who}: {seen}");
@@ -426,6 +429,9 @@ async fn the_lock_stream_names_nobody_to_an_outsider() {
         assert_eq!(seen.len(), events.len(), "{who}");
         for (s, m) in seen.iter().zip(events) {
             assert_eq!(s["event"]["type"], m["event"]["type"]);
+            for id in ["request_id", "operation_id"] {
+                assert!(s["event"].get(id).is_none(), "{id} {who}: {s}");
+            }
             let data = &s["event"]["data"];
             assert_eq!(data["path"], m["event"]["data"]["path"]);
             for hidden in ["holder", "actor", "acting_admin"] {

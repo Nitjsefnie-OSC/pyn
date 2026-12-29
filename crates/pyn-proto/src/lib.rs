@@ -2548,6 +2548,13 @@ pub struct AuditEntry {
     pub hash: String,
     /// The hash of the preceding event in the same log; absent for the first.
     pub previous: Option<String>,
+    /// The request that caused the event. Absent for background work and for events older servers wrote. Not covered
+    /// by `hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// The user action the event belongs to; see `request_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 /// The accounts that wrote revisions on a branch, for a history author filter.

@@ -24,19 +24,22 @@ pub fn spawn(
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
-            let stop = || drain.is_draining();
-            let swept = repos.sweep_removals_until(&stop).await;
-            metrics.job_run(
-                "removal_queue",
-                swept.as_ref().is_ok_and(|sweep| sweep.failed == 0),
-            );
-            match swept {
-                Ok(sweep) if sweep.failed > 0 => {
-                    tracing::warn!(pending = sweep.failed, "object removals are still pending");
+            let pass = async {
+                let stop = || drain.is_draining();
+                let swept = repos.sweep_removals_until(&stop).await;
+                metrics.job_run(
+                    "removal_queue",
+                    swept.as_ref().is_ok_and(|sweep| sweep.failed == 0),
+                );
+                match swept {
+                    Ok(sweep) if sweep.failed > 0 => {
+                        tracing::warn!(pending = sweep.failed, "object removals are still pending");
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(error = %e, "object removal pass failed"),
                 }
-                Ok(_) => {}
-                Err(e) => tracing::error!(error = %e, "object removal pass failed"),
-            }
+            };
+            crate::observe::job("removal_queue", pass).await;
         }
     }))
 }

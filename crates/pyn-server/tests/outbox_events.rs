@@ -73,10 +73,17 @@ async fn lifecycle_changes_queue_decodable_events() {
     store.set_admin(&UserId::new("root"), true).await.unwrap();
     let (root, alice) = (who("root"), who("alice"));
 
-    access
-        .register(Registration::new("alice", "correct horse battery"))
-        .await
-        .unwrap();
+    let registering = pyn_core::correlation::Correlation {
+        request_id: Some("free text".into()),
+        operation_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+        outbound: true,
+    };
+    pyn_core::correlation::scope(
+        registering,
+        access.register(Registration::new("alice", "correct horse battery")),
+    )
+    .await
+    .unwrap();
     access.approve_account(&root, &alice.user).await.unwrap();
     access.create_org(&alice, "acme").await.unwrap();
     let repo = repos
@@ -125,6 +132,12 @@ async fn lifecycle_changes_queue_decodable_events() {
         .into_values()
         .collect();
     assert!(events.iter().all(|e| e.server == "https://pyn.example"));
+    assert_eq!(
+        events[0].operation_id.as_deref(),
+        Some("123e4567-e89b-42d3-a456-426614174000")
+    );
+    assert_eq!(events[0].request_id, None);
+    assert!(events[1..].iter().all(|e| e.operation_id.is_none()));
     let data: Vec<EventData> = events.drain(..).map(|e| e.data).collect();
     assert!(
         matches!(&data[0], EventData::AccountCreated(d) if d.user == "alice" && d.pending_approval)

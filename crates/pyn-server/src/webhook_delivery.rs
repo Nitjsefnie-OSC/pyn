@@ -6,10 +6,12 @@ use std::time::Duration as StdDuration;
 use crate::metrics::Metrics;
 use chrono::{DateTime, Duration, Utc};
 use futures_util::StreamExt;
+use pyn_core::correlation::is_opaque;
 use pyn_core::{
     AccessService, Clock, DueDelivery, Jitter, PynError, Result, SecretKey, WebhookStore,
     reveal_secret,
 };
+use tracing::Instrument;
 
 mod addresses;
 mod sender;
@@ -53,6 +55,22 @@ impl WorkerConfig {
     fn claim_size(&self) -> u32 {
         let slots = self.concurrency.max(1).saturating_mul(CLAIMS_PER_SLOT);
         self.batch.min(u32::try_from(slots).unwrap_or(u32::MAX))
+    }
+}
+
+/// The ids an event body carries, kept only in a shape that may be sent on.
+#[derive(Debug, Default, serde::Deserialize)]
+struct EventIds {
+    request_id: Option<String>,
+    operation_id: Option<String>,
+}
+
+impl EventIds {
+    fn of(payload: &str) -> Self {
+        let mut ids: Self = serde_json::from_str(payload).unwrap_or_default();
+        ids.request_id = ids.request_id.filter(|id| is_opaque(id));
+        ids.operation_id = ids.operation_id.filter(|id| is_opaque(id));
+        ids
     }
 }
 
@@ -139,12 +157,28 @@ impl DeliveryWorker {
     }
 
     async fn attempt(&self, due: DueDelivery) -> bool {
+        let ids = EventIds::of(&due.event.payload);
+        let span = tracing::info_span!(
+            "delivery",
+            delivery = %due.delivery.id,
+            request_id = ids.request_id.as_deref(),
+            operation_id = ids.operation_id.as_deref(),
+        );
+        self.attempt_in_span(due).instrument(span).await
+    }
+
+    async fn attempt_in_span(&self, due: DueDelivery) -> bool {
         let id = due.delivery.id.clone();
         let result = match self.build(&due).await {
             Ok(request) => self.sender.send(request).await,
             Err(e) => Err(e.to_string()),
         };
         let now = self.clock.now();
+        tracing::info!(
+            status = result.as_ref().ok().copied(),
+            delivered = matches!(result, Ok(status) if (200..300).contains(&status)),
+            "webhook delivery attempted"
+        );
         let recorded = match result {
             Ok(status) if (200..300).contains(&status) => self
                 .store
@@ -199,7 +233,12 @@ impl DeliveryWorker {
         }
         let body = due.event.payload.clone().into_bytes();
         let signature = signature_header(&keys, self.clock.now().timestamp(), &body);
-        Ok(OutgoingRequest {
+        let ids = EventIds::of(&due.event.payload);
+        let ids = [
+            ("Pyn-Request-Id", ids.request_id),
+            ("Pyn-Operation-Id", ids.operation_id),
+        ];
+        let mut request = OutgoingRequest {
             url: due.subscription.url.clone(),
             headers: vec![
                 ("Pyn-Signature", signature),
@@ -213,7 +252,11 @@ impl DeliveryWorker {
                 ),
             ],
             body,
-        })
+        };
+        request
+            .headers
+            .extend(ids.into_iter().filter_map(|(name, id)| Some((name, id?))));
+        Ok(request)
     }
 
     /// Runs passes on this process until draining starts. Several server copies may each run one: claims are exclusive.

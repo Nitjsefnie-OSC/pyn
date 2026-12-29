@@ -2075,7 +2075,10 @@ impl AccessService {
         };
         let space = Space::Avatars(owner.clone());
         // Spawned so that a dropped request cannot leave the objects behind.
-        let removed = tokio::spawn(async move { objects.delete_root(&space).await }).await;
+        let removed = tokio::spawn(crate::correlation::carry(async move {
+            objects.delete_root(&space).await
+        }))
+        .await;
         if let Err(e) = removed
             .map_err(|e| PynError::Storage(e.to_string()))
             .and_then(|r| r)

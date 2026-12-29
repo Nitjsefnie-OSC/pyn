@@ -69,14 +69,14 @@ pub(crate) async fn download_archive(
         .await?;
     let stem = archive_stem(repo.record.owner.as_str(), &repo.record.name, &at.name);
     let (tx, rx) = mpsc::channel(CHUNKS_AHEAD);
-    tokio::spawn(write_archive(
+    tokio::spawn(crate::observe::follow(write_archive(
         repo.service.clone(),
         at.clone(),
         stem.clone(),
         tx,
         slot,
         slots.stall_limit(),
-    ));
+    )));
     let body = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|chunk| (chunk, rx))
     });

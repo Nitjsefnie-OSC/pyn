@@ -537,6 +537,9 @@ pub struct AuditEvent {
     pub hash: String,
     /// The encoding `hash` uses; `None` for an event stored by a release that recorded none.
     pub hash_version: Option<u32>,
+    /// The request that caused the event, and the user action it belonged to. Not covered by `hash`.
+    pub request_id: Option<String>,
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,6 +674,8 @@ pub struct AuditQuery {
     pub action: Option<AuditAction>,
     /// Any of these actions; no restriction when empty.
     pub actions: Vec<AuditAction>,
+    pub request_id: Option<String>,
+    pub operation_id: Option<String>,
     pub before: Option<i64>,
     pub limit: usize,
 }

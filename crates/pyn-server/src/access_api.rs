@@ -361,7 +361,9 @@ pub(crate) async fn request_password_reset(
         .check_password_reset_request(&req.account, client.as_deref())
         .await?;
     let access = s.access.clone();
-    tokio::spawn(async move { access.send_password_reset(&req.account).await });
+    tokio::spawn(crate::observe::follow(async move {
+        access.send_password_reset(&req.account).await
+    }));
     Ok(StatusCode::ACCEPTED)
 }
 

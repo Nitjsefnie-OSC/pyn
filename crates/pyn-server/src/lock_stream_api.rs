@@ -143,32 +143,35 @@ pub fn spawn_sweep(
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
-            let mut ok = true;
-            match repos.warn_expiring_locks().await {
-                Ok(pass) => ok &= pass.failed == 0,
-                Err(e) => {
-                    tracing::error!(error = %e, "lock expiring sweep failed");
-                    ok = false;
+            let pass = async {
+                let mut ok = true;
+                match repos.warn_expiring_locks().await {
+                    Ok(pass) => ok &= pass.failed == 0,
+                    Err(e) => {
+                        tracing::error!(error = %e, "lock expiring sweep failed");
+                        ok = false;
+                    }
                 }
-            }
-            match repos.sweep_expired_locks().await {
-                Ok(pass) => {
-                    metrics.locks_expired(pass.done);
-                    ok &= pass.failed == 0;
+                match repos.sweep_expired_locks().await {
+                    Ok(pass) => {
+                        metrics.locks_expired(pass.done);
+                        ok &= pass.failed == 0;
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "lock expiry sweep failed");
+                        ok = false;
+                    }
                 }
-                Err(e) => {
-                    tracing::error!(error = %e, "lock expiry sweep failed");
-                    ok = false;
+                match repos.settle_pending_policies().await {
+                    Ok(pass) => ok &= pass.failed == 0,
+                    Err(e) => {
+                        tracing::error!(error = %e, "policy sweep failed");
+                        ok = false;
+                    }
                 }
-            }
-            match repos.settle_pending_policies().await {
-                Ok(pass) => ok &= pass.failed == 0,
-                Err(e) => {
-                    tracing::error!(error = %e, "policy sweep failed");
-                    ok = false;
-                }
-            }
-            metrics.job_run("lock_expiry", ok);
+                metrics.job_run("lock_expiry", ok);
+            };
+            crate::observe::job("lock_expiry", pass).await;
         }
     }))
 }

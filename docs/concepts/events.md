@@ -22,6 +22,7 @@ Every event is one JSON object:
 | `created_at` | When the event happened, RFC 3339 in UTC. |
 | `server` | The server's public base URL: the one recorded at first-run setup, else `PYN_PUBLIC_URL`. |
 | `version` | The envelope version, `1` today. |
+| `request_id`, `operation_id` | The request that caused the event and the user action it was part of ([request and operation ids](../configuration.md#request-and-operation-ids)). Left out for background work, for a value that is not a UUID or 32 hex digits, with `PYN_OUTBOUND_IDS=false`, and in the lock stream for a caller with no role in the repository. |
 | `data` | The payload for `type`, described below. |
 
 ## Event types

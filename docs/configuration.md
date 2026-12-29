@@ -25,6 +25,7 @@ keep needs at least `PYN_DATABASE_URL` (the server does not start without it) an
 | `PYN_ACCESS_LOG` | On unless `false`: one `info` line per request with target `access`; any other value stops the server. `RUST_LOG` must let the `access` target through (`info` does). Requests to `/healthz` (health checks) are never logged |
 | `PYN_ACCESS_LOG_CLIENT` | `true` adds the client address (taken from `X-Forwarded-For` behind a `PYN_TRUSTED_PROXY_ADDRESSES` proxy) and the user agent to the access line; default `false`; any other value stops the server |
 | `PYN_AUDIT_LOG` | `true` also writes each audit event as a log line with target `audit`, so a log collector gets one stream; default `false`; any other value stops the server |
+| `PYN_OUTBOUND_IDS` | `false` keeps [request and operation ids](#request-and-operation-ids) out of webhooks, lock streams and calls to the object store and sign-in provider; default `true`; any other value stops the server |
 | `PYN_ADDR` | Listen address, default `127.0.0.1:7878`; port `0` takes a free port, which the `listening on` log line names |
 | `PYN_TLS_ADDR` | A second listen address that serves the same API over TLS 1.3 only (no TLS 1.2), for a proxy or web app on another machine or network; `PYN_ADDR` stays plain HTTP. Needs `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE`, and must differ from `PYN_ADDR`; unset or empty means no TLS listener. Port `0` takes a free port, named in the `listening with TLS` log line. Key exchange follows the TLS library's defaults, so the hybrid post-quantum group is preferred. See [internal traffic](deployment/compose.md#internal-traffic) |
 | `PYN_TLS_CERT_FILE` | PEM certificate chain (leaf first) the TLS listener presents. The server reads it at start, checks that it matches the key, and again about once a minute: a changed pair is swapped in without a restart, and an unusable one is logged and the previous kept |
@@ -360,3 +361,22 @@ characters). The server uses a well formed value as is. For anything else, or no
 hex request id, and a UUID operation id. Both are returned in the response headers and carried by every log line of the
 request, so a proxy's id can be followed through the server. The request id is also `request_id` in the body of an error
 answer (Git LFS errors have their own shape). For a server error the CLI prints both.
+
+The two ids, their header and field names and the places below are a stable contract: places are only added, and a
+missing id leaves its field out.
+
+| Where | What carries them |
+| --- | --- |
+| Log lines | `span.request_id` and `span.operation_id`, including work the request starts and does not wait for, such as a password reset email (`email send`) |
+| Audit events | `request_id` and `operation_id` on every [audit entry](concepts/access/audit.md#request-and-operation-ids) |
+| Webhooks and lock streams | `request_id` and `operation_id` in the [event](concepts/events.md#envelope), and the `Pyn-Request-Id` and `Pyn-Operation-Id` delivery headers |
+| Calls to the object store and the sign-in provider | `X-Request-Id` and `X-Operation-Id` |
+
+Each periodic job (lock expiry, account deletion, upload and object cleanup, access session expiry) gives every pass
+its own operation id, with `span.job` in its log lines and no request id. Work such a pass does later for an earlier
+action, such as removing an account when its grace period ends, carries the pass's id, not that action's. These ids
+stay on the server.
+
+Only an id shaped like a UUID or 32 hex digits is sent in a webhook or an outbound call, so free text a client put in a
+header never reaches another system. `PYN_OUTBOUND_IDS=false` sends none at all; logs and audit events keep them.
+Events queued before the setting changed still carry theirs.

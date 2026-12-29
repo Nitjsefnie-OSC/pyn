@@ -961,6 +961,8 @@ mod tests {
             times: Default::default(),
             hash: String::new(),
             previous: None,
+            request_id: None,
+            operation_id: None,
         };
         assert_eq!(actor_with_admin(&e), "alice");
         e.acting_admin = Some("root".into());
@@ -1026,6 +1028,8 @@ mod tests {
             times: [("expires_at".to_string(), at)].into(),
             hash: String::new(),
             previous: None,
+            request_id: None,
+            operation_id: None,
         };
         assert_eq!(
             audit_detail(&e),

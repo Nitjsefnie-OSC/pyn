@@ -49,7 +49,8 @@ impl WebhookLimitEvents {
 impl WebhookLimitEvents {
     fn envelope(&self, data: EventData, now: DateTime<Utc>) -> Result<EventDraft> {
         let event_type = data.event_type().to_string();
-        let event = Event::new(pyn_core::webhook::event_id()?, now, self.server(), data);
+        let mut event = Event::new(pyn_core::webhook::event_id()?, now, self.server(), data);
+        (event.request_id, event.operation_id) = pyn_core::correlation::outbound_ids();
         let payload =
             serde_json::to_string(&event).map_err(|e| PynError::Storage(e.to_string()))?;
         Ok(EventDraft {

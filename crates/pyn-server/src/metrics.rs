@@ -500,6 +500,7 @@ impl EmailSender for MeteredEmail {
                 .mail
                 .get_or_create(&label("result", result))
                 .inc();
+            tracing::info!(result, "email send");
         }
         out
     }

@@ -92,6 +92,14 @@ fn unavailable(what: &str, e: impl std::fmt::Display) -> PynError {
     PynError::ExternalProviderUnavailable(format!("{what}: {e}"))
 }
 
+/// The request with the ids of the sign-in that makes it.
+fn correlated(mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    for (name, id) in pyn_core::correlation::outbound_headers() {
+        request = request.header(name, id);
+    }
+    request
+}
+
 fn unreachable_provider(what: &str, e: reqwest::Error) -> PynError {
     if pyn_tls::version_refused(&e) {
         return unavailable(
@@ -182,9 +190,7 @@ impl HttpOidcProvider {
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str, what: &str) -> Result<T> {
-        let response = self
-            .http
-            .get(url)
+        let response = correlated(self.http.get(url))
             .send()
             .await
             .map_err(|e| unreachable_provider(what, e))?;
@@ -319,7 +325,7 @@ impl OidcProvider for HttpOidcProvider {
             ("redirect_uri", e.redirect_uri),
             ("code_verifier", e.code_verifier),
         ];
-        let mut request = self.http.post(&discovery.token_endpoint);
+        let mut request = correlated(self.http.post(&discovery.token_endpoint));
         if use_basic {
             request = request.basic_auth(&self.config.client_id, Some(&self.config.client_secret));
         } else {

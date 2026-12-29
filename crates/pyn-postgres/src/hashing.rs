@@ -93,6 +93,8 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<()> {
                         previous: previous.clone(),
                         hash: String::new(),
                         hash_version: None,
+                        request_id: None,
+                        operation_id: None,
                     };
                     let hash = event.expected_hash(&scope);
                     sqlx::query(

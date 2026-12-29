@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use pyn_core::correlation::{self, Correlation};
 use pyn_core::{
     AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, PynError, RepoPath,
     Result, StoredAction, UserId,
@@ -40,13 +41,15 @@ impl AuditStore for PgMetadataStore {
 
     async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>> {
         let rows = sqlx::query(
-            "SELECT id, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash, hash_version FROM audit_events
+            "SELECT id, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash, hash_version, request_id, operation_id FROM audit_events
              WHERE repo = $1
                AND ($2::text IS NULL OR path = $2)
                AND ($3::text IS NULL OR actor = $3)
                AND ($4::text IS NULL OR action = $4)
                AND ($5::bigint IS NULL OR id < $5)
                AND (cardinality($7::text[]) = 0 OR action = ANY($7))
+               AND ($8::text IS NULL OR request_id = $8)
+               AND ($9::text IS NULL OR operation_id = $9)
              ORDER BY id DESC LIMIT $6",
         )
         .bind(scope.key())
@@ -56,6 +59,8 @@ impl AuditStore for PgMetadataStore {
         .bind(query.before)
         .bind(row_limit(query.limit))
         .bind(query.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>())
+        .bind(&query.request_id)
+        .bind(&query.operation_id)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -71,7 +76,7 @@ impl AuditStore for PgMetadataStore {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            "SELECT id, repo, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash, hash_version
+            "SELECT id, repo, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash, hash_version, request_id, operation_id
              FROM audit_events
              WHERE repo = ANY($1)
                AND ($2::text IS NULL OR path = $2)
@@ -79,6 +84,8 @@ impl AuditStore for PgMetadataStore {
                AND ($4::text IS NULL OR action = $4)
                AND ($5::bigint IS NULL OR id < $5)
                AND (cardinality($7::text[]) = 0 OR action = ANY($7))
+               AND ($8::text IS NULL OR request_id = $8)
+               AND ($9::text IS NULL OR operation_id = $9)
              ORDER BY id DESC LIMIT $6",
         )
         .bind(scopes.iter().map(AuditScope::key).collect::<Vec<_>>())
@@ -88,6 +95,8 @@ impl AuditStore for PgMetadataStore {
         .bind(query.before)
         .bind(row_limit(query.limit))
         .bind(query.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>())
+        .bind(&query.request_id)
+        .bind(&query.operation_id)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -112,6 +121,7 @@ pub(crate) async fn append(
         .execute(&mut **tx)
         .await
         .map_err(db)?;
+    let ids = correlation::current();
     let mut previous: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT hash FROM audit_events WHERE repo = $1 ORDER BY id DESC LIMIT 1",
     )
@@ -130,15 +140,15 @@ pub(crate) async fn append(
         let row = (event, hash.clone(), previous.clone(), version);
         previous = Some(hash);
         if single || batch.len() >= 2_000 {
-            flush(tx, scope, std::mem::take(&mut batch)).await?;
+            flush(tx, scope, ids.as_ref(), std::mem::take(&mut batch)).await?;
         }
         if single {
-            insert_one(tx, scope, &row).await?;
+            insert_one(tx, scope, ids.as_ref(), &row).await?;
         } else {
             batch.push(row);
         }
     }
-    flush(tx, scope, batch).await?;
+    flush(tx, scope, ids.as_ref(), batch).await?;
     Ok(())
 }
 
@@ -147,11 +157,12 @@ type Chained = (NewAuditEvent, String, Option<String>, i32);
 async fn insert_one(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     scope: &AuditScope,
+    ids: Option<&Correlation>,
     (event, hash, previous, version): &Chained,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version, request_id, operation_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(scope.key())
     .bind(event.at)
@@ -165,6 +176,8 @@ async fn insert_one(
     .bind(event.times.keys().cloned().collect::<Vec<_>>())
     .bind(event.times.values().copied().collect::<Vec<_>>())
     .bind(version)
+    .bind(ids.and_then(|c| c.request_id.as_deref()))
+    .bind(ids.map(|c| c.operation_id.as_str()))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -174,14 +187,15 @@ async fn insert_one(
 async fn flush(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     scope: &AuditScope,
+    ids: Option<&Correlation>,
     rows: Vec<Chained>,
 ) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
     sqlx::query(
-        "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
-         SELECT $1, t.at, t.actor, t.action, t.path, t.detail, t.hash, t.previous, t.admin, '{}', '{}', t.version
+        "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version, request_id, operation_id)
+         SELECT $1, t.at, t.actor, t.action, t.path, t.detail, t.hash, t.previous, t.admin, '{}', '{}', t.version, $11, $12
          FROM UNNEST($2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
                      $9::text[], $10::int[]) WITH ORDINALITY AS t(at, actor, action, path, detail, hash, previous, admin, version, n)
          ORDER BY t.n",
@@ -196,6 +210,8 @@ async fn flush(
     .bind(rows.iter().map(|r| r.2.as_deref()).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.0.acting_admin.as_ref().map(UserId::as_str)).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.3).collect::<Vec<_>>())
+    .bind(ids.and_then(|c| c.request_id.as_deref()))
+    .bind(ids.map(|c| c.operation_id.as_str()))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -225,5 +241,7 @@ fn event(r: &PgRow) -> Result<AuditEvent> {
             .get::<Option<i32>, _>("hash_version")
             .map(|v| stored(v, "hash_version"))
             .transpose()?,
+        request_id: r.get("request_id"),
+        operation_id: r.get("operation_id"),
     })
 }

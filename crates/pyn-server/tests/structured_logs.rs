@@ -239,6 +239,52 @@ async fn operation_id_round_trip() {
 }
 
 #[tokio::test]
+async fn audit_entries_are_found_by_the_ids_of_the_request_that_wrote_them() {
+    let app = app(LogConfig::default());
+    let alice = (api::DEV_USER_HEADER, "alice");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/repos")
+                .header("content-type", "application/json")
+                .header(alice.0, alice.1)
+                .header("x-operation-id", "op-create")
+                .body(Body::from(r#"{"name":"demo"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let request = res.headers()["x-request-id"].to_str().unwrap().to_string();
+
+    let entries = async |query: &str| {
+        let res = get(
+            &app,
+            &format!("/v1/repos/alice/demo/audit{query}"),
+            &[alice],
+        )
+        .await;
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        (status, body["entries"].as_array().cloned(), body)
+    };
+    let (_, found, _) = entries("?operation_id=op-create").await;
+    let found = found.unwrap();
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|e| e["request_id"] == request.as_str()));
+    let (_, by_request, _) = entries(&format!("?request_id={request}")).await;
+    assert_eq!(by_request.unwrap().len(), found.len());
+    let (_, none, _) = entries("?operation_id=other").await;
+    assert!(none.unwrap().is_empty());
+    let (status, _, body) = entries("?operation_id=has%20space").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_request");
+}
+
+#[tokio::test]
 async fn unmatched_route_logs_a_fixed_template() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig::default());
@@ -253,6 +299,7 @@ async fn unmatched_route_logs_a_fixed_template() {
 async fn secrets_never_reach_the_log() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: true,
         client: false,
     });
@@ -285,6 +332,7 @@ async fn secrets_never_reach_the_log() {
 async fn client_details_are_opt_in() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: true,
         client: true,
     });
@@ -308,6 +356,7 @@ async fn client_details_are_opt_in() {
 async fn access_log_can_be_turned_off() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: false,
         client: false,
     });

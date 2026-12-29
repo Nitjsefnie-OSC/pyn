@@ -36,6 +36,14 @@ struct World {
     objects: Arc<MemoryObjectStore>,
 }
 
+fn ids() -> crate::correlation::Correlation {
+    crate::correlation::Correlation {
+        request_id: None,
+        operation_id: "op".into(),
+        outbound: false,
+    }
+}
+
 async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
     world_with(meta, access_store, hooks, Rules::empty()).await
 }
@@ -1645,11 +1653,18 @@ pub async fn a_fork_that_cannot_be_undone_keeps_its_objects(
 
     for (busy, left) in [(3, 0), (11, 1)] {
         hooked.busy_deletes.store(busy, SeqCst);
-        let made = w
+        hooked.deleted_under.lock().unwrap().clear();
+        let fork = w
             .repos
-            .fork(&alice, "alice", "game", &alice.user, Some("copy"), false)
-            .await;
+            .fork(&alice, "alice", "game", &alice.user, Some("copy"), false);
+        let made = crate::correlation::scope(ids(), fork).await;
         assert!(matches!(made, Err(PynError::ObjectMissing(_))), "{made:?}");
+        let under = hooked.deleted_under.lock().unwrap().clone();
+        assert!(!under.is_empty());
+        assert!(
+            under.iter().all(|o| o.as_deref() == Some("op")),
+            "{under:?}"
+        );
         let copy = meta.find_repo(&alice.user, "copy").await.unwrap();
         assert_eq!(
             usize::from(copy.is_some()),
@@ -1688,8 +1703,18 @@ pub async fn a_deletion_lands_with_its_audit_entry_or_not_at_all(
     assert_eq!(logged(&w, &game.id).await, before);
     mend().await;
 
-    w.repos.delete(&alice, &game).await.unwrap();
+    crate::correlation::scope(ids(), w.repos.delete(&alice, &game))
+        .await
+        .unwrap();
     assert!(meta.get_repo(&game.id).await.unwrap().is_none());
+    let query = AuditQuery {
+        operation_id: Some("op".into()),
+        limit: 100,
+        ..Default::default()
+    };
+    let scope = AuditScope::Repo(game.id.clone());
+    let under = w.audit.list(&scope, &query).await.unwrap();
+    assert_eq!(under.len(), 1, "the deletion keeps the caller's ids");
     let mut after = logged(&w, &game.id).await;
     assert_eq!(after.remove(0), AuditAction::RepoDeleted);
     assert_eq!(after, before);
@@ -2165,4 +2190,26 @@ pub async fn a_webhook_created_meanwhile_counts_against_the_cap(
         "{err}"
     );
     assert_eq!(hooks.count_subscriptions(&scope).await.unwrap(), 1);
+}
+
+/// The deletion's audit entry is written by a task of its own, and still carries the caller's ids.
+pub async fn a_deletion_keeps_the_callers_ids(meta: Store, access_store: Access, hooks: Webhooks) {
+    let w = world(meta, access_store.clone(), hooks).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let game = w
+        .repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await
+        .unwrap();
+    crate::correlation::scope(ids(), w.repos.delete(&alice, &game))
+        .await
+        .unwrap();
+    let query = AuditQuery {
+        operation_id: Some("op".into()),
+        limit: 100,
+        ..Default::default()
+    };
+    let scope = AuditScope::Repo(game.id);
+    assert_eq!(w.audit.list(&scope, &query).await.unwrap().len(), 1);
 }

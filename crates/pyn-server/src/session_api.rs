@@ -456,11 +456,11 @@ pub(crate) async fn revoke_all_sessions(
     let access = s.access.clone();
     let cookie = session_cookie(&headers).map(str::to_string);
     // Its own task, so a client that goes away does not stop it part way.
-    let done = tokio::spawn(async move {
+    let done = tokio::spawn(crate::observe::follow(async move {
         access
             .revoke_all_sessions(&who, cookie.as_deref(), req.include_tokens)
             .await
-    })
+    }))
     .await
     .map_err(|e| PynError::Storage(format!("revoking did not finish: {e}")))??;
     Ok(Json(api::SessionsRevoked {

@@ -290,12 +290,16 @@ pub(crate) async fn revoke_admin(
 
 #[derive(Deserialize)]
 pub(crate) struct AuditParams {
+    request_id: Option<String>,
+    operation_id: Option<String>,
     before: Option<i64>,
     limit: Option<usize>,
 }
 
 #[utoipa::path(get, tag = "Administration", summary = "List the server audit log", path = "/v1/admin/audit", operation_id = "admin_audit",
-    params(("before" = Option<i64>, Query, description = "events older than this id"),
+    params(("request_id" = Option<String>, Query, description = "only events this request caused"),
+           ("operation_id" = Option<String>, Query, description = "only events of this user action"),
+           ("before" = Option<i64>, Query, description = "events older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 500")),
     responses((status = 200, body = api::AuditPage, description = "account, administrator and setup events"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required: service credentials cannot read the log")))]
@@ -306,6 +310,8 @@ pub(crate) async fn audit(
 ) -> ApiResult<Json<api::AuditPage>> {
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let query = AuditQuery {
+        request_id: crate::id_filter("request_id", q.request_id)?,
+        operation_id: crate::id_filter("operation_id", q.operation_id)?,
         before: q.before,
         limit: limit + 1,
         ..Default::default()

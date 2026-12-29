@@ -343,6 +343,11 @@ pub fn parse_logging(c: &mut Collector) -> Logging {
                 "PYN_ACCESS_LOG_CLIENT",
                 strict_flag("PYN_ACCESS_LOG_CLIENT", false),
             ),
+            outbound_ids: c.or_default(
+                "PYN_OUTBOUND_IDS",
+                strict_flag("PYN_OUTBOUND_IDS", true),
+                true,
+            ),
         },
         audit: c.or("PYN_AUDIT_LOG", strict_flag("PYN_AUDIT_LOG", false)),
     }

@@ -164,12 +164,12 @@ pub(crate) async fn patch(
     let (reader, len) = upload(&headers, body)?;
     // Detached, so a client that disconnects mid-body still has what arrived recorded.
     let service = repo.service.clone();
-    let task = tokio::spawn(async move {
+    let task = tokio::spawn(crate::observe::follow(async move {
         let _permit = permit;
         service
             .lfs_tus_append(&who.user, &oid, offset, reader, len, MAX_OBJECT_BYTES)
             .await
-    });
+    }));
     let appended = match task.await {
         Ok(Ok(appended)) => appended,
         Ok(Err(e)) => return Ok(refuse(e)),

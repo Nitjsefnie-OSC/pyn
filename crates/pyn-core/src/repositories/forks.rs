@@ -122,31 +122,35 @@ impl Repositories {
         let (meta, access, objects) =
             (self.meta.clone(), self.access.clone(), self.objects.clone());
         let (source, fork, actor) = (source.clone(), fork.clone(), actor.clone());
-        tokio::spawn(async move {
-            let scopes = async {
-                let from =
-                    RepoScope::new(access.account_id(&source.owner).await?, source.id.clone());
-                let to = RepoScope::new(access.account_id(&fork.owner).await?, fork.id.clone());
-                Ok::<_, PynError>((from, to))
-            }
-            .await;
-            let (copied, to) = match scopes {
-                Ok((from, to)) => (
-                    copy_fork_objects(meta.as_ref(), objects.as_ref(), &from, &to, &fork.id).await,
-                    Some(to),
-                ),
-                Err(e) => (Err(e), None),
-            };
-            // A fork that stays registered keeps the objects it has.
-            if copied.is_err()
-                && super::undo_create(&meta, &access, &fork, &actor).await
-                && let Some(to) = &to
-            {
-                let _ = access.queue_removal(&Removal::Repo(to.clone())).await;
-                let _ = objects.delete_repo(to).await;
-            }
-            copied
-        })
+        tokio::spawn(
+            crate::correlation::carry(async move {
+                let scopes = async {
+                    let from =
+                        RepoScope::new(access.account_id(&source.owner).await?, source.id.clone());
+                    let to = RepoScope::new(access.account_id(&fork.owner).await?, fork.id.clone());
+                    Ok::<_, PynError>((from, to))
+                }
+                .await;
+                let (copied, to) = match scopes {
+                    Ok((from, to)) => (
+                        copy_fork_objects(meta.as_ref(), objects.as_ref(), &from, &to, &fork.id)
+                            .await,
+                        Some(to),
+                    ),
+                    Err(e) => (Err(e), None),
+                };
+                // A fork that stays registered keeps the objects it has.
+                if copied.is_err()
+                    && super::undo_create(&meta, &access, &fork, &actor).await
+                    && let Some(to) = &to
+                {
+                    let _ = access.queue_removal(&Removal::Repo(to.clone())).await;
+                    let _ = objects.delete_repo(to).await;
+                }
+                copied
+            })
+            .instrument(tracing::Span::current()),
+        )
         .await
         .map_err(|e| PynError::Storage(e.to_string()))?
     }

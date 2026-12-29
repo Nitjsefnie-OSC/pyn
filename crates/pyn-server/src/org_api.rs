@@ -100,6 +100,8 @@ pub(crate) async fn delete_org(
 
 #[derive(Deserialize)]
 pub(crate) struct OrgAuditParams {
+    request_id: Option<String>,
+    operation_id: Option<String>,
     before: Option<i64>,
     limit: Option<usize>,
 }
@@ -112,6 +114,8 @@ pub(crate) struct OrgAuditVerifyParams {
 
 #[utoipa::path(get, tag = "Organizations", summary = "List an organization's audit log", path = "/v1/orgs/{org}/audit",
     params(("org" = String, Path, description = "the organization's name"),
+           ("request_id" = Option<String>, Query, description = "only events this request caused"),
+           ("operation_id" = Option<String>, Query, description = "only events of this user action"),
            ("before" = Option<i64>, Query, description = "events older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 500")),
     responses((status = 200, body = api::AuditPage, description = "organization events (created, deleted, member added, removed or changed), newest first"),
@@ -125,6 +129,8 @@ pub(crate) async fn org_audit(
 ) -> ApiResult<Json<api::AuditPage>> {
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let query = AuditQuery {
+        request_id: crate::id_filter("request_id", q.request_id)?,
+        operation_id: crate::id_filter("operation_id", q.operation_id)?,
         before: q.before,
         limit: limit + 1,
         ..Default::default()

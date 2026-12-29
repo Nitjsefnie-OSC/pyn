@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use tracing::Instrument as _;
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -1612,7 +1613,7 @@ impl Repositories {
             .queue_removal(&Removal::Repo(scope.clone()))
             .await?;
         // Spawned so that a dropped request cannot leave the objects behind or the deletion out of the log.
-        let logged = tokio::spawn(async move {
+        let logged = tokio::spawn(crate::correlation::carry(async move {
             let removed = meta
                 .delete_repo_with_events(&id, &[deleted], in_store.then_some(&entry))
                 .await?;
@@ -1629,7 +1630,7 @@ impl Repositories {
                 tracing::warn!(repo = %id, error = %e, "the deleted repository's objects could not be removed; it will be retried");
             }
             Ok::<_, PynError>(logged)
-        })
+        }).instrument(tracing::Span::current()))
         .await
         .map_err(|e| PynError::Storage(e.to_string()))??;
         self.services.locked().remove(&record.id);

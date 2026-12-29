@@ -8179,6 +8179,7 @@ impl AuditStore for MemoryAuditStore {
             .map(|(_, e)| e.hash.clone());
         let hash = event.hash(scope, previous.as_deref());
         let hash_version = Some(event.hash_version());
+        let ids = crate::correlation::current();
         events.push((
             key,
             AuditEvent {
@@ -8193,6 +8194,8 @@ impl AuditStore for MemoryAuditStore {
                 previous,
                 hash,
                 hash_version,
+                request_id: ids.as_ref().and_then(|c| c.request_id.clone()),
+                operation_id: ids.map(|c| c.operation_id),
             },
         ));
         Ok(())
@@ -8234,6 +8237,14 @@ impl AuditStore for MemoryAuditStore {
                         .is_none_or(|p| e.path.as_ref() == Some(p))
                     && query.actor.as_ref().is_none_or(|a| &e.actor == a)
                     && query.action.is_none_or(|a| e.action == a)
+                    && query
+                        .request_id
+                        .as_ref()
+                        .is_none_or(|id| e.request_id.as_ref() == Some(id))
+                    && query
+                        .operation_id
+                        .as_ref()
+                        .is_none_or(|id| e.operation_id.as_ref() == Some(id))
                     && (query.actions.is_empty() || query.actions.iter().any(|a| e.action == *a))
             })
             .map(|(r, e)| (AuditScope::from_key(r), e.clone()))

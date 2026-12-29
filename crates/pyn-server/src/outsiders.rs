@@ -43,6 +43,9 @@ impl Hide for api::RecentActivity {
 
 impl Hide for api::Event {
     fn hide_people(&mut self) {
+        // The ids join an event to one person's other work.
+        self.request_id = None;
+        self.operation_id = None;
         match &mut self.data {
             api::EventData::LockAcquired(d) => {
                 d.holder = None;

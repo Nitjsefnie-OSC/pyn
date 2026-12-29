@@ -1,6 +1,7 @@
 //! Structured logging: the log format, request and operation ids, the access log and the optional audit log lines.
 
 use std::collections::hash_map::RandomState;
+use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
@@ -14,6 +15,7 @@ use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use http_body::Body as _;
+use pyn_core::correlation::{self, Correlation};
 use pyn_core::{
     AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, RepoPath, Result,
     UserId,
@@ -24,8 +26,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::AppState;
 use crate::client::Client;
 
-pub const REQUEST_ID_HEADER: &str = "x-request-id";
-pub const OPERATION_ID_HEADER: &str = "x-operation-id";
+pub use pyn_core::correlation::{OPERATION_ID_HEADER, REQUEST_ID_HEADER};
 const MAX_REQUEST_ID: usize = 128;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -51,6 +52,8 @@ impl FromStr for LogFormat {
 pub struct LogConfig {
     pub access: bool,
     pub client: bool,
+    /// Whether webhooks and outbound calls carry the request and operation ids.
+    pub outbound_ids: bool,
 }
 
 impl Default for LogConfig {
@@ -58,6 +61,7 @@ impl Default for LogConfig {
         Self {
             access: true,
             client: false,
+            outbound_ids: true,
         }
     }
 }
@@ -81,7 +85,7 @@ where
 }
 
 /// Visible ASCII only, bounded, so a caller cannot smuggle control characters into the logs.
-fn well_formed(id: &str) -> bool {
+pub(crate) fn well_formed(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_REQUEST_ID && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
@@ -124,12 +128,28 @@ fn supplied_id(request: &Request, header: &str) -> Option<String> {
 
 tokio::task_local! {
     static ACCOUNT: Arc<OnceLock<String>>;
-    static REQUEST_ID: String;
 }
 
 /// The id of the request in flight, for its error body.
 pub(crate) fn request_id() -> Option<String> {
-    REQUEST_ID.try_with(Clone::clone).ok()
+    correlation::current().and_then(|c| c.request_id)
+}
+
+/// Runs one pass of a periodic job under its own operation id, so its log lines and audit events share it.
+pub(crate) async fn job<F: Future>(job: &'static str, work: F) -> F::Output {
+    let operation_id = generate_operation_id();
+    let span = tracing::info_span!("job", job, %operation_id);
+    let ids = Correlation {
+        request_id: None,
+        operation_id,
+        outbound: false,
+    };
+    correlation::scope(ids, work).instrument(span).await
+}
+
+/// `work` under the ids and log span of its caller, for a task the request does not wait for.
+pub(crate) fn follow<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    correlation::carry(work).instrument(tracing::Span::current())
 }
 
 /// Records the signed-in account for the access log of the request in flight.
@@ -195,8 +215,12 @@ pub(crate) async fn request_log(
     let span = tracing::info_span!("request", request_id = %id, operation_id = %operation);
     let slot = Arc::new(OnceLock::new());
     let started = Instant::now();
-    let mut response = REQUEST_ID
-        .scope(id.clone(), ACCOUNT.scope(slot.clone(), next.run(request)))
+    let ids = Correlation {
+        request_id: Some(id.clone()),
+        operation_id: operation.clone(),
+        outbound: config.outbound_ids,
+    };
+    let mut response = correlation::scope(ids, ACCOUNT.scope(slot.clone(), next.run(request)))
         .instrument(span.clone())
         .await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

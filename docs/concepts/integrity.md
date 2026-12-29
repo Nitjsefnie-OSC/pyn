@@ -117,6 +117,9 @@ including the older ones whose `detail` text holds a time. The stored `acting_ad
 `acting_admin` in the API) and times (`audit_events.time_names` and `time_values`, `times` in the API) are covered:
 removing, adding or changing either makes verification fail.
 
+An entry's `request_id` and `operation_id` are in no encoding: they help find entries, and changing them does not
+show in verification.
+
 Which encoding an event uses is stored with it (`audit_events.hash_version` in PostgreSQL: `1`, `2` or `3`; not in the
 API). Events that existed before the column were given the version their fields call for, and no hash changed. A server
 rolled back to an earlier release does not write the column; an event without a version is read by the rule above (times:

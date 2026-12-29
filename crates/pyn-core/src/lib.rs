@@ -26,6 +26,7 @@ pub mod commit_record;
     reason = "test support behind a feature, never in a runtime build"
 )]
 pub mod contract;
+pub mod correlation;
 pub mod deletion;
 pub mod device_proof;
 pub mod email;

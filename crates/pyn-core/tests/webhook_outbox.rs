@@ -167,3 +167,9 @@ async fn only_unencrypted_rows_are_encrypted_and_once() {
     let (_, access, hooks) = memory();
     pyn_core::contract::only_unencrypted_rows_are_encrypted_and_once(access, hooks).await;
 }
+
+#[tokio::test]
+async fn a_deletion_keeps_the_callers_ids() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_deletion_keeps_the_callers_ids(meta, access, hooks).await;
+}

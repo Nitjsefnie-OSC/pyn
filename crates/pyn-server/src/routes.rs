@@ -1845,6 +1845,11 @@ fn table() -> Vec<Entry> {
             Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::remove_issue_label,
         ),
+        get(
+            "/v1/repos/{owner}/{name}/assignees",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::issue_assignee_candidates,
+        ),
         put(
             "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
             Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),

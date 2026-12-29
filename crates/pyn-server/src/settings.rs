@@ -978,6 +978,7 @@ impl Settings {
                 limit_defaults.service_per_credential,
             ),
             archive_per_caller: rate("PYN_RATE_ARCHIVE_CALLER", limit_defaults.archive_per_caller),
+            search_per_caller: rate("PYN_RATE_SEARCH_CALLER", limit_defaults.search_per_caller),
             issues_per_outsider: rate(
                 "PYN_RATE_ISSUES_OUTSIDER",
                 limit_defaults.issues_per_outsider,

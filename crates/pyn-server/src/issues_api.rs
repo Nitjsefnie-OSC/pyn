@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use pyn_core::issue::{
     CloseReason, Issue, IssueCaller, IssueComment, IssueEdit, IssueEvent, IssueFilter,
     IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
-    MilestoneCursor, MilestoneEdit, MilestoneFilter, NewLabel,
+    MilestoneCursor, MilestoneEdit, MilestoneFilter, NewLabel, SearchQuery,
 };
 use pyn_core::repositories::OpenRepo;
 use pyn_core::service::OpenIssue;
@@ -16,7 +16,9 @@ use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::client::Client;
 use crate::pulls_api::{Idents, idents, who};
+use crate::self_service_api::public_identity;
 use crate::{ApiResult, AppState, RepoAddress};
 
 async fn caller(
@@ -172,6 +174,7 @@ pub(crate) struct ListQuery {
     assignee: Option<String>,
     label: Option<String>,
     milestone: Option<String>,
+    q: Option<String>,
     before: Option<u64>,
     limit: Option<usize>,
 }
@@ -185,7 +188,7 @@ pub(crate) struct PageQuery {
 /// List issues
 ///
 /// Readable without credentials when the repository is public. Internal issues are listed and counted only for people
-/// with a role.
+/// with a role, and internal comments are searched only for them.
 #[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues",
     params(RepoAddress,
            ("state" = Option<String>, Query, description = "open or closed; both if omitted"),
@@ -194,15 +197,27 @@ pub(crate) struct PageQuery {
            ("assignee" = Option<String>, Query, description = "only issues assigned to this account"),
            ("label" = Option<String>, Query, description = "only issues with the label of this name"),
            ("milestone" = Option<String>, Query, description = "a milestone's number, `none`, or `*` for any"),
+           ("q" = Option<String>, Query, description = "words to find in titles, descriptions and comments: `\"a phrase\"`, `or`, `-excluded`; best matches first; at most 256 characters and 16 words"),
            ("before" = Option<u64>, Query, description = "the `next_before` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::IssuePage),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state, type or milestone")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state, type or milestone, or a search too long"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: searched too often; Retry-After says how many seconds to wait")))]
 pub(crate) async fn list_issues(
     State(s): State<AppState>,
     reader: RepoReader,
+    Client(client): Client,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<api::IssuePage>> {
+    let search =
+        q.q.as_deref()
+            .map(SearchQuery::parse)
+            .transpose()?
+            .flatten();
+    if search.is_some() {
+        let user = reader.identity.as_ref().map(|i| &i.user);
+        s.access.limit_search(user, client.as_deref()).await?;
+    }
     let (repo, caller) = reading(&s, reader).await?;
     let label = match &q.label {
         Some(name) => {
@@ -229,6 +244,7 @@ pub(crate) async fn list_issues(
             .as_deref()
             .map(MilestoneFilter::parse)
             .transpose()?,
+        search,
     };
     let (issues, total, limit) = repo
         .service
@@ -242,6 +258,49 @@ pub(crate) async fn list_issues(
         issues: issues.iter().map(|i| summary_dto(i, &ids)).collect(),
         next_before,
         total,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AssigneeQuery {
+    q: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+/// Who can be assigned to issues
+///
+/// For people who may assign: the `checkin` permission here, and `issues` write on a token.
+#[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/assignees",
+    params(RepoAddress,
+           ("q" = Option<String>, Query, description = "keeps accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters"),
+           ("after" = Option<String>, Query, description = "return accounts after this account name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, never with an email address, role or hidden field"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a search over 64 characters"),
+              (status = 403, body = api::ErrorBody, description = "without the checkin permission, or a token without issues write")))]
+pub(crate) async fn issue_assignee_candidates(
+    State(s): State<AppState>,
+    r: RepoCaller,
+    Query(q): Query<AssigneeQuery>,
+) -> ApiResult<Json<api::IssueAssigneeCandidates>> {
+    let (repo, caller) = writing(&s, r).await?;
+    repo.service.require_assigner(&caller)?;
+    let (found, next_after) = s
+        .access
+        .assignable_accounts(
+            &repo.record.id,
+            q.q.as_deref(),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
+    Ok(Json(api::IssueAssigneeCandidates {
+        assignees: found
+            .into_iter()
+            .map(|(user, profile)| public_identity(&user, profile))
+            .collect(),
+        next_after,
     }))
 }
 

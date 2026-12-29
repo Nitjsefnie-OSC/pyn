@@ -22,7 +22,7 @@ const PAGE: usize = 100;
 
 #[derive(Subcommand)]
 pub enum IssueCommand {
-    /// List issues, newest first.
+    /// List issues, newest first, or best matches first with `--search`.
     List {
         /// `open` (the default), `closed` or `all`.
         #[arg(short, long, default_value = "open")]
@@ -42,6 +42,9 @@ pub enum IssueCommand {
         /// Only issues in this milestone (number or title), `none` or `*` for any.
         #[arg(short, long)]
         milestone: Option<String>,
+        /// Words to find in titles, descriptions and comments; best matches come first.
+        #[arg(short = 'S', long)]
+        search: Option<String>,
         /// The most issues to list.
         #[arg(short = 'L', long, default_value_t = 30)]
         limit: usize,
@@ -359,7 +362,7 @@ fn every<P: DeserializeOwned, T>(
 fn list(
     api: &Api,
     state: &str,
-    filters: [(&'static str, Option<String>); 5],
+    filters: [(&'static str, Option<String>); 6],
     limit: usize,
 ) -> Result<()> {
     let mut query: Vec<(&str, String)> = Vec::new();
@@ -601,6 +604,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             label,
             issue_type,
             milestone,
+            search,
             limit,
         } => {
             let filters = [
@@ -609,6 +613,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 ("label", label),
                 ("type", issue_type),
                 ("milestone", milestone),
+                ("q", search),
             ];
             list(api, &state, filters, limit)?;
         }

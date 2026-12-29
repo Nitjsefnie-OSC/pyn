@@ -106,6 +106,32 @@ fn a_list_follows_pages_up_to_its_limit() {
 }
 
 #[test]
+fn a_list_is_searched_along_with_its_other_filters() {
+    let env = start();
+    let home = env.dir("home");
+    for (title, body) in [("quiet", "a crash here"), ("Crash", ""), ("other", "")] {
+        env.ok(
+            &home,
+            "alice",
+            &["issue", "create", "-t", title, "-b", body],
+        );
+    }
+    let found = |args: &[&str]| {
+        let args = [&["issue", "list", "--json"], args].concat();
+        let v = json(&env.ok(&home, "alice", &args));
+        let issues = v["issues"].as_array().unwrap();
+        issues
+            .iter()
+            .map(|i| i["number"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(&["--search", "crash"]), [2, 1]);
+    assert_eq!(found(&["-S", "crash -here", "-L", "1"]), [2]);
+    env.ok(&home, "alice", &["issue", "close", "2"]);
+    assert_eq!(found(&["-S", "crash"]), [1]);
+}
+
+#[test]
 fn issues_and_labels_are_versioned_json() {
     let env = start();
     let home = env.dir("home");

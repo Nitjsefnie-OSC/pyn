@@ -621,7 +621,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `PATCH /v1/orgs/{org}/members/{user}` | change a role `{role}` (owners; `409 last_org_owner`) |
 | `DELETE /v1/orgs/{org}/members/{user}` | remove a member, or leave (owners, or the member; `409 last_org_owner`) |
 | `GET /v1/orgs/{org}/audit` | the organization's audit log (owners; `?before=`, `?limit=`) |
-| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it) and `can_delete`, the delete rule's answer for this caller and credential |
+| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it), `can_delete`, the delete rule's answer for this caller and credential, and `outsider`, true when you hold no role and read only because the repository is public (a member with the `read` role has the same `permissions`) |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,renew,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `GET /v1/owners/{owner}/locks`, `POST /v1/owners/{owner}/force-unlock` | locks across an owner's repositories, filtered and paged, and their forced removal; see [across an owner's repositories](README.md#across-an-owners-repositories) |

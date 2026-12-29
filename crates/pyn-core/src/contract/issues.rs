@@ -6,7 +6,7 @@ use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
     IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType, IssueViewer,
     IssueVisibility, LabelEdit, MilestoneEdit, MilestoneFilter, NewIssue, NewIssueComment,
-    NewLabel, NewMilestone,
+    NewLabel, NewMilestone, SearchQuery,
 };
 use crate::service::OpenPull;
 use crate::{AccountDeletion, PynError, RenameOutcome, RepoId, UserId};
@@ -1117,4 +1117,104 @@ pub async fn an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue(store:
     issues.delete_milestone(&repo, 2).await.unwrap();
     let kept = issues.get_issue(&repo, 1, Team).await.unwrap().unwrap();
     assert_eq!(kept.milestone, Option::None);
+}
+
+fn search(q: &str) -> IssueFilter {
+    IssueFilter {
+        search: SearchQuery::parse(q).unwrap(),
+        ..Default::default()
+    }
+}
+
+async fn text_issue(
+    issues: &dyn IssueStore,
+    title: &str,
+    body: &str,
+    visibility: IssueVisibility,
+) -> u64 {
+    let mut new = new_issue(title, visibility);
+    new.body = body.into();
+    issues.create_issue(&repo(), new).await.unwrap().number
+}
+
+pub async fn an_issue_search_reads_titles_bodies_and_comments_best_first(store: Store) {
+    let h = harness(store);
+    let issues = h.store.issues();
+    text_issue(issues, "Crash on start", "seen in src/main.rs", Public).await;
+    text_issue(issues, "Slow sync", "it can crash on large files", Public).await;
+    text_issue(issues, "Docs", "nothing here", Public).await;
+    comment(issues, 3, "a Crash, on-start too", Public, 1).await;
+    text_issue(issues, "Crashes", "snake_case Überraschung", Public).await;
+
+    for (q, expected) in [
+        // Title before body before comment, then newest.
+        ("crash", &[1, 2, 3][..]),
+        ("CRASH start", &[1, 3]),
+        ("\"on start\"", &[1, 3]),
+        ("\"start on\"", &[]),
+        ("main.rs", &[1]),
+        ("case überraschung", &[4]),
+        ("crash -start", &[2]),
+        ("sync or docs", &[3, 2]),
+        ("docs crash", &[3]),
+        ("-crash", &[4]),
+        ("??", &[]),
+    ] {
+        assert_eq!(numbers(issues, search(q), Team).await, expected, "{q}");
+    }
+
+    let mut filter = search("crash");
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let page = issues
+            .list_issues(&repo(), &filter, Team, before, 1)
+            .await
+            .unwrap();
+        let Some(last) = page.last() else { break };
+        before = Some(last.number);
+        pages.push(last.number);
+    }
+    assert_eq!(pages, [1, 2, 3]);
+
+    filter.state = Some(IssueState::Closed);
+    assert!(numbers(issues, filter.clone(), Team).await.is_empty());
+    issues
+        .set_issue_state(
+            &repo(),
+            2,
+            IssueStateChange::Close(CloseReason::Completed),
+            by(&user("alice")),
+            at(2),
+            Team,
+        )
+        .await
+        .unwrap();
+    assert_eq!(numbers(issues, filter, Team).await, [2]);
+}
+
+pub async fn an_issue_search_finds_nothing_the_viewer_cannot_read(store: Store) {
+    let h = harness(store);
+    let issues = h.store.issues();
+    text_issue(issues, "secret plan", "walrus", Internal).await;
+    text_issue(issues, "Public", "text", Public).await;
+    let hidden = comment(issues, 2, "walrus inside", Internal, 1).await;
+
+    for q in ["walrus", "secret", "inside or plan"] {
+        assert!(numbers(issues, search(q), Outsider).await.is_empty(), "{q}");
+    }
+    assert_eq!(numbers(issues, search("walrus"), Team).await, [1, 2]);
+    // An exclusion reads only what the viewer can.
+    assert_eq!(numbers(issues, search("-walrus"), Outsider).await, [2]);
+    let past_hidden = issues
+        .list_issues(&repo(), &search("text"), Outsider, Some(1), 10)
+        .await
+        .unwrap();
+    assert!(past_hidden.is_empty());
+
+    issues
+        .delete_issue_comment(&repo(), 2, hidden.id, by(&user("alice")), at(2), Team)
+        .await
+        .unwrap();
+    assert_eq!(numbers(issues, search("walrus"), Team).await, [1]);
 }

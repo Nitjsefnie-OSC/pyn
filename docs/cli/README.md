@@ -145,7 +145,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
 | [`issue`](issue.md) | `pyn issue <COMMAND>` | Open, discuss and close a repository's issues. |
-| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR>] [-a <ASSIGNEE>] [-l <LABEL>] [--type <TYPE>] [OPTIONS]` | List issues, newest first. |
+| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR>] [-a <ASSIGNEE>] [-l <LABEL>] [--type <TYPE>] [OPTIONS]` | List issues, newest first, or best matches first with `--search`. |
 | [`issue view`](issue.md#pyn-issue-view) | `pyn issue view <NUMBER>` | Show an issue: its state, labels, assignees, milestone, description, comments and timeline. |
 | [`issue create`](issue.md#pyn-issue-create) | `pyn issue create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [--internal] [OPTIONS]` | Open an issue. |
 | [`issue edit`](issue.md#pyn-issue-edit) | `pyn issue edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [OPTIONS] <NUMBER>` | Change an issue's text, type, visibility, labels, assignees or milestone. |

@@ -168,10 +168,19 @@ pub struct Issue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueAssigneeCandidates {
+    /// Accounts that can be assigned, ordered by name.
+    pub assignees: Vec<PublicIdentity>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct IssuePage {
-    /// Newest first.
+    /// Newest first; with a search, best matches first.
     pub issues: Vec<IssueSummary>,
-    /// Pass as `before` to fetch the next, older page; null on the last page.
+    /// Pass as `before` to fetch the next page; null on the last page.
     #[schema(required = true)]
     pub next_before: Option<u64>,
     /// The matching issues the caller can read, across every page.

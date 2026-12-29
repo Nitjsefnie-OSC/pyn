@@ -7,13 +7,13 @@ use pyn_core::issue::{
     IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType,
     IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
     MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
-    REPO_LABELS_MAX, REPO_MILESTONES_MAX,
+    REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, SearchTerm,
 };
 use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo};
+use super::{PgMetadataStore, QUERY_CANCELED, UNIQUE_VIOLATION, db, hold_repo};
 use crate::num::{key, row_limit, stored};
 use crate::numbers::next_number;
 
@@ -95,6 +95,131 @@ macro_rules! issue_filter {
                       AND ($9::bigint IS NULL OR s.milestone = $9))) "
         )
     };
+}
+
+/// Bounds the statements of a search, keeping a shorter server bound, and gives its hashed sets room.
+async fn bound_search(conn: &mut PgConnection) -> Result<()> {
+    sqlx::query(
+        "SELECT set_config(name, CASE name
+                WHEN 'statement_timeout' THEN LEAST(NULLIF(setting::bigint, 0), 5000)
+                ELSE GREATEST(setting::bigint, 32768) END::text, true)
+         FROM pg_settings WHERE name IN ('statement_timeout', 'work_mem')",
+    )
+    .execute(conn)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// A search that ran out of time is the request's to narrow, not a busy server.
+fn search_error(e: sqlx::Error, searching: bool) -> PynError {
+    match &e {
+        sqlx::Error::Database(d) if searching && d.code().as_deref() == Some(QUERY_CANCELED) => {
+            tracing::warn!(error = %e, "an issue search ran out of time");
+            PynError::InvalidRequest(
+                "the search took too long; search for fewer or less common words".into(),
+            )
+        }
+        _ => db(e),
+    }
+}
+
+/// A search as SQL over `issues i`, its phrases bound from `$10` on.
+struct SearchSql {
+    phrases: Vec<String>,
+    condition: String,
+    /// `SearchQuery::rank`: the title carries weight `A`.
+    rank: String,
+}
+
+impl SearchSql {
+    fn new(query: Option<&SearchQuery>) -> Self {
+        let mut phrases: Vec<String> = Vec::new();
+        let Some(query) = query else {
+            return Self {
+                phrases,
+                condition: "TRUE".into(),
+                rank: "0::int".into(),
+            };
+        };
+        let mut param = |term: &SearchTerm| {
+            let phrase = format!("\"{}\"", term.phrase());
+            let at = phrases
+                .iter()
+                .position(|p| *p == phrase)
+                .unwrap_or_else(|| {
+                    phrases.push(phrase);
+                    phrases.len() - 1
+                });
+            format!("websearch_to_tsquery('simple', ${})", at + 10)
+        };
+        let groups: Vec<String> = query
+            .any
+            .iter()
+            .map(|group| {
+                let terms: Vec<String> = group
+                    .iter()
+                    .map(|term| {
+                        let is = if term.negated { "IS NOT TRUE" } else { "IS TRUE" };
+                        let t = param(term);
+                        // `IS` keeps the planner from joining the terms to each other.
+                        format!(
+                            "(i.number IN (SELECT s.number FROM issues s WHERE s.repo = $1 AND s.search @@ {t}
+                              UNION ALL SELECT c.number FROM issue_comments c
+                              WHERE c.repo = $1 AND c.search @@ {t} AND c.deleted_at IS NULL
+                                AND ($2 OR c.visibility = 'public'))) {is}"
+                        )
+                    })
+                    .collect();
+                format!("({})", terms.join(" AND "))
+            })
+            .collect();
+        let scores: Vec<String> = query
+            .wanted()
+            .into_iter()
+            .map(|term| {
+                let t = param(term);
+                format!(
+                    "CASE WHEN ts_filter(i.search, '{{a}}') @@ {t} THEN 2 WHEN i.search @@ {t} THEN 1 ELSE 0 END"
+                )
+            })
+            .collect();
+        let or = |parts: Vec<String>, sep: &str, none: &str| match parts.is_empty() {
+            true => none.to_string(),
+            false => parts.join(sep),
+        };
+        Self {
+            condition: or(groups, " OR ", "FALSE"),
+            // A bare integer in ORDER BY names a column.
+            rank: or(scores, " + ", "0::int"),
+            phrases,
+        }
+    }
+
+    /// The first parameter after the phrases.
+    fn next_param(&self) -> usize {
+        10 + self.phrases.len()
+    }
+}
+
+/// Binds `$1` to `$9` of `issue_filter!` and the phrases after them.
+macro_rules! bind_filter {
+    ($query:expr, $repo:expr, $filter:expr, $viewer:expr, $search:expr) => {{
+        let mut query = $query
+            .bind($repo.as_str())
+            .bind($viewer == IssueViewer::Team)
+            .bind($filter.state.map(IssueState::as_str))
+            .bind($filter.issue_type.as_ref().map(IssueType::as_str))
+            .bind($filter.author.as_ref().map(UserId::as_str))
+            .bind($filter.assignee.as_ref().map(UserId::as_str))
+            .bind($filter.label.map(key))
+            .bind(milestone_binds($filter.milestone).0)
+            .bind(milestone_binds($filter.milestone).1);
+        for phrase in &$search.phrases {
+            query = query.bind(phrase);
+        }
+        query
+    }};
 }
 
 macro_rules! comment_select {
@@ -500,27 +625,44 @@ impl IssueStore for PgMetadataStore {
         before: Option<u64>,
         limit: usize,
     ) -> Result<Vec<Issue>> {
+        let searching = filter.search.is_some();
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        let rows = sqlx::query(issue_select!(
-            issue_filter!(),
-            "AND ($10::bigint IS NULL OR i.number < $10) ORDER BY i.number DESC LIMIT $11"
-        ))
-        .bind(repo.as_str())
-        .bind(viewer == IssueViewer::Team)
-        .bind(filter.state.map(IssueState::as_str))
-        .bind(filter.issue_type.as_ref().map(IssueType::as_str))
-        .bind(filter.author.as_ref().map(UserId::as_str))
-        .bind(filter.assignee.as_ref().map(UserId::as_str))
-        .bind(filter.label.map(key))
-        .bind(milestone_binds(filter.milestone).0)
-        .bind(milestone_binds(filter.milestone).1)
+        let mut tx = conn.begin().await.map_err(db)?;
+        if searching {
+            bound_search(&mut tx).await?;
+        }
+        let search = SearchSql::new(filter.search.as_ref());
+        let SearchSql {
+            condition, rank, ..
+        } = &search;
+        let (at, max) = (search.next_param(), search.next_param() + 1);
+        let tail = match &filter.search {
+            None => format!(
+                "AND (${at}::bigint IS NULL OR i.number < ${at}) ORDER BY i.number DESC LIMIT ${max}"
+            ),
+            Some(_) => format!(
+                "AND ({condition})
+                 AND (${at}::bigint IS NULL OR ({rank}, i.number) < (SELECT {rank}, i.number FROM issues i
+                      WHERE i.repo = $1 AND i.number = ${at} AND ($2 OR i.visibility = 'public')))
+                 ORDER BY {rank} DESC, i.number DESC LIMIT ${max}"
+            ),
+        };
+        let sql = format!("{}{tail}", issue_select!(issue_filter!()));
+        let rows = bind_filter!(
+            sqlx::query(AssertSqlSafe(sql)),
+            repo,
+            filter,
+            viewer,
+            search
+        )
         .bind(before.map(key))
         .bind(row_limit(limit))
-        .fetch_all(&mut *conn)
+        .fetch_all(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(|e| search_error(e, searching))?;
         let mut issues = rows.iter().map(issue_from).collect::<Result<Vec<_>>>()?;
-        fill(&mut conn, repo, &mut issues).await?;
+        fill(&mut tx, repo, &mut issues).await?;
+        tx.commit().await.map_err(db)?;
         Ok(issues)
     }
 
@@ -530,22 +672,32 @@ impl IssueStore for PgMetadataStore {
         filter: &IssueFilter,
         viewer: IssueViewer,
     ) -> Result<u64> {
-        let n: i64 = sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM issues i WHERE i.repo = $1 AND ($2 OR i.visibility = 'public') ",
-            issue_filter!()
-        ))
-        .bind(repo.as_str())
-        .bind(viewer == IssueViewer::Team)
-        .bind(filter.state.map(IssueState::as_str))
-        .bind(filter.issue_type.as_ref().map(IssueType::as_str))
-        .bind(filter.author.as_ref().map(UserId::as_str))
-        .bind(filter.assignee.as_ref().map(UserId::as_str))
-        .bind(filter.label.map(key))
-        .bind(milestone_binds(filter.milestone).0)
-        .bind(milestone_binds(filter.milestone).1)
-        .fetch_one(&self.pool)
+        let searching = filter.search.is_some();
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let mut tx = conn.begin().await.map_err(db)?;
+        if searching {
+            bound_search(&mut tx).await?;
+        }
+        let search = SearchSql::new(filter.search.as_ref());
+        let sql = format!(
+            "{}AND ({})",
+            concat!(
+                "SELECT count(*) FROM issues i WHERE i.repo = $1 AND ($2 OR i.visibility = 'public') ",
+                issue_filter!()
+            ),
+            search.condition
+        );
+        let n: i64 = bind_filter!(
+            sqlx::query_scalar(AssertSqlSafe(sql)),
+            repo,
+            filter,
+            viewer,
+            search
+        )
+        .fetch_one(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(|e| search_error(e, searching))?;
+        tx.commit().await.map_err(db)?;
         stored(n, "issues")
     }
 

@@ -587,6 +587,20 @@ async fn no_public_read_of_the_repository_names_the_lock_holder_to_an_outsider()
 }
 
 #[tokio::test]
+async fn the_permissions_answer_tells_a_reader_from_an_account_with_no_role() {
+    let w = world().await;
+    let role = json!({"role": "reader"});
+    let member = format!("{REPO}/members/carol");
+    let carol = async || {
+        let me = w.get(&w.carol, "me").await;
+        (me["permissions"].clone(), me["outsider"].clone())
+    };
+    assert_eq!(carol().await, (json!(["read"]), json!(true)));
+    ok(&w.app, &w.alice, Method::PUT, &member, Some(role)).await;
+    assert_eq!(carol().await, (json!(["read"]), json!(false)));
+}
+
+#[tokio::test]
 async fn an_account_with_no_role_fetches_a_public_repository_but_cannot_write_or_lock() {
     let w = world().await;
     let fetched = ok(

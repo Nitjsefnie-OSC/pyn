@@ -24,6 +24,10 @@ pub const REPO_MILESTONES_MAX: usize = 1000;
 pub const MILESTONE_TITLE_MAX: usize = 256;
 /// Bytes in a milestone description.
 pub const MILESTONE_DESCRIPTION_MAX: usize = 4096;
+/// Characters in an issue search.
+pub const ISSUE_SEARCH_MAX: usize = 256;
+/// Words and phrases in an issue search.
+pub const ISSUE_SEARCH_TERMS_MAX: usize = 16;
 
 /// Who may open issues and comment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -556,6 +560,120 @@ pub struct IssueFilter {
     pub assignee: Option<UserId>,
     pub label: Option<u64>,
     pub milestone: Option<MilestoneFilter>,
+    /// Orders the list by `SearchQuery::rank`, then newest first.
+    pub search: Option<SearchQuery>,
+}
+
+/// A word or quoted phrase of a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchTerm {
+    /// Lowercase words that must be adjacent.
+    pub words: Vec<String>,
+    pub negated: bool,
+}
+
+impl SearchTerm {
+    pub fn phrase(&self) -> String {
+        self.words.join(" ")
+    }
+
+    /// Whether the words are adjacent in `text`, itself split by `search_words`.
+    pub fn found_in(&self, text: &[String]) -> bool {
+        text.windows(self.words.len()).any(|w| w == self.words)
+    }
+}
+
+/// The words a search compares: runs of letters and digits, lowercased.
+pub fn search_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Web search syntax: every term is required, `or` separates alternatives, `"..."` is a phrase, `-` excludes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// Alternatives, each a list of terms that must all hold; empty matches nothing.
+    pub any: Vec<Vec<SearchTerm>>,
+}
+
+impl SearchQuery {
+    /// `None` for a blank search.
+    pub fn parse(q: &str) -> Result<Option<Self>> {
+        if q.chars().count() > ISSUE_SEARCH_MAX {
+            return Err(PynError::InvalidRequest(format!(
+                "a search is at most {ISSUE_SEARCH_MAX} characters"
+            )));
+        }
+        if q.trim().is_empty() {
+            return Ok(None);
+        }
+        let mut any = vec![Vec::new()];
+        let mut rest = q.trim_start();
+        while !rest.is_empty() {
+            let negated = rest.starts_with('-');
+            rest = rest.trim_start_matches('-');
+            let (token, quoted, tail) = match rest.strip_prefix('"') {
+                Some(open) => {
+                    let (token, tail) = open.split_once('"').unwrap_or((open, ""));
+                    (token, true, tail)
+                }
+                None => {
+                    let end = rest
+                        .find(|c: char| c.is_whitespace() || c == '"')
+                        .unwrap_or(rest.len());
+                    (&rest[..end], false, &rest[end..])
+                }
+            };
+            rest = tail.trim_start();
+            if !quoted && !negated && token.eq_ignore_ascii_case("or") {
+                any.push(Vec::new());
+                continue;
+            }
+            let words = search_words(token);
+            if let Some(group) = any.last_mut()
+                && !words.is_empty()
+            {
+                group.push(SearchTerm { words, negated });
+            }
+        }
+        any.retain(|group| !group.is_empty());
+        if any.iter().map(Vec::len).sum::<usize>() > ISSUE_SEARCH_TERMS_MAX {
+            return Err(PynError::InvalidRequest(format!(
+                "a search is at most {ISSUE_SEARCH_TERMS_MAX} words and phrases"
+            )));
+        }
+        Ok(Some(Self { any }))
+    }
+
+    /// The terms that are searched for, not excluded, each once.
+    pub fn wanted(&self) -> Vec<&SearchTerm> {
+        let mut terms: Vec<&SearchTerm> = Vec::new();
+        for term in self.any.iter().flatten().filter(|t| !t.negated) {
+            if !terms.contains(&term) {
+                terms.push(term);
+            }
+        }
+        terms
+    }
+
+    /// Whether an issue matches, `held` saying whether any of its readable text holds a term.
+    pub fn matches(&self, held: impl Fn(&SearchTerm) -> bool) -> bool {
+        self.any
+            .iter()
+            .any(|group| group.iter().all(|t| held(t) != t.negated))
+    }
+
+    /// Per wanted term, 2 in the title and 1 in the body; comments add nothing.
+    pub fn rank(&self, title: &[String], body: &[String]) -> u32 {
+        let score = |t: &SearchTerm| match (t.found_in(title), t.found_in(body)) {
+            (true, _) => 2,
+            (_, true) => 1,
+            _ => 0,
+        };
+        self.wanted().into_iter().map(score).sum()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -672,7 +790,8 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Option<Issue>>;
 
-    /// Newest first, the numbers below `before` when given.
+    /// Newest first, the numbers below `before` when given. A search orders by rank first, and `before` is then the
+    /// last issue of the previous page: the list goes on after it, and is empty if `viewer` cannot see it.
     async fn list_issues(
         &self,
         repo: &RepoId,
@@ -873,4 +992,36 @@ pub trait IssueStore: Send + Sync {
         now: DateTime<Utc>,
         viewer: IssueViewer,
     ) -> Result<Issue>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(q: &str) -> Vec<Vec<(String, bool)>> {
+        let query = SearchQuery::parse(q).unwrap().unwrap();
+        let term = |t: &SearchTerm| (t.phrase(), t.negated);
+        query
+            .any
+            .iter()
+            .map(|g| g.iter().map(term).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_search_is_read_as_web_search_syntax() {
+        let w = |s: &str| (s.to_string(), false);
+        let not = |s: &str| (s.to_string(), true);
+        assert_eq!(
+            read("Crash -\"on start\" or src/main.rs"),
+            [vec![w("crash"), not("on start")], vec![w("src main rs")]]
+        );
+        assert_eq!(
+            read("\"or\" \"open quote"),
+            [vec![w("or"), w("open quote")]]
+        );
+        assert_eq!(read("or -- ??"), Vec::<Vec<(String, bool)>>::new());
+        assert_eq!(SearchQuery::parse("  ").unwrap(), None);
+        assert!(SearchQuery::parse(&"a".repeat(ISSUE_SEARCH_MAX + 1)).is_err());
+    }
 }

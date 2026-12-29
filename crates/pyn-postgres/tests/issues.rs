@@ -5,8 +5,9 @@ use std::sync::Arc;
 use chrono::Utc;
 use pyn_core::issue::{
     IssueFilter, IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel, NewMilestone,
+    SearchQuery,
 };
-use pyn_core::{Actor, MetadataStore, RepoId, UserId};
+use pyn_core::{Actor, MetadataStore, PynError, RepoId, UserId};
 use pyn_postgres::{PgMetadataStore, REPO_KEYED};
 
 async fn store() -> PgMetadataStore {
@@ -223,4 +224,81 @@ async fn a_name_the_previous_release_gave_out_again_takes_nothing_over() {
         .count_issues(&repo, &by_assignee, IssueViewer::Team)
         .await;
     assert_eq!(found.unwrap(), 1);
+}
+
+/// Every issue and comment holds every word, so each term of a search matches every row.
+async fn common_words(store: &PgMetadataStore, issues: u32) {
+    let words: Vec<String> = (1..=16).map(|n| format!("w{n}")).collect();
+    let words = words.join(" ");
+    run(
+        store,
+        &format!(
+            "INSERT INTO issues (repo, number, title, body, state, visibility, author, created_at, updated_at)
+             SELECT 'game', n, '{words}', 'text ' || n, 'open', 'public', 'alice', now(), now()
+             FROM generate_series(1, {issues}) n"
+        ),
+    )
+    .await;
+    run(
+        store,
+        &format!(
+            "INSERT INTO issue_comments (repo, number, body, visibility, author, created_at)
+             SELECT 'game', n, '{words}', 'public', 'alice', now()
+             FROM generate_series(1, {issues}) n, generate_series(1, 2)"
+        ),
+    )
+    .await;
+    run(store, "ANALYZE issues").await;
+    run(store, "ANALYZE issue_comments").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_search_of_many_common_words_stays_quick() {
+    let store = store().await;
+    common_words(&store, 20_000).await;
+    let repo = RepoId::new("game");
+    let q = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 -absent";
+    let filter = IssueFilter {
+        search: SearchQuery::parse(q).unwrap(),
+        ..IssueFilter::default()
+    };
+    let issues = store.issues();
+    let started = std::time::Instant::now();
+    let total = issues
+        .count_issues(&repo, &filter, IssueViewer::Outsider)
+        .await
+        .unwrap();
+    let page = issues
+        .list_issues(&repo, &filter, IssueViewer::Outsider, Some(100), 50)
+        .await
+        .unwrap();
+    eprintln!("search took {:?}", started.elapsed());
+    assert_eq!(total, 20_000);
+    assert_eq!(page.len(), 50);
+    assert_eq!(page[0].number, 99);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_search_that_runs_too_long_says_so() {
+    let store = store().await;
+    issue(&store).await;
+    let mut held = store.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE issue_comments IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let filter = IssueFilter {
+        search: SearchQuery::parse("t").unwrap(),
+        ..IssueFilter::default()
+    };
+    let refused = store
+        .issues()
+        .count_issues(&RepoId::new("game"), &filter, IssueViewer::Team)
+        .await;
+    assert!(
+        matches!(&refused, Err(PynError::InvalidRequest(m)) if m.contains("took too long")),
+        "{refused:?}"
+    );
 }

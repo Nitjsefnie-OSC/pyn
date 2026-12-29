@@ -4,6 +4,7 @@ use chrono::Duration;
 
 use super::*;
 use crate::issue::{IssueCaller, IssueHost, IssueRights, IssueWrite};
+use crate::profile::{OwnerProfile, Profile};
 
 const ISSUE_WINDOW: Duration = Duration::hours(1);
 
@@ -46,6 +47,45 @@ impl AccessService {
             rights: IssueRights::of(&role),
             may_write,
         })
+    }
+
+    /// Active accounts that can be assigned (any role), after the name `after`; `query` is a prefix of the account or
+    /// visible display name. The caller checks that the asker may assign.
+    pub async fn assignable_accounts(
+        &self,
+        repo: &RepoId,
+        query: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(UserId, Profile)>, Option<String>)> {
+        let query = profile::search_term(query)?;
+        let names: Vec<UserId> = self.role_holders(repo).await?.into_keys().collect();
+        let profiles = self.store.owner_profiles(&names).await?;
+        let matches = |text: &str| {
+            query
+                .as_deref()
+                .is_none_or(|q| text.to_lowercase().starts_with(q))
+        };
+        let found = names
+            .into_iter()
+            .zip(profiles)
+            .filter_map(|(user, found)| match found? {
+                (a, OwnerProfile::User(p)) if a.status() == AccountStatus::Active => {
+                    Some((user, p.public_view()))
+                }
+                _ => None,
+            })
+            .filter(|(user, p)| {
+                after.is_none_or(|a| user.as_str() > a)
+                    && (matches(user.as_str())
+                        || p.fields.display_name.as_deref().is_some_and(matches))
+            })
+            .collect();
+        Ok(crate::paging::cut(
+            found,
+            limit,
+            |(u, _): &(UserId, Profile)| u.to_string(),
+        ))
     }
 }
 

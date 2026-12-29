@@ -4609,6 +4609,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_changes_are_recorded_in_the_timeline);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_are_filtered_and_labels_are_unique);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_search_reads_titles_bodies_and_comments_best_first);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_search_finds_nothing_the_viewer_cannot_read);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_openers_and_the_caps_hold);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestones_number_apart_and_keep_titles_unique);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestone_counts_and_filters_hide_internal_issues);

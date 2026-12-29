@@ -478,6 +478,7 @@ struct RepoAddress {
         issues_api::remove_issue_label,
         issues_api::add_issue_assignee,
         issues_api::remove_issue_assignee,
+        issues_api::issue_assignee_candidates,
         issues_api::list_issue_labels,
         issues_api::create_issue_label,
         issues_api::update_issue_label,

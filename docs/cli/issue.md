@@ -28,7 +28,7 @@ pyn issue [OPTIONS] <COMMAND>
 
 ## pyn issue list
 
-List issues, newest first.
+List issues, newest first, or best matches first with `--search`.
 
 ### Usage
 
@@ -44,6 +44,7 @@ pyn issue list [OPTIONS]
 - `-l, --label <LABEL>`: Only issues with this label.
 - `--type <TYPE>`: Only `epic`, `issue`, `task` or `bug`.
 - `-m, --milestone <MILESTONE>`: Only issues in this milestone (number or title), `none` or `*` for any.
+- `-S, --search <SEARCH>`: Words to find in titles, descriptions and comments; best matches come first.
 - `-L, --limit <LIMIT>`: The most issues to list. Default: `30`.
 
 ## pyn issue view

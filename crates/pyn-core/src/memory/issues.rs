@@ -8,7 +8,7 @@ use crate::issue::{
     IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore,
     IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
     MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
-    REPO_LABELS_MAX, REPO_MILESTONES_MAX,
+    REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
 };
 use crate::sync::Locked;
 
@@ -108,6 +108,35 @@ impl IssueData {
     }
 }
 
+/// Title then body, as one text: a phrase may run from one into the other.
+fn issue_words(i: &Issue) -> Vec<String> {
+    let mut words = search_words(&i.title);
+    words.extend(search_words(&i.body));
+    words
+}
+
+fn rank_key(query: &SearchQuery, i: &Issue) -> (u32, u64) {
+    let rank = query.rank(&search_words(&i.title), &search_words(&i.body));
+    (rank, i.number)
+}
+
+impl IssueData {
+    fn search_matches(&self, query: &SearchQuery, issue: &Issue, viewer: IssueViewer) -> bool {
+        let mut texts = vec![issue_words(issue)];
+        texts.extend(
+            self.comments
+                .iter()
+                .filter(|c| {
+                    c.comment.number == issue.number
+                        && !c.deleted
+                        && viewer.sees(c.comment.visibility)
+                })
+                .map(|c| search_words(&c.comment.body)),
+        );
+        query.matches(|term| texts.iter().any(|text| term.found_in(text)))
+    }
+}
+
 impl State {
     fn issue_view(&self, data: &IssueData, row: &Issue, viewer: IssueViewer) -> Issue {
         let number = row.number;
@@ -168,7 +197,8 @@ impl State {
         let Some(data) = self.issues.get(repo) else {
             return Vec::new();
         };
-        data.issues
+        let mut found: Vec<Issue> = data
+            .issues
             .values()
             .rev()
             .filter(|row| viewer.sees(row.visibility))
@@ -195,8 +225,16 @@ impl State {
                             MilestoneFilter::Number(n) => held == Some(n),
                         }
                     })
+                    && filter
+                        .search
+                        .as_ref()
+                        .is_none_or(|q| data.search_matches(q, i, viewer))
             })
-            .collect()
+            .collect();
+        if let Some(query) = &filter.search {
+            found.sort_by_cached_key(|i| std::cmp::Reverse(rank_key(query, i)));
+        }
+        found
     }
 
     /// The row of an issue `viewer` can see, to write.
@@ -355,8 +393,19 @@ impl IssueStore for MemoryMetadataStore {
         before: Option<u64>,
         limit: usize,
     ) -> Result<Vec<Issue>> {
-        let mut out = self.state.locked().matching(repo, filter, viewer);
-        out.retain(|i| before.is_none_or(|b| i.number < b));
+        let state = self.state.locked();
+        let mut out = state.matching(repo, filter, viewer);
+        match (&filter.search, before) {
+            (_, None) => {}
+            (None, Some(b)) => out.retain(|i| i.number < b),
+            (Some(query), Some(b)) => match state.view(repo, b, viewer) {
+                Ok(cursor) => {
+                    let cursor = rank_key(query, &cursor);
+                    out.retain(|i| rank_key(query, i) < cursor);
+                }
+                Err(_) => out.clear(),
+            },
+        }
         out.truncate(limit);
         Ok(out)
     }

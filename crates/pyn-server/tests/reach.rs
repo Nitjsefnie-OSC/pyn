@@ -1197,6 +1197,7 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ),
     ("GET", "/labels", "public_repo_read:issues:read"),
     ("GET", "/issue-settings", "public_repo_read:issues:read"),
+    ("GET", "/assignees", "repo_scoped:issues:write"),
     ("GET", "/milestones", "public_repo_read:issues:read"),
     (
         "GET",

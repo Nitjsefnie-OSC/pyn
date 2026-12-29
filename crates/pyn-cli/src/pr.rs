@@ -977,6 +977,7 @@ mod tests {
             user: "alice".into(),
             permissions: permissions.iter().map(|p| p.to_string()).collect(),
             can_delete: false,
+            outsider: false,
         }
     }
 

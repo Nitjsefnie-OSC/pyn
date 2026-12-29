@@ -1614,6 +1614,8 @@ pub struct RateLimits {
     pub service_per_credential: u32,
     /// Archive downloads per account, or per client address when signed out, in a minute; `0` means no limit.
     pub archive_per_caller: u32,
+    /// Text searches per account, or per client address when signed out, in a minute; `0` means no limit.
+    pub search_per_caller: u32,
     /// Issues one account without a role opens in an hour; `0` means no limit, as for the three below.
     pub issues_per_outsider: u32,
     pub issues_per_member: u32,
@@ -1633,6 +1635,7 @@ impl Default for RateLimits {
             people_per_client: 60,
             service_per_credential: 0,
             archive_per_caller: 10,
+            search_per_caller: 120,
             issues_per_outsider: 10,
             issues_per_member: 60,
             comments_per_outsider: 60,
@@ -1663,6 +1666,7 @@ const MAIL_WINDOW: Duration = Duration::hours(1);
 const PEOPLE_WINDOW: Duration = Duration::minutes(1);
 const SERVICE_WINDOW: Duration = Duration::minutes(1);
 const ARCHIVE_WINDOW: Duration = Duration::minutes(1);
+const SEARCH_WINDOW: Duration = Duration::minutes(1);
 const VERIFY_WINDOW: Duration = Duration::minutes(1);
 /// Audit-log verification steps per account in a minute; each scans up to a full step of events.
 const VERIFY_PER_CALLER: u32 = 30;
@@ -3462,6 +3466,18 @@ impl AccessService {
             (None, None) => return Ok(()),
         };
         self.count_limited(&key, max, ARCHIVE_WINDOW).await
+    }
+
+    /// Counts a text search as `limit_archive` counts a download.
+    pub async fn limit_search(&self, user: Option<&UserId>, client: Option<&str>) -> Result<()> {
+        let max = self.config.limits.search_per_caller;
+        let key = match (user, client) {
+            _ if max == 0 => return Ok(()),
+            (Some(user), _) => format!("search:user:{}", bounded_key(user.as_str())),
+            (None, Some(client)) => format!("search:client:{}", bounded_key(client)),
+            (None, None) => return Ok(()),
+        };
+        self.count_limited(&key, max, SEARCH_WINDOW).await
     }
 
     /// Counts an audit-log verification step against the account.

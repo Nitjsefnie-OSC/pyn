@@ -795,6 +795,7 @@ pub(crate) async fn repo_me(
         user: who.user.to_string(),
         permissions: names(&who.permissions),
         can_delete,
+        outsider: who.outsider,
     }))
 }
 

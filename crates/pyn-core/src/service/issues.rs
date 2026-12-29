@@ -397,6 +397,12 @@ impl RepoService {
             .await
     }
 
+    /// Who may see the people that can be assigned: whoever may assign.
+    pub fn require_assigner(&self, caller: &IssueCaller) -> Result<()> {
+        caller.writer()?;
+        require_triage(caller)
+    }
+
     /// Only someone with a role can be assigned; anyone can be taken off.
     pub async fn set_issue_assignee(
         &self,

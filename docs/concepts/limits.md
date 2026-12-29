@@ -243,6 +243,7 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 | lock-event long-polls waiting at once, and per client address (they share one database read every 500 ms while any wait) | 1,000 and 20 | `PYN_MAX_LOCK_WAITERS`, `PYN_MAX_LOCK_WAITERS_PER_CLIENT` |
 | files and content bytes in one downloaded archive | 100,000 and 2 GiB | `PYN_ARCHIVE_MAX_FILES`, `PYN_ARCHIVE_MAX_BYTES` |
 | archive downloads started per account, or per client address when signed out | 10 a minute | `PYN_RATE_ARCHIVE_CALLER` |
+| issue searches per account, or per client address when signed out | 120 a minute | `PYN_RATE_SEARCH_CALLER` |
 | commits one fetch request examines | 1,000,000 | fixed |
 | commits each side of a branch comparison counts, and paths it lists | 1,000 each | fixed |
 | revisions one history request examines | 20,000 | fixed |

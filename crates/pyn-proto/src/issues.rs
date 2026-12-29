@@ -1,6 +1,6 @@
-//! Issues (`/v1/repos/{owner}/{name}/issues`), their comments and timeline, labels and who may open them.
+//! Issues (`/v1/repos/{owner}/{name}/issues`), their comments and timeline, labels, milestones and who may open them.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -66,6 +66,72 @@ pub struct UpdateIssueLabel {
     pub description: Option<String>,
 }
 
+/// A milestone of a repository; numbered apart from issues and pull requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Milestone {
+    pub number: u64,
+    pub title: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_on: Option<NaiveDate>,
+    pub state: IssueState,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<DateTime<Utc>>,
+    /// The issues the caller can read.
+    pub open_issues: u64,
+    pub closed_issues: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MilestonePage {
+    /// By due date, the undated last, then by number.
+    pub milestones: Vec<Milestone>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    /// The milestones in the asked state, across every page.
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateMilestone {
+    /// 1 to 256 characters, unique in any letter case.
+    pub title: String,
+    /// At most 4096 bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_on: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateMilestone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `null` removes the date.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<NaiveDate>)]
+    pub due_on: Option<Option<NaiveDate>>,
+    /// `closed` closes it, `open` reopens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<IssueState>,
+}
+
+/// The milestone an issue is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueMilestone {
+    pub number: u64,
+    pub title: String,
+}
+
 /// An issue as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct IssueSummary {
@@ -88,6 +154,8 @@ pub struct IssueSummary {
     pub closed_by: Option<PublicIdentity>,
     pub assignees: Vec<PublicIdentity>,
     pub labels: Vec<IssueLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<IssueMilestone>,
     /// The comments the caller can read.
     pub comments: u32,
 }
@@ -184,7 +252,8 @@ pub struct UpdateIssueComment {
 pub struct IssueEvent {
     pub id: u64,
     /// `closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,
-    /// `unassigned`, `comment_deleted` or `body_edited` (by someone other than the author, or an administrator acting as them); more may be added.
+    /// `unassigned`, `milestoned`, `demilestoned`, `comment_deleted` or `body_edited` (by someone other than the author,
+    /// or an administrator acting as them); more may be added.
     pub kind: String,
     pub actor: PublicIdentity,
     pub at: DateTime<Utc>,
@@ -192,7 +261,7 @@ pub struct IssueEvent {
     /// The person an assignment names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<PublicIdentity>,
-    /// The title, type, visibility or label before the change.
+    /// The title, type, visibility, label or milestone before the change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// The same after it, or the reason of a close.

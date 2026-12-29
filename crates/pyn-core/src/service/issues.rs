@@ -1,15 +1,17 @@
 //! Issues: who may open, comment, edit, close, label and assign (docs/concepts/issues.md).
 
 use super::RepoService;
-use crate::access::Permission;
+use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, AuditScope, NewAuditEvent};
 use crate::error::{PynError, Result};
 use crate::issue::{
     CloseReason, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueComment, IssueEdit,
-    IssueEvent, IssueFilter, IssueHost, IssueOpeners, IssueRights, IssueStateChange, IssueStore,
-    IssueType, IssueVisibility, IssueWrite, Label, LabelEdit, NewIssue, NewIssueComment, NewLabel,
-    validate_issue_body, validate_issue_title, validate_label_color, validate_label_description,
-    validate_label_name,
+    IssueEvent, IssueFilter, IssueHost, IssueOpeners, IssueRights, IssueState, IssueStateChange,
+    IssueStore, IssueType, IssueVisibility, IssueWrite, Label, LabelEdit, Milestone,
+    MilestoneCursor, MilestoneEdit, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    validate_due_date, validate_issue_body, validate_issue_title, validate_label_color,
+    validate_label_description, validate_label_name, validate_milestone_description,
+    validate_milestone_title,
 };
 use crate::types::UserId;
 
@@ -375,10 +377,13 @@ impl RepoService {
         number: u64,
         label: u64,
         on: bool,
+        host: &dyn IssueHost,
     ) -> Result<Issue> {
-        let (_, actor) = caller.writer()?;
+        let (who, actor) = caller.writer()?;
         self.ensure_writable().await?;
         require_triage(caller)?;
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
         self.issues()
             .set_issue_label(
                 &self.repo,
@@ -481,17 +486,162 @@ impl RepoService {
         IssueRights::configures(who)?;
         self.ensure_writable().await?;
         self.issues().set_issue_openers(&self.repo, openers).await?;
+        let detail = format!("issues may be opened by {}", openers.as_str());
+        self.audit_issues(who, detail).await
+    }
+
+    async fn audit_issues(&self, who: &Principal, detail: String) -> Result<()> {
         let event = NewAuditEvent {
             at: self.clock.now(),
             actor: who.user.clone(),
             acting_admin: who.acting_admin.clone(),
             action: AuditAction::RepoUpdated,
             path: None,
-            detail: format!("issues may be opened by {}", openers.as_str()),
+            detail,
             times: Default::default(),
         };
         self.audit
             .record(&AuditScope::Repo(self.repo.clone()), event)
+            .await
+    }
+
+    pub async fn list_milestones(
+        &self,
+        caller: &IssueCaller,
+        state: Option<IssueState>,
+        after: Option<MilestoneCursor>,
+        limit: Option<usize>,
+    ) -> Result<(Vec<Milestone>, u64, usize)> {
+        let limit = page(limit);
+        let viewer = caller.rights.viewer();
+        let found = self
+            .issues()
+            .list_milestones(&self.repo, state, viewer, after, limit)
+            .await?;
+        let total = self.issues().count_milestones(&self.repo, state).await?;
+        Ok((found, total, limit))
+    }
+
+    pub async fn get_milestone(&self, caller: &IssueCaller, number: u64) -> Result<Milestone> {
+        self.issues()
+            .get_milestone(&self.repo, number, caller.rights.viewer())
+            .await
+    }
+
+    /// Who may create, edit, close and delete milestones: `checkin`, as GitHub's write role.
+    async fn manage_milestones<'a>(
+        &self,
+        caller: &'a IssueCaller,
+        host: &dyn IssueHost,
+    ) -> Result<&'a Principal> {
+        let (who, _) = caller.writer()?;
+        self.ensure_writable().await?;
+        require_triage(caller)?;
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
+        Ok(who)
+    }
+
+    pub async fn create_milestone(
+        &self,
+        caller: &IssueCaller,
+        title: &str,
+        description: String,
+        due_on: Option<chrono::NaiveDate>,
+        host: &dyn IssueHost,
+    ) -> Result<Milestone> {
+        let title = validate_milestone_title(title)?;
+        validate_milestone_description(&description)?;
+        due_on.map_or(Ok(()), validate_due_date)?;
+        let who = self.manage_milestones(caller, host).await?;
+        let new = NewMilestone {
+            title,
+            description,
+            due_on,
+            now: self.clock.now(),
+        };
+        let made = self.issues().create_milestone(&self.repo, new).await?;
+        let detail = format!("milestone {} created: {}", made.number, made.title);
+        self.audit_issues(who, detail).await?;
+        Ok(made)
+    }
+
+    /// Edits, closes or reopens.
+    pub async fn edit_milestone(
+        &self,
+        caller: &IssueCaller,
+        number: u64,
+        mut edit: MilestoneEdit,
+        host: &dyn IssueHost,
+    ) -> Result<Milestone> {
+        if let Some(title) = edit.title.take() {
+            edit.title = Some(validate_milestone_title(&title)?);
+        }
+        if let Some(text) = &edit.description {
+            validate_milestone_description(text)?;
+        }
+        edit.due_on.flatten().map_or(Ok(()), validate_due_date)?;
+        let who = self.manage_milestones(caller, host).await?;
+        let (before, after) = self
+            .issues()
+            .edit_milestone(
+                &self.repo,
+                number,
+                edit,
+                self.clock.now(),
+                caller.rights.viewer(),
+            )
+            .await?;
+        let verb = match after.state {
+            IssueState::Closed if before.state != after.state => Some("closed"),
+            IssueState::Open if before.state != after.state => Some("reopened"),
+            _ => {
+                let kept = (&before.title, &before.description, before.due_on);
+                let now = (&after.title, &after.description, after.due_on);
+                (kept != now).then_some("edited")
+            }
+        };
+        if let Some(verb) = verb {
+            let detail = format!("milestone {number} {verb}: {}", after.title);
+            self.audit_issues(who, detail).await?;
+        }
+        Ok(after)
+    }
+
+    pub async fn delete_milestone(
+        &self,
+        caller: &IssueCaller,
+        number: u64,
+        host: &dyn IssueHost,
+    ) -> Result<()> {
+        let who = self.manage_milestones(caller, host).await?;
+        let title = self.get_milestone(caller, number).await?.title;
+        self.issues().delete_milestone(&self.repo, number).await?;
+        let detail = format!("milestone {number} deleted: {title}");
+        self.audit_issues(who, detail).await
+    }
+
+    pub async fn set_issue_milestone(
+        &self,
+        caller: &IssueCaller,
+        number: u64,
+        milestone: Option<u64>,
+        host: &dyn IssueHost,
+    ) -> Result<Issue> {
+        let (who, actor) = caller.writer()?;
+        self.ensure_writable().await?;
+        require_triage(caller)?;
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
+        self.issues()
+            .set_issue_milestone(
+                &self.repo,
+                number,
+                milestone,
+                actor,
+                self.clock.now(),
+                caller.rights.viewer(),
+            )
             .await
     }
 }

@@ -5,7 +5,8 @@ use crate::audit::Actor;
 use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
     IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType, IssueViewer,
-    IssueVisibility, LabelEdit, NewIssue, NewIssueComment, NewLabel,
+    IssueVisibility, LabelEdit, MilestoneEdit, MilestoneFilter, NewIssue, NewIssueComment,
+    NewLabel, NewMilestone,
 };
 use crate::service::OpenPull;
 use crate::{AccountDeletion, PynError, RenameOutcome, RepoId, UserId};
@@ -876,4 +877,244 @@ pub async fn issue_authorship_follows_the_account(meta: Store, access: Access) {
         let refused = set(change, by(&alice)).await;
         assert!(matches!(refused, Err(PynError::Forbidden(_))), "{change:?}");
     }
+}
+
+fn milestone(title: &str, due: Option<u32>) -> NewMilestone {
+    NewMilestone {
+        title: title.into(),
+        description: String::new(),
+        due_on: due.and_then(|day| chrono::NaiveDate::from_ymd_opt(2027, 1, day)),
+        now: at(0),
+    }
+}
+
+pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    issues
+        .create_issue(&repo, new_issue("t", Public))
+        .await
+        .unwrap();
+    let mut made = Vec::new();
+    for (title, due) in [("undated", None), ("later", Some(20)), ("Soon", Some(3))] {
+        made.push(
+            issues
+                .create_milestone(&repo, milestone(title, due))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(made.iter().map(|m| m.number).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!((made[0].state, made[0].open_issues), (IssueState::Open, 0));
+    let taken = issues
+        .create_milestone(&repo, milestone("soon", None))
+        .await;
+    assert!(
+        matches!(taken, Err(PynError::MilestoneExists(_))),
+        "{taken:?}"
+    );
+    let rename = |title: &str| MilestoneEdit {
+        title: Some(title.into()),
+        ..Default::default()
+    };
+    let taken = issues
+        .edit_milestone(&repo, 1, rename("LATER"), at(1), Team)
+        .await;
+    assert!(matches!(taken, Err(PynError::MilestoneExists(_))));
+
+    let same = issues
+        .edit_milestone(&repo, 3, rename("Soon"), at(1), Team)
+        .await
+        .unwrap()
+        .1;
+    assert_eq!(same.updated_at, at(0));
+    let close = MilestoneEdit {
+        state: Some(IssueState::Closed),
+        due_on: Some(None),
+        description: Some("done".into()),
+        ..Default::default()
+    };
+    let (before, closed) = issues
+        .edit_milestone(&repo, 3, close, at(2), Team)
+        .await
+        .unwrap();
+    assert_eq!(before.state, IssueState::Open);
+    assert_eq!(
+        (closed.state, closed.closed_at, closed.updated_at),
+        (IssueState::Closed, Some(at(2)), at(2))
+    );
+    assert_eq!((closed.due_on, closed.description.as_str()), (None, "done"));
+    let listed = |state| async move {
+        let found = issues
+            .list_milestones(&self::repo(), state, Team, None, 100)
+            .await;
+        let found = found.unwrap();
+        found.iter().map(|m| m.number).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(None).await, [2, 1, 3]);
+    assert_eq!(listed(Some(IssueState::Open)).await, [2, 1]);
+    assert_eq!(listed(Some(IssueState::Closed)).await, [3]);
+    // Past a dated cursor come the later dates and the undated; past an undated one only higher numbers.
+    let all = issues.list_milestones(&repo, None, Team, None, 100).await;
+    let all = all.unwrap();
+    for (at_row, rest) in [(0, vec![1, 3]), (1, vec![3]), (2, vec![])] {
+        let after = Some(all[at_row].cursor());
+        let found = issues.list_milestones(&repo, None, Team, after, 100).await;
+        let found: Vec<_> = found.unwrap().iter().map(|m| m.number).collect();
+        assert_eq!(found, rest, "after row {at_row}");
+    }
+    let first = issues.list_milestones(&repo, None, Team, None, 2).await;
+    assert_eq!(first.unwrap(), all[..2]);
+    let open = Some(IssueState::Open);
+    assert_eq!(issues.count_milestones(&repo, None).await.unwrap(), 3);
+    assert_eq!(issues.count_milestones(&repo, open).await.unwrap(), 2);
+    let reopen = MilestoneEdit {
+        state: Some(IssueState::Open),
+        ..Default::default()
+    };
+    let open = issues
+        .edit_milestone(&repo, 3, reopen, at(3), Team)
+        .await
+        .unwrap()
+        .1;
+    assert_eq!((open.state, open.closed_at), (IssueState::Open, None));
+
+    issues.delete_milestone(&repo, 3).await.unwrap();
+    let gone = issues.get_milestone(&repo, 3, Team).await;
+    assert!(matches!(gone, Err(PynError::MilestoneNotFound(3))));
+    assert!(matches!(
+        issues.delete_milestone(&repo, 3).await,
+        Err(PynError::MilestoneNotFound(3))
+    ));
+    let next = issues
+        .create_milestone(&repo, milestone("Soon", None))
+        .await;
+    assert_eq!(next.unwrap().number, 4);
+    let elsewhere = issues
+        .create_milestone(&RepoId::new("other"), milestone("undated", None))
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.number, 1);
+}
+
+pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let alice = user("alice");
+    let m = issues
+        .create_milestone(&repo, milestone("v1", None))
+        .await
+        .unwrap()
+        .number;
+    for (title, visibility) in [
+        ("open", Public),
+        ("shut", Public),
+        ("secret", Internal),
+        ("secret shut", Internal),
+        ("loose", Public),
+    ] {
+        issues
+            .create_issue(&repo, new_issue(title, visibility))
+            .await
+            .unwrap();
+    }
+    for number in 1..=4 {
+        issues
+            .set_issue_milestone(&repo, number, Some(m), by(&alice), at(1), Team)
+            .await
+            .unwrap();
+    }
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    for number in [2, 4] {
+        issues
+            .set_issue_state(&repo, number, close, by(&alice), at(2), Team)
+            .await
+            .unwrap();
+    }
+    for (viewer, counts) in [(Team, (2, 2)), (Outsider, (1, 1))] {
+        let one = issues.get_milestone(&repo, m, viewer).await.unwrap();
+        assert_eq!((one.open_issues, one.closed_issues), counts, "{viewer:?}");
+        assert_eq!(one.updated_at, at(0));
+        let listed = issues
+            .list_milestones(&repo, None, viewer, None, 100)
+            .await
+            .unwrap();
+        assert_eq!(listed, std::slice::from_ref(&one));
+    }
+    let filtered = |milestone, viewer| {
+        let filter = IssueFilter {
+            milestone: Some(milestone),
+            ..Default::default()
+        };
+        numbers(issues, filter, viewer)
+    };
+    use MilestoneFilter::{Any, None as No, Number};
+    assert_eq!(filtered(Number(m), Team).await, [4, 3, 2, 1]);
+    assert_eq!(filtered(Number(m), Outsider).await, [2, 1]);
+    assert_eq!(filtered(Any, Outsider).await, [2, 1]);
+    assert_eq!(filtered(No, Team).await, [5]);
+    assert!(filtered(Number(99), Team).await.is_empty());
+    assert!(filtered(Number(0), Team).await.is_empty());
+
+    let hidden = issues
+        .set_issue_milestone(&repo, 3, Some(m), by(&alice), at(3), Outsider)
+        .await;
+    assert!(matches!(hidden, Err(PynError::IssueNotFound(3))));
+}
+
+pub async fn an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let alice = user("alice");
+    issues
+        .create_issue(&repo, new_issue("t", Public))
+        .await
+        .unwrap();
+    for title in ["v1", "v2"] {
+        issues
+            .create_milestone(&repo, milestone(title, None))
+            .await
+            .unwrap();
+    }
+    let put = |milestone, minute| {
+        issues.set_issue_milestone(&repo, 1, milestone, by(&alice), at(minute), Team)
+    };
+    let held = put(Some(1), 1).await.unwrap();
+    assert_eq!(
+        held.milestone.map(|m| (m.number, m.title)),
+        Some((1, "v1".into()))
+    );
+    assert_eq!(put(Some(1), 2).await.unwrap().updated_at, at(1));
+    assert_eq!(
+        put(Some(2), 3).await.unwrap().milestone.map(|m| m.number),
+        Some(2)
+    );
+    let out = put(Option::None, 4).await.unwrap();
+    assert_eq!((out.milestone, out.updated_at), (Option::None, at(4)));
+    let missing = put(Some(9), 5).await;
+    assert!(matches!(missing, Err(PynError::MilestoneNotFound(9))));
+
+    let events = issues
+        .issue_events(&repo, 1, Team, Option::None, 100)
+        .await
+        .unwrap();
+    use IssueEventKind::{Demilestoned, Milestoned};
+    let seen: Vec<_> = events
+        .iter()
+        .map(|e| (e.kind, e.from.as_deref(), e.to.as_deref()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Milestoned, Option::None, Some("v1")),
+            (Demilestoned, Some("v1"), Option::None),
+            (Milestoned, Option::None, Some("v2")),
+            (Demilestoned, Some("v2"), Option::None),
+        ]
+    );
+
+    put(Some(2), 6).await.unwrap();
+    issues.delete_milestone(&repo, 2).await.unwrap();
+    let kept = issues.get_issue(&repo, 1, Team).await.unwrap().unwrap();
+    assert_eq!(kept.milestone, Option::None);
 }

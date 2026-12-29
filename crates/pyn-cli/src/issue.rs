@@ -440,6 +440,8 @@ fn event_text(e: &api::IssueEvent) -> String {
         "unlabeled" => format!("removed the label {from}"),
         "assigned" => format!("assigned {subject}"),
         "unassigned" => format!("unassigned {subject}"),
+        "milestoned" => format!("added this to the milestone {to}"),
+        "demilestoned" => format!("removed this from the milestone {from}"),
         "comment_deleted" => "deleted a comment".to_string(),
         "body_edited" => "edited the description".to_string(),
         other => other.replace('_', " "),

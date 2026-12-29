@@ -92,6 +92,19 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
         meta.issues().create_issue(&repo, issue).await.unwrap_err(),
         meta.issues().create_label(&repo, label).await.unwrap_err(),
         meta.issues()
+            .create_milestone(
+                &repo,
+                crate::issue::NewMilestone {
+                    title: "v1".into(),
+                    description: String::new(),
+                    due_on: None,
+                    now: at(0),
+                },
+            )
+            .await
+            .map(drop)
+            .unwrap_err(),
+        meta.issues()
             .set_issue_openers(&repo, crate::issue::IssueOpeners::Nobody)
             .await
             .unwrap_err(),

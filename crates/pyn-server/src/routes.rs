@@ -246,6 +246,17 @@ const AGENT_WRITES: &[(&str, &str)] = &[
     ("POST", "/v1/repos/{owner}/{name}/labels"),
     ("PATCH", "/v1/repos/{owner}/{name}/labels/{label}"),
     ("DELETE", "/v1/repos/{owner}/{name}/labels/{label}"),
+    ("POST", "/v1/repos/{owner}/{name}/milestones"),
+    ("PATCH", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/branches"),
     ("POST", "/v1/repos/{owner}/{name}/push"),
     ("POST", "/v1/repos/{owner}/{name}/push/packed"),
@@ -1863,6 +1874,41 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/labels/{label}",
             Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::delete_issue_label,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/milestones",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::list_milestones,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/milestones",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::create_milestone,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/milestones/{milestone}",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::get_milestone,
+        ),
+        patch(
+            "/v1/repos/{owner}/{name}/milestones/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::update_milestone,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/milestones/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::delete_milestone,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::set_issue_milestone,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::clear_issue_milestone,
         ),
         get(
             "/v1/repos/{owner}/{name}/issue-settings",

@@ -5,8 +5,9 @@ use chrono::{DateTime, Utc};
 use pyn_core::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
     IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType,
-    IssueViewer, IssueVisibility, Label, LabelEdit, NewIssue, NewIssueComment, NewLabel,
-    REPO_LABELS_MAX,
+    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
+    MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    REPO_LABELS_MAX, REPO_MILESTONES_MAX,
 };
 use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
@@ -71,7 +72,7 @@ macro_rules! not_retaken {
     };
 }
 
-/// `$3` to `$7` are the filter.
+/// `$3` to `$9` are the filter.
 macro_rules! issue_filter {
     () => {
         concat!(
@@ -88,7 +89,10 @@ macro_rules! issue_filter {
             not_retaken!("a.account_id", "$6"),
             "))
              AND ($7::bigint IS NULL OR EXISTS (SELECT 1 FROM item_labels l
-                    WHERE l.repo = i.repo AND l.kind = 'issue' AND l.number = i.number AND l.label_id = $7)) "
+                    WHERE l.repo = i.repo AND l.kind = 'issue' AND l.number = i.number AND l.label_id = $7))
+             AND ($8::boolean IS NULL OR $8 = EXISTS (SELECT 1 FROM item_milestones s
+                    WHERE s.repo = i.repo AND s.kind = 'issue' AND s.number = i.number
+                      AND ($9::bigint IS NULL OR s.milestone = $9))) "
         )
     };
 }
@@ -130,6 +134,7 @@ fn issue_from(row: &PgRow) -> Result<Issue> {
         closed_by: person(row, "closed_by"),
         assignees: Vec::new(),
         labels: Vec::new(),
+        milestone: None,
         comments: stored(row.get::<i64, _>("comments"), "comments")?,
     })
 }
@@ -156,7 +161,7 @@ fn label_from(row: &PgRow) -> Result<Label> {
     })
 }
 
-/// Fills in the assignees and labels of `issues`.
+/// Fills in the assignees, labels and milestone of `issues`.
 async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> Result<()> {
     let numbers: Vec<i64> = issues.iter().map(|i| key(i.number)).collect();
     let assignees = sqlx::query(concat!(
@@ -179,6 +184,16 @@ async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> R
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
+    let milestones = sqlx::query(
+        "SELECT i.number, i.milestone, m.title FROM item_milestones i
+         JOIN milestones m ON m.repo = i.repo AND m.number = i.milestone
+         WHERE i.repo = $1 AND i.kind = 'issue' AND i.number = ANY($2)",
+    )
+    .bind(repo.as_str())
+    .bind(&numbers)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
     for issue in issues {
         let number = key(issue.number);
         issue.assignees = assignees
@@ -186,6 +201,16 @@ async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> R
             .filter(|r| r.get::<i64, _>("number") == number)
             .map(|r| UserId::new(r.get::<String, _>("name")))
             .collect();
+        issue.milestone = milestones
+            .iter()
+            .find(|r| r.get::<i64, _>("number") == number)
+            .map(|r| {
+                Ok::<_, PynError>(MilestoneRef {
+                    number: stored(r.get::<i64, _>("milestone"), "milestone")?,
+                    title: r.get("title"),
+                })
+            })
+            .transpose()?;
         issue.labels = labels
             .iter()
             .filter(|r| r.get::<i64, _>("number") == number)
@@ -319,6 +344,78 @@ async fn note(
     Ok(())
 }
 
+/// Whether the issue must be in a milestone, and which.
+fn milestone_binds(filter: Option<MilestoneFilter>) -> (Option<bool>, Option<i64>) {
+    match filter {
+        None => (None, None),
+        Some(MilestoneFilter::Any) => (Some(true), None),
+        Some(MilestoneFilter::None) => (Some(false), None),
+        Some(MilestoneFilter::Number(n)) => (Some(true), Some(key(n))),
+    }
+}
+
+/// `$2` is whether the viewer is of the team; the counts hold only what the viewer reads.
+macro_rules! milestone_select {
+    ($tail:literal) => {
+        concat!(
+            "SELECT m.number, m.title, m.description, m.due_on, m.state, m.created_at, m.updated_at, m.closed_at,
+                    count(i.number) FILTER (WHERE i.state = 'open') AS open_issues,
+                    count(i.number) FILTER (WHERE i.state = 'closed') AS closed_issues
+             FROM milestones m
+             LEFT JOIN item_milestones s ON s.repo = m.repo AND s.milestone = m.number AND s.kind = 'issue'
+             LEFT JOIN issues i ON i.repo = s.repo AND i.number = s.number AND ($2 OR i.visibility = 'public')
+             WHERE m.repo = $1 ",
+            $tail
+        )
+    };
+}
+
+fn milestone_from(row: &PgRow) -> Result<Milestone> {
+    Ok(Milestone {
+        number: stored(row.get::<i64, _>("number"), "number")?,
+        title: row.get("title"),
+        description: row.get("description"),
+        due_on: row.get("due_on"),
+        state: IssueState::parse(&row.get::<String, _>("state"))?,
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        closed_at: row.get("closed_at"),
+        open_issues: stored(row.get::<i64, _>("open_issues"), "open_issues")?,
+        closed_issues: stored(row.get::<i64, _>("closed_issues"), "closed_issues")?,
+    })
+}
+
+async fn load_milestone(
+    conn: &mut PgConnection,
+    repo: &RepoId,
+    number: u64,
+    viewer: IssueViewer,
+) -> Result<Milestone> {
+    let row = sqlx::query(milestone_select!(
+        "AND m.number = $3 GROUP BY m.repo, m.number"
+    ))
+    .bind(repo.as_str())
+    .bind(viewer == IssueViewer::Team)
+    .bind(key(number))
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?
+    .ok_or(PynError::MilestoneNotFound(number))?;
+    milestone_from(&row)
+}
+
+/// `MilestoneExists` when the title is what an insert or update ran into.
+fn milestone_error(e: sqlx::Error, title: &str) -> PynError {
+    let taken = e
+        .as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|c| c == UNIQUE_VIOLATION);
+    match taken {
+        true => PynError::MilestoneExists(title.to_string()),
+        false => db(e),
+    }
+}
+
 /// `LabelExists` when the name is what an insert or update ran into.
 fn label_error(e: sqlx::Error, name: &str) -> PynError {
     let taken = e
@@ -406,7 +503,7 @@ impl IssueStore for PgMetadataStore {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         let rows = sqlx::query(issue_select!(
             issue_filter!(),
-            "AND ($8::bigint IS NULL OR i.number < $8) ORDER BY i.number DESC LIMIT $9"
+            "AND ($10::bigint IS NULL OR i.number < $10) ORDER BY i.number DESC LIMIT $11"
         ))
         .bind(repo.as_str())
         .bind(viewer == IssueViewer::Team)
@@ -415,6 +512,8 @@ impl IssueStore for PgMetadataStore {
         .bind(filter.author.as_ref().map(UserId::as_str))
         .bind(filter.assignee.as_ref().map(UserId::as_str))
         .bind(filter.label.map(key))
+        .bind(milestone_binds(filter.milestone).0)
+        .bind(milestone_binds(filter.milestone).1)
         .bind(before.map(key))
         .bind(row_limit(limit))
         .fetch_all(&mut *conn)
@@ -442,6 +541,8 @@ impl IssueStore for PgMetadataStore {
         .bind(filter.author.as_ref().map(UserId::as_str))
         .bind(filter.assignee.as_ref().map(UserId::as_str))
         .bind(filter.label.map(key))
+        .bind(milestone_binds(filter.milestone).0)
+        .bind(milestone_binds(filter.milestone).1)
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
@@ -1061,6 +1162,214 @@ impl IssueStore for PgMetadataStore {
         event.subject = Some((assignee.to_string(), account));
         touch(&mut tx, repo, number, now).await?;
         note(&mut tx, repo, number, actor, now, event).await?;
+        finish(tx, repo, number, viewer).await
+    }
+
+    async fn create_milestone(&self, repo: &RepoId, new: NewMilestone) -> Result<Milestone> {
+        let mut tx = self.write_to(repo).await?;
+        // Holds the sequence, so one creation at a time and the count holds.
+        let number = next_number(&mut tx, repo, "milestone").await?;
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM milestones WHERE repo = $1")
+            .bind(repo.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO milestones (repo, number, title, description, due_on, state, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, 'open', $6, $6)",
+        )
+        .bind(repo.as_str())
+        .bind(number)
+        .bind(&new.title)
+        .bind(&new.description)
+        .bind(new.due_on)
+        .bind(new.now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| milestone_error(e, &new.title))?;
+        // After the insert, so a taken title is reported as taken.
+        if held >= row_limit(REPO_MILESTONES_MAX) {
+            return Err(too_many("a repository", REPO_MILESTONES_MAX, "milestones"));
+        }
+        let number = stored(number, "number")?;
+        let made = load_milestone(&mut tx, repo, number, IssueViewer::Team).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(made)
+    }
+
+    async fn get_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        viewer: IssueViewer,
+    ) -> Result<Milestone> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        load_milestone(&mut conn, repo, number, viewer).await
+    }
+
+    async fn list_milestones(
+        &self,
+        repo: &RepoId,
+        state: Option<IssueState>,
+        viewer: IssueViewer,
+        after: Option<MilestoneCursor>,
+        limit: usize,
+    ) -> Result<Vec<Milestone>> {
+        let rows = sqlx::query(milestone_select!(
+            "AND ($3::text IS NULL OR m.state = $3)
+             AND ($4::bigint IS NULL OR CASE WHEN $5::date IS NULL THEN m.due_on IS NULL AND m.number > $4
+                  ELSE m.due_on IS NULL OR (m.due_on, m.number) > ($5, $4) END)
+             GROUP BY m.repo, m.number
+             ORDER BY m.due_on NULLS LAST, m.number
+             LIMIT $6"
+        ))
+        .bind(repo.as_str())
+        .bind(viewer == IssueViewer::Team)
+        .bind(state.map(IssueState::as_str))
+        .bind(after.map(|a| key(a.number)))
+        .bind(after.and_then(|a| a.due_on))
+        .bind(row_limit(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(milestone_from).collect()
+    }
+
+    async fn count_milestones(&self, repo: &RepoId, state: Option<IssueState>) -> Result<u64> {
+        let held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM milestones WHERE repo = $1 AND ($2::text IS NULL OR state = $2)",
+        )
+        .bind(repo.as_str())
+        .bind(state.map(IssueState::as_str))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(held, "count")
+    }
+
+    async fn edit_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        edit: MilestoneEdit,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<(Milestone, Milestone)> {
+        let mut tx = self.write_to(repo).await?;
+        sqlx::query("SELECT 1 FROM milestones WHERE repo = $1 AND number = $2 FOR NO KEY UPDATE")
+            .bind(repo.as_str())
+            .bind(key(number))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        let old = load_milestone(&mut tx, repo, number, viewer).await?;
+        let title = edit.title.unwrap_or_else(|| old.title.clone());
+        let description = edit.description.unwrap_or_else(|| old.description.clone());
+        let due_on = edit.due_on.unwrap_or(old.due_on);
+        let state = edit.state.unwrap_or(old.state);
+        if (&title, &description, due_on, state)
+            == (&old.title, &old.description, old.due_on, old.state)
+        {
+            return Ok((old.clone(), old));
+        }
+        let closed_at = match state {
+            _ if state == old.state => old.closed_at,
+            IssueState::Closed => Some(now),
+            IssueState::Open => None,
+        };
+        sqlx::query(
+            "UPDATE milestones SET title = $3, description = $4, due_on = $5, state = $6, closed_at = $7,
+                 updated_at = $8
+             WHERE repo = $1 AND number = $2",
+        )
+        .bind(repo.as_str())
+        .bind(key(number))
+        .bind(&title)
+        .bind(&description)
+        .bind(due_on)
+        .bind(state.as_str())
+        .bind(closed_at)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| milestone_error(e, &title))?;
+        let after = load_milestone(&mut tx, repo, number, viewer).await?;
+        tx.commit().await.map_err(db)?;
+        Ok((old, after))
+    }
+
+    async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()> {
+        let mut tx = self.write_to(repo).await?;
+        let gone = sqlx::query("DELETE FROM milestones WHERE repo = $1 AND number = $2")
+            .bind(repo.as_str())
+            .bind(key(number))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        if gone == 0 {
+            return Err(PynError::MilestoneNotFound(number));
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn set_issue_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        milestone: Option<u64>,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<Issue> {
+        let mut tx = self.write_to(repo).await?;
+        let issue = locked(&mut tx, repo, number, viewer).await?;
+        // Held, so the milestone is not deleted before the item row names it.
+        let title: Option<String> = match milestone {
+            Some(m) => Some(
+                sqlx::query_scalar(
+                    "SELECT title FROM milestones WHERE repo = $1 AND number = $2 FOR KEY SHARE",
+                )
+                .bind(repo.as_str())
+                .bind(key(m))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .ok_or(PynError::MilestoneNotFound(m))?,
+            ),
+            None => None,
+        };
+        if issue.milestone.as_ref().map(|m| m.number) == milestone {
+            return finish(tx, repo, number, viewer).await;
+        }
+        let change = match milestone {
+            Some(_) => {
+                "INSERT INTO item_milestones (repo, kind, number, milestone) VALUES ($1, 'issue', $2, $3)
+                 ON CONFLICT (repo, kind, number) DO UPDATE SET milestone = excluded.milestone"
+            }
+            None => {
+                "DELETE FROM item_milestones WHERE repo = $1 AND kind = 'issue' AND number = $2
+                   AND $3::bigint IS NULL"
+            }
+        };
+        sqlx::query(change)
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(milestone.map(key))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        touch(&mut tx, repo, number, now).await?;
+        if let Some(old) = issue.milestone {
+            let mut event = Note::new(IssueEventKind::Demilestoned, issue.visibility);
+            event.from = Some(old.title);
+            note(&mut tx, repo, number, actor, now, event).await?;
+        }
+        if let Some(title) = title {
+            let mut event = Note::new(IssueEventKind::Milestoned, issue.visibility);
+            event.to = Some(title);
+            note(&mut tx, repo, number, actor, now, event).await?;
+        }
         finish(tx, repo, number, viewer).await
     }
 }

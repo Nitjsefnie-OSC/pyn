@@ -222,6 +222,27 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
         "/labels/{label}",
         Err("issues, no repository content"),
     ),
+    ("POST", "/milestones", Err("issues, no repository content")),
+    (
+        "PATCH",
+        "/milestones/{milestone}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/milestones/{milestone}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "PUT",
+        "/issues/{number}/milestone/{milestone}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/milestone",
+        Err("issues, no repository content"),
+    ),
     (
         "PUT",
         "/issue-settings",

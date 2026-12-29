@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::access::{Permission, Principal};
 use crate::audit::Actor;
@@ -20,6 +20,10 @@ pub const ISSUE_ASSIGNEES_MAX: usize = 10;
 pub const REPO_LABELS_MAX: usize = 1000;
 pub const LABEL_NAME_MAX: usize = 50;
 pub const LABEL_DESCRIPTION_MAX: usize = 256;
+pub const REPO_MILESTONES_MAX: usize = 1000;
+pub const MILESTONE_TITLE_MAX: usize = 256;
+/// Bytes in a milestone description.
+pub const MILESTONE_DESCRIPTION_MAX: usize = 4096;
 
 /// Who may open issues and comment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -174,6 +178,41 @@ pub fn validate_label_description(text: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+pub fn validate_milestone_title(title: &str) -> Result<String> {
+    let title = title.trim();
+    if title.is_empty()
+        || title.chars().count() > MILESTONE_TITLE_MAX
+        || title.chars().any(char::is_control)
+    {
+        return Err(PynError::InvalidRequest(format!(
+            "a milestone title is 1 to {MILESTONE_TITLE_MAX} characters on one line"
+        )));
+    }
+    Ok(title.to_string())
+}
+
+pub fn validate_milestone_description(text: &str) -> Result<()> {
+    if text.len() > MILESTONE_DESCRIPTION_MAX
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(PynError::InvalidRequest(format!(
+            "a milestone description is at most {MILESTONE_DESCRIPTION_MAX} bytes without control characters other than newline and tab"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_due_date(date: NaiveDate) -> Result<()> {
+    match (1970..=9999).contains(&date.year()) {
+        true => Ok(()),
+        false => Err(PynError::InvalidRequest(
+            "a due date is in the years 1970 to 9999".into(),
+        )),
+    }
 }
 
 impl IssueCaller {
@@ -351,6 +390,112 @@ pub struct LabelEdit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Milestone {
+    /// Counted apart from issues and pull requests, never given twice.
+    pub number: u64,
+    pub title: String,
+    pub description: String,
+    pub due_on: Option<NaiveDate>,
+    pub state: IssueState,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub closed_at: Option<DateTime<Utc>>,
+    /// Issues the viewer can read.
+    pub open_issues: u64,
+    pub closed_issues: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewMilestone {
+    pub title: String,
+    pub description: String,
+    pub due_on: Option<NaiveDate>,
+    pub now: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MilestoneEdit {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// `Some(None)` removes the date.
+    pub due_on: Option<Option<NaiveDate>>,
+    pub state: Option<IssueState>,
+}
+
+/// A place in the list order: by due date, the undated last, then by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MilestoneCursor {
+    pub due_on: Option<NaiveDate>,
+    pub number: u64,
+}
+
+impl MilestoneCursor {
+    pub fn sort_key(&self) -> (bool, Option<NaiveDate>, u64) {
+        (self.due_on.is_none(), self.due_on, self.number)
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        let parsed = s.split_once(':').and_then(|(date, number)| {
+            let due_on = match date {
+                "" => None,
+                d => Some(d.parse().ok()?),
+            };
+            let number = number.parse().ok()?;
+            Some(Self { due_on, number })
+        });
+        parsed.ok_or_else(|| PynError::InvalidRequest(format!("unknown milestone cursor {s:?}")))
+    }
+}
+
+impl std::fmt::Display for MilestoneCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(date) = self.due_on {
+            write!(f, "{date}")?;
+        }
+        write!(f, ":{}", self.number)
+    }
+}
+
+impl Milestone {
+    pub fn cursor(&self) -> MilestoneCursor {
+        MilestoneCursor {
+            due_on: self.due_on,
+            number: self.number,
+        }
+    }
+}
+
+/// The milestone an issue is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilestoneRef {
+    pub number: u64,
+    pub title: String,
+}
+
+/// Which issues a list keeps, by milestone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MilestoneFilter {
+    Any,
+    None,
+    Number(u64),
+}
+
+impl MilestoneFilter {
+    /// `*`, `none` or a milestone's number.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "*" => Ok(Self::Any),
+            "none" => Ok(Self::None),
+            n => n.parse().map(Self::Number).map_err(|_| {
+                PynError::InvalidRequest(format!(
+                    "unknown milestone {n:?}; use a number, none or *"
+                ))
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     pub number: u64,
     pub title: String,
@@ -370,6 +515,7 @@ pub struct Issue {
     pub assignees: Vec<UserId>,
     /// By name.
     pub labels: Vec<Label>,
+    pub milestone: Option<MilestoneRef>,
     /// Comments the viewer can read.
     pub comments: u32,
 }
@@ -409,6 +555,7 @@ pub struct IssueFilter {
     pub author: Option<UserId>,
     pub assignee: Option<UserId>,
     pub label: Option<u64>,
+    pub milestone: Option<MilestoneFilter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,10 +595,12 @@ pub enum IssueEventKind {
     CommentDeleted,
     /// Someone other than the author changed the body.
     BodyEdited,
+    Milestoned,
+    Demilestoned,
 }
 
 impl IssueEventKind {
-    pub const ALL: [IssueEventKind; 11] = [
+    pub const ALL: [IssueEventKind; 13] = [
         Self::Closed,
         Self::Reopened,
         Self::Retitled,
@@ -463,6 +612,8 @@ impl IssueEventKind {
         Self::Unassigned,
         Self::CommentDeleted,
         Self::BodyEdited,
+        Self::Milestoned,
+        Self::Demilestoned,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -478,6 +629,8 @@ impl IssueEventKind {
             Self::Unassigned => "unassigned",
             Self::CommentDeleted => "comment_deleted",
             Self::BodyEdited => "body_edited",
+            Self::Milestoned => "milestoned",
+            Self::Demilestoned => "demilestoned",
         }
     }
 
@@ -499,7 +652,7 @@ pub struct IssueEvent {
     pub at: DateTime<Utc>,
     /// The person an assignment names.
     pub subject: Option<UserId>,
-    /// The title, type, visibility or label name before the change.
+    /// The title, type, visibility, label name or milestone title before the change.
     pub from: Option<String>,
     /// The same after it, or the reason of a close.
     pub to: Option<String>,
@@ -668,6 +821,54 @@ pub trait IssueStore: Send + Sync {
         number: u64,
         assignee: &UserId,
         on: bool,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<Issue>;
+
+    /// `MilestoneExists` for a title taken in any letter case; `InvalidRequest` past `REPO_MILESTONES_MAX`.
+    async fn create_milestone(&self, repo: &RepoId, new: NewMilestone) -> Result<Milestone>;
+
+    /// `MilestoneNotFound`.
+    async fn get_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        viewer: IssueViewer,
+    ) -> Result<Milestone>;
+
+    /// In `MilestoneCursor` order, those past `after`; all states without `state`.
+    async fn list_milestones(
+        &self,
+        repo: &RepoId,
+        state: Option<IssueState>,
+        viewer: IssueViewer,
+        after: Option<MilestoneCursor>,
+        limit: usize,
+    ) -> Result<Vec<Milestone>>;
+
+    async fn count_milestones(&self, repo: &RepoId, state: Option<IssueState>) -> Result<u64>;
+
+    /// The milestone before and after; `MilestoneNotFound`, or `MilestoneExists`. An edit that changes nothing
+    /// leaves the update time.
+    async fn edit_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        edit: MilestoneEdit,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<(Milestone, Milestone)>;
+
+    /// Takes every issue out of it without an event; `MilestoneNotFound`.
+    async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()>;
+
+    /// Moves the issue into the milestone, or out of any; `IssueNotFound` or `MilestoneNotFound`.
+    async fn set_issue_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        milestone: Option<u64>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
         viewer: IssueViewer,

@@ -160,7 +160,7 @@ struct RepoAddress {
         (name = "Commits and history", description = "Checking in changes, reading history, comparing revisions and verifying integrity."),
         (name = "Branches and tags", description = "Branches, tags and merges."),
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
-        (name = "Issues", description = "Issues, their comments and timeline, and labels."),
+        (name = "Issues", description = "Issues, their comments and timeline, labels and milestones."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
         (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
@@ -482,6 +482,13 @@ struct RepoAddress {
         issues_api::create_issue_label,
         issues_api::update_issue_label,
         issues_api::delete_issue_label,
+        issues_api::list_milestones,
+        issues_api::get_milestone,
+        issues_api::create_milestone,
+        issues_api::update_milestone,
+        issues_api::delete_milestone,
+        issues_api::set_issue_milestone,
+        issues_api::clear_issue_milestone,
         issues_api::get_issue_settings,
         issues_api::set_issue_settings,
         reviews_api::list_reviews,
@@ -530,6 +537,11 @@ struct RepoAddress {
         api::IssueOpeners,
         api::IssueSettings,
         api::IssueLabel,
+        api::Milestone,
+        api::CreateMilestone,
+        api::UpdateMilestone,
+        api::IssueMilestone,
+        api::MilestonePage,
         api::CreateIssueLabel,
         api::UpdateIssueLabel,
         api::IssueSummary,
@@ -1081,6 +1093,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::MergeStale(_)
         | PynError::PullRequestExists(_)
         | PynError::LabelExists(_)
+        | PynError::MilestoneExists(_)
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
@@ -1154,6 +1167,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::IssueNotFound(_)
         | PynError::IssueCommentNotFound(_)
         | PynError::LabelNotFound(_)
+        | PynError::MilestoneNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)

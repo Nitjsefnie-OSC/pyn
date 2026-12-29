@@ -250,6 +250,10 @@ pub enum PynError {
     IssuesRestricted(String),
     #[error("comment {0} not found")]
     IssueCommentNotFound(u64),
+    #[error("milestone {0} not found")]
+    MilestoneNotFound(u64),
+    #[error("a milestone titled {0:?} already exists")]
+    MilestoneExists(String),
     #[error("label {0} not found")]
     LabelNotFound(u64),
     #[error("a label named {0:?} already exists")]
@@ -699,6 +703,8 @@ impl PynError {
             Self::IssueNotFound(_) => "issue_not_found",
             Self::IssuesRestricted(_) => "issues_restricted",
             Self::IssueCommentNotFound(_) => "issue_comment_not_found",
+            Self::MilestoneNotFound(_) => "milestone_not_found",
+            Self::MilestoneExists(_) => "milestone_exists",
             Self::LabelNotFound(_) => "label_not_found",
             Self::LabelExists(_) => "label_exists",
             Self::PullRequestNotFound(_) => "pull_request_not_found",

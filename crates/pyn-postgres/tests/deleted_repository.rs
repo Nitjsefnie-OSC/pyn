@@ -31,6 +31,8 @@ async fn a_deleted_repository_takes_no_access_tag_or_pull_write() {
         "issues",
         "labels",
         "issue_settings",
+        "milestones",
+        "item_milestones",
     ] {
         let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table} WHERE repo = 'game'"

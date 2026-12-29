@@ -215,6 +215,7 @@ async fn world() -> World {
     post(&alice, "tags", json!({"name": "v1"})).await;
     post(&alice, "pulls", json!({"title": "Edit", "head": "topic"})).await;
     post(&alice, "issues", json!({"title": "Track"})).await;
+    post(&alice, "milestones", json!({"title": "v1"})).await;
 
     post(&hank, "checkout", json!({"path": "Content/b.umap"})).await;
     let reason = json!({"path": "Content/b.umap", "reason": format!("{HOLDER} is away")});
@@ -508,7 +509,7 @@ fn fill(w: &World, path: &str) -> String {
         out.push_str(match rest[start + 1..end].trim_start_matches('*') {
             "owner" => "alice",
             "name" => "open",
-            "number" => "1",
+            "number" | "milestone" => "1",
             "commit" => &w.head,
             "branch" => "topic",
             "tag" => "v1",

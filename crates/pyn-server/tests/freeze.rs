@@ -466,6 +466,36 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             None,
         ),
         case(
+            "create_milestone",
+            "POST",
+            format!("{repo}/milestones"),
+            Some(json!({"title": "v1"})),
+        ),
+        case(
+            "update_milestone",
+            "PATCH",
+            format!("{repo}/milestones/1"),
+            Some(json!({"state": "closed"})),
+        ),
+        case(
+            "delete_milestone",
+            "DELETE",
+            format!("{repo}/milestones/1"),
+            None,
+        ),
+        case(
+            "set_issue_milestone",
+            "PUT",
+            format!("{repo}/issues/1/milestone/1"),
+            None,
+        ),
+        case(
+            "clear_issue_milestone",
+            "DELETE",
+            format!("{repo}/issues/1/milestone"),
+            None,
+        ),
+        case(
             "set_issue_settings",
             "PUT",
             format!("{repo}/issue-settings"),

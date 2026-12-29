@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use pyn_core::issue::{IssueFilter, IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel};
+use pyn_core::issue::{
+    IssueFilter, IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel, NewMilestone,
+};
 use pyn_core::{Actor, MetadataStore, RepoId, UserId};
 use pyn_postgres::{PgMetadataStore, REPO_KEYED};
 
@@ -56,6 +58,21 @@ async fn issue(store: &PgMetadataStore) {
         .unwrap();
     issues
         .set_issue_assignee(&repo, 1, &alice, true, actor, Utc::now(), IssueViewer::Team)
+        .await
+        .unwrap();
+    let milestone = NewMilestone {
+        title: "v1".into(),
+        description: String::new(),
+        due_on: None,
+        now: Utc::now(),
+    };
+    let number = issues
+        .create_milestone(&repo, milestone)
+        .await
+        .unwrap()
+        .number;
+    issues
+        .set_issue_milestone(&repo, 1, Some(number), actor, Utc::now(), IssueViewer::Team)
         .await
         .unwrap();
 }
@@ -128,6 +145,8 @@ async fn the_previous_release_deleting_a_repository_leaves_no_issue_rows() {
         "labels",
         "item_labels",
         "item_assignees",
+        "milestones",
+        "item_milestones",
     ] {
         let left: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))

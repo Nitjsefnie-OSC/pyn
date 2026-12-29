@@ -1,4 +1,4 @@
-//! Issues, their comments and timeline, labels and who may open them.
+//! Issues, their comments and timeline, labels, milestones and who may open them.
 
 use crate::extract::{Path, Query};
 use crate::json::Json;
@@ -6,7 +6,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use pyn_core::issue::{
     CloseReason, Issue, IssueCaller, IssueComment, IssueEdit, IssueEvent, IssueFilter,
-    IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, NewLabel,
+    IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
+    MilestoneCursor, MilestoneEdit, MilestoneFilter, NewLabel,
 };
 use pyn_core::repositories::OpenRepo;
 use pyn_core::service::OpenIssue;
@@ -74,6 +75,28 @@ fn openers_dto(o: IssueOpeners) -> api::IssueSettings {
     }
 }
 
+fn state_dto(s: IssueState) -> api::IssueState {
+    match s {
+        IssueState::Open => api::IssueState::Open,
+        IssueState::Closed => api::IssueState::Closed,
+    }
+}
+
+fn milestone_dto(m: Milestone) -> api::Milestone {
+    api::Milestone {
+        number: m.number,
+        title: m.title,
+        description: m.description,
+        due_on: m.due_on,
+        state: state_dto(m.state),
+        created_at: m.created_at,
+        updated_at: m.updated_at,
+        closed_at: m.closed_at,
+        open_issues: m.open_issues,
+        closed_issues: m.closed_issues,
+    }
+}
+
 fn issue_users(i: &Issue) -> impl Iterator<Item = UserId> + '_ {
     std::iter::once(i.author.clone())
         .chain(i.closed_by.clone())
@@ -85,10 +108,7 @@ fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
         number: i.number,
         title: i.title.clone(),
         issue_type: i.issue_type.as_str().to_string(),
-        state: match i.state {
-            IssueState::Open => api::IssueState::Open,
-            IssueState::Closed => api::IssueState::Closed,
-        },
+        state: state_dto(i.state),
         state_reason: i.state_reason.map(reason_dto),
         internal: i.visibility == IssueVisibility::Internal,
         author: who(ids, &i.author),
@@ -98,6 +118,10 @@ fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
         closed_by: i.closed_by.as_ref().map(|u| who(ids, u)),
         assignees: i.assignees.iter().map(|u| who(ids, u)).collect(),
         labels: i.labels.iter().map(label_dto).collect(),
+        milestone: i.milestone.as_ref().map(|m| api::IssueMilestone {
+            number: m.number,
+            title: m.title.clone(),
+        }),
         comments: i.comments,
     }
 }
@@ -147,6 +171,7 @@ pub(crate) struct ListQuery {
     author: Option<String>,
     assignee: Option<String>,
     label: Option<String>,
+    milestone: Option<String>,
     before: Option<u64>,
     limit: Option<usize>,
 }
@@ -168,10 +193,11 @@ pub(crate) struct PageQuery {
            ("author" = Option<String>, Query, description = "only this account's issues"),
            ("assignee" = Option<String>, Query, description = "only issues assigned to this account"),
            ("label" = Option<String>, Query, description = "only issues with the label of this name"),
+           ("milestone" = Option<String>, Query, description = "a milestone's number, `none`, or `*` for any"),
            ("before" = Option<u64>, Query, description = "the `next_before` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::IssuePage),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state or type")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state, type or milestone")))]
 pub(crate) async fn list_issues(
     State(s): State<AppState>,
     reader: RepoReader,
@@ -198,6 +224,11 @@ pub(crate) async fn list_issues(
         author: q.author.as_deref().map(UserId::new),
         assignee: q.assignee.as_deref().map(UserId::new),
         label,
+        milestone: q
+            .milestone
+            .as_deref()
+            .map(MilestoneFilter::parse)
+            .transpose()?,
     };
     let (issues, total, limit) = repo
         .service
@@ -475,7 +506,8 @@ pub(crate) async fn issue_events(
     responses((status = 200, body = api::Issue),
               (status = 400, body = api::ErrorBody, description = "invalid_request: 50 labels at most"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
-              (status = 404, body = api::ErrorBody, description = "issue_not_found or label_not_found")))]
+              (status = 404, body = api::ErrorBody, description = "issue_not_found or label_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn add_issue_label(
     State(s): State<AppState>,
     writer: RepoCaller,
@@ -484,7 +516,7 @@ pub(crate) async fn add_issue_label(
     let (repo, caller) = writing(&s, writer).await?;
     let issue = repo
         .service
-        .set_issue_label(&caller, number, label, true)
+        .set_issue_label(&caller, number, label, true, s.access.as_ref())
         .await?;
     issue_dto(&s, issue).await
 }
@@ -495,7 +527,8 @@ pub(crate) async fn add_issue_label(
            ("label" = u64, Path, description = "the label's id")),
     responses((status = 200, body = api::Issue),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
-              (status = 404, body = api::ErrorBody, description = "issue_not_found or label_not_found")))]
+              (status = 404, body = api::ErrorBody, description = "issue_not_found or label_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn remove_issue_label(
     State(s): State<AppState>,
     writer: RepoCaller,
@@ -504,7 +537,7 @@ pub(crate) async fn remove_issue_label(
     let (repo, caller) = writing(&s, writer).await?;
     let issue = repo
         .service
-        .set_issue_label(&caller, number, label, false)
+        .set_issue_label(&caller, number, label, false, s.access.as_ref())
         .await?;
     issue_dto(&s, issue).await
 }
@@ -657,4 +690,184 @@ pub(crate) async fn set_issue_settings(
     };
     repo.service.set_issue_openers(&caller, openers).await?;
     Ok(Json(openers_dto(openers)))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MilestoneQuery {
+    state: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+/// The milestones of a repository
+///
+/// By due date, the undated last. The counts hold the issues the caller can read.
+#[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/milestones",
+    params(RepoAddress,
+           ("state" = Option<String>, Query, description = "open (the default), closed or all"),
+           ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
+           ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
+    responses((status = 200, body = api::MilestonePage),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state or cursor")))]
+pub(crate) async fn list_milestones(
+    State(s): State<AppState>,
+    reader: RepoReader,
+    Query(q): Query<MilestoneQuery>,
+) -> ApiResult<Json<api::MilestonePage>> {
+    let (repo, caller) = reading(&s, reader).await?;
+    let state = match q.state.as_deref() {
+        Some("all") => None,
+        Some(state) => Some(IssueState::parse(state)?),
+        None => Some(IssueState::Open),
+    };
+    let after = q.after.as_deref().map(MilestoneCursor::parse).transpose()?;
+    let (found, total, limit) = repo
+        .service
+        .list_milestones(&caller, state, after, q.limit)
+        .await?;
+    let next_after = (found.len() == limit)
+        .then(|| found.last().map(|m| m.cursor().to_string()))
+        .flatten();
+    Ok(Json(api::MilestonePage {
+        milestones: found.into_iter().map(milestone_dto).collect(),
+        next_after,
+        total,
+    }))
+}
+
+/// One milestone
+#[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/milestones/{milestone}",
+    params(RepoAddress, ("milestone" = u64, Path, description = "the milestone's number")),
+    responses((status = 200, body = api::Milestone),
+              (status = 404, body = api::ErrorBody, description = "milestone_not_found")))]
+pub(crate) async fn get_milestone(
+    State(s): State<AppState>,
+    reader: RepoReader,
+    Path((_, _, milestone)): Path<(String, String, u64)>,
+) -> ApiResult<Json<api::Milestone>> {
+    let (repo, caller) = reading(&s, reader).await?;
+    let found = repo.service.get_milestone(&caller, milestone).await?;
+    Ok(Json(milestone_dto(found)))
+}
+
+/// Create a milestone
+#[utoipa::path(post, tag = "Issues", path = "/v1/repos/{owner}/{name}/milestones", params(RepoAddress),
+    request_body = api::CreateMilestone,
+    responses((status = 200, body = api::Milestone),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: bad title, description or date, or 1000 milestones already"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 409, body = api::ErrorBody, description = "milestone_exists"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn create_milestone(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Json(req): Json<api::CreateMilestone>,
+) -> ApiResult<Json<api::Milestone>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let made = repo
+        .service
+        .create_milestone(
+            &caller,
+            &req.title,
+            req.description.unwrap_or_default(),
+            req.due_on,
+            s.access.as_ref(),
+        )
+        .await?;
+    Ok(Json(milestone_dto(made)))
+}
+
+/// Edit, close or reopen a milestone
+#[utoipa::path(patch, tag = "Issues", path = "/v1/repos/{owner}/{name}/milestones/{milestone}",
+    params(RepoAddress, ("milestone" = u64, Path, description = "the milestone's number")),
+    request_body = api::UpdateMilestone,
+    responses((status = 200, body = api::Milestone),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: bad title, description or date"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "milestone_not_found"),
+              (status = 409, body = api::ErrorBody, description = "milestone_exists"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn update_milestone(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, milestone)): Path<(String, String, u64)>,
+    Json(req): Json<api::UpdateMilestone>,
+) -> ApiResult<Json<api::Milestone>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let edit = MilestoneEdit {
+        title: req.title,
+        description: req.description,
+        due_on: req.due_on,
+        state: req.state.map(|s| match s {
+            api::IssueState::Open => IssueState::Open,
+            api::IssueState::Closed => IssueState::Closed,
+        }),
+    };
+    let after = repo
+        .service
+        .edit_milestone(&caller, milestone, edit, s.access.as_ref())
+        .await?;
+    Ok(Json(milestone_dto(after)))
+}
+
+/// Delete a milestone
+#[utoipa::path(delete, tag = "Issues", path = "/v1/repos/{owner}/{name}/milestones/{milestone}",
+    params(RepoAddress, ("milestone" = u64, Path, description = "the milestone's number")),
+    responses((status = 204, description = "its issues stay, in no milestone"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "milestone_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn delete_milestone(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, milestone)): Path<(String, String, u64)>,
+) -> ApiResult<StatusCode> {
+    let (repo, caller) = writing(&s, writer).await?;
+    repo.service
+        .delete_milestone(&caller, milestone, s.access.as_ref())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Put an issue in a milestone
+///
+/// An issue is in one milestone at most: this moves it out of any other.
+#[utoipa::path(put, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+    params(RepoAddress, ("number" = u64, Path, description = "the issue's number"),
+           ("milestone" = u64, Path, description = "the milestone's number")),
+    responses((status = 200, body = api::Issue),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found or milestone_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn set_issue_milestone(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, number, milestone)): Path<(String, String, u64, u64)>,
+) -> ApiResult<Json<api::Issue>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let issue = repo
+        .service
+        .set_issue_milestone(&caller, number, Some(milestone), s.access.as_ref())
+        .await?;
+    issue_dto(&s, issue).await
+}
+
+/// Take an issue out of its milestone
+#[utoipa::path(delete, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+    params(RepoAddress, ("number" = u64, Path, description = "the issue's number")),
+    responses((status = 200, body = api::Issue),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn clear_issue_milestone(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, number)): Path<(String, String, u64)>,
+) -> ApiResult<Json<api::Issue>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let issue = repo
+        .service
+        .set_issue_milestone(&caller, number, None, s.access.as_ref())
+        .await?;
+    issue_dto(&s, issue).await
 }

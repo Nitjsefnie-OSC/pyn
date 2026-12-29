@@ -35,7 +35,7 @@ when left out; `public` takes no repository permissions (`400 invalid_request`),
 | `members` | list roles | list members, teams and invitations; add and remove members, change roles | | read; manage_users |
 | `administration` | (none yet) | rename, delete, define roles, the usage breakdown | | manage_roles |
 | `audit` | read the repository audit log | (none) | | view_audit |
-| `issues` | read [issues](../issues.md), internal ones too | open, comment, edit, label and assign, as the role allows | | read |
+| `issues` | read [issues](../issues.md), internal ones too | open, comment, edit, label, assign and manage milestones, as the role allows | | read |
 
 A server of v0.4.8 cannot read a token that was given `issues`: the token fails there, and so does listing its owner's tokens.
 This matters only while v0.4.8 runs beside a newer release, or after going back to it.

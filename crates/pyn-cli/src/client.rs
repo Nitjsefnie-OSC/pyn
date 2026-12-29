@@ -215,6 +215,8 @@ pub struct ApiError {
     pub methods: Option<Vec<api::SecondFactorMethod>>,
     /// The lock a `lock_held` named.
     pub lock: Option<api::BlockingLock>,
+    /// The server's id of the request, to find it in the server's log; older servers send none.
+    pub request_id: Option<String>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -222,6 +224,10 @@ impl std::fmt::Display for ApiError {
         write!(f, "{} ({}): {}", self.code, self.status, self.message)?;
         if self.code == "password_change_required" {
             write!(f, "; run `pyn password` to choose a new one")?;
+        }
+        // Only a server error sends someone to the log; a refusal explains itself.
+        if let Some(id) = self.request_id.as_ref().filter(|_| self.status >= 500) {
+            write!(f, " (request id: {id})")?;
         }
         Ok(())
     }
@@ -293,6 +299,9 @@ pub fn ok(resp: Reply) -> Result<Reply> {
                 message,
                 methods: e.methods,
                 lock: e.lock,
+                request_id: e
+                    .request_id
+                    .map(|id| crate::sanitize::text(&id).into_owned()),
             }
             .into())
         }
@@ -336,6 +345,36 @@ mod tests {
         assert_eq!(
             ok(reply).err().unwrap().to_string(),
             "server returned 422 Unprocessable Entity: Failed to deserialize the JSON body: missing field `slug`[2J"
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_its_request_when_the_server_does() {
+        let refused = |status: u16, body: serde_json::Value| {
+            let reply = Reply::new(
+                status,
+                Vec::new(),
+                Box::new(std::io::Cursor::new(body.to_string().into_bytes())),
+            );
+            ok(reply).err().unwrap()
+        };
+        let body = serde_json::json!({"code": "storage", "message": "m", "request_id": "r\u{1b}1"});
+        let new = refused(500, body.clone());
+        assert_eq!(new.to_string(), "storage (500): m (request id: r1)");
+        let doc = crate::json_out::error_doc(&new, "m");
+        assert_eq!(doc["error"]["request_id"], "r1");
+        let denied = refused(409, body);
+        assert_eq!(denied.to_string(), "storage (409): m");
+        assert_eq!(
+            crate::json_out::error_doc(&denied, "m")["error"]["request_id"],
+            "r1"
+        );
+        let old = refused(500, serde_json::json!({"code": "storage", "message": "m"}));
+        assert_eq!(old.to_string(), "storage (500): m");
+        assert!(
+            crate::json_out::error_doc(&old, "m")["error"]
+                .get("request_id")
+                .is_none()
         );
     }
 }

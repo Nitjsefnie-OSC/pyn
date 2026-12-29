@@ -381,7 +381,7 @@ async fn the_challenge_lists_methods_only_after_a_right_password() {
                 "POST",
                 "/v1/login",
                 Some(json!({"username": name, "password": password})),
-                &[],
+                &[("x-request-id", "same")],
             )
             .await;
             let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();

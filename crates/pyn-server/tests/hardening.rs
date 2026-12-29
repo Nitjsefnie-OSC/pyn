@@ -111,7 +111,9 @@ async fn send(
     let builder = Request::builder()
         .method(method)
         .uri(uri)
-        .header("content-type", "application/json");
+        .header("content-type", "application/json")
+        // Error bodies echo the request id; a fixed one keeps two answers comparable.
+        .header("x-request-id", "same");
     let builder = builder.cred(&Cred::who(who));
     let req = builder
         .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))

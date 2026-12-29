@@ -97,6 +97,12 @@ fn generate_id() -> String {
 
 tokio::task_local! {
     static ACCOUNT: Arc<OnceLock<String>>;
+    static REQUEST_ID: String;
+}
+
+/// The id of the request in flight, for its error body.
+pub(crate) fn request_id() -> Option<String> {
+    REQUEST_ID.try_with(Clone::clone).ok()
 }
 
 /// Records the signed-in account for the access log of the request in flight.
@@ -165,8 +171,8 @@ pub(crate) async fn request_log(
     let span = tracing::info_span!("request", request_id = %id);
     let slot = Arc::new(OnceLock::new());
     let started = Instant::now();
-    let mut response = ACCOUNT
-        .scope(slot.clone(), next.run(request))
+    let mut response = REQUEST_ID
+        .scope(id.clone(), ACCOUNT.scope(slot.clone(), next.run(request)))
         .instrument(span.clone())
         .await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

@@ -177,6 +177,7 @@ mod tests {
             message: "no".into(),
             methods: None,
             lock: None,
+            request_id: None,
         });
         let e = missing_read(refused, "acme");
         assert!(format!("{e:#}").contains("org_administration:read"));

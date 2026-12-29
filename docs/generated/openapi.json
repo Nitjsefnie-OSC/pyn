@@ -26248,6 +26248,13 @@
               "null"
             ],
             "description": "The administrator's reason; present only with `repo_disabled` and `repo_read_only`."
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the refused request, as in `X-Request-Id` and the server's logs."
           }
         }
       },

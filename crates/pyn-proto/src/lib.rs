@@ -3297,6 +3297,9 @@ pub struct ErrorBody {
     /// The lock that refused the request; present only with `lock_held`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<BlockingLock>,
+    /// The id of the refused request, as in `X-Request-Id` and the server's logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// A lock someone else holds, as a refusal names it.

@@ -16,6 +16,7 @@ use pyn_core::{
 };
 use pyn_proto as api;
 use serde::Deserialize;
+use tower_http::catch_panic::CatchPanicLayer;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, Type};
 use utoipa::{IntoParams, OpenApi, PartialSchema, ToSchema};
@@ -932,7 +933,7 @@ pub fn router_with_log(
     log: observe::LogConfig,
 ) -> Router {
     let drain = state.ready.drain.clone();
-    let app = request_limits::apply(routes(state.clone()), limits);
+    let app = request_limits::apply(routes(state.clone()), limits).layer(catch_panics());
     let app = observe::layer(app, state, log)
         .layer(axum::middleware::from_fn_with_state(drain, shutdown::track))
         .layer(axum::middleware::map_response(
@@ -964,6 +965,8 @@ fn routes(state: AppState) -> Router {
             session_api::trusted_cookies,
         ))
         .layer(axum::middleware::from_fn(log_internal))
+        // Inside `route_info`, so a panicking handler's 500 keeps its route.
+        .layer(catch_panics())
         .layer(axum::middleware::from_fn(observe::route_info))
         .with_state(state)
 }
@@ -985,6 +988,32 @@ async fn log_internal(request: axum::extract::Request, next: axum::middleware::N
         tracing::error!(%method, %path, status = response.status().as_u16(), %detail, "request failed");
     }
     response
+}
+
+type PanicHandler = fn(Box<dyn std::any::Any + Send>) -> Response;
+
+fn catch_panics() -> CatchPanicLayer<PanicHandler> {
+    CatchPanicLayer::custom(panicked as PanicHandler)
+}
+
+fn panicked(payload: Box<dyn std::any::Any + Send>) -> Response {
+    let detail = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message");
+    tracing::error!(%detail, "request handler panicked");
+    let body = api::ErrorBody {
+        code: "internal".into(),
+        message: INTERNAL_MESSAGE.into(),
+        blockers: None,
+        pull_request: None,
+        reason: None,
+        methods: None,
+        lock: None,
+        request_id: observe::request_id(),
+    };
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 impl From<PynError> for ApiError {
@@ -1190,10 +1219,12 @@ fn second_factor_method(m: pyn_core::SecondFactorMethod) -> api::SecondFactorMet
     }
 }
 
+const INTERNAL_MESSAGE: &str = "an internal error occurred; the server log has the details";
+
 /// The message a client sees; an internal error's detail stays in the log.
 fn public_message(e: &PynError) -> String {
     if is_internal(e) {
-        "an internal error occurred; the server log has the details".to_string()
+        INTERNAL_MESSAGE.to_string()
     } else {
         e.to_string()
     }
@@ -1247,6 +1278,7 @@ impl IntoResponse for ApiError {
                 }),
                 _ => None,
             },
+            request_id: observe::request_id(),
         };
         let mut res = (status, Json(body)).into_response();
         if internal {

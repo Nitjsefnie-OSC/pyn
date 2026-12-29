@@ -334,6 +334,12 @@ The access line (`target` `access`, `message` `request`):
 | `repo` | `owner/name`, present when the route names a repository |
 | `client_ip`, `user_agent` | Only with `PYN_ACCESS_LOG_CLIENT=true` |
 
+A request handler that panics answers `500` with the code `internal`, is counted like any other `500`, and logs
+`request handler panicked` (level `ERROR`) with the panic message as `detail`, inside the request. With
+`PYN_LOG_FORMAT=json` every panic, in a request or in a background task, also logs a line with `target` `panic`,
+`location` (the source file and line) and `detail`, in place of the plain text the text format prints. If `RUST_LOG`
+filters out that line, the plain text is printed instead.
+
 The audit line (`target` `audit`, `message` `audit`, only with `PYN_AUDIT_LOG=true`): `scope` (`owner/name`,
 `@org:<name>` or the server), `actor`, `acting_admin` (only when an administrator acted as `actor` in an
 [access session](concepts/access/tokens.md#administrator-access-sessions)), `action` and `path` when the event has one. The event's free-text detail is not
@@ -345,5 +351,6 @@ avatar content.
 ### Request ids
 
 A caller may send `X-Request-Id`: 1 to 128 visible ASCII characters (no spaces or control characters). The server uses
-it as is; anything else is replaced by a generated 32 character hex id. The id is returned in the response header and
+it as is; anything else is replaced by a generated 32 character hex id. The id is returned in the response header, as
+`request_id` in the body of an error answer (which the CLI prints for a server error; Git LFS errors have their own shape), and is
 carried by every log line of the request, so a proxy's id can be followed through the server.

@@ -302,7 +302,11 @@ async fn send(
     body: Option<String>,
     extra: &[(&str, &str)],
 ) -> Reply {
-    let mut b = Request::builder().method(method.clone()).uri(uri);
+    let mut b = Request::builder()
+        .method(method.clone())
+        .uri(uri)
+        // Error bodies echo the request id; a fixed one keeps two answers comparable.
+        .header("x-request-id", "same");
     b = b.cred(cred);
     let mut has_type = false;
     for (k, v) in extra {

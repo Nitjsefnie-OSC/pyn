@@ -68,7 +68,13 @@ pub fn print_as<T: Serialize>(key: &str, value: &T) {
 /// The error document: the server's code and status when there is one, else the code `error`.
 pub fn error_doc(e: &anyhow::Error, message: &str) -> Value {
     let mut err = match e.downcast_ref::<ApiError>() {
-        Some(a) => json!({ "code": a.code, "status": a.status, "message": a.message }),
+        Some(a) => {
+            let mut err = json!({ "code": a.code, "status": a.status, "message": a.message });
+            if let (Some(id), Some(fields)) = (&a.request_id, err.as_object_mut()) {
+                fields.insert("request_id".into(), json!(id));
+            }
+            err
+        }
         None if e.downcast_ref::<Refused>().is_some() => {
             json!({ "code": plaintext::CODE, "message": message })
         }

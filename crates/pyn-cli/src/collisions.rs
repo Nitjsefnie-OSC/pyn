@@ -83,6 +83,7 @@ mod tests {
             message: "no such branch".into(),
             methods: None,
             lock: None,
+            request_id: None,
         };
         assert!(explain(coded.into()).is::<ApiError>());
         let down = HttpError {

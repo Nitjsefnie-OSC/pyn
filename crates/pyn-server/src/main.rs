@@ -404,6 +404,18 @@ async fn main() -> anyhow::Result<()> {
         pyn_server::observe::subscriber(logging.format, filter, std::io::stdout)
     };
     tracing::subscriber::set_global_default(subscriber)?;
+    // The default hook writes plain text, which would break a JSON log; a filter that drops the event keeps it.
+    if logging.format == pyn_server::observe::LogFormat::Json {
+        let plain = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !tracing::enabled!(target: "panic", tracing::Level::ERROR) {
+                return plain(info);
+            }
+            let location = info.location().map(ToString::to_string);
+            let detail = info.payload_as_str().unwrap_or("no message");
+            tracing::error!(target: "panic", location, detail, "panic");
+        }));
+    }
     if let Some(command) = host_command {
         return pyn_server::host_admin::run(command).await;
     }

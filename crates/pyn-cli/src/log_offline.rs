@@ -91,6 +91,7 @@ mod tests {
                 message: String::new(),
                 methods: None,
                 lock: None,
+                request_id: None,
             };
             or_unknown(Some(&store), "main", || Err(refused.into()), |_, id| Ok(id))
         };

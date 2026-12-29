@@ -121,7 +121,10 @@ async fn send(app: &Router, req: Request<Body>) -> Reply {
 }
 
 fn post(uri: &str, body: serde_json::Value, from: Option<&str>) -> Request<Body> {
-    let mut req = Request::post(uri).header("content-type", "application/json");
+    // Error bodies echo the request id; a fixed one keeps two answers comparable.
+    let mut req = Request::post(uri)
+        .header("content-type", "application/json")
+        .header("x-request-id", "same");
     if let Some(ip) = from {
         req = req.header("x-forwarded-for", ip);
     }
@@ -924,7 +927,12 @@ async fn an_owner_name_answers_its_kind_and_every_other_name_the_same_not_found(
     assert_eq!(r.status, StatusCode::CREATED);
 
     let uri = |name: &str| format!("/v1/owners/{name}");
-    let signed_out = |name: &str| Request::get(uri(name)).body(Body::empty()).unwrap();
+    let signed_out = |name: &str| {
+        Request::get(uri(name))
+            .header("x-request-id", "same")
+            .body(Body::empty())
+            .unwrap()
+    };
     for (asked, name, kind) in [
         ("alice", "alice", "user"),
         ("Alice", "alice", "user"),

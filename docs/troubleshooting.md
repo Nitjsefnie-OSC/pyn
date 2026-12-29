@@ -6,8 +6,10 @@ audience: user
 
 # Troubleshooting
 
-Errors from the server arrive as `{code, message}`; the CLI prints `fatal: <code> (<status>): <message>`, and the code is what
-scripts match. Codes are API
+Errors from the server arrive as `{code, message, request_id}`; the CLI prints `fatal: <code> (<status>): <message>`,
+and the code is what scripts match. A server error (status `500` or above) ends with `(request id: <id>)`: give that id to
+whoever runs the server, as every [log line of the request](configuration.md#request-ids) carries it. `--json` carries it
+for every refusal, and a server from an earlier release sends none. Codes are API
 surface: they are added, never renamed. A request body that is not valid JSON, lacks a field or has one of the wrong type is
 `invalid_request` with the status that names the problem (`400` for syntax, `415` without `Content-Type: application/json`, `422`
 for a missing or mistyped field), and the message names the field. A query parameter or a part of the address that does not parse

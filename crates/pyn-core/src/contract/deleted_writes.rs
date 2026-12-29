@@ -1,5 +1,6 @@
 //! A repository deleted while its access, tag and pull writes were in flight keeps none of them (#2497).
 
+use crate::issue::{IssueVisibility, NewIssue, NewLabel};
 use std::collections::BTreeSet;
 
 use super::{Access, Store, at, repo_record, user};
@@ -29,6 +30,20 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
         used_at: None,
         used_by: None,
         revoked_at: None,
+    };
+    let issue = NewIssue {
+        title: "t".into(),
+        body: String::new(),
+        issue_type: Default::default(),
+        visibility: IssueVisibility::Public,
+        author: alice.clone(),
+        acting_admin: None,
+        now: at(1),
+    };
+    let label = NewLabel {
+        name: "bug".into(),
+        color: "ff0000".into(),
+        description: String::new(),
     };
     let errors = [
         access
@@ -74,6 +89,8 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
             .unwrap_err(),
         access.clear_watch(&repo, &alice).await.unwrap_err(),
         meta.delete_tag(&repo, "v1").await.unwrap_err(),
+        meta.issues().create_issue(&repo, issue).await.unwrap_err(),
+        meta.issues().create_label(&repo, label).await.unwrap_err(),
         meta.pulls()
             .set_review_rule(&repo, ReviewRule::default())
             .await

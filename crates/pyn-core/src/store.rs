@@ -1306,6 +1306,9 @@ pub trait MetadataStore: Send + Sync {
     /// Pull request storage; the repository's data goes with it when the repository is deleted.
     fn pulls(&self) -> &dyn crate::pull::PullStore;
 
+    /// Issue storage; it goes with the repository too.
+    fn issues(&self) -> &dyn crate::issue::IssueStore;
+
     /// Repositories and bytes of everything the owner owns; `members` is left unset. Each piece of content counts
     /// once per repository.
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage>;

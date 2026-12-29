@@ -1,25 +1,23 @@
-//! The number sequence of a repository: `#N` names one thing in it.
+//! Per repository number sequences, one for each kind of thing: a number is never given twice.
 
 use pyn_core::{RepoId, Result};
 use sqlx::{Postgres, Transaction};
 
 use super::db;
 
-/// Takes the next number, holding the sequence until `tx` ends. Pull numbers count too: the previous release, which
-/// may share the database, numbers from them alone.
-pub(crate) async fn next_number(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<i64> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 696))")
-        .bind(repo.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+/// Takes the next number of `kind`, holding that sequence until `tx` ends.
+pub(crate) async fn next_number(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    kind: &str,
+) -> Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO repo_numbers AS n (repo, last)
-         SELECT $1, COALESCE(MAX(number), 0) + 1 FROM pull_requests WHERE repo = $1
-         ON CONFLICT (repo) DO UPDATE SET last = GREATEST(n.last + 1, EXCLUDED.last)
+        "INSERT INTO repo_sequences AS s (repo, kind, last) VALUES ($1, $2, 1)
+         ON CONFLICT (repo, kind) DO UPDATE SET last = s.last + 1
          RETURNING last",
     )
     .bind(repo.as_str())
+    .bind(kind)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)

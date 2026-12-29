@@ -1,0 +1,746 @@
+//! Issues every `MetadataStore` must satisfy.
+
+use super::{Access, Store, at, harness, new_account, path, put_on, user, who};
+use crate::audit::Actor;
+use crate::issue::{
+    CloseReason, IssueComment, IssueEdit, IssueEventKind, IssueFilter, IssueState,
+    IssueStateChange, IssueStore, IssueType, IssueViewer, IssueVisibility, LabelEdit, NewIssue,
+    NewIssueComment, NewLabel,
+};
+use crate::service::OpenPull;
+use crate::{AccountDeletion, PynError, RenameOutcome, RepoId, UserId};
+
+use IssueViewer::{Outsider, Team};
+use IssueVisibility::{Internal, Public};
+
+fn repo() -> RepoId {
+    RepoId::new("game")
+}
+
+fn by(user: &UserId) -> Actor<'_> {
+    user.into()
+}
+
+fn new_issue(title: &str, visibility: IssueVisibility) -> NewIssue {
+    NewIssue {
+        title: title.into(),
+        body: "body".into(),
+        issue_type: IssueType::default(),
+        visibility,
+        author: user("alice"),
+        acting_admin: None,
+        now: at(0),
+    }
+}
+
+fn label(name: &str) -> NewLabel {
+    NewLabel {
+        name: name.into(),
+        color: "ff0000".into(),
+        description: String::new(),
+    }
+}
+
+async fn comment(
+    issues: &dyn IssueStore,
+    number: u64,
+    body: &str,
+    visibility: IssueVisibility,
+    minute: i64,
+) -> IssueComment {
+    let new = NewIssueComment {
+        author: user("alice"),
+        acting_admin: None,
+        body: body.into(),
+        visibility,
+        now: at(minute),
+    };
+    issues
+        .add_issue_comment(&repo(), number, new, Team)
+        .await
+        .unwrap()
+}
+
+async fn numbers(issues: &dyn IssueStore, filter: IssueFilter, viewer: IssueViewer) -> Vec<u64> {
+    let listed = issues
+        .list_issues(&repo(), &filter, viewer, None, 100)
+        .await
+        .unwrap();
+    let count = issues.count_issues(&repo(), &filter, viewer).await.unwrap();
+    assert_eq!(count, listed.len() as u64);
+    listed.iter().map(|i| i.number).collect()
+}
+
+pub async fn issues_and_pull_requests_number_apart(store: Store) {
+    let h = harness(store);
+    put_on(&h, "main", "alice", &path("Source/a.txt"), "a\n", None).await;
+    h.svc
+        .create_branch(&who("alice"), "f", Some("main"))
+        .await
+        .unwrap();
+    put_on(&h, "f", "alice", &path("Source/b.txt"), "b\n", None).await;
+    let issues = h.store.issues();
+    let first = issues
+        .create_issue(&repo(), new_issue("one", Public))
+        .await
+        .unwrap();
+    assert_eq!(
+        (first.number, first.state, &first.issue_type, first.comments),
+        (1, IssueState::Open, &IssueType::Issue, 0)
+    );
+    let open = OpenPull {
+        title: "t".into(),
+        body: String::new(),
+        draft: false,
+        base: None,
+        head: "f".into(),
+    };
+    assert_eq!(
+        h.svc.open_pull(&who("alice"), open).await.unwrap().number,
+        1
+    );
+    let epic = NewIssue {
+        issue_type: IssueType::Epic,
+        ..new_issue("two", Public)
+    };
+    let second = issues.create_issue(&repo(), epic).await.unwrap();
+    assert_eq!((second.number, second.issue_type), (2, IssueType::Epic));
+    assert!(issues.get_issue(&repo(), 3, Team).await.unwrap().is_none());
+    let elsewhere = issues
+        .create_issue(&RepoId::new("other"), new_issue("one", Public))
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.number, 1);
+}
+
+pub async fn an_outsider_sees_nothing_that_is_internal(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    for (title, visibility) in [("open", Public), ("secret", Internal)] {
+        issues
+            .create_issue(&repo, new_issue(title, visibility))
+            .await
+            .unwrap();
+    }
+    assert_eq!(numbers(issues, IssueFilter::default(), Team).await, [2, 1]);
+    assert_eq!(numbers(issues, IssueFilter::default(), Outsider).await, [1]);
+    assert!(
+        issues
+            .get_issue(&repo, 2, Outsider)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let shown = comment(issues, 1, "for all", Public, 1).await;
+    let hidden = comment(issues, 1, "for the team", Internal, 2).await;
+    let under_secret = comment(issues, 2, "on a secret", Public, 3).await;
+    let seen = issues.get_issue(&repo, 1, Outsider).await.unwrap().unwrap();
+    assert_eq!((seen.comments, seen.updated_at), (1, at(1)));
+    let team = issues.get_issue(&repo, 1, Team).await.unwrap().unwrap();
+    assert_eq!(team.comments, 2);
+    let listed = issues
+        .list_issue_comments(&repo, 1, Outsider, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(listed, std::slice::from_ref(&shown));
+    for (number, id) in [(1, hidden.id), (2, under_secret.id)] {
+        let got = issues.get_issue_comment(&repo, number, id, Outsider).await;
+        assert_eq!(got.unwrap(), None);
+    }
+
+    let refused = [
+        issues
+            .list_issue_comments(&repo, 2, Outsider, None, 100)
+            .await
+            .map(drop),
+        issues
+            .issue_events(&repo, 2, Outsider, None, 100)
+            .await
+            .map(drop),
+        issues
+            .add_issue_comment(
+                &repo,
+                2,
+                NewIssueComment {
+                    author: user("eve"),
+                    acting_admin: None,
+                    body: "hi".into(),
+                    visibility: Public,
+                    now: at(4),
+                },
+                Outsider,
+            )
+            .await
+            .map(drop),
+    ];
+    for r in refused {
+        assert!(matches!(r, Err(PynError::IssueNotFound(2))), "{r:?}");
+    }
+    let forced = NewIssueComment {
+        author: user("eve"),
+        acting_admin: None,
+        body: "hi".into(),
+        visibility: Internal,
+        now: at(5),
+    };
+    let forced = issues
+        .add_issue_comment(&repo, 1, forced, Outsider)
+        .await
+        .unwrap();
+    assert_eq!(forced.visibility, Public);
+
+    let alice = user("alice");
+    issues
+        .delete_issue_comment(&repo, 1, hidden.id, by(&alice), at(6), Team)
+        .await
+        .unwrap();
+    let hide = IssueEdit {
+        visibility: Some(Internal),
+        ..Default::default()
+    };
+    let show = IssueEdit {
+        visibility: Some(Public),
+        ..Default::default()
+    };
+    for edit in [hide, show] {
+        issues
+            .edit_issue(&repo, 1, edit, by(&alice), at(7), Team)
+            .await
+            .unwrap();
+    }
+    let events = |viewer| issues.issue_events(&repo, 1, viewer, None, 100);
+    assert_eq!(events(Team).await.unwrap().len(), 3);
+    assert_eq!(events(Outsider).await.unwrap(), []);
+}
+
+pub async fn what_happens_to_an_internal_issue_stays_internal_once_published(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let alice = user("alice");
+    let actor = by(&alice);
+    issues
+        .create_issue(&repo, new_issue("secret", Internal))
+        .await
+        .unwrap();
+    let bug = issues.create_label(&repo, label("bug")).await.unwrap();
+    let said = comment(issues, 1, "for all", Public, 1).await;
+    let edit = |title: &str, visibility| IssueEdit {
+        title: Some(title.into()),
+        issue_type: Some(IssueType::Bug),
+        visibility,
+        ..Default::default()
+    };
+    issues
+        .edit_issue(&repo, 1, edit("still secret", None), actor, at(2), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_label(&repo, 1, bug.id, true, actor, at(3), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_assignee(&repo, 1, &alice, true, actor, at(4), Team)
+        .await
+        .unwrap();
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&repo, 1, close, actor, at(5), Team)
+        .await
+        .unwrap();
+    issues
+        .delete_issue_comment(&repo, 1, said.id, actor, at(6), Team)
+        .await
+        .unwrap();
+    issues
+        .edit_issue(&repo, 1, edit("public", Some(Public)), actor, at(7), Team)
+        .await
+        .unwrap();
+    let events = |viewer| issues.issue_events(&repo, 1, viewer, None, 100);
+    assert_eq!(events(Outsider).await.unwrap(), []);
+    assert_eq!(events(Team).await.unwrap().len(), 8);
+
+    issues
+        .edit_issue(
+            &repo,
+            1,
+            edit("hidden again", Some(Internal)),
+            actor,
+            at(8),
+            Team,
+        )
+        .await
+        .unwrap();
+    issues
+        .edit_issue(&repo, 1, edit("back", Some(Public)), actor, at(9), Team)
+        .await
+        .unwrap();
+    assert_eq!(events(Outsider).await.unwrap(), []);
+}
+
+pub async fn an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let eve = user("eve");
+    let actor = by(&eve);
+    for (title, visibility) in [("open", Public), ("secret", Internal)] {
+        issues
+            .create_issue(&repo, new_issue(title, visibility))
+            .await
+            .unwrap();
+    }
+    let bug = issues.create_label(&repo, label("bug")).await.unwrap();
+    let under_secret = comment(issues, 2, "on a secret", Internal, 1).await;
+    let hidden = comment(issues, 1, "for the team", Internal, 2).await;
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    let retitle = IssueEdit {
+        title: Some("mine".into()),
+        ..Default::default()
+    };
+    let refused = [
+        issues
+            .edit_issue(&repo, 2, retitle.clone(), actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .set_issue_state(&repo, 2, close, actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .set_issue_label(&repo, 2, bug.id, true, actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .set_issue_assignee(&repo, 2, &eve, true, actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .edit_issue_comment(&repo, 2, under_secret.id, "x", at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .delete_issue_comment(&repo, 2, under_secret.id, actor, at(3), Outsider)
+            .await,
+    ];
+    for r in refused {
+        assert!(matches!(r, Err(PynError::IssueNotFound(2))), "{r:?}");
+    }
+    let unseen = [
+        issues
+            .edit_issue_comment(&repo, 1, hidden.id, "x", at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .delete_issue_comment(&repo, 1, hidden.id, actor, at(3), Outsider)
+            .await,
+    ];
+    for r in unseen {
+        assert!(matches!(r, Err(PynError::IssueCommentNotFound(_))), "{r:?}");
+    }
+    let untouched = issues.get_issue(&repo, 2, Team).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            untouched.title.as_str(),
+            untouched.state,
+            untouched.updated_at
+        ),
+        ("secret", IssueState::Open, at(0))
+    );
+
+    let hide = IssueEdit {
+        visibility: Some(Internal),
+        ..retitle
+    };
+    let seen = [
+        issues
+            .edit_issue(&repo, 1, hide, actor, at(4), Outsider)
+            .await,
+        issues
+            .set_issue_state(&repo, 1, close, actor, at(5), Outsider)
+            .await,
+        issues
+            .set_issue_label(&repo, 1, bug.id, true, actor, at(6), Outsider)
+            .await,
+        issues
+            .set_issue_assignee(&repo, 1, &eve, true, actor, at(7), Outsider)
+            .await,
+    ];
+    for issue in seen {
+        let issue = issue.unwrap();
+        assert_eq!((issue.visibility, issue.comments), (Public, 0));
+    }
+}
+
+pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let (alice, bob, root) = (user("alice"), user("bob"), user("root"));
+    issues
+        .create_issue(&repo, new_issue("old", Public))
+        .await
+        .unwrap();
+    let bug = issues.create_label(&repo, label("bug")).await.unwrap();
+    let edit = IssueEdit {
+        title: Some("new".into()),
+        body: Some("more".into()),
+        issue_type: Some(IssueType::Bug),
+        visibility: None,
+    };
+    let admin = Actor {
+        user: &alice,
+        acting_admin: Some(&root),
+        agent: None,
+    };
+    let edited = issues
+        .edit_issue(&repo, 1, edit.clone(), admin, at(1), Team)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            edited.title.as_str(),
+            edited.body.as_str(),
+            edited.updated_at
+        ),
+        ("new", "more", at(1))
+    );
+    let again = issues
+        .edit_issue(&repo, 1, edit, by(&alice), at(2), Team)
+        .await
+        .unwrap();
+    assert_eq!(again.updated_at, at(1));
+
+    let close = IssueStateChange::Close(CloseReason::NotPlanned);
+    let closed = issues
+        .set_issue_state(&repo, 1, close, by(&bob), at(3), Team)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            closed.state,
+            closed.state_reason,
+            closed.closed_by,
+            closed.closed_at
+        ),
+        (
+            IssueState::Closed,
+            Some(CloseReason::NotPlanned),
+            Some(bob.clone()),
+            Some(at(3))
+        )
+    );
+    issues
+        .set_issue_state(&repo, 1, close, by(&alice), at(4), Team)
+        .await
+        .unwrap();
+    let open = issues
+        .set_issue_state(&repo, 1, IssueStateChange::Reopen, by(&alice), at(5), Team)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            open.state,
+            open.state_reason,
+            open.closed_by,
+            open.closed_at
+        ),
+        (IssueState::Open, None, None, None)
+    );
+
+    for on in [true, true] {
+        let i = issues
+            .set_issue_label(&repo, 1, bug.id, on, by(&alice), at(6), Team)
+            .await
+            .unwrap();
+        assert_eq!(i.labels, std::slice::from_ref(&bug));
+        let i = issues
+            .set_issue_assignee(&repo, 1, &bob, on, by(&alice), at(7), Team)
+            .await
+            .unwrap();
+        assert_eq!(i.assignees, std::slice::from_ref(&bob));
+    }
+    for on in [false, false] {
+        issues
+            .set_issue_label(&repo, 1, bug.id, on, by(&alice), at(8), Team)
+            .await
+            .unwrap();
+        let i = issues
+            .set_issue_assignee(&repo, 1, &bob, on, by(&alice), at(9), Team)
+            .await
+            .unwrap();
+        assert!(i.assignees.is_empty() && i.labels.is_empty());
+    }
+
+    let c = comment(issues, 1, "typo", Public, 10).await;
+    let fixed = issues
+        .edit_issue_comment(&repo, 1, c.id, "fixed", at(11), Team)
+        .await
+        .unwrap();
+    assert_eq!(
+        (fixed.body.as_str(), fixed.edited_at),
+        ("fixed", Some(at(11)))
+    );
+    issues
+        .delete_issue_comment(&repo, 1, c.id, by(&alice), at(12), Team)
+        .await
+        .unwrap();
+    let gone = issues
+        .edit_issue_comment(&repo, 1, c.id, "x", at(13), Team)
+        .await;
+    assert!(matches!(gone, Err(PynError::IssueCommentNotFound(_))));
+    assert_eq!(
+        issues
+            .get_issue_comment(&repo, 1, c.id, Team)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        issues
+            .get_issue(&repo, 1, Team)
+            .await
+            .unwrap()
+            .unwrap()
+            .comments,
+        0
+    );
+
+    let events = issues
+        .issue_events(&repo, 1, Team, None, 100)
+        .await
+        .unwrap();
+    use IssueEventKind::*;
+    assert_eq!(
+        events.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [
+            Retitled,
+            Retyped,
+            Closed,
+            Reopened,
+            Labeled,
+            Assigned,
+            Unlabeled,
+            Unassigned,
+            CommentDeleted
+        ]
+    );
+    let detail = |n: usize| {
+        let e = &events[n];
+        (e.from.as_deref(), e.to.as_deref())
+    };
+    assert_eq!(detail(0), (Some("old"), Some("new")));
+    assert_eq!(events[0].acting_admin, Some(root));
+    assert_eq!(detail(2), (None, Some("not_planned")));
+    assert_eq!(detail(6), (Some("bug"), None));
+    assert_eq!(events[5].subject, Some(bob));
+    let rest = issues
+        .issue_events(&repo, 1, Team, Some(events[7].id), 100)
+        .await
+        .unwrap();
+    assert_eq!(rest, events[8..]);
+}
+
+pub async fn issues_are_filtered_and_labels_are_unique(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let (alice, bob) = (user("alice"), user("bob"));
+    for n in 0..3 {
+        let new = NewIssue {
+            author: if n == 1 { bob.clone() } else { alice.clone() },
+            issue_type: if n == 2 {
+                IssueType::Task
+            } else {
+                IssueType::Issue
+            },
+            ..new_issue("t", Public)
+        };
+        issues.create_issue(&repo, new).await.unwrap();
+    }
+    let ui = issues.create_label(&repo, label("UI")).await.unwrap();
+    let art = issues.create_label(&repo, label("art")).await.unwrap();
+    let taken = issues.create_label(&repo, label("ui")).await;
+    assert!(matches!(taken, Err(PynError::LabelExists(_))), "{taken:?}");
+    let rename = LabelEdit {
+        name: Some("Art".into()),
+        ..Default::default()
+    };
+    let renamed = issues.edit_label(&repo, ui.id, rename.clone()).await;
+    assert!(matches!(renamed, Err(PynError::LabelExists(_))));
+    assert_eq!(
+        issues.edit_label(&repo, art.id, rename).await.unwrap().name,
+        "Art"
+    );
+    let names = |l: Vec<crate::issue::Label>| l.into_iter().map(|l| l.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(issues.list_labels(&repo).await.unwrap()),
+        ["Art", "UI"]
+    );
+    let foreign = issues
+        .create_label(&RepoId::new("other"), label("x"))
+        .await
+        .unwrap();
+    let wrong = issues
+        .set_issue_label(&repo, 1, foreign.id, true, by(&alice), at(1), Team)
+        .await;
+    assert!(matches!(wrong, Err(PynError::LabelNotFound(_))));
+
+    issues
+        .set_issue_label(&repo, 2, ui.id, true, by(&alice), at(1), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_assignee(&repo, 3, &bob, true, by(&alice), at(1), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_state(
+            &repo,
+            1,
+            IssueStateChange::Close(CloseReason::Completed),
+            by(&alice),
+            at(2),
+            Team,
+        )
+        .await
+        .unwrap();
+    let cases: [(IssueFilter, &[u64]); 5] = [
+        (
+            IssueFilter {
+                state: Some(IssueState::Open),
+                ..Default::default()
+            },
+            &[3, 2],
+        ),
+        (
+            IssueFilter {
+                issue_type: Some(IssueType::Task),
+                ..Default::default()
+            },
+            &[3],
+        ),
+        (
+            IssueFilter {
+                author: Some(alice.clone()),
+                ..Default::default()
+            },
+            &[3, 1],
+        ),
+        (
+            IssueFilter {
+                assignee: Some(bob.clone()),
+                ..Default::default()
+            },
+            &[3],
+        ),
+        (
+            IssueFilter {
+                label: Some(ui.id),
+                ..Default::default()
+            },
+            &[2],
+        ),
+    ];
+    for (filter, expected) in cases {
+        assert_eq!(
+            numbers(issues, filter.clone(), Team).await,
+            expected,
+            "{filter:?}"
+        );
+    }
+    let page = issues
+        .list_issues(&repo, &IssueFilter::default(), Team, Some(3), 1)
+        .await
+        .unwrap();
+    assert_eq!(page.iter().map(|i| i.number).collect::<Vec<_>>(), [2]);
+
+    issues.delete_label(&repo, ui.id).await.unwrap();
+    let two = issues.get_issue(&repo, 2, Team).await.unwrap().unwrap();
+    assert!(two.labels.is_empty());
+    assert!(matches!(
+        issues.delete_label(&repo, ui.id).await,
+        Err(PynError::LabelNotFound(_))
+    ));
+}
+
+pub async fn issue_people_follow_a_rename_and_outlive_their_account(meta: Store, access: Access) {
+    let (alice, al) = (user("alice"), user("al"));
+    let account = new_account("alice", "alice@example.org", 0);
+    assert!(access.create_account(account).await.unwrap());
+    let issues = meta.issues();
+    let repo = repo();
+    issues
+        .create_issue(&repo, new_issue("t", Public))
+        .await
+        .unwrap();
+    issues
+        .set_issue_assignee(&repo, 1, &alice, true, by(&alice), at(1), Team)
+        .await
+        .unwrap();
+    comment(issues, 1, "mine", Public, 2).await;
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&repo, 1, close, by(&alice), at(3), Team)
+        .await
+        .unwrap();
+
+    let renamed = access
+        .rename_account(&alice, &al, at(4), &[])
+        .await
+        .unwrap();
+    let RenameOutcome::Renamed {
+        owner_rows_moved, ..
+    } = renamed
+    else {
+        panic!("{renamed:?}");
+    };
+    if !owner_rows_moved {
+        meta.rename_owner(&alice, &al, at(4)).await.unwrap();
+    }
+    let everyone = |name: UserId| async move {
+        let issue = issues
+            .get_issue(&self::repo(), 1, Team)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(issue.author, name);
+        assert_eq!(issue.closed_by.as_ref(), Some(&name));
+        assert_eq!(issue.assignees, std::slice::from_ref(&name));
+        let comments = issues
+            .list_issue_comments(&self::repo(), 1, Team, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(comments[0].author, name);
+        let events = issues
+            .issue_events(&self::repo(), 1, Team, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(events[0].actor, name);
+        assert_eq!(events[0].subject.as_ref(), Some(&name));
+        let filter = IssueFilter {
+            author: Some(name.clone()),
+            assignee: Some(name),
+            ..Default::default()
+        };
+        assert_eq!(numbers(issues, filter, Team).await, [1]);
+    };
+    everyone(al.clone()).await;
+
+    let deletion = AccountDeletion {
+        user: al.clone(),
+        requested_by: al.clone(),
+        by_owner: true,
+        reason: None,
+        scheduled_at: at(5),
+        purge_at: at(6),
+    };
+    access
+        .schedule_account_deletion_with_events(deletion, true, &[], None)
+        .await
+        .unwrap();
+    access
+        .purge_account_with_events(&al, at(7), at(100), &[], None)
+        .await
+        .unwrap();
+    everyone(al.clone()).await;
+    assert!(meta.author_appears(&al).await.unwrap());
+    assert!(!meta.author_appears(&user("bob")).await.unwrap());
+}

@@ -93,6 +93,7 @@ use crate::webhook::{
 };
 use pyn_object::{fold_key, path_key};
 
+mod issues;
 mod object_record;
 mod objects;
 pub use objects::{MemoryObjectStore, MemorySpaceStore};
@@ -153,8 +154,9 @@ struct State {
     /// Old `owner/name` addresses left by a rename of the owner, by lowercase name, to the repository's id.
     redirects: HashMap<(UserId, String), RepoId>,
     pulls: HashMap<RepoId, pulls::PullData>,
-    /// The last number given to a pull request of each repository; see `next_number`.
-    numbers: HashMap<RepoId, u64>,
+    issues: HashMap<RepoId, issues::IssueData>,
+    /// The last comment, event or label id given to any repository.
+    issue_ids: u64,
     /// Ids of deleted repositories: nothing new is recorded for them.
     deleted: HashSet<RepoId>,
 }
@@ -4563,6 +4565,9 @@ impl MetadataStore for MemoryMetadataStore {
         for data in st.pulls.values_mut() {
             data.rename_user(old, new);
         }
+        for data in st.issues.values_mut() {
+            data.rename_user(old, new);
+        }
         moved.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(moved)
     }
@@ -4661,6 +4666,10 @@ impl MetadataStore for MemoryMetadataStore {
         self
     }
 
+    fn issues(&self) -> &dyn crate::issue::IssueStore {
+        self
+    }
+
     async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
         self.outbox.queue(events)
     }
@@ -4699,7 +4708,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.reservations.retain(|_, (r, _, _)| r != id);
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
-        st.numbers.remove(id);
+        st.issues.remove(id);
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {
@@ -4734,7 +4743,9 @@ impl MetadataStore for MemoryMetadataStore {
         let wanted = author.as_str().to_lowercase();
         let st = self.state.locked();
         let is = |u: &UserId| u.as_str().to_lowercase() == wanted;
-        Ok(st.revisions.values().flatten().any(|r| is(&r.author)) || st.pushed_by.values().any(is))
+        Ok(st.revisions.values().flatten().any(|r| is(&r.author))
+            || st.pushed_by.values().any(is)
+            || st.issues.values().any(|d| d.names_person(is)))
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {

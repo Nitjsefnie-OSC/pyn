@@ -345,7 +345,8 @@ mod tests {
             "ALTER TABLE applied_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "ALTER TABLE removed_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "DROP TABLE IF EXISTS commit_lines".into(),
-            "DROP TABLE IF EXISTS repo_numbers".into(),
+            "DROP TABLE IF EXISTS item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences".into(),
+            "DROP FUNCTION IF EXISTS keep_issue_people_names() CASCADE".into(),
             "ALTER TABLE server_invitations DROP COLUMN org_account_id".into(),
             "ALTER TABLE tokens DROP COLUMN owner_account_id".into(),
             "ALTER TABLE commit_index DROP COLUMN log_time".into(),
@@ -363,6 +364,50 @@ mod tests {
         let store = newer_database().await;
         rewind_to_125(store.pool()).await;
         store
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_issue_keys_do_not_deadlock_with_an_older_server_taking_two_tables() {
+        for order in [["users", "repositories"], ["repositories", "users"]] {
+            let store = newer_database().await;
+            for stmt in [
+                "DROP TABLE item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences",
+                "DROP FUNCTION keep_issue_people_names() CASCADE",
+                "DELETE FROM _sqlx_migrations WHERE 140 <= version",
+            ] {
+                sqlx::query(stmt).execute(store.pool()).await.unwrap();
+            }
+            let lock = |t: &str| format!("LOCK TABLE {t} IN ROW EXCLUSIVE MODE");
+            let mut writer = store.pool().begin().await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(lock(order[0])))
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            let older = async {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                sqlx::query(sqlx::AssertSqlSafe(lock(order[1])))
+                    .execute(&mut *writer)
+                    .await
+                    .unwrap();
+                writer.commit().await.unwrap();
+            };
+            tokio::time::timeout(Duration::from_secs(120), async {
+                tokio::join!(older, async { run(store.pool()).await.unwrap() })
+            })
+            .await
+            .expect("the migration hangs");
+            let keys: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                  WHERE c.contype = 'f' AND t.relnamespace = current_schema()::regnamespace
+                    AND t.relname IN ('repo_sequences', 'issues', 'issue_comments', 'issue_events', 'labels',
+                        'item_labels', 'item_assignees')",
+            )
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(keys, 17, "{order:?}");
+        }
     }
 
     async fn migrated(pool: &PgPool) -> bool {

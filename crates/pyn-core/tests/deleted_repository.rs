@@ -10,3 +10,12 @@ async fn a_deleted_repository_takes_no_access_tag_or_pull_write() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn issue_people_follow_a_rename_and_outlive_their_account() {
+    pyn_core::contract::issue_people_follow_a_rename_and_outlive_their_account(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+    )
+    .await;
+}

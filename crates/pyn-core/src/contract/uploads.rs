@@ -847,6 +847,10 @@ impl MetadataStore for BudgetGateStore {
         self.inner.pulls()
     }
 
+    fn issues(&self) -> &dyn crate::issue::IssueStore {
+        self.inner.issues()
+    }
+
     async fn acquire_lock_with_events(
         &self,
         repo: &RepoId,

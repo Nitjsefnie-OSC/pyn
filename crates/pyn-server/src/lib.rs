@@ -1008,6 +1008,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::MergeConflict(_)
         | PynError::MergeStale(_)
         | PynError::PullRequestExists(_)
+        | PynError::LabelExists(_)
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
@@ -1077,6 +1078,9 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::AccessSessionNotFound(_)
         | PynError::WebhookNotFound(_)
         | PynError::PullRequestNotFound(_)
+        | PynError::IssueNotFound(_)
+        | PynError::IssueCommentNotFound(_)
+        | PynError::LabelNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)

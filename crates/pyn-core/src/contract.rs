@@ -48,6 +48,8 @@ mod diff;
 pub use diff::*;
 mod pulls;
 pub use pulls::*;
+mod issues;
+pub use issues::*;
 mod reviews;
 pub use reviews::*;
 mod commit_filters;
@@ -4599,6 +4601,12 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_too_large_to_diff_is_listed_without_hunks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; file_lines_are_a_range_of_a_path_at_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_and_pull_requests_number_apart);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_sees_nothing_that_is_internal);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; what_happens_to_an_internal_issue_stays_internal_once_published);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_changes_are_recorded_in_the_timeline);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_are_filtered_and_labels_are_unique);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);
@@ -5744,6 +5752,10 @@ impl HookedMeta {
 impl MetadataStore for HookedMeta {
     fn pulls(&self) -> &dyn crate::pull::PullStore {
         self.inner.pulls()
+    }
+
+    fn issues(&self) -> &dyn crate::issue::IssueStore {
+        self.inner.issues()
     }
 
     async fn acquire_lock_with_events(

@@ -243,6 +243,14 @@ pub enum PynError {
     MergeConflict(Vec<RepoPath>),
     #[error("{0} moved since the merge was computed; merge again")]
     MergeStale(String),
+    #[error("issue #{0} not found")]
+    IssueNotFound(u64),
+    #[error("comment {0} not found")]
+    IssueCommentNotFound(u64),
+    #[error("label {0} not found")]
+    LabelNotFound(u64),
+    #[error("a label named {0:?} already exists")]
+    LabelExists(String),
     #[error("pull request #{0} not found")]
     PullRequestNotFound(u64),
     #[error("pull request #{0} already proposes these branches and is still open")]
@@ -685,6 +693,10 @@ impl PynError {
             Self::DefaultBranchPolicy { .. } => "default_branch_policy_differs",
             Self::MergeConflict(_) => "merge_conflict",
             Self::MergeStale(_) => "merge_stale",
+            Self::IssueNotFound(_) => "issue_not_found",
+            Self::IssueCommentNotFound(_) => "issue_comment_not_found",
+            Self::LabelNotFound(_) => "label_not_found",
+            Self::LabelExists(_) => "label_exists",
             Self::PullRequestNotFound(_) => "pull_request_not_found",
             Self::PullRequestExists(_) => "pull_request_exists",
             Self::PullRequestNotOpen { .. } => "pull_request_not_open",

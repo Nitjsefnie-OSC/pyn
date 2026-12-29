@@ -57,6 +57,7 @@ mod hashing;
 mod history;
 mod history_migration;
 mod import;
+mod issues;
 mod listing;
 mod log_page;
 mod merge_bases;
@@ -2196,7 +2197,7 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 13] = [
+pub const REPO_KEYED: [&str; 19] = [
     "locks",
     "revisions",
     "path_keys",
@@ -2209,7 +2210,13 @@ pub const REPO_KEYED: [&str; 13] = [
     "repo_objects",
     "lfs_objects",
     "pull_requests",
-    "repo_numbers",
+    "repo_sequences",
+    "issues",
+    "issue_comments",
+    "issue_events",
+    "labels",
+    "item_labels",
+    "item_assignees",
 ];
 
 fn seconds(d: chrono::Duration) -> f64 {
@@ -6303,9 +6310,22 @@ impl MetadataStore for PgMetadataStore {
 
     async fn author_appears(&self, author: &UserId) -> Result<bool> {
         // A write to a shared path is on its commit only.
+        // An issue row of a live account keeps a name that account may have left.
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM revisions WHERE lower(author) = $1)
-                 OR EXISTS (SELECT 1 FROM commits WHERE lower(pushed_by) = $1)",
+                 OR EXISTS (SELECT 1 FROM commits WHERE lower(pushed_by) = $1)
+                 OR EXISTS (SELECT 1 FROM issues
+                     WHERE (author_account_id IS NULL AND lower(author) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1)
+                        OR (closed_by_account_id IS NULL AND lower(closed_by) = $1))
+                 OR EXISTS (SELECT 1 FROM issue_comments
+                     WHERE (author_account_id IS NULL AND lower(author) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
+                 OR EXISTS (SELECT 1 FROM issue_events
+                     WHERE (actor_account_id IS NULL AND lower(actor) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1)
+                        OR (subject_account_id IS NULL AND lower(subject) = $1))
+                 OR EXISTS (SELECT 1 FROM item_assignees WHERE account_id IS NULL AND lower(name) = $1)",
         )
         .bind(author.as_str().to_lowercase())
         .fetch_one(&self.pool)
@@ -6457,6 +6477,10 @@ impl MetadataStore for PgMetadataStore {
         self
     }
 
+    fn issues(&self) -> &dyn pyn_core::issue::IssueStore {
+        self
+    }
+
     async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         self.queue_events(&mut tx, events).await?;
@@ -6517,7 +6541,13 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM repo_storage WHERE repo = $1",
             "DELETE FROM upload_reservations WHERE repo = $1",
             "DELETE FROM pull_requests WHERE repo = $1",
-            "DELETE FROM repo_numbers WHERE repo = $1",
+            "DELETE FROM repo_sequences WHERE repo = $1",
+            "DELETE FROM item_labels WHERE repo = $1",
+            "DELETE FROM item_assignees WHERE repo = $1",
+            "DELETE FROM labels WHERE repo = $1",
+            "DELETE FROM issue_comments WHERE repo = $1",
+            "DELETE FROM issue_events WHERE repo = $1",
+            "DELETE FROM issues WHERE repo = $1",
             "DELETE FROM pull_events WHERE repo = $1",
             "DELETE FROM pull_reviews WHERE repo = $1",
             "DELETE FROM pull_thread_comments WHERE repo = $1",

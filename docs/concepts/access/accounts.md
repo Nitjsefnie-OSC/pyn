@@ -69,8 +69,9 @@ identified by account id internally. So a purged name is **reserved** and nobody
 (`409 name_reserved`; registration, administrator creation, organization creation and the name picked for an external sign-in all check it):
 
 - for 90 days after the purge, whatever the name appears in;
-- after that, for as long as it appears as the author of a revision or the actor of an audit entry (the reservation then becomes
-  permanent); a name found in neither is released, by the first check that needs it or by the background task.
+- after that, for as long as it appears as the author of a revision, the pusher of a commit, a person on an issue (its
+  author or closer, a commenter, in its timeline or assigned) or the actor of an audit entry (the reservation then
+  becomes permanent); a name found in none of these is released, by the first check that needs it or by the background task.
 
 Because deleting an account is itself audited under the account's name (self-service) the name of anyone who deleted themself, or ever
 acted on the server, stays reserved; an account an administrator removed that never acted is free again after 90 days.

@@ -191,6 +191,7 @@ Tags tab, a releases list and the file view at a tag read them.
 - The browsing routes read at a tag with `ref=<tag>` (a branch of the same name comes first; see
   [browsing](browsing.md#reading-at-a-branch-tag-or-commit)); a tag is read-only there, with no locks shown.
 - A tag goes with its repository when it is deleted.
+- `pyn convert` carries tags [to a server](git/git-home.md#moving-to-a-pyn-server) and [back to git](git/git-home.md#leaving-a-pyn-server).
 
 ### Tags in the API
 

@@ -50,12 +50,15 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
 
 - **Kept:** every branch, and every commit with its author, committer, times, parents, message and signature, the trees and the
   content of every file. The server's SHA-256 ids are kept, so the result is a SHA-256 repository (`extensions.objectformat`) and
-  signatures stay valid; a SHA-1 git home is rehashed on the way to a server, see [Moving to a pyn server](#moving-to-a-pyn-server). Local commits the server lacks, and the local tags,
-  come along from the local store; a branch that has diverged from the server's is refused (`pull` or `rebase` first), and so
+  signatures stay valid; a SHA-1 git home is rehashed on the way to a server, see [Moving to a pyn server](#moving-to-a-pyn-server). Local commits the server lacks, and the local tags
+  with the commits and files they lead to, come along from the local store; a branch that has diverged from the server's is refused (`pull` or `rebase` first), and so
   are [stashes](../stash.md) (put them back or drop them first).
+- **The server's [tags](../branches.md#tags)** come along too, on the same commits, and stay on the server. One with a message
+  becomes an annotated tag whose tagger and time are the account that made it on the server and when. The command lists those
+  that it leaves out: a tag on a commit that is on no branch, and one whose name a local tag of another commit has.
 - **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
   modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, the reflog, and the record of which
-  revision each file is at. The server's [tags](../branches.md#tags) are not copied. Files that were read-only because of
+  revision each file is at. Files that were read-only because of
   the exclusive mode become writable.
 - **Ignore rules:** `.pyn/ignore` becomes `.gitignore`, to be committed. A `.gitignore` already there is not changed: rules
   it lacks go to `.git/info/exclude`, for this clone only. `.pyn/local_only/ignore` goes to `.git/info/exclude`. A symlink in
@@ -86,6 +89,12 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   kept. Commit ids therefore change for SHA-1 sources and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
   GitHub squash or web merge) gets a final newline appended, which changes that commit's id even in a SHA-256 repository; an
   empty message is refused.
+- **Tags:** every tag on a commit that moves becomes a [server tag](../branches.md#tags) of the same name on the new commit, once
+  the branches are there. An annotated tag keeps its message, and a tag on another tag goes to the commit it leads to in the end. A server
+  tag has no tagger, tagger's time or signature: it names the account that converts and the time of the move, and the confirmation
+  says how many tags lose something by that. A tag on a commit that is on no moved branch, on a tree or a file, with a name the
+  server does not take or a message that is not UTF-8 stays in `.git` only. The command lists each of these with the reason before it
+  asks, and again at the end, with any that the server refused.
 - **Signed commits can show as unverified:** a known limitation
   ([#1983](https://github.com/avalon-initiative/pyn/issues/1983)). The server verifies [SSH signatures](../commits.md#signed-commits)
   only, over the exact bytes that were signed, so every signed commit of a SHA-1 repository (rehashed) shows as
@@ -158,7 +167,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   gone goes along with the merge, or through a temporary branch, deleted at the end, when the merge has no room for it.
   Where the default branch's history adds `.pyn/pyn.toml`, the commits that do not hold the adding one are normally pushed first.
 - **Progress:** when standard error is a terminal, the command counts the commits it reads, the files it sizes and uploads and the
-  commits it pushes, each out of the total. Otherwise it prints no counts.
+  commits it pushes and the tags it creates, each out of the total. Otherwise it prints no counts.
 - **The server's version:** the rules the pushes are judged by are those of 0.4.6 and later, so an older server is refused before
   anything is sent. A server whose version is not a release number, such as a development build, counts as current. Only a
   missing capabilities route (404) means a server that is too old; any other failure of that request is reported as it is.
@@ -191,7 +200,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   (a refusal while uploading or pushing the first branch), it is deleted again.
 - **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
   needed (keep a copy if it holds signed commits); `pyn convert --home git` refuses while one exists.
-- **Not carried over:** tags (they stay in `.git`), stashes, the index (staged changes), hooks, remotes and
+- **Not carried over:** stashes, the index (staged changes), hooks, remotes and
   other git configuration. Files tracked through Git LFS arrive as their pointer files, with a warning. Files whose content on disk
   differs from the committed content (line-ending or filter conversions) show as modified in `pyn status`.
 

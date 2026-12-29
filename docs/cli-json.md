@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `issue` and `label` (every subcommand), `audit --collisions` and `admin access-session end|list`. Any other
+Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `issue`, `label` and `milestone` (every subcommand), `audit --collisions` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -54,6 +54,9 @@ field here means what it means there.
 | `label list` | `{"version", "labels": [IssueLabel]}` |
 | `label create`, `edit` | `{"version", "label": IssueLabel}` |
 | `label delete <name> --yes` | `{"version", "deleted": name}` |
+| `milestone list` | `{"version", "milestones": [Milestone], "total": number}` |
+| `milestone view`, `create`, `edit`, `close`, `reopen` | `{"version", "milestone": Milestone}` |
+| `milestone delete <milestone> --yes` | `{"version", "deleted": title}` |
 | `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
 `Agent` is `{id, name, repository_access, permissions, full_access, expires_at, access}`, present when the credential is an
@@ -265,9 +268,9 @@ it is absent for a failure that did not come from the server and against a serve
 present on the same terms.
 `lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. `issue` (an `Issue`, as it now is)
 appears when `issue create`, `edit`, `close` or `reopen` failed after changing it: the issue was opened, edited, closed
-or reopened and a label, assignee or comment was refused, so do not run the whole command again. Failures that did not come from the
+or reopened and a label, assignee, milestone or comment was refused, so do not run the whole command again. Failures that did not come from the
 server (no server reachable, no repository named) have `code` `error` and no `status`, except a command that needs a pyn
 server run in a repository with no server or in a git repository (`whoami`, `lock`, `locks` and the rest), whose `code` is
 `no_server`, and a refused
 [plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. `issue` and `label` against a server without issues have `code`
-`issues_unsupported`. Treat `message` as text for people.
+`issues_unsupported`; `milestone` and `--milestone` against a server without milestones have `milestones_unsupported`. Treat `message` as text for people.

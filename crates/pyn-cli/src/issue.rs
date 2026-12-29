@@ -15,7 +15,7 @@ use crate::paging::Pager;
 use crate::pr::{ask, text};
 use crate::route::{Route, route};
 use crate::transport::{Call, Method, Reply};
-use crate::{json_out, sanitize, table, time};
+use crate::{json_out, milestone, sanitize, table, time};
 
 /// The largest page of the issue routes.
 const PAGE: usize = 100;
@@ -39,11 +39,14 @@ pub enum IssueCommand {
         /// Only `epic`, `issue`, `task` or `bug`.
         #[arg(long = "type", value_name = "TYPE")]
         issue_type: Option<String>,
+        /// Only issues in this milestone (number or title), `none` or `*` for any.
+        #[arg(short, long)]
+        milestone: Option<String>,
         /// The most issues to list.
         #[arg(short = 'L', long, default_value_t = 30)]
         limit: usize,
     },
-    /// Show an issue: its state, labels, assignees, description, comments and timeline.
+    /// Show an issue: its state, labels, assignees, milestone, description, comments and timeline.
     #[command(visible_alias = "show")]
     View {
         #[arg(value_parser = number)]
@@ -71,8 +74,11 @@ pub enum IssueCommand {
         /// People to assign, comma-separated or repeated; `@me` for yourself.
         #[arg(short, long = "assignee", value_delimiter = ',')]
         assignees: Vec<String>,
+        /// The milestone to put it in, by number or title.
+        #[arg(short, long)]
+        milestone: Option<String>,
     },
-    /// Change an issue's text, type, visibility, labels or assignees.
+    /// Change an issue's text, type, visibility, labels, assignees or milestone.
     Edit {
         #[arg(value_parser = number)]
         number: u64,
@@ -105,6 +111,12 @@ pub enum IssueCommand {
         /// People to unassign.
         #[arg(long = "remove-assignee", value_delimiter = ',')]
         remove_assignees: Vec<String>,
+        /// The milestone to move it into, by number or title.
+        #[arg(short, long, conflicts_with = "remove_milestone")]
+        milestone: Option<String>,
+        /// Take it out of its milestone.
+        #[arg(long)]
+        remove_milestone: bool,
     },
     /// Close an issue.
     Close {
@@ -199,7 +211,7 @@ fn reason_name(r: api::IssueCloseReason) -> &'static str {
     }
 }
 
-fn state_name(s: api::IssueState) -> &'static str {
+pub(crate) fn state_name(s: api::IssueState) -> &'static str {
     match s {
         api::IssueState::Open => "open",
         api::IssueState::Closed => "closed",
@@ -273,6 +285,8 @@ struct Marks {
     remove_labels: Vec<u64>,
     add_assignees: Vec<String>,
     remove_assignees: Vec<String>,
+    /// A milestone to move into, or `Some(None)` to leave the one it is in.
+    milestone: Option<Option<u64>>,
 }
 
 impl Marks {
@@ -281,6 +295,7 @@ impl Marks {
             && self.remove_labels.is_empty()
             && self.add_assignees.is_empty()
             && self.remove_assignees.is_empty()
+            && self.milestone.is_none()
     }
 
     /// Applies each change, handing `changed` the issue as it is after each.
@@ -294,7 +309,11 @@ impl Marks {
             .chain(
                 (self.remove_assignees.iter())
                     .map(|u| (Method::DELETE, route("/assignees/{}", &[u]))),
-            );
+            )
+            .chain(self.milestone.iter().map(|m| match m {
+                Some(m) => (Method::PUT, route("/milestone/{}", &[m])),
+                None => (Method::DELETE, route("/milestone", &[])),
+            }));
         for (method, tail) in changes {
             changed(get(api, api.request(method, &issue_route(api, n, tail)?))?);
         }
@@ -340,7 +359,7 @@ fn every<P: DeserializeOwned, T>(
 fn list(
     api: &Api,
     state: &str,
-    filters: [(&'static str, Option<String>); 4],
+    filters: [(&'static str, Option<String>); 5],
     limit: usize,
 ) -> Result<()> {
     let mut query: Vec<(&str, String)> = Vec::new();
@@ -356,6 +375,7 @@ fn list(
         if let Some(value) = value {
             let value = match key {
                 "author" | "assignee" => account(api, value)?,
+                "milestone" => milestone::filter(api, value)?,
                 _ => value,
             };
             query.push((key, value));
@@ -395,8 +415,8 @@ fn list(
                 sanitize::text(&i.author.user).into_owned(),
                 i.comments.to_string(),
                 if i.internal { "yes" } else { "" }.to_string(),
-                sanitize::text(&names(&i.labels)).into_owned(),
-                sanitize::text(&i.title).into_owned(),
+                sanitize::line(&names(&i.labels)),
+                sanitize::line(&i.title),
             ]
         })
         .collect();
@@ -419,7 +439,7 @@ fn names(labels: &[api::IssueLabel]) -> String {
 }
 
 /// Indented, so that no line of it passes for the issue's own; a lone `\r` would overwrite the indent.
-fn print_indented(body: &str) {
+pub(crate) fn print_indented(body: &str) {
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
     for line in sanitize::text(&body).trim_end().lines() {
         println!("    {line}");
@@ -461,7 +481,7 @@ fn view(api: &Api, n: u64) -> Result<()> {
         return Ok(());
     }
     let s = &issue.summary;
-    println!("#{} {}", s.number, sanitize::text(&s.title));
+    println!("#{} {}", s.number, sanitize::line(&s.title));
     println!(
         "{} {} by {}{}",
         state_name(s.state),
@@ -480,11 +500,14 @@ fn view(api: &Api, n: u64) -> Result<()> {
         println!("closed {}{by}{why}", time::local(at));
     }
     if !s.labels.is_empty() {
-        println!("labels: {}", sanitize::text(&names(&s.labels)));
+        println!("labels: {}", sanitize::line(&names(&s.labels)));
     }
     if !s.assignees.is_empty() {
         let who: Vec<&str> = s.assignees.iter().map(|a| a.user.as_str()).collect();
-        println!("assignees: {}", sanitize::text(&who.join(", ")));
+        println!("assignees: {}", sanitize::line(&who.join(", ")));
+    }
+    if let Some(m) = &s.milestone {
+        println!("milestone: {}", sanitize::line(&m.title));
     }
     if !issue.body.trim().is_empty() {
         println!();
@@ -510,7 +533,7 @@ fn view(api: &Api, n: u64) -> Result<()> {
         .collect();
     entries.sort_by_key(|e| e.0);
     for (at, head, tail, body) in entries {
-        println!("\n{} {}{tail}", sanitize::text(&head), time::local(at));
+        println!("\n{} {}{tail}", sanitize::line(&head), time::local(at));
         if let Some(body) = body {
             print_indented(body);
         }
@@ -577,6 +600,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             assignee,
             label,
             issue_type,
+            milestone,
             limit,
         } => {
             let filters = [
@@ -584,6 +608,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 ("assignee", assignee),
                 ("label", label),
                 ("type", issue_type),
+                ("milestone", milestone),
             ];
             list(api, &state, filters, limit)?;
         }
@@ -596,6 +621,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             internal,
             labels,
             assignees,
+            milestone,
         } => {
             let req = api::CreateIssue {
                 title,
@@ -609,6 +635,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 remove_labels: Vec::new(),
                 add_assignees: accounts(api, assignees)?,
                 remove_assignees: Vec::new(),
+                milestone: milestone::number_of(api, milestone)?.map(Some),
             };
             let mut issue: api::Issue = get(
                 api,
@@ -617,7 +644,8 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             )?;
             let n = issue.summary.number;
             if let Err(e) = marks.apply(api, n, |marked| issue = marked) {
-                let message = format!("#{n} was opened, but not every label and assignee was set");
+                let message =
+                    format!("#{n} was opened, but not every label, assignee and milestone was set");
                 return Err(partly(e, message, Some(issue)));
             }
             done(&issue, format!("opened #{n}"));
@@ -634,6 +662,8 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             remove_labels,
             add_assignees,
             remove_assignees,
+            milestone,
+            remove_milestone,
         } => {
             let req = api::UpdateIssue {
                 title,
@@ -647,6 +677,14 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 remove_labels,
                 add_assignees: accounts(api, add_assignees)?,
                 remove_assignees: accounts(api, remove_assignees)?,
+                milestone: match milestone::number_of(api, milestone)? {
+                    Some(number) => Some(Some(number)),
+                    None if remove_milestone => {
+                        milestone::require(api)?;
+                        Some(None)
+                    }
+                    None => None,
+                },
             };
             let changes_fields = req
                 != api::UpdateIssue {
@@ -656,7 +694,9 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                     internal: None,
                 };
             if !changes_fields && marks.is_empty() {
-                bail!("nothing to edit: give a field, a label or an assignee to change");
+                bail!(
+                    "nothing to edit: give a field, a label, an assignee or a milestone to change"
+                );
             }
             let mut issue: Option<api::Issue> = None;
             if changes_fields {
@@ -667,7 +707,8 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 )?);
             }
             if let Err(e) = marks.apply(api, n, |marked| issue = Some(marked)) {
-                let message = format!("not every label and assignee of #{n} was changed");
+                let message =
+                    format!("not every label, assignee and milestone of #{n} was changed");
                 return Err(partly(e, message, issue));
             }
             let issue = issue.context("nothing was changed")?;
@@ -698,13 +739,14 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
     Ok(())
 }
 
-fn confirm_delete(name: &str) -> Result<bool> {
+/// Asks `question` about deleting a `what`, which needs a terminal.
+pub(crate) fn confirm_delete(what: &str, question: &str) -> Result<bool> {
     let input = std::io::stdin();
     if !input.is_terminal() {
-        bail!("pass --yes to delete a label without a terminal");
+        bail!("pass --yes to delete a {what} without a terminal");
     }
     ask(
-        &format!("Delete the label {name:?} from every issue? [y/N] "),
+        &format!("{question} [y/N] "),
         &mut input.lock(),
         &mut std::io::stderr(),
     )
@@ -777,7 +819,8 @@ pub fn label_command(backend: &dyn Backend, cmd: LabelCommand) -> Result<()> {
         LabelCommand::Delete { name, yes } => {
             let all = labels(api)?;
             let label = find_label(&all, &name)?;
-            if !yes && !confirm_delete(&label.name)? {
+            let question = format!("Delete the label {:?} from every issue?", label.name);
+            if !yes && !confirm_delete("label", &question)? {
                 bail!("the label was not deleted");
             }
             let path = api.repo_route(route("/labels/{}", &[&label.id]))?;

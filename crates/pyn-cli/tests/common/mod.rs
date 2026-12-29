@@ -187,6 +187,19 @@ pub fn start_without_issues() -> Env {
     )
 }
 
+/// A server with `alice/game` registered that has issues but predates milestones.
+pub fn start_without_milestones() -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoMilestones,
+    )
+}
+
 /// Takes the numbers out of everything that says it is of a shared path.
 fn hide_shared_numbers(value: &mut serde_json::Value, shared: bool) {
     match value {
@@ -245,6 +258,7 @@ enum Flavor {
     NoSharedNumbers,
     NoEmptyCommits,
     NoIssues,
+    NoMilestones,
 }
 
 /// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
@@ -479,6 +493,7 @@ async fn recorded(
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
         Flavor::NoIssues => path.contains("/issues") || path.ends_with("/labels"),
+        Flavor::NoMilestones => path.contains("/milestone"),
     };
     if gone {
         return axum::http::StatusCode::NOT_FOUND.into_response();

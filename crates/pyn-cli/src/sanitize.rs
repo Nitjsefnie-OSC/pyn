@@ -16,6 +16,11 @@ pub fn text(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// [`text`] for a value printed within one line: line breaks and tabs become spaces.
+pub fn line(s: &str) -> String {
+    text(s).replace(['\n', '\r', '\t'], " ")
+}
+
 /// Like [`text`] for bytes; bytes that are not UTF-8 become U+FFFD.
 pub fn bytes(b: &[u8]) -> Cow<'_, [u8]> {
     match std::str::from_utf8(b) {

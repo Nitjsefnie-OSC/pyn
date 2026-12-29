@@ -6,9 +6,9 @@ audience: user
 
 # Issues
 
-An **issue** records a bug, a task or an idea next to the code of a repository. Issues are reached with [`pyn issue`](../cli/issue.md)
-and [`pyn label`](../cli/label.md), or through the HTTP API (the Issues routes of the
-[API reference](../generated/openapi.json)). Provisional: the web pages, sub-issues and search are not built yet, and milestones are in the API only.
+An **issue** records a bug, a task or an idea next to the code of a repository. Issues are reached with [`pyn issue`](../cli/issue.md),
+[`pyn label`](../cli/label.md) and [`pyn milestone`](../cli/milestone.md), or through the HTTP API (the Issues routes of the
+[API reference](../generated/openapi.json)). Provisional: the web pages, sub-issues and search are not built yet.
 
 ## Command line
 
@@ -22,20 +22,29 @@ pyn issue edit 12 --add-label bug --remove-assignee @me
 pyn issue close 12 --reason "not planned" --comment "Works as intended"
 pyn issue reopen 12
 pyn label create bug -c d73a4a -d "Something is broken"
+pyn milestone create v1.0 -d "First release" --due-on 2027-03-01
+pyn milestone list                  # open ones; --state closed|all
+pyn milestone view v1.0             # by number or title
+pyn issue edit 12 --milestone v1.0  # or --remove-milestone; also `issue create -m`
+pyn issue list --milestone v1.0     # or none, or '*' for any
+pyn milestone close v1.0
 ```
 
-The names and options follow `gh issue` and `gh label`, with these differences:
+The names and options follow `gh issue` and `gh label` (`pyn milestone` follows `pyn label`; `gh` has no such command), with these differences:
 
 - A label's color is `--label-color`, because `--color` colors pyn's output. A new label is `ededed` unless given one.
 - `--label` filters a list by one label.
 - `--internal` (and `--public` on `edit`) sets who sees an issue or a comment.
 - `create` takes its title and description from the options; it opens no editor.
+- A milestone is named by its number or its title, in any letter case. All digits are read as a number, and `none` and `*`
+  given to `issue list --milestone` mean no milestone and any.
 
-Labels and assignees are set after the issue is opened or edited, one at a time. When the server refuses one, the command
+Labels, assignees and the milestone are set after the issue is opened or edited, one at a time. When the server refuses one, the command
 fails and says so; the issue and the changes made before it stay.
 
 The commands work with a sign-in from `pyn login` and with a token that has the `issues` resource. They need a pyn server
-with issues: an older one (v0.4.8 and before) answers that it does not have them. With `--json` they print the documents
+with issues: an older one (v0.4.8 and before) answers that it does not have them, and one without milestones says the same
+of `pyn milestone` and `--milestone`. With `--json` they print the documents
 in [CLI JSON output](../cli-json.md).
 
 ## The record

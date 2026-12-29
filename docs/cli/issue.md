@@ -43,11 +43,12 @@ pyn issue list [OPTIONS]
 - `-a, --assignee <ASSIGNEE>`: Only issues assigned to this account; `@me` for yours.
 - `-l, --label <LABEL>`: Only issues with this label.
 - `--type <TYPE>`: Only `epic`, `issue`, `task` or `bug`.
+- `-m, --milestone <MILESTONE>`: Only issues in this milestone (number or title), `none` or `*` for any.
 - `-L, --limit <LIMIT>`: The most issues to list. Default: `30`.
 
 ## pyn issue view
 
-Show an issue: its state, labels, assignees, description, comments and timeline.
+Show an issue: its state, labels, assignees, milestone, description, comments and timeline.
 
 Also available as `show`.
 
@@ -80,10 +81,11 @@ pyn issue create [OPTIONS] --title <TITLE>
 - `--internal`: Show it only to people with a role in the repository.
 - `-l, --label <LABELS>`: Labels to put on it, comma-separated or repeated.
 - `-a, --assignee <ASSIGNEES>`: People to assign, comma-separated or repeated; `@me` for yourself.
+- `-m, --milestone <MILESTONE>`: The milestone to put it in, by number or title.
 
 ## pyn issue edit
 
-Change an issue's text, type, visibility, labels or assignees.
+Change an issue's text, type, visibility, labels, assignees or milestone.
 
 ### Usage
 
@@ -107,6 +109,8 @@ pyn issue edit [OPTIONS] <NUMBER>
 - `--remove-label <REMOVE_LABELS>`: Labels to take off it.
 - `--add-assignee <ADD_ASSIGNEES>`: People to assign; `@me` for yourself.
 - `--remove-assignee <REMOVE_ASSIGNEES>`: People to unassign.
+- `-m, --milestone <MILESTONE>`: The milestone to move it into, by number or title.
+- `--remove-milestone`: Take it out of its milestone.
 
 ## pyn issue close
 

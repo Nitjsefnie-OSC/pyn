@@ -2,7 +2,10 @@
 
 use crate::common;
 
-use common::{Env, REPO, cell_rows, start, start_with_repo_and_accounts, start_without_issues};
+use common::{
+    Env, REPO, cell_rows, start, start_with_repo_and_accounts, start_without_issues,
+    start_without_milestones,
+};
 use serde_json::Value;
 
 fn json(out: &str) -> Value {
@@ -250,4 +253,152 @@ fn a_server_without_issues_says_so() {
     let out = env.run(&home, "alice", &["issue", "list", "--json"]);
     let doc = json(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(doc["error"]["code"], "issues_unsupported");
+}
+
+#[test]
+fn milestones_are_managed_and_issues_are_put_in_them() {
+    let env = start();
+    let home = env.dir("home");
+    let ok = |args: &[&str]| env.ok(&home, "alice", args);
+
+    let out = ok(&["milestone", "create", "v1", "--due-on", "2027-03-01"]);
+    assert_eq!(out.trim(), "created milestone 1: v1");
+    ok(&["milestone", "create", "Later"]);
+    let rows = cell_rows(&ok(&["milestone", "list"]));
+    assert_eq!(rows[1], ["1", "open", "2027-03-01", "0", "0", "v1"]);
+
+    ok(&["issue", "create", "-t", "a", "-m", "V1"]);
+    ok(&["issue", "create", "-t", "b"]);
+    let shown = ok(&["issue", "view", "1"]);
+    assert!(shown.contains("milestone: v1"), "{shown}");
+    assert!(shown.contains("added this to the milestone v1"), "{shown}");
+    let listed = |m: &str| {
+        let rows = cell_rows(&ok(&["issue", "list", "-m", m]));
+        rows[1..].iter().map(|r| r[0].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(listed("v1"), ["#1"]);
+    assert_eq!(listed("none"), ["#2"]);
+    assert_eq!(listed("*"), ["#1"]);
+
+    ok(&["issue", "edit", "1", "--milestone", "2"]);
+    assert_eq!(listed("later"), ["#1"]);
+    ok(&["issue", "edit", "1", "--remove-milestone"]);
+    assert!(!ok(&["issue", "view", "1"]).contains("milestone:"));
+
+    ok(&[
+        "milestone",
+        "edit",
+        "v1",
+        "-t",
+        "v1.0",
+        "-d",
+        "first",
+        "--remove-due-on",
+    ]);
+    ok(&["milestone", "close", "v1.0"]);
+    let shown = ok(&["milestone", "view", "1"]);
+    for wanted in [
+        "milestone 1: v1.0",
+        "closed",
+        "issues: 0 open, 0 closed",
+        "    first",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}: {shown}");
+    }
+    assert!(!shown.contains("due "), "{shown}");
+    assert_eq!(
+        cell_rows(&ok(&["milestone", "list", "-s", "closed"])).len(),
+        2
+    );
+    ok(&["milestone", "reopen", "1"]);
+
+    let err = env.fails(&home, "alice", &["milestone", "edit", "1"]);
+    assert!(err.contains("nothing to edit"), "{err}");
+    let err = env.fails(
+        &home,
+        "alice",
+        &["issue", "create", "-t", "x", "-m", "nope"],
+    );
+    assert!(err.contains("no milestone"), "{err}");
+    let err = env.fails(&home, "alice", &["issue", "list", "-m", "9"]);
+    assert!(err.contains("not found"), "{err}");
+    assert_eq!(cell_rows(&ok(&["issue", "list"])).len(), 3);
+
+    let err = env.fails(&home, "alice", &["milestone", "delete", "Later"]);
+    assert!(err.contains("--yes"), "{err}");
+    let gone = json(&ok(&["milestone", "delete", "later", "--yes", "--json"]));
+    assert_eq!(gone["deleted"], "Later");
+    let all = json(&ok(&["milestone", "list", "--json"]));
+    assert_eq!(all["total"], 1);
+    assert_eq!(all["milestones"][0]["title"], "v1.0");
+}
+
+#[test]
+fn a_refused_milestone_names_the_opened_issue_in_json() {
+    let env = start_with_repo_and_accounts(&["alice", "bob"]);
+    let home = env.dir("home");
+    env.ok(
+        &home,
+        "alice",
+        &["member", "set", "bob", "reader", "--repo", REPO],
+    );
+    env.ok(&home, "alice", &["milestone", "create", "v1"]);
+    // The dev header grants everything; a sign-in token is held to bob's role.
+    let login = env.run_stdin(
+        &home,
+        "bob",
+        &["login", "bob", "--password-stdin"],
+        "correct horse battery\n",
+    );
+    assert!(login.status.success(), "{login:?}");
+    let out = env.run(
+        &home,
+        "bob",
+        &["issue", "create", "-t", "a", "-m", "v1", "--json"],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let err = json(&String::from_utf8_lossy(&out.stdout))["error"].clone();
+    assert_eq!(err["issue"]["number"], 1, "{err}");
+}
+
+#[test]
+fn a_milestone_description_cannot_pass_for_its_own_lines() {
+    let env = start();
+    let home = env.dir("home");
+    let forged = "text\rissues: 9 open, 9 closed";
+    env.ok(&home, "alice", &["milestone", "create", "v1", "-d", forged]);
+    let shown = env.ok(&home, "alice", &["milestone", "view", "v1"]);
+    assert!(!shown.contains('\r'), "{shown:?}");
+    assert!(shown.contains("\n    issues: 9 open"), "{shown:?}");
+}
+
+#[test]
+fn a_server_without_milestones_says_so() {
+    let env = start_without_milestones();
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["issue", "create", "-t", "a"]);
+    for args in [
+        &["milestone", "list"][..],
+        &["milestone", "view", "1"],
+        &["milestone", "create", "v1"],
+        &["issue", "create", "-t", "b", "-m", "v1"],
+        &["issue", "edit", "1", "-m", "1"],
+        &["issue", "edit", "1", "--remove-milestone"],
+        &["issue", "edit", "1", "-t", "c", "--remove-milestone"],
+        &["issue", "list", "-m", "none"],
+    ] {
+        let err = env.fails(&home, "alice", args);
+        assert!(err.contains("does not have milestones"), "{args:?}: {err}");
+    }
+    let out = env.run(&home, "alice", &["milestone", "list", "--json"]);
+    let doc = json(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(doc["error"]["code"], "milestones_unsupported");
+    let listed = env.ok(&home, "alice", &["issue", "list", "--json"]);
+    let listed = json(&listed);
+    assert_eq!(
+        listed["issues"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+    assert_eq!(listed["issues"][0]["title"], "a", "{listed}");
 }

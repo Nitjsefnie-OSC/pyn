@@ -115,6 +115,7 @@
         - cli/pr.md
         - cli/issue.md
         - cli/label.md
+        - cli/milestone.md
         - cli/tag.md
         - cli/stash.md
         - cli/worktree.md

@@ -15,6 +15,7 @@ use reqwest::redirect::Policy;
 use crate::credential::{Flow, Offer, Prompt};
 use crate::env::Env;
 use crate::error::{Error, Result as CrateResult};
+use crate::operation::ids_note;
 use crate::plaintext::Plaintext;
 use crate::url::{RemoteUrl, redact_text, scoped_value, scoped_values};
 
@@ -226,13 +227,13 @@ fn net_error(e: reqwest::Error, url: &Url) -> WireError {
     ))
 }
 
-fn status_error(status: reqwest::StatusCode, url: &Url) -> WireError {
+fn status_error(status: reqwest::StatusCode, url: &Url, ids: &str) -> WireError {
     let shown = RemoteUrl::Http(url.clone()).display();
     match status.as_u16() {
         401 => WireError::Auth(format!("Authentication failed for '{shown}'")),
         403 => WireError::Auth(format!("access to '{shown}' was denied (HTTP 403)")),
         404 => WireError::NotFound(format!("repository '{shown}' not found")),
-        code => WireError::Connection(format!("unexpected HTTP status {code} from '{shown}'")),
+        code => WireError::Connection(format!("unexpected HTTP status {code} from '{shown}'{ids}")),
     }
 }
 
@@ -299,7 +300,7 @@ impl Shared {
                 offer,
                 origin: origin(base),
             }),
-            None => Err(status_error(reqwest::StatusCode::UNAUTHORIZED, base)),
+            None => Err(status_error(reqwest::StatusCode::UNAUTHORIZED, base, "")),
         }
     }
 
@@ -353,7 +354,8 @@ impl Transport for HttpTransport {
                 continue;
             }
             if !status.is_success() {
-                return Err(status_error(status, &url));
+                let ids = ids_note(status.as_u16(), resp.headers());
+                return Err(status_error(status, &url, &ids));
             }
             check_advertisement_type(&resp, &url, service)?;
             sh.approve(&auth, &base);
@@ -535,7 +537,7 @@ impl HttpSession {
                 continue;
             }
             if !status.is_success() {
-                return Err(self.failure(status, &url));
+                return Err(self.failure(&resp, &url));
             }
             self.check_result(&resp, &url)?;
             self.shared.approve(&self.auth, &self.base);
@@ -569,21 +571,22 @@ impl HttpSession {
             )));
         }
         if !status.is_success() {
-            return Err(self.failure(status, &url));
+            return Err(self.failure(&resp, &url));
         }
         self.check_result(&resp, &url)?;
         self.shared.approve(&self.auth, &self.base);
         Ok(resp)
     }
 
-    fn failure(&self, status: reqwest::StatusCode, url: &Url) -> WireError {
+    fn failure(&self, resp: &Response, url: &Url) -> WireError {
+        let status = resp.status();
         if status.is_redirection() {
             return WireError::Connection(format!(
                 "'{}' redirected a request that carries a body; use the final URL",
                 RemoteUrl::Http(url.clone()).display()
             ));
         }
-        status_error(status, url)
+        status_error(status, url, &ids_note(status.as_u16(), resp.headers()))
     }
 }
 

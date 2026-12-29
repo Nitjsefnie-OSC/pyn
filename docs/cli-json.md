@@ -259,8 +259,10 @@ command has without `--json`:
 ```
 
 `code` and `status` are the server's (`lock_held`, `forbidden`, `not_repo_member`, and the rest of the API's stable codes).
-`request_id` is the server's id of the refused request, to find it in the [server's log](configuration.md#request-ids);
+`request_id` is the server's id of the refused request, to find it in the [server's log](configuration.md#request-and-operation-ids);
 it is absent for a failure that did not come from the server and against a server that sends none.
+`operation_id` is the [operation id](configuration.md#request-and-operation-ids) the server logged the request under,
+present on the same terms.
 `lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. `issue` (an `Issue`, as it now is)
 appears when `issue create`, `edit`, `close` or `reopen` failed after changing it: the issue was opened, edited, closed
 or reopened and a label, assignee or comment was refused, so do not run the whole command again. Failures that did not come from the

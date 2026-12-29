@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use pyn_gittransport::operation::{self, OPERATION_ID_HEADER};
 use pyn_proto as api;
 use reqwest::blocking::{Body, Client, RequestBuilder};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -128,6 +129,7 @@ pub struct HttpTransport {
     patient: OnceLock<Client>,
     connect_limit: Duration,
     stall: Duration,
+    operation: fn() -> String,
     base: String,
     blocked: Option<Blocked>,
 }
@@ -170,6 +172,7 @@ impl HttpTransport {
             patient: OnceLock::new(),
             connect_limit: limit,
             stall: STALL_TIMEOUT,
+            operation: operation::current,
             base,
             blocked,
         })
@@ -219,7 +222,9 @@ impl HttpTransport {
         url: &str,
         query: bool,
     ) -> Result<RequestBuilder> {
-        let mut req = http.request(call.method.clone(), url);
+        let mut req = http
+            .request(call.method.clone(), url)
+            .header(OPERATION_ID_HEADER, (self.operation)());
         if query && !call.query.is_empty() {
             req = req.query(&call.query);
         }
@@ -414,6 +419,23 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn every_request_of_a_command_names_the_same_operation() {
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let port = serve(ok.into(), Arc::new(AtomicUsize::new(0)), seen.clone());
+        let mut http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        // The process's id is renewed by other tests.
+        http.operation = || "one-command".into();
+        let sent = "x-operation-id: one-command\r\n";
+        let get = Call::new(reqwest::Method::GET, "/v1/me");
+        let push = Call::new(reqwest::Method::POST, "/v1/pack").stream(Cursor::new(vec![b'y'; 8]));
+        for call in [get, push] {
+            http.send(call).unwrap();
+            assert!(seen.lock().unwrap().contains(sent), "{sent}");
+        }
     }
 
     #[test]

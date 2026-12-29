@@ -318,13 +318,14 @@ With `PYN_LOG_FORMAT=json` every line is one flat JSON object. The names below a
 added, and an absent value leaves the field out rather than writing `null`.
 
 Every line: `timestamp` (RFC 3339), `level`, `target`, `message`, and, for a line written while a request is handled,
-`span.request_id` (the request id; see below).
+`span.request_id` and `span.operation_id` (see [below](#request-and-operation-ids)).
 
 The access line (`target` `access`, `message` `request`):
 
 | Field | Meaning |
 | --- | --- |
 | `request_id` | The request id, also returned in the `X-Request-Id` response header |
+| `operation_id` | The operation id, also returned in the `X-Operation-Id` response header |
 | `method` | HTTP method |
 | `route` | The matched route template, such as `/v1/repos/{owner}/{name}/audit`; `unmatched` when no route matched. Never the raw path |
 | `status` | HTTP status code |
@@ -348,9 +349,14 @@ written; read it through the audit API.
 Never logged: credentials (tokens, cookies, passwords), query strings, request or response bodies, email addresses and
 avatar content.
 
-### Request ids
+### Request and operation ids
 
-A caller may send `X-Request-Id`: 1 to 128 visible ASCII characters (no spaces or control characters). The server uses
-it as is; anything else is replaced by a generated 32 character hex id. The id is returned in the response header, as
-`request_id` in the body of an error answer (which the CLI prints for a server error; Git LFS errors have their own shape), and is
-carried by every log line of the request, so a proxy's id can be followed through the server.
+A request id names one HTTP request. An operation id names one user action, which may take many requests; the `pyn`
+CLI sends one per command (and one per round of `pyn locks --watch`) to a PYN server only, never to a git or Git LFS
+remote. Neither is ever used as a metrics label or for authorization.
+
+A caller may send `X-Request-Id` and `X-Operation-Id`: 1 to 128 visible ASCII characters each (no spaces or control
+characters). The server uses a well formed value as is. For anything else, or none, it generates one: a 32 character
+hex request id, and a UUID operation id. Both are returned in the response headers and carried by every log line of the
+request, so a proxy's id can be followed through the server. The request id is also `request_id` in the body of an error
+answer (Git LFS errors have their own shape). For a server error the CLI prints both.

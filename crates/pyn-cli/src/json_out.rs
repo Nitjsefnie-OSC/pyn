@@ -73,6 +73,9 @@ pub fn error_doc(e: &anyhow::Error, message: &str) -> Value {
             if let (Some(id), Some(fields)) = (&a.request_id, err.as_object_mut()) {
                 fields.insert("request_id".into(), json!(id));
             }
+            if let (Some(id), Some(fields)) = (&a.operation_id, err.as_object_mut()) {
+                fields.insert("operation_id".into(), json!(id));
+            }
             err
         }
         None if e.downcast_ref::<Refused>().is_some() => {

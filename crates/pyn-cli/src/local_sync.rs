@@ -2350,6 +2350,7 @@ fn push_branch(
                 methods: None,
                 lock: None,
                 request_id: None,
+                operation_id: None,
             }
             .into(),
             branch,
@@ -3189,6 +3190,7 @@ mod tests {
             methods: None,
             lock: None,
             request_id: None,
+            operation_id: None,
         }
         .into()
     }

@@ -1,4 +1,4 @@
-//! Structured logging: JSON lines, request ids, the access log, the audit lines and the secret-free rule.
+//! Structured logging: JSON lines, request and operation ids, the access log, the audit lines and the secret-free rule.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -177,6 +177,9 @@ async fn access_line_carries_the_contract_fields() {
     assert_eq!(line["message"], "request");
     assert_eq!(line["request_id"], id);
     assert_eq!(line["span"]["request_id"], id);
+    let operation = res.headers()["x-operation-id"].to_str().unwrap();
+    assert_eq!(line["operation_id"], operation);
+    assert_eq!(line["span"]["operation_id"], operation);
     assert_eq!(line["method"], "GET");
     assert_eq!(line["route"], "/v1/repos/{owner}/{name}/audit");
     assert_eq!(line["status"], res.status().as_u16());
@@ -215,6 +218,24 @@ async fn request_id_round_trip() {
     assert_eq!(ids[0], "trace-42.abc");
     assert_eq!(ids[1], generated);
     assert_eq!(ids.len(), 4);
+}
+
+#[tokio::test]
+async fn operation_id_round_trip() {
+    let (cap, _guard) = capture(LogFormat::Json);
+    let app = app(LogConfig::default());
+
+    let res = get(&app, "/nowhere", &[("x-operation-id", "op-7")]).await;
+    assert_eq!(res.headers()["x-operation-id"], "op-7");
+    assert_ne!(res.headers()["x-request-id"], "op-7");
+
+    for sent in [None, Some("has space"), Some(&*"x".repeat(129))] {
+        let headers: Vec<_> = sent.map(|v| ("x-operation-id", v)).into_iter().collect();
+        let res = get(&app, "/nowhere", &headers).await;
+        let generated = res.headers()["x-operation-id"].to_str().unwrap();
+        assert_eq!(generated.len(), 36, "{generated}");
+    }
+    assert_eq!(access_lines(&cap)[0]["operation_id"], "op-7");
 }
 
 #[tokio::test]

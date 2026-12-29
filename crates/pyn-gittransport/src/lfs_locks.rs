@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use crate::error::Result;
 use crate::lfs::{Client, MEDIA, lfs, status_error};
+use crate::operation::ids_note;
 use crate::url::redact_text;
 
 const MAX_PAGES: usize = 10_000;
@@ -79,7 +80,7 @@ impl Client {
     }
 
     /// Sends one Locks API request and returns the status with the body text.
-    fn locks_call(&mut self, url: &Url, body: Option<String>) -> Result<(u16, String)> {
+    fn locks_call(&mut self, url: &Url, body: Option<String>) -> Result<(u16, String, String)> {
         let resp = self.send(url, &[], &|c| -> io::Result<RequestBuilder> {
             let req = match &body {
                 Some(b) => c.post(url.clone()).body(b.clone()),
@@ -88,18 +89,19 @@ impl Client {
             Ok(req.header(ACCEPT, MEDIA).header(CONTENT_TYPE, MEDIA))
         })?;
         let code = resp.status().as_u16();
-        Ok((code, resp.text().unwrap_or_default()))
+        let ids = ids_note(code, resp.headers());
+        Ok((code, resp.text().unwrap_or_default(), ids))
     }
 
-    fn fail(&self, code: u16, text: &str) -> crate::error::Error {
-        status_error(code, text, &self.shown())
+    fn fail(&self, code: u16, text: &str, ids: &str) -> crate::error::Error {
+        status_error(code, text, &self.shown(), ids)
     }
 
     /// Takes the lock on `path`. A path that is already locked fails, naming the holder.
     pub fn create_lock(&mut self, path: &str, refname: Option<&str>) -> Result<Lock> {
         let url = self.locks_url("");
         let body = with_ref(serde_json::json!({ "path": path }), refname).to_string();
-        let (code, text) = self.locks_call(&url, Some(body))?;
+        let (code, text, ids) = self.locks_call(&url, Some(body))?;
         match code {
             200 | 201 => Ok(parse::<One>(&text)?.lock),
             409 => {
@@ -118,7 +120,7 @@ impl Client {
                     ),
                 }))
             }
-            _ => Err(self.fail(code, &text)),
+            _ => Err(self.fail(code, &text, &ids)),
         }
     }
 
@@ -145,9 +147,9 @@ impl Client {
                     }
                 }
             }
-            let (code, text) = self.locks_call(&url, None)?;
+            let (code, text, ids) = self.locks_call(&url, None)?;
             if code != 200 {
-                return Err(self.fail(code, &text));
+                return Err(self.fail(code, &text, &ids));
             }
             let page: Page = parse(&text)?;
             all.extend(page.locks);
@@ -168,11 +170,11 @@ impl Client {
             if let (Some(c), Some(o)) = (&cursor, body.as_object_mut()) {
                 o.insert("cursor".into(), serde_json::json!(c));
             }
-            let (code, text) = self.locks_call(&url, Some(body.to_string()))?;
+            let (code, text, ids) = self.locks_call(&url, Some(body.to_string()))?;
             match code {
                 200 => {}
                 404 | 501 => return Ok(None),
-                _ => return Err(self.fail(code, &text)),
+                _ => return Err(self.fail(code, &text, &ids)),
             }
             let page: VerifyPage = parse(&text)?;
             out.ours.extend(page.ours);
@@ -192,10 +194,10 @@ impl Client {
             segments.pop_if_empty().push(id).push("unlock");
         }
         let body = with_ref(serde_json::json!({ "force": force }), refname).to_string();
-        let (code, text) = self.locks_call(&url, Some(body))?;
+        let (code, text, ids) = self.locks_call(&url, Some(body))?;
         match code {
             200 => Ok(parse::<One>(&text)?.lock),
-            _ => Err(self.fail(code, &text)),
+            _ => Err(self.fail(code, &text, &ids)),
         }
     }
 }

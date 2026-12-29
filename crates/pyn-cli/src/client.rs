@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use pyn_gittransport::operation::OPERATION_ID_HEADER;
 use pyn_proto as api;
 use serde::de::DeserializeOwned;
 
@@ -217,6 +218,8 @@ pub struct ApiError {
     pub lock: Option<api::BlockingLock>,
     /// The server's id of the request, to find it in the server's log; older servers send none.
     pub request_id: Option<String>,
+    /// The operation id the server logged the request under; older servers send none.
+    pub operation_id: Option<String>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -227,7 +230,10 @@ impl std::fmt::Display for ApiError {
         }
         // Only a server error sends someone to the log; a refusal explains itself.
         if let Some(id) = self.request_id.as_ref().filter(|_| self.status >= 500) {
-            write!(f, " (request id: {id})")?;
+            match &self.operation_id {
+                Some(op) => write!(f, " (request id: {id}, operation id: {op})")?,
+                None => write!(f, " (request id: {id})")?,
+            }
         }
         Ok(())
     }
@@ -262,6 +268,9 @@ pub fn ok(resp: Reply) -> Result<Reply> {
     }
     let status = resp.status;
     let retry_after = resp.header("retry-after").map(str::to_string);
+    let operation_id = resp
+        .header(OPERATION_ID_HEADER)
+        .map(|id| crate::sanitize::text(id).into_owned());
     if resp
         .header("content-type")
         .is_some_and(|t| t.starts_with("text/plain"))
@@ -302,6 +311,7 @@ pub fn ok(resp: Reply) -> Result<Reply> {
                 request_id: e
                     .request_id
                     .map(|id| crate::sanitize::text(&id).into_owned()),
+                operation_id,
             }
             .into())
         }
@@ -345,6 +355,29 @@ mod tests {
         assert_eq!(
             ok(reply).err().unwrap().to_string(),
             "server returned 422 Unprocessable Entity: Failed to deserialize the JSON body: missing field `slug`[2J"
+        );
+    }
+
+    #[test]
+    fn a_server_error_names_the_operation_the_server_echoes() {
+        let refused = |status| {
+            let body = serde_json::json!({"code": "storage", "message": "m", "request_id": "r1"});
+            let reply = Reply::new(
+                status,
+                vec![("x-operation-id".into(), "o1".into())],
+                Box::new(std::io::Cursor::new(body.to_string().into_bytes())),
+            );
+            ok(reply).err().unwrap()
+        };
+        assert_eq!(
+            refused(500).to_string(),
+            "storage (500): m (request id: r1, operation id: o1)"
+        );
+        let denied = refused(409);
+        assert_eq!(denied.to_string(), "storage (409): m");
+        assert_eq!(
+            crate::json_out::error_doc(&denied, "m")["error"]["operation_id"],
+            "o1"
         );
     }
 

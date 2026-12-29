@@ -2480,6 +2480,7 @@ name = "pyn-gittransport"
 version = "0.4.8"
 dependencies = [
  "flate2",
+ "getrandom 0.4.4",
  "pyn-git",
  "pyn-gitwire",
  "pyn-object",

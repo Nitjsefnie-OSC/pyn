@@ -22,6 +22,7 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::http::{build_client, tls_hint};
 use crate::lfs_ssh::{Grant, Renewal, Resolved, lapsing};
+use crate::operation::ids_note;
 use crate::plaintext::Plaintext;
 use crate::url::{RemoteUrl, redact_text, rewrite, scoped_values};
 
@@ -433,8 +434,9 @@ impl Client {
         })?;
         let status = resp.status();
         if !status.is_success() {
+            let ids = ids_note(status.as_u16(), resp.headers());
             let text = resp.text().unwrap_or_default();
-            return Err(status_error(status.as_u16(), &text, &self.shown()));
+            return Err(status_error(status.as_u16(), &text, &self.shown(), &ids));
         }
         let parsed: BatchResponse = serde_json::from_reader(resp).map_err(|e| {
             lfs(format!(
@@ -541,7 +543,11 @@ impl Client {
                         let _ = std::fs::remove_file(&part);
                         continue;
                     }
-                    code => return Err(status_error(code, "", &RemoteUrl::Http(url).display())),
+                    code => {
+                        let ids = ids_note(code, resp.headers());
+                        let shown = RemoteUrl::Http(url).display();
+                        return Err(status_error(code, "", &shown, &ids));
+                    }
                 }
             }
             if verify(&part, object)? {
@@ -734,6 +740,7 @@ impl Client {
                 code,
                 "",
                 &RemoteUrl::Http(url.clone()).display(),
+                &ids_note(code, resp.headers()),
             )),
         }
     }
@@ -747,12 +754,10 @@ impl Client {
         })?;
         let code = resp.status().as_u16();
         if code != 201 {
+            let ids = ids_note(code, resp.headers());
             let text = resp.text().unwrap_or_default();
-            return Err(status_error(
-                code,
-                &text,
-                &RemoteUrl::Http(url.clone()).display(),
-            ));
+            let shown = RemoteUrl::Http(url.clone()).display();
+            return Err(status_error(code, &text, &shown, &ids));
         }
         let Some(location) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
             return Ok(url.clone());
@@ -777,9 +782,10 @@ impl Client {
                 .body(body.clone()))
         })?;
         if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let ids = ids_note(code, resp.headers());
             return Err(lfs(format!(
-                "the LFS server could not verify the upload (HTTP {})",
-                resp.status().as_u16()
+                "the LFS server could not verify the upload (HTTP {code}){ids}"
             )));
         }
         Ok(())
@@ -854,9 +860,10 @@ fn server_message(body: &str) -> Option<String> {
 fn refusal(resp: Response, object: &Object, sent: u64, transfer: Transfer, url: Url) -> Error {
     let code = resp.status().as_u16();
     let tus = resp.headers().contains_key("tus-resumable");
+    let ids = ids_note(code, resp.headers());
     let text = resp.text().unwrap_or_default();
     if code != 413 {
-        return status_error(code, &text, &RemoteUrl::Http(url).display());
+        return status_error(code, &text, &RemoteUrl::Http(url).display(), &ids);
     }
     Error::LfsTooLarge(TooLarge {
         oid: object.oid.clone(),
@@ -867,7 +874,7 @@ fn refusal(resp: Response, object: &Object, sent: u64, transfer: Transfer, url: 
     })
 }
 
-pub(crate) fn status_error(code: u16, body: &str, what: &str) -> Error {
+pub(crate) fn status_error(code: u16, body: &str, what: &str, ids: &str) -> Error {
     let message = server_message(body)
         .map(|m| format!(": {m}"))
         .unwrap_or_default();
@@ -875,7 +882,7 @@ pub(crate) fn status_error(code: u16, body: &str, what: &str) -> Error {
         401 => format!("Authentication failed for '{what}'"),
         403 => format!("access to '{what}' was denied (HTTP 403){message}"),
         404 => format!("'{what}' was not found (HTTP 404){message}"),
-        code => format!("unexpected HTTP status {code} from '{what}'{message}"),
+        code => format!("unexpected HTTP status {code} from '{what}'{message}{ids}"),
     })
 }
 

@@ -153,7 +153,7 @@ stay in the object store until garbage collection removes them.
 
 The server writes logs to standard output and does not know where they go. For a collector, set `PYN_LOG_FORMAT=json`
 (one object per line; the fields are in [log fields](../configuration.md#log-fields)), and optionally `PYN_AUDIT_LOG=true`
-to put audit events in the same stream. The access line has the request id, route template, status, latency and the
+to put audit events in the same stream. The access line has the request and operation ids, route template, status, latency and the
 signed-in account, so "who did what, and which request" is one search. Set `RUST_LOG=info` or finer: the `access` and
 `audit` lines are `info`. Requests to `/healthz` (the compose health check calls it every few seconds) are never
 logged. To quiet the log further, set `PYN_ACCESS_LOG=false` to drop the access lines, or raise the `RUST_LOG` level

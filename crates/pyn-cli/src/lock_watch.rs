@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
+use pyn_gittransport::operation::{self, OPERATION_ID_HEADER};
 use pyn_proto as api;
 use serde_json::{Value, json};
 
@@ -146,6 +147,21 @@ enum Fetched {
     Retry(String),
 }
 
+/// The ids of a server error, from a server that echoes both.
+fn server_ids(reply: &Reply) -> String {
+    match (
+        reply.header("x-request-id"),
+        reply.header(OPERATION_ID_HEADER),
+    ) {
+        (Some(request), Some(operation)) if reply.status >= 500 => format!(
+            " (request id: {}, operation id: {})",
+            crate::sanitize::text(request),
+            crate::sanitize::text(operation)
+        ),
+        _ => String::new(),
+    }
+}
+
 fn retryable(status: u16) -> bool {
     status == 408 || status == 429 || status >= 500
 }
@@ -163,13 +179,14 @@ fn fetch(api: &Api, after: Option<&str>) -> Result<Fetched> {
         return Ok(Fetched::Page(reply.json()?));
     }
     let (status, headers) = (reply.status, reply.headers.clone());
+    let ids = server_ids(&reply);
     let body = reply.bytes().unwrap_or_default();
     let has_error_body = serde_json::from_slice::<api::ErrorBody>(&body).is_ok();
     if matches!(status, 404 | 405 | 501) && !has_error_body {
         return Ok(Fetched::NoStream);
     }
     if retryable(status) {
-        return Ok(Fetched::Retry(format!("the server answered {status}")));
+        return Ok(Fetched::Retry(format!("the server answered {status}{ids}")));
     }
     ok(Reply::new(
         status,
@@ -191,6 +208,7 @@ pub fn run(
     let mut cursor = after;
     let mut wait = FIRST_RETRY;
     loop {
+        operation::renew();
         match fetch(api, cursor.as_deref())? {
             Fetched::Page(page) => {
                 wait = FIRST_RETRY;
@@ -299,6 +317,7 @@ fn poll(
     let mut known: Option<BTreeMap<String, api::Lock>> = None;
     let mut wait = FIRST_RETRY;
     loop {
+        operation::renew();
         match list(api)? {
             Some(now_locks) => {
                 wait = FIRST_RETRY;

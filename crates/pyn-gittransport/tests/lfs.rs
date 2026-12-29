@@ -4,8 +4,11 @@
 use crate::common;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 
 use common::lfssrv::{LfsServer, sha256_hex};
 use pyn_git::Config;
@@ -866,5 +869,67 @@ fn no_proxy_hosts_are_excepted_from_the_configured_proxy() {
         });
         assert_eq!(result.is_ok(), reached, "{no_proxy}: {result:?}");
         assert_eq!(!srv.log().is_empty(), reached, "{no_proxy}");
+    }
+}
+
+/// Answers one request per reply, in order, and hands on each request's head.
+fn scripted(listener: TcpListener, replies: Vec<String>, seen: Sender<String>) {
+    std::thread::spawn(move || {
+        for reply in replies {
+            let mut stream = listener.accept().unwrap().0;
+            let mut head = Vec::new();
+            let mut byte = [0u8];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .map_or(0, |n| n.parse().unwrap());
+            std::io::copy(&mut (&stream).take(length), &mut std::io::sink()).unwrap();
+            seen.send(head).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+}
+
+#[test]
+fn an_lfs_server_is_sent_no_operation_id_nor_is_the_host_it_redirects_to() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.local_addr().unwrap().port());
+    let elsewhere = format!("http://localhost:{}/x", other.local_addr().unwrap().port());
+    let content = b"content";
+    let wanted = object(content);
+    let batch = format!(
+        r#"{{"objects":[{{"oid":"{}","size":{},"actions":{{"download":{{"href":"{base}/obj"}}}}}}]}}"#,
+        wanted.oid, wanted.size
+    );
+    let ok = |body: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let redirect = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {elsewhere}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (tx, seen) = std::sync::mpsc::channel();
+    scripted(server, vec![ok(&batch), redirect], tx.clone());
+    scripted(other, vec![ok("content")], tx);
+
+    let home = tempdir().unwrap();
+    client(&format!("{base}/info/lfs"), "", &[], home.path())
+        .download(
+            std::slice::from_ref(&wanted),
+            &home.path().join("tmp"),
+            &mut install_to(home.path()),
+        )
+        .unwrap();
+    let requests: Vec<String> = seen.iter().collect();
+    assert_eq!(requests.len(), 3);
+    for head in requests {
+        assert!(!head.contains("x-operation-id"), "{head}");
     }
 }

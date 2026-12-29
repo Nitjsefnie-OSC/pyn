@@ -160,6 +160,7 @@ pub fn store_small<N: AsRef<str> + Sync>(
     read: impl Fn(&ObjectId) -> Result<Vec<u8>> + Sync,
     sent: &(dyn Fn(usize) + Sync),
 ) -> Result<()> {
+    let sent = rising(sent);
     let groups = pack_groups(blobs, |blob| blob.2, budget(api));
     let mut before = 0;
     for (n, group) in groups.iter().enumerate() {
@@ -193,6 +194,18 @@ pub fn store_small<N: AsRef<str> + Sync>(
         });
     }
     Ok(())
+}
+
+/// Passes on only counts above the last: retries repeat them and parallel uploads report out of order.
+fn rising(sent: &(dyn Fn(usize) + Sync)) -> impl Fn(usize) + Sync {
+    let shown = Mutex::new(0);
+    move |done| {
+        let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
+        if done > *shown {
+            *shown = done;
+            sent(done);
+        }
+    }
 }
 
 /// Says what helps when something in front of the server refused a pack of [`store_small`].
@@ -277,6 +290,17 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.to_string(), "two failed");
         in_parallel::<u8>(&[], |_| bail!("no items")).unwrap();
+    }
+
+    #[test]
+    fn the_count_shown_never_goes_backwards() {
+        let heard = Mutex::new(Vec::new());
+        let sent = |done| heard.lock().unwrap().push(done);
+        let report = rising(&sent);
+        for done in [1, 2, 1, 2, 3, 5, 4] {
+            report(done);
+        }
+        assert_eq!(*heard.lock().unwrap(), [1, 2, 3, 5]);
     }
 
     #[test]

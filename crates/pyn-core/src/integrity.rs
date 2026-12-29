@@ -237,7 +237,7 @@ impl BreakKind {
     }
 }
 
-/// The hash, version and link breaks of `r`, given `pred`, the revision numbered one below it (none for r1).
+/// The hash, version and link breaks of `r`, given `pred`, the next lower revision of its path. Numbers may skip.
 pub fn revision_breaks(r: &Revision, pred: Option<&Revision>) -> Vec<BreakKind> {
     let mut breaks = Vec::new();
     if r.version_problem().is_some() {
@@ -246,8 +246,8 @@ pub fn revision_breaks(r: &Revision, pred: Option<&Revision>) -> Vec<BreakKind> 
         breaks.push(BreakKind::Hash);
     }
     let linked = match pred {
-        None => r.previous.is_none() && r.id.0 == 1,
-        Some(p) => r.previous.as_ref() == Some(&p.hash) && r.id.0 == p.id.0 + 1,
+        None => r.previous.is_none(),
+        Some(p) => r.previous.as_ref() == Some(&p.hash) && r.id > p.id,
     };
     if !linked {
         breaks.push(BreakKind::Link);

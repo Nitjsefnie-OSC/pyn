@@ -4177,7 +4177,7 @@ impl RepoService {
     }
 
     /// Breaks in `run`, revisions of one path oldest first that need not be consecutive: each is checked against the
-    /// revision one below it, read from the store when it is not in `run`, and against its base.
+    /// next lower revision, read from the store when it may not be in `run`, and against its base.
     async fn run_breaks(
         &self,
         path: &RepoPath,
@@ -4193,11 +4193,12 @@ impl RepoService {
             let pred = match pred {
                 Some(p) => Some(p),
                 None if r.id.0 > 1 => {
+                    let below = PathSeek::Before(Some(r.id));
                     fetched = self
                         .meta
-                        .get_revision(&self.repo, path, RevisionId(r.id.0 - 1))
+                        .history_page(&self.repo, path, None, below, 1)
                         .await?;
-                    fetched.as_ref()
+                    fetched.first()
                 }
                 None => None,
             };

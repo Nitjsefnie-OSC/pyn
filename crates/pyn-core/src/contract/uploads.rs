@@ -1475,6 +1475,10 @@ impl MetadataStore for BudgetGateStore {
         self.inner.pending_policies(limit, except).await
     }
 
+    async fn revision_floor(&self) -> crate::Result<u64> {
+        self.inner.revision_floor().await
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,

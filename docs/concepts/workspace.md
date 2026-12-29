@@ -303,8 +303,8 @@ you are inside the workspace and take paths relative to your current directory.
   the lock on the head revision, so nobody else publishes meanwhile, and leaves the changes in place. The copy is then an
   edit of an older revision: the workspace records the path, the revision the edit builds on and the head the lock was
   taken at in `.pyn/local_only/state/needs_resolve.toml`, and `pyn commit` (every form) and `pyn push` refuse the path, exit
-  `128`, until one side is kept. A server restored from a backup gives revision numbers out again, so a copy can have the
-  number of the head and other content. `pyn lock` compares both: it writes the head over such a copy when it has no
+  `128`, until one side is kept. A server of an earlier release, restored from a backup, gives revision numbers out again, so
+  a copy can have the number of the head and other content. `pyn lock` compares both: it writes the head over such a copy when it has no
   changes, and otherwise records it as based on no revision (0), which needs one side kept too; `pyn stash` of the file
   waits for that as well. A binary file cannot be merged, so resolving it means choosing:
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,

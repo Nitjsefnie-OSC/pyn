@@ -137,6 +137,33 @@ A restored server is the server as it was when the dump was taken, and it acts o
   --include-tokens` with the restored `PYN_DATABASE_URL`), which does not touch passwords or SSH keys, and repeat every
   password change, key removal, role change, disable and deletion made since the dump.
 
+### Revision numbers after a restore
+
+A restore takes the database back in time, but clients remember the exclusive revision numbers they have seen. So a
+restored server never gives one out again: the first write after a restore numbers new versions above the current Unix
+time (`r1798000001`, say), new paths included. Nothing needs to be done for this; `pyn verify` accepts the skipped numbers.
+
+The server notices a restore by itself, also while it stays running, when the dump was loaded with `pg_restore` (or any
+other copy of the tables) into any database or cluster, any number of times, or the database was copied with
+`CREATE DATABASE ... TEMPLATE`. It cannot notice:
+
+- a restore of a **dump taken by an earlier release**, which holds nothing to tell by;
+- a **disk or volume snapshot**, a physical backup (`pg_basebackup`) or point-in-time recovery, which bring back the very
+  same database.
+
+In those cases run this once before anyone pushes, with the restored `PYN_DATABASE_URL`
+(`docker compose run --rm server skip-revision-numbers` with Compose):
+
+```bash
+pyn-server skip-revision-numbers
+```
+
+`restore.sh` and `restore-bucket.sh` run it themselves. Running it when nothing was restored only skips numbers. It
+applies pending migrations, like a server start.
+
+If you roll the server back to v0.4.8 after a restore, only `pyn verify` notices the skipped numbers: it reports a false
+`broken_link` for the files numbered since. History, locks, push and merge work, and upgrading again clears it.
+
 ### Restore drills
 
 Run a drill on a copy that cannot be mistaken for production, with its own `.env`:
@@ -257,6 +284,9 @@ When the check fails, the script exits with an error, and what to do depends on 
   objects the check could not read, listed with the reason. Fix the cause. With `--replace`, run the same command again;
   into an empty database, where the loaded rows make a second run refuse, run `pyn-server check-objects` and, once it
   passes, `pyn-server prune-deleted-objects`.
+
+Whenever the script stopped before passing and the loaded rows are used all the same, run
+[`pyn-server skip-revision-numbers`](#revision-numbers-after-a-restore) with this release before anyone pushes.
 
 After a restore that passed, start the server and run `pyn verify` on each repository ([integrity](../concepts/integrity.md)):
 `check-objects` proves the content is there, `pyn verify` that the history is intact. A [restore drill](#restore-drills) is

@@ -134,6 +134,15 @@ volume 'set -e; cd /data
 	find .pyn-restore -mindepth 1 -maxdepth 1 -exec mv -t . {} +
 	rmdir .pyn-restore'
 
+# The dump may predate the marker that shows a restore; numbers given since it must not be given again.
+server_run() { "${compose[@]}" run -T --rm --no-deps server "$@" </dev/null; }
+help="$(server_run --help)"
+if grep -q skip-revision-numbers <<<"$help"; then
+	server_run skip-revision-numbers
+else
+	echo "warning: this server image cannot skip revision numbers; after upgrading run pyn-server skip-revision-numbers" >&2
+fi
+
 "${compose[@]}" up --detach --wait server
 # The dump may name content the archive lacks (deleted while the backup ran). A failure keeps the previous data.
 server_cmd() { "${compose[@]}" exec -T server pyn-server "$@" </dev/null; }

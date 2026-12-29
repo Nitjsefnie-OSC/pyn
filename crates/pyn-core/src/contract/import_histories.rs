@@ -323,11 +323,12 @@ pub async fn a_restore_header_may_name_a_revision_of_the_import(store: Store) {
     assert_eq!(restored, vec![None, None, Some(RevisionId(1))]);
     verified(&h).await;
 
-    // A revision the import has not made, or one with other content, is refused.
+    // Content the path never held is refused, whether or not the number is one the import made.
     for (revision, n) in [(2, 1), (7, 2)] {
         let h = again(&h, &format!("bad{n}"));
         blob(&h, "a").await;
         blob(&h, "b").await;
+        set(&mut files, MAP, blob(&h, "x").await);
         let bad = restoring(&files, two.id, MAP, revision, 3 + n);
         let err = h
             .svc
@@ -381,6 +382,75 @@ pub async fn a_merge_of_a_commit_on_the_line_is_accepted(store: Store) {
         .unwrap();
     assert_eq!(h.svc.head_of("main").await.unwrap(), Some(merge.id));
     verified(&h).await;
+}
+
+/// A first push to a store that numbers above a floor: each path's newest revision comes back, and a restore header
+/// may name a number from before the floor or above it.
+pub async fn a_first_push_above_a_revision_floor(store: Store) {
+    let floor = store.revision_floor().await.unwrap();
+    assert!(floor > 0);
+    let h = harness(store);
+    for (name, named) in [("game", 1), ("high", floor + 1)] {
+        let h = again(&h, name);
+        let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
+        let mut files = Files::new();
+        set(&mut files, MAP, a);
+        let root = build(&files, None, "root", 1);
+        set(&mut files, MAP, b);
+        let two = build(&files, Some(root.id), "two", 2);
+        set(&mut files, MAP, a);
+        let back = restoring(&files, two.id, MAP, named, 3);
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&[&root, &two, &back]))
+            .await
+            .unwrap();
+        let listed: Vec<_> = pushed.revisions.iter().map(|r| r.id.0).collect();
+        assert_eq!(listed, vec![floor + 3]);
+        let mut made = h.svc.history(&path(MAP)).await.unwrap();
+        made.sort_by_key(|r| r.id);
+        let restored: Vec<_> = made.iter().map(|r| r.restored_from.map(|n| n.0)).collect();
+        assert_eq!(restored, vec![None, None, Some(named)]);
+        verified(&h).await;
+    }
+}
+
+/// A history numbered before and after a restored server's floor imports on any floor, though the number its restore
+/// header names is none, or another version's, here. Content the path never held is still refused.
+pub async fn an_import_accepts_a_restore_numbered_elsewhere(store: Store) {
+    let h = harness(store);
+    for (name, held) in [("kept", "c"), ("never", "x")] {
+        let h = again(&h, name);
+        let mut files = Files::new();
+        let (mut built, mut parent) = (Vec::new(), None);
+        for (at, content) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            let content = blob(&h, content).await;
+            set(&mut files, MAP, content);
+            let commit = build(&files, parent, &format!("c{at}"), at as i64);
+            parent = Some(commit.id);
+            built.push(commit);
+        }
+        set(&mut files, MAP, blob(&h, held).await);
+        built.push(restoring(&files, parent.unwrap(), MAP, 1_000_000_001, 4));
+        let commits: Vec<&Built> = built.iter().collect();
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&commits))
+            .await;
+        if held == "x" {
+            assert!(
+                matches!(pushed, Err(PynError::PushInvalid(_))),
+                "{pushed:?}"
+            );
+            continue;
+        }
+        pushed.unwrap();
+        let mut made = h.svc.history(&path(MAP)).await.unwrap();
+        made.sort_by_key(|r| r.id);
+        let restored = made.last().and_then(|r| r.restored_from.map(|n| n.0));
+        assert_eq!(restored, Some(1_000_000_001));
+        verified(&h).await;
+    }
 }
 
 /// Another repository on the same store and contents.

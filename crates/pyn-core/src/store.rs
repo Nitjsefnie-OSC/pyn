@@ -823,6 +823,9 @@ pub trait MetadataStore: Send + Sync {
         contents: &[ObjectId],
     ) -> Result<HashMap<ObjectId, u64>>;
 
+    /// The number new revisions are above: 0 unless the store has had to skip numbers.
+    async fn revision_floor(&self) -> Result<u64>;
+
     /// The length of each of `ids` uploaded to the repository; others are left out.
     async fn uploaded_sizes(
         &self,

@@ -307,6 +307,7 @@ mod read_only_default;
 mod repo_policy;
 mod repos;
 mod request_paths;
+mod restored_database;
 mod rm_mv_server;
 mod s3_store;
 mod server_commit_flags;

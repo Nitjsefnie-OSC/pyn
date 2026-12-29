@@ -68,7 +68,9 @@ chmod +x scripts/backup.sh scripts/restore.sh
 
    The script checks `SHA256SUMS` first and stops if a file is damaged. Then it stops the server, restores the database
    and objects beside the current ones, swaps them in, starts the server, and prints `restored from <folder>`. If any step
-   fails, the current data is kept ([restore](../deployment/backups.md#restore)).
+   fails, the current data is kept ([restore](../deployment/backups.md#restore)). New revision numbers then start at the
+   current time ([why](../deployment/backups.md#revision-numbers-after-a-restore)); after a disk snapshot or a
+   point-in-time recovery, run `docker compose run --rm server skip-revision-numbers` yourself.
 
 3. Before letting anyone in, end every session and token. A restore brings back access revoked since the dump
    ([what a restored server does](../deployment/backups.md#what-a-restored-server-does)):

@@ -32,6 +32,7 @@ pub(crate) struct Kept {
 /// The state of a push in progress, for the commits that follow.
 #[derive(Default)]
 pub(crate) struct Pushed {
+    floor: i64,
     /// A path's newest revision number and hash.
     lines: HashMap<String, (i64, Option<RevisionHash>)>,
     /// Whether a revision is a deletion, and whether it is exclusive.
@@ -48,6 +49,14 @@ pub(crate) type Pointed<'a> = (
 );
 
 impl Pushed {
+    /// A push whose new revisions are numbered above `floor`.
+    pub(crate) fn above(floor: i64) -> Self {
+        Self {
+            floor,
+            ..Self::default()
+        }
+    }
+
     /// Writes the index rows the commits stored so far left waiting.
     pub(crate) async fn finish(
         &mut self,
@@ -81,7 +90,7 @@ impl Pushed {
             let size = item.size;
             let path = item.path.as_str().to_string();
             let line = self.lines.entry(path.clone()).or_default();
-            let next = line.0 + 1;
+            let next = line.0.max(self.floor) + 1;
             let expected = at
                 .get(&path)
                 .and_then(|r| u64::try_from(*r).ok())

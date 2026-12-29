@@ -27,6 +27,7 @@ for tool in pyn-server pg_dump psql pg_restore; do
 echo "$tool \$*" >>"\$LOG"
 [ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
 case "$tool" in
+pyn-server) [ "\${1:-}" != --help ] || [ -n "\${OLD_SERVER:-}" ] || echo "pyn-server skip-revision-numbers" ;;
 pg_dump) echo "dump bytes" ;;
 psql) [ -z "\${FAIL_QUERY:-}" ] || case "\$*" in *"\$FAIL_QUERY"*) exit 1 ;; esac
 	case "\$*" in
@@ -115,6 +116,14 @@ expect "restore: refuses a non-empty store by default" lacks "$LOG" "--into-non-
 expect "restore: leaves the schema alone" lacks "$LOG" "ALTER SCHEMA"
 expect "restore: deleted content is removed again after the check" before "$LOG" "pyn-server check-objects" "pyn-server prune-deleted-objects"
 expect "restore: points at pyn verify" has "$work/out" "pyn verify"
+expect "restore: skips revision numbers after the check" before "$LOG" "pyn-server check-objects" "pyn-server skip-revision-numbers"
+OLD_SERVER=1 restore "$from"
+expect "older server: the restore stands" ok_rc
+expect "older server: the command is not run" lacks "$LOG" "pyn-server skip-revision-numbers"
+expect "older server: says what to run" has "$work/err" "after upgrading run pyn-server skip-revision-numbers"
+FAIL_ON="pyn-server skip-revision-numbers" TABLES=42 restore --replace "$from"
+expect "failed skip: the restore fails" bad_rc
+expect "failed skip: puts the old schema back" has "$LOG" "ALTER SCHEMA pyn_before_restore RENAME TO public"
 
 TABLES=42 restore "$from"
 expect "non-empty database: refuses" bad_rc
@@ -259,6 +268,7 @@ cat >"$fake/docker" <<'STUB'
 echo "docker $*" >>"$LOG"
 [ -z "${DOCKER_FAIL:-}" ] || case "$*" in *"$DOCKER_FAIL"*) exit 1 ;; esac
 case "$*" in
+*"server --help"*) echo "pyn-server skip-revision-numbers" ;;
 *pg_dump*) echo "dump bytes" ;;
 *"tar --create"*) echo "tar bytes"; exit "${TAR_RC:-0}" ;;
 *pg_restore* | *"tar --list"* | *"tar --extract"*) cat >>"$LOG" ;;
@@ -304,6 +314,7 @@ expect "compose restore: loads a new database with the strict flags" has "$LOG" 
 expect "compose restore: swaps only after the objects are extracted" before "$LOG" "tar --extract" "RENAME TO pyn_previous"
 expect "compose restore: clears a stale marker before the swap" before "$LOG" "rm -f .pyn-moved" "mkdir .pyn-previous"
 expect "compose restore: drops the old database only after the server is up" before "$LOG" "up --detach --wait server" "--force pyn_previous"
+expect "compose restore: skips revision numbers before the server starts" before "$LOG" "server skip-revision-numbers" "up --detach --wait server"
 GPG_FAIL=1 compose_restore "$sealed"
 expect "no key: the restore fails" bad_rc
 expect "no key: nothing is stopped or dropped" lacks "$LOG" "stop server"
@@ -320,7 +331,7 @@ for step in "--dbname pyn_restore" "tar --extract"; do
 	expect "failed $step: the old database is not dropped" lacks "$LOG" "--force pyn_previous"
 	expect "failed $step: the server is started again" has "$LOG" "up --detach --wait server"
 done
-for step in "touch .pyn-moved" "up --detach --wait server"; do
+for step in "touch .pyn-moved" "server skip-revision-numbers" "up --detach --wait server"; do
 	DOCKER_FAIL="$step" compose_restore "$sealed"
 	expect "failed $step: fails" bad_rc
 	expect "failed $step: the database is swapped back" has "$LOG" "ALTER DATABASE pyn_previous RENAME TO pyn;"

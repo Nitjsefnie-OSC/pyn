@@ -158,7 +158,8 @@ Covered: path, content hash, previous hash, author, time, message and restore so
 file mode, the structured author, the blob id with its algorithm and the commit id; scope, previous hash, time, actor,
 action, path and detail, the acting administrator when there is one and the named times (audit events).
 
-Not covered by the revision hash, on purpose: the per-path revision number (its position in the chain fixes it), the
+Not covered by the revision hash, on purpose: the per-path revision number (the chain fixes the order of numbers, not their
+values, since numbers may skip), the
 recorded `shared` or `exclusive` mode (`.pyn/pyn.toml` at the commit decides it, and the commit id covers that file) and the
 changeset id. A [commit](commits.md) is identified by its git commit id over its parents, its tree (every path's blob id and
 file mode) and its author, committer and message. Revisions made before v2 are not tied to their commit by their own hash,
@@ -188,10 +189,13 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
 - **Revision chains across branches.** A path's revision numbers are allocated across every branch, and `previous` is the hash of
   the path's newest revision by number, whichever branch it was made on. A file changed on a feature branch and then on main
   is r1 and r3 on main, with r3 linking to r2 on the branch. The server's check reads every revision of the path, so it
-  follows that chain exactly, and a record that was altered, removed or re-linked is still `broken_link` or `hash_mismatch`.
-  The history the CLI fetches is the default branch's, so it can skip a number: the CLI then requires the revision to link to
-  some other record (not to the one before the gap, and not to nothing) and leaves that link to the server, and an unbroken run
-  of numbers is checked as strictly as before. Stored hashes and the encoding are untouched.
+  follows that chain exactly: `previous` is the hash of the next lower number, whatever it is, and only the first revision
+  has none. A record that was altered, removed or re-linked is still `broken_link` or `hash_mismatch`.
+  Numbers also skip after the server's database is [restored](../deployment/backups.md#revision-numbers-after-a-restore),
+  so a path need not start at r1. The history the CLI fetches is the default branch's: across a skipped number the CLI only
+  requires a `previous`, and leaves that link to the server; an unbroken run of numbers is checked link by link.
+  A `pyn` of an earlier release reports a false `broken_link` in `pyn verify` across the numbers a restore skipped; upgrade it.
+  Stored hashes and the encoding are untouched.
 - Audit events are checked against their own hash when they are read, and the whole chain when verified.
 - `GET /v1/orgs/{org}/audit/verify` (organization owners) and `GET /v1/admin/audit/verify` (server administrators) check an
   organization's log and the server log, hashes and links, and report breaks by `event` id in the same report shape as a

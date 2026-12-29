@@ -4726,6 +4726,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_is_bound_in_its_paths_and_not_its_messages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_costs_what_its_commits_change);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_accepts_a_restore_numbered_elsewhere);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_across_a_policy_change_is_judged_alike_in_one_push);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_that_merges_a_pushed_policy_is_judged_under_it);
@@ -6429,6 +6430,10 @@ impl MetadataStore for HookedMeta {
         except: &[RepoId],
     ) -> crate::Result<Vec<RepoId>> {
         self.inner.pending_policies(limit, except).await
+    }
+
+    async fn revision_floor(&self) -> crate::Result<u64> {
+        self.inner.revision_floor().await
     }
 
     async fn uploaded_sizes(

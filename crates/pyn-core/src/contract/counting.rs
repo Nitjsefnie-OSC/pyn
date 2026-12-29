@@ -759,6 +759,11 @@ impl MetadataStore for CountingStore {
         self.inner.pending_policies(limit, except).await
     }
 
+    async fn revision_floor(&self) -> crate::Result<u64> {
+        self.count();
+        self.inner.revision_floor().await
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,

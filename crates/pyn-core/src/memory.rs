@@ -130,6 +130,8 @@ struct State {
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
     /// Set by tests: tree reads fail as a store that timed out.
     trees_unreadable: bool,
+    /// Set by tests: new revisions are numbered above it, as in a restored database.
+    revision_floor: u64,
     /// Who pushed each commit.
     pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     /// Who pushed a commit and its ancestors, for those asked about.
@@ -1797,7 +1799,7 @@ impl State {
             .and_then(|v| v.last())
             .map(|r| r.hash.clone());
         let created = revision.create(
-            RevisionId(head.map_or(1, |h| h.0 + 1)),
+            RevisionId(head.map_or(0, |h| h.0).max(st.revision_floor) + 1),
             previous,
             base,
             *commit,
@@ -1970,6 +1972,11 @@ impl MemoryMetadataStore {
     pub fn with_outbox(mut self, hooks: Arc<MemoryWebhookStore>) -> Self {
         self.outbox = Outbox(Some(hooks));
         self
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_revision_floor(&self, floor: u64) {
+        self.state.locked().revision_floor = floor;
     }
 
     /// Drops the records of shared versions, as a later release will.
@@ -3459,6 +3466,10 @@ impl MetadataStore for MemoryMetadataStore {
             (!rev.deleted && owed && !except.contains(repo)).then(|| repo.clone())
         };
         Ok(st.branches.iter().filter_map(pending).take(limit).collect())
+    }
+
+    async fn revision_floor(&self) -> Result<u64> {
+        Ok(self.state.locked().revision_floor)
     }
 
     async fn uploaded_sizes(

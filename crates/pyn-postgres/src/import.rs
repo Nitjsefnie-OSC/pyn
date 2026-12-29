@@ -438,7 +438,7 @@ pub(crate) struct Written {
     pub released: Vec<Lock>,
 }
 
-/// Writes the commits, numbered from `first_seq`, and moves `branch` to `tip`. `held` are the pusher's locks on paths
+/// Writes the commits, numbered from `first_seq`, with revisions above `floor`, and moves `branch` to `tip`. `held` are the pusher's locks on paths
 /// the push writes; `last_use` is the index of the last commit that writes an exclusive path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn write(
@@ -448,7 +448,7 @@ pub(crate) async fn write(
     commits: Vec<PushedCommit>,
     (first_seq, pusher): (u64, &UserId),
     (held, last_use): (&HashSet<String>, &BTreeMap<RepoPath, usize>),
-    tip: Option<ObjectId>,
+    (tip, floor): (Option<ObjectId>, i64),
 ) -> Result<Written> {
     if commits.len() > 1 {
         sqlx::query("UPDATE repo_commits SET last = last + $2 WHERE repo = $1")
@@ -532,7 +532,7 @@ pub(crate) async fn write(
             let numbered = item.numbered();
             // An import judges every commit by one policy, so a path is numbered in all of them or in none.
             let rev = if numbered {
-                let next = line.0 + 1;
+                let next = line.0.max(floor) + 1;
                 let rev = item.create(
                     RevisionId(stored(next, "revision id")?),
                     line.1.take(),

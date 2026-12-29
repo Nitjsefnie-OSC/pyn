@@ -56,6 +56,10 @@ have a single line: a [restore](README.md#looking-at-and-restoring-older-version
 Revision numbers stay stored for every path and every revision in the API carries both (`id` and `commit`), but the
 CLI's revision listing shows `rN` only for a path whose newest revision is exclusive, and `-` otherwise.
 
+A number is never given to a second version, and numbers only go up, but they are not always consecutive: another branch's
+version takes the next one, and after the server's database is restored, new versions are numbered from the current time
+([restored servers](../deployment/backups.md#revision-numbers-after-a-restore)), such as `r1798000001`.
+
 ## Commit messages
 
 A message is a subject, a blank line and a body, as in git. The **subject** is the first paragraph with its
@@ -456,6 +460,13 @@ write, a revision the path does not have (or its deletion), or content other tha
 `push_invalid`. On a shared path, and on a commit the repository already holds, the header changes nothing. A server without
 the capability ignores it.
 
+In a [first push](#the-first-push-is-an-import) the number is looked up among the revisions the push itself makes, counted
+from the path's first one, or from the [restored server](../deployment/backups.md#revision-numbers-after-a-restore)'s
+starting number for a number above it. A history carried from another server may name numbers that find nothing or another
+version here, so the header is also accepted when an earlier revision of the path in the push has the restored content.
+`restored_from` keeps the header's number, as the commit cannot change, so it can differ from the number that revision is
+given here.
+
 The header records what the client did; it does not stop anyone with `checkin` from committing old bytes as an ordinary change.
 
 ### What an exclusive edit was made from
@@ -475,8 +486,7 @@ replaced, or a stored version of the path that has in its history every time the
 version of the replaced content that the branch has, as a lock on a newer branch gives. Otherwise, and where the server has
 not yet indexed the branch's history, the whole push is `stale_base` and nothing is written.
 
-The check is by content and ancestry, never by revision number, so it holds on a server restored from a backup that gave
-numbers out again. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are
+The check is by content and ancestry, never by revision number, so it holds even where a number was given out twice. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are
 ignored, as are all claims of a [first push](#the-first-push-is-an-import), which replaces nothing. A path left out claims
 nothing, and a push without `edited_from` is judged as before. The claim is not stored.
 

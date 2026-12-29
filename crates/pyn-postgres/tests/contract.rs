@@ -17,6 +17,17 @@ pyn_core::contract_tests!(postgres(), #[ignore = "needs PYN_DATABASE_URL"]);
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_first_push_above_a_revision_floor() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    store.raise_revision_floor().await.unwrap();
+    pyn_core::contract::a_first_push_above_a_revision_floor(Arc::new(store)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn a_forks_audit_entry_names_only_a_public_source() {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
     let store = Arc::new(

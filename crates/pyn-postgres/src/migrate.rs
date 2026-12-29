@@ -344,7 +344,7 @@ mod tests {
             "ALTER TABLE commits DROP COLUMN pushed_by, DROP COLUMN policy_commit, ADD COLUMN policy_revision bigint".into(),
             "ALTER TABLE applied_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "ALTER TABLE removed_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
-            "DROP TABLE IF EXISTS commit_lines".into(),
+            "DROP TABLE IF EXISTS commit_lines, number_floor".into(),
             "DROP TABLE IF EXISTS item_milestones, milestones, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences".into(),
             "DROP FUNCTION IF EXISTS keep_issue_people_names() CASCADE".into(),
             "ALTER TABLE server_invitations DROP COLUMN org_account_id".into(),
@@ -372,7 +372,7 @@ mod tests {
         for order in [["users", "repositories"], ["repositories", "users"]] {
             let store = newer_database().await;
             for stmt in [
-                "DROP TABLE item_milestones, milestones, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences",
+                "DROP TABLE item_milestones, milestones, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences, number_floor",
                 "DROP FUNCTION keep_issue_people_names() CASCADE",
                 "DELETE FROM _sqlx_migrations WHERE 140 <= version",
             ] {

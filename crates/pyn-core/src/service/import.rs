@@ -44,8 +44,8 @@ pub(super) struct Judged {
     pub exclusive: Vec<RepoPath>,
     /// The side revisions the branch ends up pointing at.
     pub taken: HashSet<(ObjectId, RepoPath)>,
-    /// The revision of each path at the last commit, a deletion included.
-    pub newest: HashMap<RepoPath, RevisionId>,
+    /// The revision of each path at the last commit, a deletion included, counted from the path's first.
+    pub newest: HashMap<RepoPath, u64>,
     /// The commit that made the policy file the last commit holds.
     pub policy: Option<ObjectId>,
 }
@@ -220,6 +220,8 @@ struct Judge<'a> {
     bodies: Trees,
     walk: TreeWalk,
     sent: HashSet<ObjectId>,
+    /// The store numbers new revisions above this.
+    floor: u64,
     numbers: HashMap<RepoPath, u32>,
     paths: Vec<(RepoPath, Mode)>,
     /// The revisions of each path, in the order of their numbers.
@@ -435,9 +437,8 @@ impl Judge<'_> {
             if made.version.is_some() || !side.contains(at) || other.contains(at) {
                 continue;
             }
-            let was = made
-                .base
-                .and_then(|b| usize::try_from(b).ok()?.checked_sub(1));
+            let was = made.base.and_then(|b| b.checked_sub(self.floor));
+            let was = was.and_then(|b| usize::try_from(b).ok()?.checked_sub(1));
             let Some(&was) = was.and_then(|b| line.get(b)) else {
                 continue;
             };
@@ -611,17 +612,25 @@ impl Judge<'_> {
             };
             let line = self.numbers.get(item.path.as_str());
             let line = line.and_then(|n| self.lines.get(*n as usize));
-            let source = usize::try_from(revision)
-                .ok()
-                .and_then(|n| n.checked_sub(1));
+            // A number at or below the floor was given before it, counted from the path's first.
+            let nth = revision
+                .checked_sub(self.floor)
+                .filter(|n| *n > 0)
+                .unwrap_or(revision);
+            let source = usize::try_from(nth).ok().and_then(|n| n.checked_sub(1));
             let source = line.zip(source).and_then(|(line, n)| line.get(n));
             let source = source.map(|n| self.made(*n)).transpose()?;
-            settle_restore(
-                record,
-                item,
-                revision,
-                source.and_then(|m| m.version).map(|v| v.0),
-            )?;
+            let mut source = source.and_then(|m| m.version).map(|v| v.0);
+            // The number may be of the server the commit was made on, so content the path held stands for it.
+            let content = item.content;
+            let held = |n: &u32| {
+                let made = self.made(*n).ok();
+                made.and_then(|m| m.version).is_some_and(|v| v.0 == content)
+            };
+            if source != Some(content) && line.is_some_and(|l| l.iter().any(held)) {
+                source = Some(content);
+            }
+            settle_restore(record, item, revision, source)?;
         }
         Ok(())
     }
@@ -751,7 +760,7 @@ impl Judge<'_> {
                 let line = self.lines.get_mut(path as usize).ok_or_else(overflow)?;
                 line.push(revision);
                 self.made.push(Made {
-                    number: line.len() as u64,
+                    number: self.floor + line.len() as u64,
                     base,
                     commit: n,
                     item: number(i)?,
@@ -801,7 +810,7 @@ impl Judge<'_> {
         let mut newest = HashMap::with_capacity(self.numbers.len());
         for (path, n) in &self.numbers {
             if let Some(r) = tip.shown.get(*n) {
-                newest.insert(path.clone(), RevisionId(self.made(r)?.number));
+                newest.insert(path.clone(), self.made(r)?.number - self.floor);
             }
         }
         let mut policy = None;
@@ -866,6 +875,7 @@ impl RepoService {
             None => None,
         };
         let (current, stamp) = self.default_judgement(None).await?;
+        let floor = self.meta.revision_floor().await?;
         let rules = policy.clone().unwrap_or(current);
         let (judge_as, on, algorithm) = (who.clone(), line.clone(), self.algorithm());
         let mut judged = tokio::task::spawn_blocking(move || {
@@ -877,6 +887,7 @@ impl RepoService {
                 bodies: trees,
                 walk: TreeWalk::new(true),
                 sent: HashSet::new(),
+                floor,
                 numbers: HashMap::new(),
                 paths: Vec::new(),
                 lines: Vec::new(),
@@ -931,11 +942,20 @@ impl RepoService {
             line.contains(&r.commit) || judged.taken.contains(&(r.commit, r.path.clone()))
         };
         let made = revisions.iter().filter(|r| on_branch(r)).count();
-        // The newest of each path: by number, or without one the last made.
+        // The newest of each path: by the store's number, or without one the last made.
+        let mut nth: HashMap<&RepoPath, u64> = HashMap::new();
+        let mut newest = HashMap::new();
+        for r in revisions.iter().filter(|r| r.numbered()) {
+            let n = nth.entry(&r.path).or_default();
+            *n += 1;
+            if judged.newest.get(&r.path) == Some(n) {
+                newest.insert(r.path.clone(), r.id);
+            }
+        }
         let mut seen = HashSet::new();
         revisions.reverse();
         revisions.retain(|r| match r.numbered() {
-            true => judged.newest.get(&r.path) == Some(&r.id),
+            true => newest.get(&r.path) == Some(&r.id),
             false => judged.newest.contains_key(&r.path) && seen.insert(r.path.clone()),
         });
         revisions.reverse();

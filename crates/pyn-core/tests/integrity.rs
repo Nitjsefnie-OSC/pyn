@@ -235,6 +235,22 @@ async fn a_removed_or_reordered_revision_breaks_the_link() {
 }
 
 #[tokio::test]
+async fn a_number_skipped_by_a_restore_is_not_a_broken_link() {
+    let w = world();
+    let a = three_revisions(&w).await;
+    w.meta
+        .tamper(&w.repo, &a, RevisionId(3), |r| r.id = RevisionId(50));
+    assert_eq!(w.svc.history(&a).await.unwrap().len(), 3);
+    // A page that starts past the gap reads the record below it.
+    let page = w
+        .svc
+        .history_page_on("main", &a, Some(RevisionId(2)), None)
+        .await
+        .unwrap();
+    assert_eq!(page.revisions.first().map(|r| r.id), Some(RevisionId(50)));
+}
+
+#[tokio::test]
 async fn a_checkin_cannot_extend_a_tampered_head() {
     let w = world();
     let a = three_revisions(&w).await;

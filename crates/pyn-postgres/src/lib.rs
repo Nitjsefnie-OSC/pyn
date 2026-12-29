@@ -643,6 +643,7 @@ async fn append_revision(
     item: ChangesetItem,
     lease_now: Option<DateTime<Utc>>,
     commit: (u64, ObjectId),
+    floor: i64,
     (branch_head, at_branch, fresh): (Option<&ObjectId>, &HashMap<String, i64>, &HashSet<String>),
     released: &mut Vec<Lock>,
 ) -> Result<Revision> {
@@ -727,6 +728,7 @@ async fn append_revision(
         revision.content,
     );
     let next = line
+        .max(floor)
         .checked_add(1)
         .ok_or_else(|| PynError::Storage(format!("revision line of {path} is full")))?;
     let created = revision.create(
@@ -1902,6 +1904,11 @@ impl PgMetadataStore {
             store.pool.background = Some(background);
         }
         Ok(store)
+    }
+
+    /// Makes new revisions number above the current time, after a restore the marker cannot show.
+    pub async fn raise_revision_floor(&self) -> Result<i64> {
+        numbers::raise_floor(self.pool()).await
     }
 
     /// The pool of the current workload, for host tooling and tests.
@@ -3105,6 +3112,7 @@ impl MetadataStore for PgMetadataStore {
             return Ok(Vec::new());
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
+        let floor = numbers::revision_floor(&mut tx).await?;
         hold_repo(&mut tx, repo).await?;
         let seq = next_commit(&mut tx, repo).await?;
         if let Some(cap) = &cap {
@@ -3172,6 +3180,7 @@ impl MetadataStore for PgMetadataStore {
                     item,
                     self.bound_now(now),
                     commit,
+                    floor,
                     (head.as_ref(), &at_branch, &unlocked.paths),
                     &mut released,
                 )
@@ -3232,6 +3241,7 @@ impl MetadataStore for PgMetadataStore {
             return Ok(PushWritten::default());
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
+        let floor = numbers::revision_floor(&mut tx).await?;
         hold_repo(&mut tx, repo).await?;
         let import = guard.import();
         let mut seq = next_commit(&mut tx, repo).await?;
@@ -3488,7 +3498,7 @@ impl MetadataStore for PgMetadataStore {
         let mut made: HashMap<(ObjectId, RepoPath), Revision> = HashMap::new();
         let mut released = Vec::new();
         let mut stored = false;
-        let mut progress = pushed::Pushed::default();
+        let mut progress = pushed::Pushed::above(floor);
         let mut moved_to = None;
         if let Some(id) = last_known {
             sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
@@ -3507,7 +3517,7 @@ impl MetadataStore for PgMetadataStore {
                 commits,
                 (seq, pusher.account()),
                 (&held, &last_use),
-                tip,
+                (tip, floor),
             )
             .await?;
             out = written.revisions;
@@ -3699,6 +3709,7 @@ impl MetadataStore for PgMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        let floor = numbers::revision_floor(&mut tx).await?;
         hold_repo(&mut tx, repo).await?;
         let seq = next_commit(&mut tx, repo).await?;
         if let Some(cap) = &cap {
@@ -3814,6 +3825,7 @@ impl MetadataStore for PgMetadataStore {
                     item,
                     self.bound_now(now),
                     commit,
+                    floor,
                     (Some(&merge.expected_head), &at_branch, &unlocked.paths),
                     &mut Vec::new(),
                 )
@@ -4920,6 +4932,13 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         Ok(rows.into_iter().map(RepoId::new).collect())
+    }
+
+    async fn revision_floor(&self) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let floor = numbers::revision_floor(&mut tx).await?;
+        tx.commit().await.map_err(db)?;
+        stored(floor, "revision floor")
     }
 
     async fn uploaded_sizes(

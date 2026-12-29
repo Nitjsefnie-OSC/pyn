@@ -11,10 +11,10 @@ use pyn_postgres::{PgMetadataStore, PoolSettings};
 
 use crate::events::WebhookLimitEvents;
 
-pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE";
+pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server skip-revision-numbers\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE";
 
 /// What `--help` prints: the server runs in the foreground and takes its settings from `PYN_*` variables.
-pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
+pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server skip-revision-numbers\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostCommand {
@@ -32,6 +32,7 @@ pub enum HostCommand {
     CheckObjects(crate::backup_objects::CheckArgs),
     PruneBackupObjects(crate::backup_objects::PruneBackupArgs),
     PruneDeletedObjects,
+    SkipRevisionNumbers,
     PruneOrphanedObjects(crate::backup_objects::OrphanArgs),
     ReclaimFailedUploads {
         scope: FailedScope,
@@ -155,6 +156,13 @@ pub fn parse(args: &[String]) -> anyhow::Result<Option<HostCommand>> {
                 "prune-deleted-objects takes no arguments\n{USAGE}"
             );
             Ok(Some(HostCommand::PruneDeletedObjects))
+        }
+        Some("skip-revision-numbers") => {
+            anyhow::ensure!(
+                rest.is_empty(),
+                "skip-revision-numbers takes no arguments\n{USAGE}"
+            );
+            Ok(Some(HostCommand::SkipRevisionNumbers))
         }
         Some("reclaim-failed-uploads") => Ok(Some(parse_reclaim(rest)?)),
         Some("check-objects") => Ok(Some(HostCommand::CheckObjects(
@@ -312,6 +320,10 @@ pub async fn run(command: HostCommand) -> anyhow::Result<()> {
             );
         }
         HostCommand::PruneDeletedObjects => crate::backup_objects::prune_live().await?,
+        HostCommand::SkipRevisionNumbers => {
+            let floor = connect().await?.raise_revision_floor().await?;
+            eprintln!("new exclusive revisions are numbered above r{floor}");
+        }
         HostCommand::PruneOrphanedObjects(args) => {
             crate::backup_objects::prune_orphans(args).await?;
         }
@@ -425,6 +437,15 @@ mod tests {
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn skip_revision_numbers_takes_no_arguments() {
+        assert_eq!(
+            parse(&args(&["skip-revision-numbers"])).unwrap(),
+            Some(HostCommand::SkipRevisionNumbers)
+        );
+        assert!(parse(&args(&["skip-revision-numbers", "now"])).is_err());
     }
 
     #[test]

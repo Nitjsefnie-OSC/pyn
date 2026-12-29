@@ -609,9 +609,8 @@ fn check_unhashed(
     Ok(out)
 }
 
-/// Recomputes every hash and checks each path's links, whatever order the revisions arrive in. Numbers are allocated
-/// across branches and the history served is the default branch's, so a skipped number links to a record on another
-/// branch; the server's verify reads every branch and checks that link. A shared version has no number and is in no chain;
+/// Recomputes every hash and checks each path's links, whatever order the revisions arrive in. A number is skipped
+/// by another branch's record or by a restore, so a skip links to some record; the server's verify reads every branch and checks that link. A shared version has no number and is in no chain;
 /// one with no hash either is left to `check_unhashed`, and is reported here if it claims to be exclusive.
 fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     let mut by_path: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
@@ -653,11 +652,11 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
                 out.push(at("hash_mismatch"));
             }
             let linked = match prior {
-                None => r.previous.is_none() == (r.id == Some(1)),
+                None => r.id != Some(1) || r.previous.is_none(),
                 Some(p) if p.id.and_then(|i| i.checked_add(1)) == r.id => {
                     r.previous.is_some() && r.previous == p.hash
                 }
-                Some(p) => r.id > p.id && r.previous.is_some() && r.previous != p.hash,
+                Some(p) => r.id > p.id && r.previous.is_some(),
             };
             if !linked {
                 out.push(at("broken_link"));
@@ -812,10 +811,14 @@ mod tests {
         assert_eq!(links(&[rev(1, None), rev(2, Some("x"))]), 1);
         assert_eq!(links(&[rev(1, None), rev(2, None)]), 1);
         assert_eq!(links(&[rev(1, Some("x"))]), 1);
-        // a skipped number that links to the record before the gap
-        assert_eq!(links(&[rev(1, None), rev(3, Some("h1"))]), 1);
         assert_eq!(links(&[rev(1, None), rev(3, None)]), 1);
-        assert_eq!(links(&[rev(2, None)]), 1);
+    }
+
+    #[test]
+    fn numbers_skipped_by_a_restore_are_not_a_broken_link() {
+        assert_eq!(links(&[rev(1, None), rev(1000, Some("h1"))]), 0);
+        // a path first made after the restore
+        assert_eq!(links(&[rev(1000, None), rev(1001, Some("h1000"))]), 0);
     }
 
     #[test]

@@ -135,10 +135,18 @@ MSG
 - lines ending in ": missing": the copy lacks content this dump names; restore another backup with --replace
 - a migration is not applied: the dump is of an older release; run check-objects and, once it passes, prune-deleted-objects with that release's pyn-server, or start a server of this release once and then run both
 - anything else: fix the cause, then run pyn-server check-objects and, once it passes, prune-deleted-objects
+before any push to the loaded database, run this release's pyn-server skip-revision-numbers
 the loaded rows stay in the database; $started
 MSG
 	fi
 	exit "$checked"
+fi
+# The dump may predate the marker that shows a restore; numbers given since it must not be given again.
+help="$("${server[@]}" --help)"
+if grep -q skip-revision-numbers <<<"$help"; then
+	"${server[@]}" skip-revision-numbers
+else
+	echo "warning: this pyn-server cannot skip revision numbers; after upgrading run pyn-server skip-revision-numbers" >&2
 fi
 if [ "$replace" = 1 ]; then
 	aside=0

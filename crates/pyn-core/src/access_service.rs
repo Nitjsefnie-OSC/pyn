@@ -2797,6 +2797,11 @@ impl AccessService {
     /// account grants do not.
     fn token_grants(req: &NewToken) -> Result<BTreeMap<TokenResource, GrantLevel>> {
         let mut grants = req.grants.clone();
+        if grants.contains_key(&TokenResource::Issues) {
+            return Err(PynError::InvalidRequest(
+                "unknown token resource \"issues\"".into(),
+            ));
+        }
         for (resource, level) in &grants {
             if *level < resource.min_level() {
                 return Err(PynError::InvalidRequest(format!(

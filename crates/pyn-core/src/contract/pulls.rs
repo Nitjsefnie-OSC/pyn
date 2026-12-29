@@ -841,7 +841,8 @@ pub async fn pull_activity_lists_changes_newest_first_without_comments(store: St
     put_on(&other, "main", "alice", &path("Source/a.txt"), "a\n", None).await;
     branch_at(&other, "g").await;
     put_on(&other, "g", "alice", &path("Source/b.txt"), "b\n", None).await;
-    other.svc.open_pull(&alice, open("g")).await.unwrap();
+    let elsewhere = other.svc.open_pull(&alice, open("g")).await.unwrap();
+    assert_eq!(elsewhere.number, 1, "each repository numbers its own");
     let both = [here.clone(), other.svc.repo().clone()];
     let (mut before, mut paged) = (None, Vec::new());
     loop {

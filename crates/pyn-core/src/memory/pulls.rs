@@ -124,6 +124,15 @@ impl PullData {
     }
 }
 
+impl State {
+    /// The number after every one the repository has given; the caller records it in `numbers` once used.
+    fn next_number(&self, repo: &RepoId) -> u64 {
+        let pulls = self.pulls.get(repo).into_iter().flat_map(|d| &d.pulls);
+        let last = self.numbers.get(repo).copied().unwrap_or(0);
+        pulls.map(|p| p.number).fold(last, u64::max) + 1
+    }
+}
+
 fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
     filter.state.is_none_or(|s| p.state == s)
         && filter.base.as_ref().is_none_or(|b| &p.base == b)
@@ -141,12 +150,13 @@ impl PullStore for MemoryMetadataStore {
     ) -> Result<PullRequest> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
+        let number = st.next_number(repo);
         let data = st.pulls.entry(repo.clone()).or_default();
         if let Some(n) = data.open_twin(&new.base, &new.head, 0) {
             return Err(PynError::PullRequestExists(n));
         }
         let pull = PullRequest {
-            number: data.pulls.iter().map(|p| p.number).max().unwrap_or(0) + 1,
+            number,
             title: new.title,
             body: new.body,
             state: PullState::Open,
@@ -180,6 +190,7 @@ impl PullStore for MemoryMetadataStore {
             actor,
             new.now,
         );
+        st.numbers.insert(repo.clone(), number);
         Ok(pull)
     }
 

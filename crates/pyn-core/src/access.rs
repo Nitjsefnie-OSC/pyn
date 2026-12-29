@@ -600,6 +600,8 @@ pub enum TokenResource {
     AccountProfile,
     AccountSshKeys,
     AccountLocks,
+    /// Read from storage only until a release issues it; in none of the lists, so no request can name it.
+    Issues,
 }
 
 /// What a resource's grant applies to: the repositories of the token's owner, the owner organization, or the account.
@@ -635,7 +637,7 @@ impl TokenResource {
         Self::AccountLocks,
     ];
 
-    /// Every resource of every category.
+    /// Every resource of every category that a request may name.
     pub fn every() -> impl Iterator<Item = TokenResource> {
         Self::ALL
             .into_iter()
@@ -659,6 +661,7 @@ impl TokenResource {
             Self::AccountProfile => "account_profile",
             Self::AccountSshKeys => "account_ssh_keys",
             Self::AccountLocks => "account_locks",
+            Self::Issues => "issues",
         }
     }
 
@@ -709,6 +712,7 @@ impl FromStr for TokenResource {
     type Err = PynError;
     fn from_str(s: &str) -> Result<Self> {
         Self::every()
+            .chain([Self::Issues])
             .find(|r| r.as_str() == s)
             .ok_or_else(|| PynError::InvalidRequest(format!("unknown token resource {s:?}")))
     }
@@ -872,6 +876,7 @@ pub fn permissions_of(grants: &BTreeMap<TokenResource, GrantLevel>) -> BTreeSet<
             TokenResource::Audit => {
                 out.insert(ViewAudit);
             }
+            TokenResource::Issues => {}
             // Organization and account grants add no repository permission.
             TokenResource::OrgMembers
             | TokenResource::OrgTeams
@@ -2298,6 +2303,14 @@ mod tests {
             credential: Credential::Session,
         };
         assert!(session.require_grant(GrantNeed::new(Audit, Read)).is_ok());
+    }
+
+    #[test]
+    fn the_issues_resource_is_read_from_storage_and_grants_nothing() {
+        let issues: TokenResource = "issues".parse().unwrap();
+        assert!(TokenResource::every().all(|r| r != issues));
+        assert!(!TokenRecord::full_grants().contains_key(&issues));
+        assert!(permissions_of(&BTreeMap::from([(issues, GrantLevel::Write)])).is_empty());
     }
 
     #[test]

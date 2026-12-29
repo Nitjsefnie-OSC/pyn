@@ -13,6 +13,7 @@ use sqlx::{Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo, object_id};
 use crate::num::{column, key, row_limit, stored};
+use crate::numbers::next_number;
 
 macro_rules! pull_select {
     ($tail:literal) => {
@@ -209,18 +210,7 @@ impl PullStore for PgMetadataStore {
     ) -> Result<PullRequest> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 696))")
-            .bind(repo.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        let number: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(number), 0) + 1 FROM pull_requests WHERE repo = $1",
-        )
-        .bind(repo.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
+        let number = next_number(&mut tx, repo).await?;
         let inserted = sqlx::query(
             "INSERT INTO pull_requests
                  (repo, number, title, body, state, draft, base, head, author, created_at, updated_at, acting_admin)

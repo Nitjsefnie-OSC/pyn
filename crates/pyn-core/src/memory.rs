@@ -153,6 +153,8 @@ struct State {
     /// Old `owner/name` addresses left by a rename of the owner, by lowercase name, to the repository's id.
     redirects: HashMap<(UserId, String), RepoId>,
     pulls: HashMap<RepoId, pulls::PullData>,
+    /// The last number given to a pull request of each repository; see `next_number`.
+    numbers: HashMap<RepoId, u64>,
     /// Ids of deleted repositories: nothing new is recorded for them.
     deleted: HashSet<RepoId>,
 }
@@ -4697,6 +4699,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.reservations.retain(|_, (r, _, _)| r != id);
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
+        st.numbers.remove(id);
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {

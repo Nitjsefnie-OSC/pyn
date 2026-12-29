@@ -63,6 +63,7 @@ mod merge_bases;
 mod migrate;
 mod newer_values;
 mod num;
+mod numbers;
 mod object_record;
 mod pointers;
 mod pools;
@@ -2195,7 +2196,7 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 12] = [
+pub const REPO_KEYED: [&str; 13] = [
     "locks",
     "revisions",
     "path_keys",
@@ -2208,6 +2209,7 @@ pub const REPO_KEYED: [&str; 12] = [
     "repo_objects",
     "lfs_objects",
     "pull_requests",
+    "repo_numbers",
 ];
 
 fn seconds(d: chrono::Duration) -> f64 {
@@ -6515,6 +6517,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM repo_storage WHERE repo = $1",
             "DELETE FROM upload_reservations WHERE repo = $1",
             "DELETE FROM pull_requests WHERE repo = $1",
+            "DELETE FROM repo_numbers WHERE repo = $1",
             "DELETE FROM pull_events WHERE repo = $1",
             "DELETE FROM pull_reviews WHERE repo = $1",
             "DELETE FROM pull_thread_comments WHERE repo = $1",

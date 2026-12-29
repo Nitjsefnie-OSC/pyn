@@ -35,6 +35,7 @@ mod owner_keys;
 mod pool;
 mod ratelimit;
 mod repo_keys;
+mod repo_numbers;
 mod repository_delete;
 mod resource_owner_moves;
 mod scratch;

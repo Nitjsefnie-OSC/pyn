@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, bail};
-use pyn_gitwork::Pathspec;
 use pyn_object::ObjectId;
 use pyn_proto as api;
 
@@ -491,9 +490,7 @@ pub(crate) fn entries_checked(
         }
     }
     let tree = store.tree_of(Some(*tip))?;
-    let files = store
-        .repo()
-        .flatten_work(tree.as_ref(), &Pathspec::default())?;
+    let files = store.work_files(tree.as_ref())?;
     crate::standalone::require_content(store, &files)?;
     let policy = match files.get(crate::policy::POLICY_PATH.as_bytes()) {
         // Exclusive rules are a server's to enforce.

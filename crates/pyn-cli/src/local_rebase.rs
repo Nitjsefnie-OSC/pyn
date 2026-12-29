@@ -5,7 +5,6 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, anyhow, bail};
 use pyn_git::Expect;
-use pyn_gitwork::Pathspec;
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
@@ -282,9 +281,7 @@ fn move_to(
     (tip, base): (ObjectId, ObjectId),
     source: Option<&String>,
 ) -> Result<()> {
-    let incoming = store
-        .repo()
-        .flatten_work(store.tree_of(Some(base))?.as_ref(), &Pathspec::default())?;
+    let incoming = store.work_files(store.tree_of(Some(base))?.as_ref())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     local_switch::bring_to(backend, ws, store, (Some(tip), &base))?;

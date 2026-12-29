@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{Expect, Ref, RefStore};
-use pyn_gitwork::{DETACHED_REF, Pathspec};
+use pyn_gitwork::DETACHED_REF;
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
@@ -450,6 +450,15 @@ fn changed(ws: &Workspace, tree: &Tree) -> Result<Option<String>> {
             "a git repository is inside it: move that one away first".into(),
         ));
     }
+    for link in crate::links::paths(&w) {
+        let Ok(folder) = w.dest(&link) else { continue };
+        let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir());
+        if is_folder && std::fs::read_dir(&folder)?.next().is_some() {
+            return Ok(Some(format!(
+                "the submodule folder '{link}' is not empty: move what is in it away first"
+            )));
+        }
+    }
     let state = w.load_state()?;
     let clean = Index::load(&w)?.entries.is_empty()
         && local_sync::dirty_paths(&w)?.is_empty()
@@ -505,9 +514,7 @@ fn add(
         eprintln!("Preparing worktree ({note})");
     }
     let files = match commit_of(&start) {
-        Some(tip) => store
-            .repo()
-            .flatten(store.tree_of(Some(tip))?.as_ref(), &Pathspec::default())?,
+        Some(tip) => store.work_files(store.tree_of(Some(tip))?.as_ref())?,
         None => Files::new(),
     };
     let replaced = replaced_by(&layout, &path, args.force)?;
@@ -738,7 +745,7 @@ fn populate(
         }
         _ => {}
     }
-    Ok(())
+    crate::links::sync(&linked)
 }
 
 /// Why a branch that another work tree has is not taken, and how to take it all the same.

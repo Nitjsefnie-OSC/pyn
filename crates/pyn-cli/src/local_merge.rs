@@ -365,7 +365,7 @@ pub(crate) fn write_trees(store: &LocalStore, files: &Files) -> Result<ObjectId>
 /// `files` without what a work tree never gets: local state and `.pyn` links, which stay in the commit.
 fn held_back_out(files: &Files) -> Files {
     let mut work = files.clone();
-    work.retain(|path, e| !pyn_gitwork::skip_entry(path, e.mode));
+    work.retain(|path, e| e.mode.is_file() && !pyn_gitwork::skip_entry(path, e.mode));
     work
 }
 
@@ -613,7 +613,7 @@ pub(crate) fn recorded_files(
     }
     let mut out = BTreeMap::new();
     for (path, entry) in flat_tree(store, &id_of(&op.result_tree)?)? {
-        if pyn_gitwork::skip_entry(&path, entry.mode) {
+        if !entry.mode.is_file() || pyn_gitwork::skip_entry(&path, entry.mode) {
             continue;
         }
         out.insert(name(&path), (entry.id.to_hex(), api_mode(entry.mode)?));

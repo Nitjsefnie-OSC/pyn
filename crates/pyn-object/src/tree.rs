@@ -54,6 +54,16 @@ pub fn link_hex(id: &ObjectId) -> String {
     hex
 }
 
+/// The id a submodule entry of a SHA-256 tree holds for `id`: a SHA-1 id with 12 zero bytes after it.
+pub fn link_id(id: &ObjectId) -> Result<ObjectId, Error> {
+    let mut bytes = [0; 32];
+    bytes
+        .iter_mut()
+        .zip(id.as_bytes())
+        .for_each(|(to, from)| *to = *from);
+    ObjectId::from_bytes(Algorithm::Sha256, &bytes)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeEntry {
     pub mode: FileMode,

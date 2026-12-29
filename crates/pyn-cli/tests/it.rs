@@ -54,6 +54,8 @@ mod convert_histories;
 #[cfg(unix)]
 mod convert_home;
 #[cfg(unix)]
+mod convert_submodules;
+#[cfg(unix)]
 mod convert_to_pyn;
 mod default_branch;
 mod doctor;

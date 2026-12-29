@@ -387,6 +387,7 @@ fn fill_clone(
     if let (Ok(api), Some(store)) = (backend.pyn_server("clone"), LocalStore::open(&ws)) {
         crate::push_tags::follow(api, &store)?;
     }
+    crate::links::sync(&ws)?;
     Ok(state.len())
 }
 
@@ -470,9 +471,7 @@ pub(crate) struct Stored<'a> {
 impl<'a> Stored<'a> {
     pub(crate) fn at(store: &'a LocalStore, pinned: &Pinned) -> Result<Self> {
         let tree = store.tree_of(Some(pinned.commit))?;
-        let files = store
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = store.work_files(tree.as_ref())?;
         Ok(Self { store, files })
     }
 

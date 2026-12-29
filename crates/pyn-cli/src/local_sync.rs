@@ -703,8 +703,9 @@ impl LocalStore {
                 let Some(entry) = change.new else {
                     continue;
                 };
+                // The server has no content for a submodule.
                 if entry.mode == FileMode::Gitlink {
-                    bail!("{path} is a submodule entry, which pyn does not support");
+                    continue;
                 }
                 if merged_in.get(&change.path) == Some(&entry) {
                     continue;
@@ -759,14 +760,19 @@ impl LocalStore {
                 self.repo()
                     .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?
             {
-                if change.new.is_some() && merged_in.get(&change.path) == change.new.as_ref() {
+                // Submodules are not files: they take no lock and get no version.
+                let link = |e: &Option<pyn_gitwork::Entry>| e.is_none_or(|e| !e.mode.is_file());
+                if (link(&change.old) && link(&change.new))
+                    || change.new.is_some() && merged_in.get(&change.path) == change.new.as_ref()
+                {
                     continue;
                 }
                 let path = String::from_utf8_lossy(&change.path).into_owned();
-                if let Some(new) = &change.new {
+                let new = change.new.filter(|e| e.mode.is_file());
+                if let Some(new) = &new {
                     blobs.insert(path.clone(), new.id);
                 }
-                paths.push((path, change.new.is_none()));
+                paths.push((path, new.is_none()));
             }
             out.push(Written {
                 commit: *id,
@@ -782,9 +788,7 @@ impl LocalStore {
     /// The fold keys of the files at `commit`.
     fn file_keys(&self, commit: Option<ObjectId>) -> Result<HashSet<String>> {
         let tree = self.tree_of(commit)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         Ok(fold_keys(files.keys()))
     }
 
@@ -982,6 +986,13 @@ impl LocalStore {
                 working,
             })
         };
+        let linked = |e: Option<Entry>| e.is_some_and(|e| e.mode == FileMode::Gitlink);
+        if linked(base) || linked(ours) || linked(theirs) {
+            bail!(
+                "both sides changed the submodule {}, which pyn cannot merge; merge these branches with git; nothing was changed",
+                String::from_utf8_lossy(path)
+            );
+        }
         let (Some(our), Some(their)) = (ours, theirs) else {
             return Ok(conflict(
                 "deleted on one side",
@@ -1748,9 +1759,7 @@ fn integrate(
         println!("Already up to date.");
         return Ok(());
     }
-    let incoming = store
-        .repo()
-        .flatten_work(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
+    let incoming = store.work_files(store.tree_of(Some(theirs))?.as_ref())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     let at = theirs.to_hex();
@@ -1874,14 +1883,10 @@ fn merged_files(
 ) -> Result<(Vec<MergedFile>, Vec<String>)> {
     let tree = |c| store.tree_of(Some(c));
     let (local_tree, tip_tree, their_tree) = (tree(local)?, tree(tip)?, tree(theirs)?);
-    let theirs_files = store
-        .repo()
-        .flatten_work(their_tree.as_ref(), &Pathspec::default())?;
+    let theirs_files = store.work_files(their_tree.as_ref())?;
     let state = ws.load_state()?;
     let index = crate::staging::Index::load(ws)?;
-    let local_files = store
-        .repo()
-        .flatten_work(local_tree.as_ref(), &Pathspec::default())?;
+    let local_files = store.work_files(local_tree.as_ref())?;
     let (mut out, mut edited) = (Vec::new(), Vec::new());
     for change in
         store
@@ -1895,6 +1900,7 @@ fn merged_files(
             .map(|(old, _)| old);
         let Some(new) = change.new else { continue };
         if (change.old.is_none() && carried.is_none())
+            || !new.mode.is_file()
             || pyn_gitwork::skip_entry(&change.path, new.mode)
             || theirs_files.get(&change.path) == Some(&new)
         {
@@ -2719,9 +2725,7 @@ fn adopt_pushed(
     }
     let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
-    let files = store
-        .repo()
-        .flatten_work(store.tree_of(Some(*tip))?.as_ref(), &Pathspec::default())?;
+    let files = store.work_files(store.tree_of(Some(*tip))?.as_ref())?;
     let contents = kept
         .iter()
         .map(|p| {

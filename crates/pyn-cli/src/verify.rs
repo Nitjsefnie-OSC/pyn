@@ -10,14 +10,19 @@ use pyn_hash::{
     RevisionV2Fields, RevisionV4Fields, revision_hash, revision_hash_v2, revision_hash_v3,
     revision_hash_v4, revision_hash_v5,
 };
-use pyn_object::{FileMode, Kind, ObjectId, Signature, TreeEntry, encode_tree, hash_object};
+use pyn_object::{
+    FileMode, Kind, ObjectId, Signature, TreeEntry, encode_tree, hash_object, parse_tree,
+};
 use pyn_proto as api;
 
 use crate::client::{Api, ApiError};
-use crate::local_store::{ALGORITHM, commit_headers, file_mode, parse_id, snapshot_files};
+use crate::local_store::{
+    ALGORITHM, added_trees, commit_headers, file_mode, parse_id, snapshot_files,
+};
 use crate::paging::Pager;
 use crate::route::route;
 use crate::table;
+use crate::transport::Method;
 
 /// With one path, more commits than this holding unhashed versions make paging every commit the cheaper read.
 const FEW_UNHASHED: usize = 20;
@@ -489,12 +494,21 @@ fn check_commit_files(
         Some(files) => files,
         None => Folder::of(served_snapshot(api, &c.id)?)?,
     };
-    if files.id()? != tree {
+    // Snapshots hold no submodules, so a tree with one is read as the server sends it.
+    let trees = match files.id()? == tree {
+        true => None,
+        false => Some(served_trees(api, c)?),
+    };
+    if trees.as_ref().is_some_and(|t| !t.contains_key(&tree)) {
         out.push(("tree_mismatch".into(), what, "(commits)".into()));
         return Ok(None);
     }
     for r in versions {
-        let same = match files.get(r.path.as_bytes()) {
+        let held = match &trees {
+            Some(trees) => entry_in(trees, tree, r.path.as_bytes())?,
+            None => files.get(r.path.as_bytes()),
+        };
+        let same = match held {
             None => r.deleted,
             Some((mode, id)) => {
                 !r.deleted && id.to_hex() == r.content && mode == file_mode(r.file_mode)
@@ -504,7 +518,37 @@ fn check_commit_files(
             out.push(("tree_mismatch".into(), what.clone(), r.path.clone()));
         }
     }
-    Ok(Some(files))
+    Ok(trees.is_none().then_some(files))
+}
+
+fn served_trees(api: &Api, c: &api::Commit) -> Result<HashMap<ObjectId, Vec<u8>>> {
+    let trees = added_trees(&c.id, &c.parents, |request| {
+        let path = api.repo_route("/fetch")?;
+        api.send(api.request(Method::POST, &path).json(request))?
+            .json()
+    });
+    // A server without the route leaves the mismatch to be reported.
+    Ok(trees.unwrap_or_default().into_iter().collect())
+}
+
+/// The entry at `path` below the tree `id`, as far as `trees` reaches.
+fn entry_in(
+    trees: &HashMap<ObjectId, Vec<u8>>,
+    id: ObjectId,
+    path: &[u8],
+) -> Result<Option<(FileMode, ObjectId)>> {
+    let (name, rest) = split(path);
+    let Some(body) = trees.get(&id) else {
+        return Ok(None);
+    };
+    let found = parse_tree(ALGORITHM, body)?
+        .into_iter()
+        .find(|e| e.name == name);
+    Ok(match (found, rest) {
+        (Some(e), None) if e.mode.is_file() => Some((e.mode, e.id)),
+        (Some(e), Some(rest)) if e.mode.is_tree() => entry_in(trees, e.id, rest)?,
+        _ => None,
+    })
 }
 
 /// Checks each version with no hash against its commit's tree, recomputing the commit id and the tree id. `listed`

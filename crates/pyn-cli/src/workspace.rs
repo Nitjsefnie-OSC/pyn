@@ -1115,6 +1115,7 @@ impl Workspace {
             None
         };
         let linked = self.linked_local_only();
+        let links = crate::links::paths(self);
         let mut found = Vec::new();
         let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
@@ -1157,7 +1158,7 @@ impl Workspace {
                     continue;
                 }
                 if kind.is_dir() {
-                    if self.holds_linked_tree(&path) {
+                    if links.contains(&repo) || self.holds_linked_tree(&path) {
                         continue;
                     }
                     stack.push(path);

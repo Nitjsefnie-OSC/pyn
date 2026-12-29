@@ -57,6 +57,7 @@ mod issue;
 mod json_out;
 mod limits;
 mod lines;
+mod links;
 mod local_blame;
 mod local_branch_merge;
 mod local_branches;
@@ -1921,6 +1922,7 @@ fn main() {
     };
     standalone::publishing(&cli.command);
     let done = run(cli);
+    place_submodules();
     workspace_lock::release();
     if let Err(e) = done {
         if let Some(refused) = e.downcast_ref::<git_home::Refused>() {
@@ -2042,6 +2044,20 @@ fn fatal_option_error(e: &clap::Error) -> bool {
                 && word.is_some_and(|w| !w.to_string().starts_with('-'))
         }
         _ => false,
+    }
+}
+
+/// After a command that changes the workspace, its submodule folders follow the commit it left checked out.
+fn place_submodules() {
+    if !workspace_lock::holds() {
+        return;
+    }
+    if let Some(ws) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Workspace::discover(&cwd))
+        && let Err(e) = links::sync(&ws)
+    {
+        eprintln!("warning: could not bring the submodule folders up to date: {e:#}");
     }
 }
 
@@ -5147,6 +5163,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
         json_out::print(serde_json::json!({
             "path": listing.path,
             "entries": listing.entries,
+            "submodules": listing.submodules,
             "ref": listing.at,
         }));
         return Ok(());
@@ -5154,7 +5171,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
     if let Ok(api) = backend.pyn_server("ls") {
         lock_view::learn_viewer(api, listing.entries.iter().filter_map(|e| e.lock.as_ref()));
     }
-    let rows: Vec<Vec<String>> = listing
+    let mut rows: Vec<Vec<String>> = listing
         .entries
         .iter()
         .map(|e| {
@@ -5171,8 +5188,19 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             ]
         })
         .collect();
+    // As `ls-tree` names one: a link to a commit, not a file.
+    rows.extend(listing.submodules.iter().map(|s| {
+        vec![
+            "submodule".to_string(),
+            "-".to_string(),
+            s.name.clone(),
+            s.commit.clone(),
+        ]
+    }));
     let me = || backend.whoami().unwrap_or_default();
-    let held: Vec<Option<&api::Lock>> = listing.entries.iter().map(|e| e.lock.as_ref()).collect();
+    let mut held: Vec<Option<&api::Lock>> =
+        listing.entries.iter().map(|e| e.lock.as_ref()).collect();
+    held.resize(rows.len(), None);
     lock_view::show(
         &["MODE", "LOCKED BY", "NAME", "LAST CHANGE"],
         &rows,
@@ -5263,9 +5291,12 @@ fn diff_command(
             "`pyn diff` with fewer than two commits compares the workspace; run it inside one",
         )
     };
+    let store = ws.and_then(local_store::LocalStore::open);
     let snapshot_tree = |r: &str| -> Result<diff::Tree> {
         let commit = snapshot::resolve(backend, r)?;
-        Ok(diff::tree_of_snapshot(&backend.snapshot(Some(&commit))?.1))
+        let mut tree = diff::tree_of_snapshot(&backend.snapshot(Some(&commit))?.1);
+        links::add_to(store.as_ref(), &commit, &mut tree)?;
+        Ok(tree)
     };
     let (old, new) = match refs.as_slice() {
         [] if cached => {
@@ -5298,7 +5329,12 @@ fn diff_command(
                 .cloned()
                 .chain(ws.load_state()?.into_keys())
                 .collect();
-            (old, diff::tree_of_disk(ws, tracked.iter())?)
+            let mut new = diff::tree_of_disk(ws, tracked.iter())?;
+            // An unpopulated submodule shows the commit the branch records.
+            if let Some(head) = backend.head()? {
+                links::add_to(store.as_ref(), &head, &mut new)?;
+            }
+            (old, new)
         }
         [a, b] => (snapshot_tree(a)?, snapshot_tree(b)?),
         _ => bail!("pyn diff takes at most two commits"),
@@ -5359,7 +5395,7 @@ fn commit_sections(
 ) -> Result<Option<(String, bool)>> {
     let (old, new, only) = match store.filter(|_| unpublished) {
         Some(store) => local_view::commit_trees(store, c, 0)?,
-        None => server_trees(backend, c, 0)?,
+        None => server_trees(backend, store, c, 0)?,
     };
     diff::sections(backend, &old, &new, (&only, &[]), parts)
 }
@@ -5367,19 +5403,24 @@ fn commit_sections(
 /// The trees before and after a published commit (against its `parent`th parent) and the paths it changed.
 fn server_trees(
     backend: &dyn Backend,
+    store: Option<&local_store::LocalStore>,
     c: &api::Commit,
     parent: usize,
 ) -> Result<(diff::Tree, diff::Tree, Vec<String>)> {
-    let new = diff::tree_of_snapshot(&backend.snapshot(Some(&c.id))?.1);
-    let old = match c.parents.get(parent) {
+    let mut new = diff::tree_of_snapshot(&backend.snapshot(Some(&c.id))?.1);
+    let mut old = match c.parents.get(parent) {
         Some(parent) => diff::tree_of_snapshot(&backend.snapshot(Some(parent))?.1),
         None => diff::Tree::new(),
     };
-    Ok((
-        old,
-        new,
-        c.revisions.iter().map(|r| r.path.clone()).collect(),
-    ))
+    let mut only: Vec<String> = c.revisions.iter().map(|r| r.path.clone()).collect();
+    only.extend(links::add_to_commit(
+        backend,
+        store,
+        c,
+        parent,
+        (&mut old, &mut new),
+    )?);
+    Ok((old, new, only))
 }
 
 /// What `show` prints besides the commit's diff format: a pretty format, and whether to leave the diff out.
@@ -5447,7 +5488,7 @@ fn show_command(
     let mut body = String::new();
     let mut differs = false;
     for n in 0..found.parents.len().max(1) {
-        let (old, new, only) = server_trees(backend, &found, n)?;
+        let (old, new, only) = server_trees(backend, store.as_ref(), &found, n)?;
         let only = if found.parents.len() > 1 {
             vec![]
         } else {

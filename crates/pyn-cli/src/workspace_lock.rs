@@ -153,6 +153,11 @@ fn held() -> MutexGuard<'static, Locks> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether this process holds a workspace's lock.
+pub fn holds() -> bool {
+    held().workspace.is_some()
+}
+
 /// The refs are shared by every work tree of the repository, so their lock is too.
 fn refs_lock_dir(ws: &Workspace) -> PathBuf {
     ws.shared_local().join("state")

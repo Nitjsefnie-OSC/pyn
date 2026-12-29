@@ -327,9 +327,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
                 "commit {id} is a merge, which a workspace cannot {command}; take the commits it merged one by one instead"
             );
         }
-        let files = store
-            .repo()
-            .flatten_work(Some(&commit.tree), &Pathspec::default())?;
+        let files = store.work_files(Some(&commit.tree))?;
         pyn_gitwork::check_paths(files.keys().map(Vec::as_slice))?;
         ws.check_collisions(files.keys())?;
     }

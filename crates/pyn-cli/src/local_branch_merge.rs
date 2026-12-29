@@ -363,7 +363,7 @@ pub fn run(
     let wanted = || {
         incoming
             .iter()
-            .filter(|(p, e)| !pyn_gitwork::skip_entry(p, e.mode))
+            .filter(|(p, e)| e.mode.is_file() && !pyn_gitwork::skip_entry(p, e.mode))
     };
     pyn_gitwork::check_paths(wanted().map(|(p, _)| p.as_slice()))?;
     ws.check_collisions(wanted().map(|(p, _)| p))?;

@@ -83,14 +83,15 @@ pub(crate) fn changed_paths(store: &LocalStore, c: &api::Commit) -> Result<Vec<S
 pub(crate) fn tree_of(store: &LocalStore, tree: Option<ObjectId>) -> Result<Tree> {
     let mut out = Tree::new();
     for (path, e) in store.repo().flatten(tree.as_ref(), &Pathspec::default())? {
-        out.insert(
-            String::from_utf8_lossy(&path).into_owned(),
-            Blob {
+        let blob = match e.mode {
+            FileMode::Gitlink => Blob::gitlink(pyn_object::link_hex(&e.id), false),
+            mode => Blob {
                 hash: e.id.to_hex(),
-                mode: file_mode(api_mode(e.mode)?),
+                mode: file_mode(api_mode(mode)?),
                 source: Source::Object { id: e.id.to_hex() },
             },
-        );
+        };
+        out.insert(String::from_utf8_lossy(&path).into_owned(), blob);
     }
     Ok(out)
 }
@@ -231,7 +232,7 @@ pub fn show(
     let mut differs = false;
     for n in 0..commit.parents.len().max(1) {
         let (old, new, only) = match served {
-            true => crate::server_trees(backend, &commit, n)?,
+            true => crate::server_trees(backend, Some(store), &commit, n)?,
             false => commit_trees(store, &commit, n)?,
         };
         let only = if commit.parents.len() > 1 {

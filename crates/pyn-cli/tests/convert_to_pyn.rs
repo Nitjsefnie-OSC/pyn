@@ -326,20 +326,6 @@ pub(crate) fn plain(env: &Env, name: &str) -> PathBuf {
 #[test]
 fn what_the_server_does_not_store_is_refused_before_anything_changes() {
     let env = start_empty();
-    let sub = plain(&env, "submodule");
-    let id = "1".repeat(40);
-    git(
-        &sub,
-        &[
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            &format!("160000,{id},vendor"),
-        ],
-    );
-    git(&sub, &["commit", "-q", "-m", "submodule"]);
-    refused(&env, &sub, 128, "submodule entry 'vendor'");
-
     let octopus = plain(&env, "octopus");
     for b in ["one", "two", "three"] {
         git(&octopus, &["checkout", "-q", "-b", b, "main"]);

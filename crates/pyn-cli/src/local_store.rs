@@ -16,8 +16,9 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::local_refs::{Reason, Recorder};
-use crate::local_sync::is_code;
+use crate::local_sync::{is_code, verified};
 use crate::localfile;
+use crate::paging::Pager;
 use crate::standalone;
 use crate::workspace::{FileState, Workspace};
 
@@ -41,6 +42,8 @@ pub trait Remote {
     fn fetch_commit(&self, id: &str) -> Result<api::Commit>;
     fn fetch_snapshot(&self, commit: &str) -> Result<Vec<api::SnapshotEntry>>;
     fn fetch_object(&self, id: &str) -> Result<Vec<u8>>;
+    /// The trees `commit` adds to those of `parents`, as the fetch route sends them.
+    fn fetch_trees(&self, commit: &str, parents: &[String]) -> Result<Trees>;
 }
 
 impl<T: Backend + ?Sized> Remote for T {
@@ -65,6 +68,37 @@ impl<T: Backend + ?Sized> Remote for T {
 
     fn fetch_object(&self, id: &str) -> Result<Vec<u8>> {
         self.object(id)
+    }
+
+    fn fetch_trees(&self, commit: &str, parents: &[String]) -> Result<Trees> {
+        added_trees(commit, parents, |request| self.fetch_page(request))
+    }
+}
+
+/// The verified trees `commit` adds to those of `parents`, from the pages of the fetch route.
+pub(crate) fn added_trees(
+    commit: &str,
+    parents: &[String],
+    fetch: impl Fn(&api::FetchRequest) -> Result<api::FetchResponse>,
+) -> Result<Trees> {
+    let mut pager = Pager::new("fetch");
+    loop {
+        let page = fetch(&api::FetchRequest {
+            branches: Vec::new(),
+            haves: parents.to_vec(),
+            cursor: pager.cursor().map(str::to_string),
+            limit: None,
+        })?;
+        if let Some(found) = page.commits.iter().find(|c| c.id == commit) {
+            return found
+                .trees
+                .iter()
+                .map(|t| verified(Kind::Tree, &t.id, &t.data))
+                .collect();
+        }
+        if !pager.advance(page.commits.len(), page.next)? {
+            return Ok(Vec::new());
+        }
     }
 }
 
@@ -236,6 +270,25 @@ pub(crate) fn commit_headers(c: &api::Commit) -> Vec<(Vec<u8>, Vec<u8>)> {
                 .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
         )
         .collect()
+}
+
+impl LocalStore {
+    /// The files `tree` puts in a work tree: without local state and without submodules.
+    pub(crate) fn work_files(&self, tree: Option<&ObjectId>) -> Result<Files> {
+        let mut files = self.repo.flatten_work(tree, &Pathspec::default())?;
+        files.retain(|_, e| e.mode != FileMode::Gitlink);
+        Ok(files)
+    }
+
+    /// The submodules of `tree`, each with the id its entry holds.
+    pub(crate) fn links(&self, tree: Option<ObjectId>) -> Result<BTreeMap<String, ObjectId>> {
+        let files = self.repo.flatten(tree.as_ref(), &Pathspec::default())?;
+        Ok(files
+            .into_iter()
+            .filter(|(_, e)| e.mode == FileMode::Gitlink)
+            .map(|(path, e)| (String::from_utf8_lossy(&path).into_owned(), e.id))
+            .collect())
+    }
 }
 
 /// The files of a served snapshot, as tree entries.
@@ -522,7 +575,12 @@ impl LocalStore {
             return Ok(trees);
         }
         let (root, trees) = rebuild_trees(&snapshot_files(remote.fetch_snapshot(&c.id)?)?)?;
-        if root != git.tree {
+        if root == git.tree {
+            return Ok(trees);
+        }
+        // A submodule moved: revisions and snapshots hold files alone, so the trees are asked for.
+        let trees = remote.fetch_trees(&c.id, &c.parents)?;
+        if !trees.iter().any(|(id, _)| *id == git.tree) {
             bail!(
                 "the tree of commit {} cannot be rebuilt from what the server returns, so it is not stored",
                 c.id
@@ -562,9 +620,7 @@ impl LocalStore {
         commit: &ObjectId,
     ) -> Result<bool> {
         let tree = self.tree_of(Some(*commit))?;
-        let files = self
-            .repo
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         let state = ws.load_state()?;
         if state
             .iter()
@@ -853,6 +909,10 @@ mod tests {
                 .cloned()
                 .with_context(|| format!("object_not_found: {id}"))
         }
+
+        fn fetch_trees(&self, _: &str, _: &[String]) -> Result<Trees> {
+            Ok(Vec::new())
+        }
     }
 
     struct Endless(std::cell::Cell<u64>);
@@ -882,6 +942,10 @@ mod tests {
         }
         fn fetch_object(&self, _: &str) -> Result<Vec<u8>> {
             bail!("no objects")
+        }
+
+        fn fetch_trees(&self, _: &str, _: &[String]) -> Result<Trees> {
+            Ok(Vec::new())
         }
     }
 

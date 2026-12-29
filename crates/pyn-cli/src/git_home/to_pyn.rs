@@ -1,7 +1,7 @@
 //! `pyn convert --home pyn`: moves a git home repository to a repository on a pyn server with its history (decision
 //! #562). The server is written first; the folder changes only after every branch is on it, and `.git` is never touched.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,7 +13,7 @@ use pyn_chunk::SMALL_OBJECT;
 use pyn_gitwork::Pathspec;
 use pyn_object::{
     Algorithm, Commit, FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, encode_tree,
-    hash_object, parse_restored, parse_tree, safepath::check_path_as, signed_payload,
+    hash_object, link_id, parse_restored, parse_tree, safepath::check_path_as, signed_payload,
 };
 use pyn_proto as api;
 
@@ -63,6 +63,8 @@ struct Rewrite {
     unverifiable: usize,
     /// Some commit, not a merge, changes no file.
     empty: bool,
+    /// Each submodule of the history, with every commit it names.
+    links: BTreeSet<(String, String)>,
 }
 
 /// A count of the work done, for whoever waits at a terminal.
@@ -194,7 +196,7 @@ impl Rewrite {
         Ok(new)
     }
 
-    /// The new id of tree `id` and everything under it; gitlinks and oversized trees are recorded as problems.
+    /// The new id of tree `id` and everything under it; oversized trees are recorded as problems.
     fn tree(&mut self, git: &GitHome, id: &ObjectId, problems: &mut Problems) -> Result<ObjectId> {
         if let Some(new) = self.trees.get(id) {
             return Ok(*new);
@@ -210,13 +212,7 @@ impl Rewrite {
         for e in entries {
             let new = match e.mode {
                 FileMode::Tree => self.tree(git, &e.id, problems)?,
-                FileMode::Gitlink => {
-                    problems.add(format!(
-                        "a submodule entry '{}' (the server does not store submodules)",
-                        String::from_utf8_lossy(&e.name)
-                    ));
-                    continue;
-                }
+                FileMode::Gitlink => link_id(&e.id)?,
                 _ => self.blob(git, &e.id)?,
             };
             mapped.push(TreeEntry { id: new, ..e });
@@ -269,15 +265,12 @@ impl Rewrite {
         let mapped = parse_tree(self.from, &object.data)?
             .into_iter()
             .map(|e| {
-                let map = if e.mode.is_tree() {
-                    &self.trees
-                } else {
-                    &self.blobs
+                let id = match e.mode {
+                    FileMode::Tree => converted(&self.trees, &e.id)?,
+                    FileMode::Gitlink => link_id(&e.id)?,
+                    _ => converted(&self.blobs, &e.id)?,
                 };
-                Ok(TreeEntry {
-                    id: converted(map, &e.id)?,
-                    ..e
-                })
+                Ok(TreeEntry { id, ..e })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(encode_tree(TARGET, &mapped)?)
@@ -329,6 +322,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
         tree_bytes: HashMap::new(),
         unverifiable: 0,
         empty: false,
+        links: BTreeSet::new(),
     };
     let mut problems = Problems(Vec::new());
     let mut roots = 0;
@@ -349,11 +343,11 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
         let diff =
             git.repo
                 .diff_trees(before.as_ref(), Some(&parsed.tree), &Pathspec::default())?;
+        rw.empty |= parsed.parents.len() < 2 && diff.is_empty();
         let changed = diff.len();
         if changed > MAX_COMMIT_CHANGES {
             problems.add(format!("commit {shown} changes {changed} files; the server takes at most {MAX_COMMIT_CHANGES} in one commit"));
         }
-        rw.empty |= parsed.parents.len() < 2 && changed == 0;
         let mut changes = Vec::with_capacity(changed);
         for c in diff {
             let path = String::from_utf8_lossy(&c.path);
@@ -362,10 +356,22 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
             {
                 problems.add(format!("commit {shown} has {path:?}: {why}"));
             }
+            if let Some(link) = c.new.filter(|e| e.mode == FileMode::Gitlink) {
+                rw.links
+                    .insert((path.to_string(), pyn_object::link_hex(&link.id)));
+            }
+            // A submodule is no file: a change to or from one only moves the file beside it.
+            let file = |e: Option<pyn_gitwork::Entry>| {
+                e.filter(|e| e.mode.is_file()).map(|e| (e.mode, e.id))
+            };
+            let (old, new) = (file(c.old), file(c.new));
+            if old.is_none() && new.is_none() {
+                continue;
+            }
             changes.push(Change {
                 path: history.path(&path),
-                old: c.old.map(|e| (e.mode, e.id)),
-                new: c.new.map(|e| (e.mode, e.id)),
+                old,
+                new,
             });
         }
         let mut restores = Vec::new();
@@ -974,6 +980,28 @@ fn refuse_empty_commits(api: &Api, rw: &Rewrite) -> Result<()> {
     Ok(())
 }
 
+/// Stops when the history holds a submodule and the server does not keep them.
+fn refuse_submodules(api: &Api, rw: &Rewrite) -> Result<()> {
+    if !rw.links.is_empty() && !packed::capabilities(api).is_some_and(|c| c.submodules) {
+        fatal(&format!(
+            "the history holds submodules, which the server at {} does not keep; upgrade it first. Nothing was changed",
+            api.base
+        ));
+    }
+    Ok(())
+}
+
+fn submodule_warning(links: &BTreeSet<(String, String)>) -> String {
+    let mut text = String::from(
+        "\nWarning: the submodules are kept as entries only, which PYN does not work with yet. Note their commits, \
+         as a later conversion back to git writes a SHA-256 repository:",
+    );
+    for (path, id) in links {
+        text.push_str(&format!("\n  {path} {id}"));
+    }
+    text
+}
+
 /// Stops when the server judges a push by older rules than the ones a move is planned by.
 fn refuse_old_server(api: &Api) -> Result<()> {
     let version = server_version(api)?;
@@ -1352,8 +1380,14 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let tips: Vec<ObjectId> = heads.values().copied().collect();
     let (rw, history) = analyse(&git, &tips)?;
     refuse_empty_commits(&api, &rw)?;
+    refuse_submodules(&api, &rw)?;
     let tip_tree = read_commit(&git, &current_tip)?.1.tree;
     let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
+    let links: BTreeSet<String> = tracked
+        .iter()
+        .filter(|(_, e)| e.mode == FileMode::Gitlink)
+        .map(|(path, _)| String::from_utf8_lossy(path).into_owned())
+        .collect();
     warn_lfs_in_commit(&git, &current_tip)?;
 
     // the policy is the default branch's, whichever branch is checked out
@@ -1521,6 +1555,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
          authors, committers, times, messages and file contents stay"
             .to_string()
     };
+    if !rw.links.is_empty() {
+        about_ignore.push_str(&submodule_warning(&rw.links));
+    }
     let signed = rw.unverifiable > 0;
     let (old_git, warning) = if signed {
         ("", format!("\n{}", unverified_warning(rw.unverifiable)))
@@ -1729,6 +1766,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         policy: policy.as_deref(),
         ignore: shared_ignore.as_deref(),
         personal: &carried.personal,
+        links: &links,
     };
     finish(
         &backend,
@@ -1808,6 +1846,8 @@ struct Written<'a> {
     policy: Option<&'a [u8]>,
     ignore: Option<&'a [u8]>,
     personal: &'a [u8],
+    /// The submodules of the branch the workspace is on.
+    links: &'a BTreeSet<String>,
 }
 
 /// The personal ignore file: the carried rules below any already there, and the line hiding `.git`.
@@ -1895,6 +1935,7 @@ fn finish(
         let existing = std::fs::read(&personal).unwrap_or_default();
         std::fs::write(&personal, personal_ignore(files.personal, &existing))?;
         repo_tool::set(&ws, RepoTool::Pyn)?;
+        crate::links::record(&ws, files.links)?;
         Ok(differ)
     })();
     match result {

@@ -188,9 +188,7 @@ impl LocalStore {
     /// The files of the local branch's tip with the mode its policy file gives each; no locks, no revisions.
     pub(crate) fn files_at_tip(&self, branch: &str) -> Result<Vec<api::FileEntry>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         let policy = files
             .get(crate::policy::POLICY_PATH.as_bytes())
             .and_then(|e| {
@@ -224,9 +222,7 @@ impl LocalStore {
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         Ok(match files.get(crate::policy::POLICY_PATH.as_bytes()) {
             Some(e) => self
                 .repo()
@@ -264,9 +260,7 @@ impl LocalStore {
         branch: &str,
     ) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         Ok(files
             .get(crate::policy::POLICY_PATH.as_bytes())
             .and_then(|e| {

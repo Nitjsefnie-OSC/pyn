@@ -302,6 +302,9 @@ impl Specs {
                     tree.display()
                 );
             }
+            if let Some(link) = crate::links::holding(&crate::links::paths(ws), &named) {
+                bail!("Pathspec '{named}' is in submodule '{link}'");
+            }
             let on_disk = std::fs::symlink_metadata(ws.abs(&named)).is_ok();
             if spec.item_is_pattern(n) || !on_disk {
                 bail!(

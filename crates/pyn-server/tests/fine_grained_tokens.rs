@@ -290,12 +290,6 @@ async fn invalid_requests_are_refused_with_existing_codes() {
         body("alice", "all", &["alice/game"], WRITE),
         body("alice", "selected", &[], WRITE),
         body("alice", "selected", &["acme/tools"], WRITE),
-        body(
-            "alice",
-            "all",
-            &[],
-            &[("contents", "read"), ("issues", "read")],
-        ),
     ];
     for (n, req) in bad.into_iter().enumerate() {
         let r = create(&w.app, &w.alice, req).await;

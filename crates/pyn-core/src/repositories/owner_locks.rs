@@ -209,14 +209,15 @@ impl Repositories {
         let Some(principal) = self.principal_for(&record, Some(who)).await? else {
             return Ok(None);
         };
-        let granted =
-            record.visibility == Visibility::Public || who.require_grant(LOCKS_READ).is_ok();
-        if !granted
-            || principal.require_need(LOCKS_READ).is_err()
-            || (hide_outsiders && principal.outsider)
-        {
+        if !may_list_locks(&record, who, &principal) || (hide_outsiders && principal.outsider) {
             return Ok(None);
         }
         Ok(Some((record, principal)))
     }
+}
+
+/// Whether the caller may list the repository's locks: a private one asks the credential for locks read.
+pub(super) fn may_list_locks(record: &RepoRecord, who: &Identity, held: &Principal) -> bool {
+    (record.visibility == Visibility::Public || who.require_grant(LOCKS_READ).is_ok())
+        && held.require_need(LOCKS_READ).is_ok()
 }

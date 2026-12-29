@@ -30,6 +30,10 @@ impl Repositories {
         principal.require(Permission::Read)?;
         principal.require_unblocked()?;
         let source = open.record;
+        // Seeing a private repository is not enough to copy its files.
+        if source.visibility != Visibility::Public {
+            actor.require_grant(crate::access::needs::CONTENTS_READ)?;
+        }
         let target = self
             .creation_target(actor, owner, source.visibility)
             .await?;

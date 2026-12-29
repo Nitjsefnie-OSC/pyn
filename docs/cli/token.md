@@ -38,7 +38,7 @@ pyn token create [OPTIONS] <NAME>
 
 ### Options
 
-- `--permissions <PERMISSIONS>`: Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read and write, and admin for locks; metadata, audit, org_audit and account_locks take read only, policy and account_profile write only.
+- `--permissions <PERMISSIONS>`: Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit, issues. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read and write, and admin for locks; metadata, audit, org_audit and account_locks take read only, policy and account_profile write only.
 - `--owner <OWNER>`: The resource owner: your account (the default) or an organization you belong to; taken from --repos when those are given.
 - `--access <ACCESS>`: Repository access: public, all (every repository of the owner) or selected. Selected when --repos is given, or when permissions name repository resources; public otherwise.
 - `--repos <REPOS>`: Comma-separated repositories (owner/name) of a selected token; the current repository by default. An agent may name repositories of several owners.

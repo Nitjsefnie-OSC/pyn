@@ -214,6 +214,7 @@ async fn world() -> World {
     post(&alice, "checkin", edit).await;
     post(&alice, "tags", json!({"name": "v1"})).await;
     post(&alice, "pulls", json!({"title": "Edit", "head": "topic"})).await;
+    post(&alice, "issues", json!({"title": "Track"})).await;
 
     post(&hank, "checkout", json!({"path": "Content/b.umap"})).await;
     let reason = json!({"path": "Content/b.umap", "reason": format!("{HOLDER} is away")});

@@ -93,7 +93,7 @@ twice, and a repository that the credential cannot see is answered `404 repo_not
 - Every credential, tokens included, must then hold the internal permission the level adds, as `permissions_of` derives it
   (contents write: `checkin`, or `restore` on the restore route; locks write: `lock`; locks admin: `force_unlock`; policy write:
   `edit_policy`; members write: `manage_users`; administration write: `manage_roles`; audit read: `view_audit`; any read of
-  contents, locks or members: `read`). A session, the development identity and a sign-in token have no grants to check, so only their
+  contents, locks, members or issues: `read`). A session, the development identity and a sign-in token have no grants to check, so only their
   role decides. Metadata read and administration read add no internal permission, so a route that needs only one of
   them is open to anyone who can see the repository.
 
@@ -104,6 +104,8 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | `metadata:read` | `GET /v1/repos/{owner}/{name}`, `.../me`, `.../icon`, `.../forks` (forking itself is `POST .../forks`, a `namespace` route like creating a repository) |
 | `contents:read` | usage, files, collisions, tree, summary, content, lines, the active policy (`GET policy`), history and its authors, verify, commits and their diffs, diff, snapshot, branches, tags, compare, archive, fetch, objects, merge preview, the review rule, and the LFS batch and object download (an upload batch needs `contents:write`, checked in the handler). Pull requests: reading them, and also commenting, editing, closing, reopening, reviewing, review threads, requesting reviewers and listing who can be asked, which the core then limits further ([pull requests](../pull-requests.md)) |
 | `contents:write` | checkin, changesets, restore, branch create, rename and delete, tag create and delete, push, merge, opening and merging a pull request, object upload (also packed), chunk, missing and assemble, LFS object upload, verify and tus |
+| `issues:read` | [issues](../issues.md), their comments and timeline, labels and the issue settings |
+| `issues:write` | every issue, comment and label write, which the core then limits by role; the issue settings need `administration:write` |
 | `locks:read` | the lock lists: `.../locks`, `.../locks/summary`, the lock change stream `.../locks/events`, LFS lock list and verify |
 | `locks:write` | checkout, release, renew, LFS lock create and unlock; a checkout naming `base_commit` also needs `contents:read` (`403 forbidden` otherwise), as it reads history |
 | `locks:admin` | force-unlock, here or through the owner-wide forced release |

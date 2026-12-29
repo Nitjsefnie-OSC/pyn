@@ -13,6 +13,7 @@ mod file_states;
 mod head;
 mod history;
 mod import;
+mod issues;
 mod lfs;
 mod lfs_tus;
 mod merging;
@@ -49,6 +50,7 @@ pub use fetch::{
     FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,
     FetchQuery, FetchedCommit,
 };
+pub use issues::OpenIssue;
 pub use pages::{BranchView, LockView};
 pub use pulls::{MergePull, OpenPull, PullDetail, PullMergeability};
 pub use push::{PushObjects, Pushed};

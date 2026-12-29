@@ -160,6 +160,73 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
     ),
     ("POST", "/tags", Err("makes or moves a tag, never a branch")),
     ("DELETE", "/tags/{*tag}", Err("removes a tag's name")),
+    ("POST", "/issues", Err("issues, no repository content")),
+    (
+        "PATCH",
+        "/issues/{number}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "POST",
+        "/issues/{number}/close",
+        Err("issues, no repository content"),
+    ),
+    (
+        "POST",
+        "/issues/{number}/reopen",
+        Err("issues, no repository content"),
+    ),
+    (
+        "POST",
+        "/issues/{number}/comments",
+        Err("issues, no repository content"),
+    ),
+    (
+        "PATCH",
+        "/issues/{number}/comments/{id}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/comments/{id}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "PUT",
+        "/issues/{number}/labels/{label}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/labels/{label}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "PUT",
+        "/issues/{number}/assignees/{user}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/assignees/{user}",
+        Err("issues, no repository content"),
+    ),
+    ("POST", "/labels", Err("issues, no repository content")),
+    (
+        "PATCH",
+        "/labels/{label}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/labels/{label}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "PUT",
+        "/issue-settings",
+        Err("issues, no repository content"),
+    ),
     ("POST", "/fetch", Err("a read")),
     ("POST", "/fetch/packed", Err("a read")),
     ("POST", "/merge/preview", Err("a read")),

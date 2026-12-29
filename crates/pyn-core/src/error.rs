@@ -245,6 +245,9 @@ pub enum PynError {
     MergeStale(String),
     #[error("issue #{0} not found")]
     IssueNotFound(u64),
+    /// Who may open issues and comments, or internal ones, excludes the caller.
+    #[error("{0}")]
+    IssuesRestricted(String),
     #[error("comment {0} not found")]
     IssueCommentNotFound(u64),
     #[error("label {0} not found")]
@@ -694,6 +697,7 @@ impl PynError {
             Self::MergeConflict(_) => "merge_conflict",
             Self::MergeStale(_) => "merge_stale",
             Self::IssueNotFound(_) => "issue_not_found",
+            Self::IssuesRestricted(_) => "issues_restricted",
             Self::IssueCommentNotFound(_) => "issue_comment_not_found",
             Self::LabelNotFound(_) => "label_not_found",
             Self::LabelExists(_) => "label_exists",

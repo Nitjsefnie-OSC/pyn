@@ -91,6 +91,10 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
         meta.delete_tag(&repo, "v1").await.unwrap_err(),
         meta.issues().create_issue(&repo, issue).await.unwrap_err(),
         meta.issues().create_label(&repo, label).await.unwrap_err(),
+        meta.issues()
+            .set_issue_openers(&repo, crate::issue::IssueOpeners::Nobody)
+            .await
+            .unwrap_err(),
         meta.pulls()
             .set_review_rule(&repo, ReviewRule::default())
             .await

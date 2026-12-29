@@ -46,6 +46,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Diffs: line hunks between two revisions, context expansion, lock state per path](concepts/diff.md)
 - [Colours: when the CLI paints its output, how to switch colour off or on, and how to change a colour](concepts/colours.md)
 - [Pull requests: proposing a merge, comments, merging with lock awareness](concepts/pull-requests.md)
+- [Issues: who reads and writes them, internal issues, labels and limits](concepts/issues.md)
 - [Tamper-evident history: the frozen hash encoding, chained audit log, `pyn verify`](concepts/integrity.md)
 - [Git compatibility: where the CLI follows git and where it deliberately differs](concepts/git-compatibility.md)
 - [Git LFS API: locks and large files against a pyn server](concepts/lfs.md)

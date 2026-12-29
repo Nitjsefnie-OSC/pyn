@@ -617,7 +617,7 @@ pub enum TokenResource {
     AccountProfile,
     AccountSshKeys,
     AccountLocks,
-    /// Read from storage only until a release issues it; in none of the lists, so no request can name it.
+    /// Not among the sign-in grants: a sign-in or full agent token gets it when checked, without storing it.
     Issues,
 }
 
@@ -660,6 +660,7 @@ impl TokenResource {
             .into_iter()
             .chain(Self::ORGANIZATION)
             .chain(Self::ACCOUNT)
+            .chain([Self::Issues])
     }
 
     pub fn as_str(self) -> &'static str {
@@ -729,7 +730,6 @@ impl FromStr for TokenResource {
     type Err = PynError;
     fn from_str(s: &str) -> Result<Self> {
         Self::every()
-            .chain([Self::Issues])
             .find(|r| r.as_str() == s)
             .ok_or_else(|| PynError::InvalidRequest(format!("unknown token resource {s:?}")))
     }
@@ -893,7 +893,10 @@ pub fn permissions_of(grants: &BTreeMap<TokenResource, GrantLevel>) -> BTreeSet<
             TokenResource::Audit => {
                 out.insert(ViewAudit);
             }
-            TokenResource::Issues => {}
+            // Lets a token of nothing but issues see its repositories.
+            TokenResource::Issues => {
+                out.insert(Read);
+            }
             // Organization and account grants add no repository permission.
             TokenResource::OrgMembers
             | TokenResource::OrgTeams
@@ -2347,11 +2350,14 @@ mod tests {
     }
 
     #[test]
-    fn the_issues_resource_is_read_from_storage_and_grants_nothing() {
+    fn the_issues_resource_is_offered_but_never_stored_by_sign_in() {
         let issues: TokenResource = "issues".parse().unwrap();
-        assert!(TokenResource::every().all(|r| r != issues));
+        assert!(TokenResource::every().any(|r| r == issues));
         assert!(!TokenRecord::full_grants().contains_key(&issues));
-        assert!(permissions_of(&BTreeMap::from([(issues, GrantLevel::Write)])).is_empty());
+        assert_eq!(
+            permissions_of(&BTreeMap::from([(issues, GrantLevel::Write)])),
+            BTreeSet::from([Permission::Read])
+        );
     }
 
     #[test]

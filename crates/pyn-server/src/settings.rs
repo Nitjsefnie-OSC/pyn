@@ -946,6 +946,19 @@ impl Settings {
                 limit_defaults.service_per_credential,
             ),
             archive_per_caller: rate("PYN_RATE_ARCHIVE_CALLER", limit_defaults.archive_per_caller),
+            issues_per_outsider: rate(
+                "PYN_RATE_ISSUES_OUTSIDER",
+                limit_defaults.issues_per_outsider,
+            ),
+            issues_per_member: rate("PYN_RATE_ISSUES_MEMBER", limit_defaults.issues_per_member),
+            comments_per_outsider: rate(
+                "PYN_RATE_COMMENTS_OUTSIDER",
+                limit_defaults.comments_per_outsider,
+            ),
+            comments_per_member: rate(
+                "PYN_RATE_COMMENTS_MEMBER",
+                limit_defaults.comments_per_member,
+            ),
         };
         let allowed_origins = match var("PYN_ALLOWED_ORIGINS") {
             Some(list) => c

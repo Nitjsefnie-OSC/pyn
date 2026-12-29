@@ -40,6 +40,7 @@ pub use batch::RepoFacts;
 pub(crate) mod forks;
 mod icon;
 mod owner_locks;
+use owner_locks::may_list_locks;
 pub use owner_locks::{
     ExpiringWithin, ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal,
 };
@@ -1418,7 +1419,7 @@ impl Repositories {
             if !readable.contains_key(&id) {
                 let record = match self.meta.get_repo(&id).await? {
                     Some(r) => match self.principal_for(&r, Some(who)).await? {
-                        Some(p) if p.has(Permission::Read) => Some(r),
+                        Some(p) if may_list_locks(&r, who, &p) => Some(r),
                         _ => None,
                     },
                     None => None,

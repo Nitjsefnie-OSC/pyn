@@ -89,6 +89,7 @@ mod deletion;
 mod external;
 mod freeze;
 mod invitations;
+mod issues;
 mod limits;
 mod org_settings;
 pub(crate) mod organizations;
@@ -1613,6 +1614,12 @@ pub struct RateLimits {
     pub service_per_credential: u32,
     /// Archive downloads per account, or per client address when signed out, in a minute; `0` means no limit.
     pub archive_per_caller: u32,
+    /// Issues one account without a role opens in an hour; `0` means no limit, as for the three below.
+    pub issues_per_outsider: u32,
+    pub issues_per_member: u32,
+    /// Issue comments of one account in an hour.
+    pub comments_per_outsider: u32,
+    pub comments_per_member: u32,
 }
 
 impl Default for RateLimits {
@@ -1626,6 +1633,10 @@ impl Default for RateLimits {
             people_per_client: 60,
             service_per_credential: 0,
             archive_per_caller: 10,
+            issues_per_outsider: 10,
+            issues_per_member: 60,
+            comments_per_outsider: 60,
+            comments_per_member: 300,
         }
     }
 }
@@ -2827,11 +2838,6 @@ impl AccessService {
     /// account grants do not.
     fn token_grants(req: &NewToken) -> Result<BTreeMap<TokenResource, GrantLevel>> {
         let mut grants = req.grants.clone();
-        if grants.contains_key(&TokenResource::Issues) {
-            return Err(PynError::InvalidRequest(
-                "unknown token resource \"issues\"".into(),
-            ));
-        }
         for (resource, level) in &grants {
             if *level < resource.min_level() {
                 return Err(PynError::InvalidRequest(format!(

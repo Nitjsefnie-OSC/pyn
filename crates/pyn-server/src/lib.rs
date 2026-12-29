@@ -47,6 +47,7 @@ pub mod events;
 mod extract;
 mod freeze_api;
 pub mod host_admin;
+mod issues_api;
 mod json;
 pub mod known_settings;
 mod lfs_api;
@@ -157,6 +158,7 @@ struct RepoAddress {
         (name = "Commits and history", description = "Checking in changes, reading history, comparing revisions and verifying integrity."),
         (name = "Branches and tags", description = "Branches, tags and merges."),
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
+        (name = "Issues", description = "Issues, their comments and timeline, and labels."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
         (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
@@ -459,6 +461,27 @@ struct RepoAddress {
         pulls_api::close_pull,
         pulls_api::reopen_pull,
         pulls_api::merge_pull,
+        issues_api::list_issues,
+        issues_api::create_issue,
+        issues_api::get_issue,
+        issues_api::update_issue,
+        issues_api::close_issue,
+        issues_api::reopen_issue,
+        issues_api::list_issue_comments,
+        issues_api::create_issue_comment,
+        issues_api::update_issue_comment,
+        issues_api::delete_issue_comment,
+        issues_api::issue_events,
+        issues_api::add_issue_label,
+        issues_api::remove_issue_label,
+        issues_api::add_issue_assignee,
+        issues_api::remove_issue_assignee,
+        issues_api::list_issue_labels,
+        issues_api::create_issue_label,
+        issues_api::update_issue_label,
+        issues_api::delete_issue_label,
+        issues_api::get_issue_settings,
+        issues_api::set_issue_settings,
         reviews_api::list_reviews,
         reviews_api::submit_review,
         reviews_api::dismiss_review,
@@ -500,6 +523,25 @@ struct RepoAddress {
         api::BranchPage,
         api::BranchComparison,
         api::CompareChange,
+        api::IssueState,
+        api::IssueCloseReason,
+        api::IssueOpeners,
+        api::IssueSettings,
+        api::IssueLabel,
+        api::CreateIssueLabel,
+        api::UpdateIssueLabel,
+        api::IssueSummary,
+        api::Issue,
+        api::IssuePage,
+        api::CreateIssue,
+        api::UpdateIssue,
+        api::CloseIssue,
+        api::IssueComment,
+        api::IssueCommentPage,
+        api::CreateIssueComment,
+        api::UpdateIssueComment,
+        api::IssueEvent,
+        api::IssueEventPage,
         api::PullRequestState,
         api::PullRequestSummary,
         api::PullRequestPage,
@@ -1025,6 +1067,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::RepoDisabled { .. }
         | PynError::RepoReadOnly { .. }
         | PynError::Forbidden(_)
+        | PynError::IssuesRestricted(_)
         | PynError::GrantNotHeld { .. }
         | PynError::FullSignInRequired
         | PynError::GrantRequired(_)

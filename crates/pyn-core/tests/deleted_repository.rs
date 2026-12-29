@@ -19,3 +19,12 @@ async fn issue_people_follow_a_rename_and_outlive_their_account() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn issue_authorship_follows_the_account() {
+    pyn_core::contract::issue_authorship_follows_the_account(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+    )
+    .await;
+}

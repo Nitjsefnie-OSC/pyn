@@ -1,10 +1,198 @@
 //! Issues of a repository, with comments, a timeline, labels and assignees.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 
+use crate::access::{Permission, Principal};
 use crate::audit::Actor;
 use crate::error::{PynError, Result};
 use crate::types::{RepoId, UserId};
+
+/// Characters in an issue title.
+pub const ISSUE_TITLE_MAX: usize = 256;
+/// Bytes in an issue or comment body.
+pub const ISSUE_BODY_MAX: usize = 64 * 1024;
+pub const ISSUE_PAGE_DEFAULT: usize = 30;
+pub const ISSUE_PAGE_MAX: usize = 100;
+pub const ISSUE_LABELS_MAX: usize = 50;
+pub const ISSUE_ASSIGNEES_MAX: usize = 10;
+pub const REPO_LABELS_MAX: usize = 1000;
+pub const LABEL_NAME_MAX: usize = 50;
+pub const LABEL_DESCRIPTION_MAX: usize = 256;
+
+/// Who may open issues and comment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IssueOpeners {
+    #[default]
+    Everyone,
+    Members,
+    Nobody,
+}
+
+impl IssueOpeners {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Everyone => "everyone",
+            Self::Members => "members",
+            Self::Nobody => "nobody",
+        }
+    }
+
+    /// A value this release does not know lets nobody in.
+    pub fn stored(s: &str) -> Self {
+        match s {
+            "everyone" => Self::Everyone,
+            "members" => Self::Members,
+            _ => Self::Nobody,
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match Self::stored(s) {
+            Self::Nobody if s != "nobody" => Err(PynError::InvalidRequest(format!(
+                "unknown value {s:?}; use everyone, members or nobody"
+            ))),
+            v => Ok(v),
+        }
+    }
+}
+
+/// What a person's role gives on the issues of a repository; the only place permissions turn into issue rights.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IssueRights {
+    /// Holds a role: reads internal issues and comments.
+    pub team: bool,
+    /// Labels, assigns, edits, closes and reopens any, deletes comments.
+    pub triage: bool,
+    pub labels: bool,
+}
+
+impl IssueRights {
+    pub fn of(role: &BTreeSet<Permission>) -> Self {
+        Self {
+            team: !role.is_empty(),
+            triage: role.contains(&Permission::Checkin),
+            labels: role.contains(&Permission::EditPolicy),
+        }
+    }
+
+    /// Changing the issue settings goes by the credential's own permissions, not the issues grant.
+    pub fn configures(who: &Principal) -> Result<()> {
+        who.require(Permission::ManageRoles)
+    }
+
+    pub fn viewer(self) -> IssueViewer {
+        match self.team {
+            true => IssueViewer::Team,
+            false => IssueViewer::Outsider,
+        }
+    }
+}
+
+/// The caller of an issue operation, as `AccessService::issue_caller` finds them.
+#[derive(Debug, Clone)]
+pub struct IssueCaller {
+    /// `None` when signed out.
+    pub who: Option<Principal>,
+    pub rights: IssueRights,
+    /// Whether the credential may write issues here at all.
+    pub may_write: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueWrite {
+    Open,
+    Comment,
+    /// An edit, close or reopen.
+    Change,
+}
+
+/// What issue operations ask of the accounts service.
+#[async_trait::async_trait]
+pub trait IssueHost: Send + Sync {
+    /// Counts an issue write against the account; `TooManyAttempts` past its hourly limit.
+    async fn count_issue_write(&self, user: &UserId, write: IssueWrite, team: bool) -> Result<()>;
+
+    async fn holds_role(&self, repo: &RepoId, user: &UserId) -> Result<bool>;
+}
+
+/// A title is one line of 1 to `ISSUE_TITLE_MAX` characters.
+pub fn validate_issue_title(title: &str) -> Result<String> {
+    let title = title.trim();
+    if title.is_empty()
+        || title.chars().count() > ISSUE_TITLE_MAX
+        || title.chars().any(char::is_control)
+    {
+        return Err(PynError::InvalidRequest(format!(
+            "an issue title is 1 to {ISSUE_TITLE_MAX} characters on one line"
+        )));
+    }
+    Ok(title.to_string())
+}
+
+/// At most `ISSUE_BODY_MAX` bytes without control characters other than newline and tab.
+pub fn validate_issue_body(body: &str) -> Result<()> {
+    if body.len() > ISSUE_BODY_MAX
+        || body
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(PynError::InvalidRequest(format!(
+            "text is at most {ISSUE_BODY_MAX} bytes without control characters other than newline and tab"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_label_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > LABEL_NAME_MAX
+        || name.chars().any(char::is_control)
+    {
+        return Err(PynError::InvalidRequest(format!(
+            "a label name is 1 to {LABEL_NAME_MAX} characters on one line"
+        )));
+    }
+    Ok(name.to_string())
+}
+
+pub fn validate_label_color(color: &str) -> Result<String> {
+    if color.len() != 6 || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PynError::InvalidRequest(
+            "a label color is six hex digits".into(),
+        ));
+    }
+    Ok(color.to_ascii_lowercase())
+}
+
+pub fn validate_label_description(text: &str) -> Result<()> {
+    if text.chars().count() > LABEL_DESCRIPTION_MAX || text.chars().any(char::is_control) {
+        return Err(PynError::InvalidRequest(format!(
+            "a label description is at most {LABEL_DESCRIPTION_MAX} characters on one line"
+        )));
+    }
+    Ok(())
+}
+
+impl IssueCaller {
+    /// The one writing: signed in, and with a credential that writes issues here.
+    pub fn writer(&self) -> Result<(&Principal, Actor<'_>)> {
+        let who = self
+            .who
+            .as_ref()
+            .ok_or_else(|| PynError::Unauthenticated("sign in to write".into()))?;
+        who.require_unblocked()?;
+        if !self.may_write {
+            return Err(PynError::GrantRequired(crate::access::GrantNeed::new(
+                crate::access::TokenResource::Issues,
+                crate::access::GrantLevel::Write,
+            )));
+        }
+        Ok((who, Actor::from(who)))
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum IssueType {
@@ -209,6 +397,9 @@ pub struct IssueEdit {
 pub enum IssueStateChange {
     Close(CloseReason),
     Reopen,
+    /// The author's own close or reopen: `Forbidden` while someone else has it closed.
+    CloseOwn(CloseReason),
+    ReopenOwn,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -228,7 +419,7 @@ pub struct IssueComment {
     pub author: UserId,
     pub acting_admin: Option<UserId>,
     pub body: String,
-    /// Fixed when written; a comment on an internal issue is hidden with it whatever this says.
+    /// Fixed when written; a comment written on an internal issue is internal.
     pub visibility: IssueVisibility,
     pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
@@ -255,10 +446,12 @@ pub enum IssueEventKind {
     Assigned,
     Unassigned,
     CommentDeleted,
+    /// Someone other than the author changed the body.
+    BodyEdited,
 }
 
 impl IssueEventKind {
-    pub const ALL: [IssueEventKind; 10] = [
+    pub const ALL: [IssueEventKind; 11] = [
         Self::Closed,
         Self::Reopened,
         Self::Retitled,
@@ -269,6 +462,7 @@ impl IssueEventKind {
         Self::Assigned,
         Self::Unassigned,
         Self::CommentDeleted,
+        Self::BodyEdited,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -283,6 +477,7 @@ impl IssueEventKind {
             Self::Assigned => "assigned",
             Self::Unassigned => "unassigned",
             Self::CommentDeleted => "comment_deleted",
+            Self::BodyEdited => "body_edited",
         }
     }
 
@@ -353,7 +548,8 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Issue>;
 
-    /// `IssueNotFound`. A change to the state it already has writes nothing, except a different close reason.
+    /// `IssueNotFound`. A change to the state it already has writes nothing, except a different close reason. The
+    /// `Own` changes compare account ids with whoever closed it.
     async fn set_issue_state(
         &self,
         repo: &RepoId,
@@ -364,7 +560,8 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Issue>;
 
-    /// `IssueNotFound`, also for an issue `viewer` cannot see; an outsider's comment is always public. Only a public
+    /// `IssueNotFound`, also for an issue `viewer` cannot see; an outsider's comment is always public, one on an
+    /// internal issue always internal. Only a public
     /// comment moves the issue's update time.
     async fn add_issue_comment(
         &self,
@@ -424,7 +621,20 @@ pub trait IssueStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<IssueEvent>>;
 
-    /// `LabelExists` for a name taken in any letter case.
+    /// Whether the issue, or its comment `comment`, was written by the account `user` now names.
+    async fn is_issue_author(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        comment: Option<u64>,
+        user: &UserId,
+    ) -> Result<bool>;
+
+    async fn issue_openers(&self, repo: &RepoId) -> Result<IssueOpeners>;
+
+    async fn set_issue_openers(&self, repo: &RepoId, openers: IssueOpeners) -> Result<()>;
+
+    /// `LabelExists` for a name taken in any letter case; `InvalidRequest` past `REPO_LABELS_MAX`.
     async fn create_label(&self, repo: &RepoId, new: NewLabel) -> Result<Label>;
 
     /// By name.
@@ -436,7 +646,8 @@ pub trait IssueStore: Send + Sync {
     /// Takes it off every issue; `LabelNotFound`.
     async fn delete_label(&self, repo: &RepoId, id: u64) -> Result<()>;
 
-    /// Puts the label on the issue or takes it off; `IssueNotFound`, or `LabelNotFound`.
+    /// Puts the label on the issue or takes it off; `IssueNotFound`, `LabelNotFound`, or `InvalidRequest` past
+    /// `ISSUE_LABELS_MAX`.
     #[allow(clippy::too_many_arguments)]
     async fn set_issue_label(
         &self,
@@ -449,7 +660,7 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Issue>;
 
-    /// Assigns the person or takes them off; `IssueNotFound`.
+    /// Assigns the person or takes them off; `IssueNotFound`, or `InvalidRequest` past `ISSUE_ASSIGNEES_MAX`.
     #[allow(clippy::too_many_arguments)]
     async fn set_issue_assignee(
         &self,

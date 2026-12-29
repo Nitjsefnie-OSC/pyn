@@ -3,11 +3,12 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::issue::{
-    CloseReason, Issue, IssueComment, IssueEdit, IssueEvent, IssueEventKind, IssueFilter,
-    IssueState, IssueStateChange, IssueStore, IssueType, IssueViewer, IssueVisibility, Label,
-    LabelEdit, NewIssue, NewIssueComment, NewLabel,
+    CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
+    IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType,
+    IssueViewer, IssueVisibility, Label, LabelEdit, NewIssue, NewIssueComment, NewLabel,
+    REPO_LABELS_MAX,
 };
-use pyn_core::{Actor, PynError, RepoId, Result, UserId};
+use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
@@ -261,6 +262,10 @@ async fn touch(
     Ok(())
 }
 
+fn too_many(of: &str, max: usize, what: &str) -> PynError {
+    PynError::InvalidRequest(format!("{of} takes at most {max} {what}"))
+}
+
 /// What an event says besides its issue and actor. The subject is a name and its account.
 struct Note {
     kind: IssueEventKind,
@@ -488,6 +493,25 @@ impl IssueStore for PgMetadataStore {
             (event.from, event.to) = (Some(old.title), Some(to));
             note(&mut tx, repo, number, actor, now, event).await?;
         }
+        if body.is_some() {
+            let author: bool = sqlx::query_scalar(concat!(
+                "SELECT EXISTS (SELECT 1 FROM issues i WHERE i.repo = $1 AND i.number = $2 AND ",
+                name!("i", "author"),
+                " = $3",
+                not_retaken!("i.author_account_id", "$3"),
+                ")"
+            ))
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(actor.user.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if !author || actor.acting_admin.is_some() {
+                let event = Note::new(IssueEventKind::BodyEdited, seen);
+                note(&mut tx, repo, number, actor, now, event).await?;
+            }
+        }
         if let Some(to) = issue_type {
             let mut event = Note::new(IssueEventKind::Retyped, seen);
             event.from = Some(old.issue_type.as_str().to_string());
@@ -515,9 +539,30 @@ impl IssueStore for PgMetadataStore {
         let mut tx = self.write_to(repo).await?;
         let old = locked(&mut tx, repo, number, viewer).await?;
         let (state, reason) = match change {
-            IssueStateChange::Close(r) => (IssueState::Closed, Some(r)),
-            IssueStateChange::Reopen => (IssueState::Open, None),
+            IssueStateChange::Close(r) | IssueStateChange::CloseOwn(r) => {
+                (IssueState::Closed, Some(r))
+            }
+            IssueStateChange::Reopen | IssueStateChange::ReopenOwn => (IssueState::Open, None),
         };
+        let own = matches!(
+            change,
+            IssueStateChange::CloseOwn(_) | IssueStateChange::ReopenOwn
+        );
+        if own && old.state == IssueState::Closed {
+            let closer: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM issues i JOIN users u ON u.account_id = i.closed_by_account_id
+                  WHERE i.repo = $1 AND i.number = $2 AND u.id = $3)",
+            )
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(actor.user.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if !closer {
+                return Err(PynError::Forbidden(Permission::Checkin));
+            }
+        }
         if old.state == state && (reason.is_none() || old.state_reason == reason) {
             return finish(tx, repo, number, viewer).await;
         }
@@ -555,10 +600,11 @@ impl IssueStore for PgMetadataStore {
         viewer: IssueViewer,
     ) -> Result<IssueComment> {
         let mut tx = self.write_to(repo).await?;
-        locked(&mut tx, repo, number, viewer).await?;
-        let visibility = match viewer {
-            IssueViewer::Team => new.visibility,
-            IssueViewer::Outsider => IssueVisibility::Public,
+        let issue = locked(&mut tx, repo, number, viewer).await?;
+        let visibility = match (issue.visibility, viewer) {
+            (IssueVisibility::Internal, _) => IssueVisibility::Internal,
+            (_, IssueViewer::Team) => new.visibility,
+            (_, IssueViewer::Outsider) => IssueVisibility::Public,
         };
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO issue_comments (repo, number, body, visibility, author, author_account_id, acting_admin,
@@ -767,8 +813,68 @@ impl IssueStore for PgMetadataStore {
         Ok(events)
     }
 
+    async fn is_issue_author(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        comment: Option<u64>,
+        user: &UserId,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+               SELECT 1 FROM issues i JOIN users u ON u.account_id = i.author_account_id
+                WHERE $4::bigint IS NULL AND i.repo = $1 AND i.number = $2 AND u.id = $3
+               UNION ALL
+               SELECT 1 FROM issue_comments c JOIN users u ON u.account_id = c.author_account_id
+                WHERE c.repo = $1 AND c.number = $2 AND c.id = $4 AND u.id = $3)",
+        )
+        .bind(repo.as_str())
+        .bind(key(number))
+        .bind(user.as_str())
+        .bind(comment.map(key))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn issue_openers(&self, repo: &RepoId) -> Result<IssueOpeners> {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT openers FROM issue_settings WHERE repo = $1")
+                .bind(repo.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(stored.map_or_else(IssueOpeners::default, |s| IssueOpeners::stored(&s)))
+    }
+
+    async fn set_issue_openers(&self, repo: &RepoId, openers: IssueOpeners) -> Result<()> {
+        let mut tx = self.write_to(repo).await?;
+        sqlx::query(
+            "INSERT INTO issue_settings (repo, openers) VALUES ($1, $2)
+             ON CONFLICT (repo) DO UPDATE SET openers = excluded.openers",
+        )
+        .bind(repo.as_str())
+        .bind(openers.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+
     async fn create_label(&self, repo: &RepoId, new: NewLabel) -> Result<Label> {
         let mut tx = self.write_to(repo).await?;
+        // One creation at a time, so the count holds.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("repo-labels:{repo}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM labels WHERE repo = $1")
+            .bind(repo.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        let full = held >= row_limit(REPO_LABELS_MAX);
         let row = sqlx::query(
             "INSERT INTO labels (repo, name, color, description) VALUES ($1, $2, $3, $4)
              RETURNING id, name, color, description",
@@ -780,6 +886,10 @@ impl IssueStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| label_error(e, &new.name))?;
+        // After the insert, so a taken name is reported as taken.
+        if full {
+            return Err(too_many("a repository", REPO_LABELS_MAX, "labels"));
+        }
         let label = label_from(&row)?;
         tx.commit().await.map_err(db)?;
         Ok(label)
@@ -871,6 +981,9 @@ impl IssueStore for PgMetadataStore {
             .await
             .map_err(db)?
             .rows_affected();
+        if on && changed > 0 && issue.labels.len() >= ISSUE_LABELS_MAX {
+            return Err(too_many("an issue", ISSUE_LABELS_MAX, "labels"));
+        }
         if changed > 0 {
             let kind = if on {
                 IssueEventKind::Labeled
@@ -916,6 +1029,9 @@ impl IssueStore for PgMetadataStore {
         }
         if issue.assignees.contains(assignee) == on {
             return finish(tx, repo, number, viewer).await;
+        }
+        if on && issue.assignees.len() >= ISSUE_ASSIGNEES_MAX {
+            return Err(too_many("an issue", ISSUE_ASSIGNEES_MAX, "assignees"));
         }
         let sql = match on {
             true => {

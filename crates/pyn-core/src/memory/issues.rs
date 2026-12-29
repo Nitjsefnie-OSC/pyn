@@ -1,11 +1,13 @@
 //! The in-memory issue store.
 
 use super::*;
+use crate::access::Permission;
 use crate::audit::Actor;
 use crate::issue::{
-    Issue, IssueComment, IssueEdit, IssueEvent, IssueEventKind, IssueFilter, IssueState,
-    IssueStateChange, IssueStore, IssueViewer, IssueVisibility, Label, LabelEdit, NewIssue,
-    NewIssueComment, NewLabel,
+    ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
+    IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore,
+    IssueViewer, IssueVisibility, Label, LabelEdit, NewIssue, NewIssueComment, NewLabel,
+    REPO_LABELS_MAX,
 };
 use crate::sync::Locked;
 
@@ -25,6 +27,11 @@ pub(super) struct IssueData {
     labels: Vec<Label>,
     item_labels: BTreeSet<(u64, u64)>,
     assignees: Vec<(u64, UserId)>,
+    openers: IssueOpeners,
+}
+
+fn too_many(of: &str, max: usize, what: &str) -> PynError {
+    PynError::InvalidRequest(format!("{of} takes at most {max} {what}"))
 }
 
 /// What an event says besides its issue and actor.
@@ -341,6 +348,9 @@ impl IssueStore for MemoryMetadataStore {
         if let Some(body) = edit.body.filter(|b| b != &row.body) {
             row.body = body;
             changed = true;
+            if &row.author != actor.user || actor.acting_admin.is_some() {
+                notes.push(Note::new(IssueEventKind::BodyEdited, seen));
+            }
         }
         if let Some(t) = edit.issue_type.filter(|t| t != &row.issue_type) {
             let mut note = Note::new(IssueEventKind::Retyped, seen);
@@ -377,8 +387,15 @@ impl IssueStore for MemoryMetadataStore {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         let row = st.issue_row(repo, number, viewer)?;
+        let own = matches!(
+            change,
+            IssueStateChange::CloseOwn(_) | IssueStateChange::ReopenOwn
+        );
+        if own && row.closed_by.as_ref().is_some_and(|u| u != actor.user) {
+            return Err(PynError::Forbidden(Permission::Checkin));
+        }
         let note = match change {
-            IssueStateChange::Close(reason)
+            IssueStateChange::Close(reason) | IssueStateChange::CloseOwn(reason)
                 if row.state != IssueState::Closed || row.state_reason != Some(reason) =>
             {
                 row.state = IssueState::Closed;
@@ -389,7 +406,9 @@ impl IssueStore for MemoryMetadataStore {
                 note.to = Some(reason.as_str().to_string());
                 Some(note)
             }
-            IssueStateChange::Reopen if row.state != IssueState::Open => {
+            IssueStateChange::Reopen | IssueStateChange::ReopenOwn
+                if row.state != IssueState::Open =>
+            {
                 row.state = IssueState::Open;
                 row.state_reason = None;
                 row.closed_at = None;
@@ -414,10 +433,10 @@ impl IssueStore for MemoryMetadataStore {
     ) -> Result<IssueComment> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        st.issue_row(repo, number, viewer)?;
-        let visibility = match viewer {
-            IssueViewer::Team => new.visibility,
-            IssueViewer::Outsider => IssueVisibility::Public,
+        let visibility = match (st.issue_row(repo, number, viewer)?.visibility, viewer) {
+            (IssueVisibility::Internal, _) => IssueVisibility::Internal,
+            (_, IssueViewer::Team) => new.visibility,
+            (_, IssueViewer::Outsider) => IssueVisibility::Public,
         };
         if visibility == IssueVisibility::Public {
             st.issue_row(repo, number, viewer)?.updated_at = new.now;
@@ -563,11 +582,45 @@ impl IssueStore for MemoryMetadataStore {
             .collect())
     }
 
+    async fn is_issue_author(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        comment: Option<u64>,
+        user: &UserId,
+    ) -> Result<bool> {
+        let st = self.state.locked();
+        let Some(data) = st.issues.get(repo) else {
+            return Ok(false);
+        };
+        Ok(match comment {
+            None => data.issues.get(&number).is_some_and(|i| &i.author == user),
+            Some(id) => data.comments.iter().any(|c| {
+                c.comment.id == id && c.comment.number == number && &c.comment.author == user
+            }),
+        })
+    }
+
+    async fn issue_openers(&self, repo: &RepoId) -> Result<IssueOpeners> {
+        let st = self.state.locked();
+        Ok(st.issues.get(repo).map(|d| d.openers).unwrap_or_default())
+    }
+
+    async fn set_issue_openers(&self, repo: &RepoId, openers: IssueOpeners) -> Result<()> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        st.issues.entry(repo.clone()).or_default().openers = openers;
+        Ok(())
+    }
+
     async fn create_label(&self, repo: &RepoId, new: NewLabel) -> Result<Label> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         if st.label_taken(repo, &new.name, 0) {
             return Err(PynError::LabelExists(new.name));
+        }
+        if st.issues.get(repo).map_or(0, |d| d.labels.len()) >= REPO_LABELS_MAX {
+            return Err(too_many("a repository", REPO_LABELS_MAX, "labels"));
         }
         st.issue_ids += 1;
         let label = Label {
@@ -638,6 +691,14 @@ impl IssueStore for MemoryMetadataStore {
         let visibility = st.issue_row(repo, number, viewer)?.visibility;
         let name = st.label(repo, label)?.name;
         let data = st.issues.entry(repo.clone()).or_default();
+        let held = data
+            .item_labels
+            .iter()
+            .filter(|(n, _)| *n == number)
+            .count();
+        if on && held >= ISSUE_LABELS_MAX && !data.item_labels.contains(&(number, label)) {
+            return Err(too_many("an issue", ISSUE_LABELS_MAX, "labels"));
+        }
         let changed = match on {
             true => data.item_labels.insert((number, label)),
             false => data.item_labels.remove(&(number, label)),
@@ -675,6 +736,10 @@ impl IssueStore for MemoryMetadataStore {
                 .position(|(n, u)| *n == number && u == assignee)
         });
         let data = st.issues.entry(repo.clone()).or_default();
+        let held = data.assignees.iter().filter(|(n, _)| *n == number).count();
+        if on && found.is_none() && held >= ISSUE_ASSIGNEES_MAX {
+            return Err(too_many("an issue", ISSUE_ASSIGNEES_MAX, "assignees"));
+        }
         let kind = match (on, found) {
             (true, None) => {
                 data.assignees.push((number, assignee.clone()));

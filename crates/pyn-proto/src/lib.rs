@@ -22,6 +22,8 @@ mod events;
 pub use events::*;
 mod pulls;
 pub use pulls::*;
+mod issues;
+pub use issues::*;
 mod reviews;
 pub use reviews::*;
 mod readiness;
@@ -2127,7 +2129,7 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 /// One permission of a fine-grained token: a resource at a level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TokenPermission {
-    /// Repository permissions: `metadata`, `contents`, `locks`, `policy`, `members`, `administration` or `audit`.
+    /// Repository permissions: `metadata`, `contents`, `locks`, `policy`, `members`, `administration`, `audit` or `issues`.
     /// Organization permissions, for an organization owner: `org_members`, `org_teams`, `org_administration` or
     /// `org_audit`. Account permissions, for the caller's own account as owner: `account_profile`,
     /// `account_ssh_keys` or `account_locks`.

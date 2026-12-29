@@ -12,6 +12,7 @@ const REPOSITORY: &[&str] = &[
     "members",
     "administration",
     "audit",
+    "issues",
 ];
 const ORGANIZATION: &[&str] = &[
     "org_members",

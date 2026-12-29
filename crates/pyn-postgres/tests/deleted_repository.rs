@@ -30,6 +30,7 @@ async fn a_deleted_repository_takes_no_access_tag_or_pull_write() {
         "repo_sequences",
         "issues",
         "labels",
+        "issue_settings",
     ] {
         let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table} WHERE repo = 'game'"
@@ -55,4 +56,16 @@ async fn issue_people_follow_a_rename_and_outlive_their_account() {
         store,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn issue_authorship_follows_the_account() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    pyn_core::contract::issue_authorship_follows_the_account(store.clone(), store).await;
 }

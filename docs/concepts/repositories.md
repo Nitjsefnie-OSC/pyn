@@ -353,7 +353,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   The source's log records nothing about its forks. Later commits to either repository stay in that repository.
 - **Who can fork.** Anyone who can read the source, with a credential that may create repositories in the target namespace (their own,
   or an organization whose [creation policy](#repository-creation-policy) allows the source's visibility; a token must be unscoped and
-  carry `manage_roles`). A public repository can always be forked. A private one only when its owner allows it: the repository
+  carry `manage_roles`, and `contents:read` when the source is private). A public repository can always be forked. A private one only when its owner allows it: the repository
   setting `allow_private_forks` (`false` by default, set with `PATCH`, never copied to a fork); otherwise `403 fork_forbidden`. A
   repository the caller cannot see is `404 repo_not_found`, as everywhere.
 - **Visibility follows the root.** A fork takes the source's visibility at the time it is made: public root, public fork; private root,
@@ -634,7 +634,8 @@ Account routes do not name a repository: `/v1/register` (and `/v1/register/verif
 `GET /v1/me/locks` lists the caller's live locks across every repository they can read (a token only sees the
 repositories and permissions it carries), ordered by `owner/name` then path. Each entry is
 `{owner, name, path, acquired_at, expires_at, yours, agent?}` (a person's list includes [their agents'](README.md#agents-and-locks) locks, an agent token's only its own); remove one with the repository's own `POST .../release` (`pyn unlock`), which records
-the audit event as usual. A lock in a repository the caller can no longer read is not listed.
+the audit event as usual. A lock in a repository the caller can no longer read is not listed, nor one in a private repository to a
+token without `locks:read` (or the `account_locks` grant).
 
 Counts come without the list, for badges that must not page through everything:
 

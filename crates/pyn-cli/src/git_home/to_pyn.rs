@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -35,7 +36,9 @@ use crate::repo_tool::{self, RepoTool};
 use crate::route::route;
 use crate::transport::Method;
 use crate::workspace::{FileState, Settings, Workspace, hash_of, resolve, set_read_only};
-use crate::{address, branch, credentials, http_transport, localfile, sync, userconfig};
+use crate::{
+    address, branch, credentials, http_transport, localfile, packed, sync, transfer, userconfig,
+};
 
 const TARGET: Algorithm = crate::local_store::ALGORITHM;
 const POLICY_PATH: &str = ".pyn/pyn.toml";
@@ -443,7 +446,7 @@ fn api_for(
         branch,
         follows_upstream: false,
         on_git: false,
-        part_size: crate::transfer::DEFAULT_PART_SIZE,
+        part_size: transfer::DEFAULT_PART_SIZE,
     })
 }
 
@@ -1183,28 +1186,42 @@ fn refuse_irregular(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn upload_blobs(backend: &PynServer, git: &GitHome, rw: &Rewrite, scratch: &Path) -> Result<usize> {
-    let mut sent = 0;
-    let mut meter = progress("Uploading files", rw.blobs.len());
-    for (old, new) in &rw.blobs {
+/// Uploads the files the server lacks, the small ones in packs, and returns how many those are.
+fn upload_blobs(api: &Api, git: &GitHome, rw: &Rewrite) -> Result<usize> {
+    let ids: Vec<String> = rw.blobs.values().map(ObjectId::to_hex).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let lacking = transfer::missing(api, &ids)?;
+    let olds: HashMap<ObjectId, ObjectId> = rw
+        .blobs
+        .iter()
+        .filter(|(_, new)| lacking.contains(&new.to_hex()))
+        .map(|(old, new)| (*new, *old))
+        .collect();
+    let meter = Mutex::new(progress("Uploading files", olds.len()));
+    let reached = |done| meter.lock().unwrap_or_else(|e| e.into_inner()).reach(done);
+    let (mut small, mut large) = (Vec::new(), 0);
+    for (new, old) in &olds {
         let bytes = git.repo.blob(old)?;
-        let stored = if bytes.len() > SMALL_OBJECT {
-            std::fs::create_dir_all(scratch)?;
-            let file = scratch.join("upload");
-            std::fs::write(&file, &bytes)?;
-            let stored = backend.upload(&file);
-            let _ = std::fs::remove_file(&file);
-            stored?
-        } else {
-            backend.upload_bytes(bytes)?
-        };
-        if stored != new.to_hex() {
-            bail!("the server stored a file as {stored}, not {new}");
+        let (name, len) = (format!("file {old}"), bytes.len());
+        if len <= SMALL_OBJECT {
+            small.push((*new, name, len));
+            continue;
         }
-        sent += 1;
-        meter.add(1);
+        let stored = transfer::upload_bytes(api, bytes)
+            .map_err(|e| transfer::naming(e, &name, len as u64))?;
+        if stored != new.to_hex() {
+            bail!("the server stored {name} as {stored}, not {new}");
+        }
+        large += 1;
+        reached(large);
     }
-    Ok(sent)
+    let read = |new: &ObjectId| -> Result<Vec<u8>> {
+        let old = converted(&olds, new)?;
+        Ok(git.repo.blob(&old)?)
+    };
+    packed::store_small(api, &small, read, &|done| reached(large + done))
+        .map_err(packed::explain)?;
+    Ok(olds.len())
 }
 
 pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
@@ -1237,6 +1254,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let token = credentials::token_for(remote.token, &base)?;
     let user = remote.user.or(yours.user);
     let api = api_for(&base, &token, &user, &repo, None)?;
+    let part_size = super::lfs_net::part_size(&git)?;
 
     let current = match git.repo.head()? {
         pyn_gitwork::Head::Branch { name, id: Some(_) } => name,
@@ -1553,7 +1571,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         return Err(e.context("nothing was converted"));
     }
 
-    let backend = PynServer::new(api_for(&base, &token, &user, &repo, None)?);
+    let backend = PynServer::new(Api {
+        part_size,
+        ..api_for(&base, &token, &user, &repo, None)?
+    });
     let api = backend.pyn_server("convert")?;
     let ws = Workspace {
         root: root.clone(),
@@ -1563,7 +1584,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let unsure = existing.is_none() && !tracked_policy;
     let touched = std::cell::RefCell::new(Vec::new());
     let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
-        let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
+        let uploaded = upload_blobs(api, &git, &rw)?;
 
         let mut sender = Sender {
             api,

@@ -152,7 +152,8 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   refused when none of them is taken, naming the commits and files, and the branches to leave out where the rest can move
   without them (the first ten). A search takes at most 30 seconds; when it is given up, the refusal says so, as there may still be
   a way.
-  Then every file is uploaded and the pushes are made, each of at most 2000 commits, 50 merges, 20000 changed files and 16 MiB of
+  Then every file the server lacks is uploaded, those at or under 1 MiB in [packs](../commits.md#packed-transfer) of at most
+  `upload_part_size`, and the pushes are made, each of at most 2000 commits, 50 merges, 20000 changed files and 16 MiB of
   commits and trees; where only a larger push will do, 50000 changed files and 44 MiB. A commit merged into a branch whose branch is
   gone goes along with the merge, or through a temporary branch, deleted at the end, when the merge has no room for it.
   Where the default branch's history adds `.pyn/pyn.toml`, the commits that do not hold the adding one are normally pushed first.

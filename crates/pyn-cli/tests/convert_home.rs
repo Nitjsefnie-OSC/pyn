@@ -270,6 +270,104 @@ fn write(ws: &Path, path: &str, text: &str) {
     std::fs::write(file, text).unwrap();
 }
 
+/// The commit, and the tagger and message of an annotated tag, that tag `name` of the git repository at `ws` has.
+fn tag(ws: &Path, name: &str) -> (ObjectId, Option<(String, String)>) {
+    let repo = open(ws);
+    let id = repo.refs().resolve(&format!("refs/tags/{name}")).unwrap();
+    let object = repo.objects().read(&id.unwrap()).unwrap();
+    if object.kind == Kind::Commit {
+        return (id.unwrap(), None);
+    }
+    let tag = pyn_object::Tag::parse(repo.algorithm(), &object.data).unwrap();
+    assert_eq!(
+        (tag.kind, tag.name.as_slice()),
+        (Kind::Commit, name.as_bytes())
+    );
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    (
+        tag.object,
+        Some((text(&tag.tagger.unwrap().name), text(&tag.message))),
+    )
+}
+
+#[test]
+fn the_servers_tags_come_along() {
+    let (env, ws) = fixture();
+    let on = |args: &[&str]| env.ok(&ws, "alice", args);
+    let head = id(&server_state(&env).heads["main"]);
+    on(&["tag", "--server", "plain"]);
+    on(&["tag", "--server", "rel/1", "-m", "the first", "-m", "more"]);
+    // the workspace's own tag has its name, on the same commit or on another
+    on(&["tag", "--server", "same"]);
+    on(&["tag", "same"]);
+    on(&["tag", "--server", "clash"]);
+    on(&["tag", "clash", "HEAD~1"]);
+    on(&["tag", "--server", "dir/tag"]);
+    on(&["tag", "dir", "HEAD~1"]);
+    // a branch that is gone took its commits along
+    env.server_branch(&ws, "alice", "gone");
+    commit(&env, &ws, "Source/gone.cpp", b"gone\n", "on gone");
+    on(&["tag", "--server", "lost"]);
+    on(&["switch", "main"]);
+    on(&["push", "--delete", "gone"]);
+    on(&["branch", "-D", "gone"]);
+
+    let out = on(&["convert", "--home", "git", "--yes"]);
+    let listed = out
+        .split_once("Tags that are on the server only:\n")
+        .expect(&out);
+    let left: Vec<&str> = listed
+        .1
+        .lines()
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    assert_eq!(left.len(), 3, "{out}");
+    assert_eq!(left[0], "  clash: this workspace has its own tag 'clash'");
+    assert_eq!(left[1], "  dir/tag: this workspace has its own tag 'dir'");
+    assert!(
+        left[2].starts_with("  lost: ") && left[2].ends_with("which is on no branch"),
+        "{out}"
+    );
+    assert!(out.contains(" 5 tags,"), "{out}");
+    assert_eq!(on(&["tag"]), "clash\ndir\nplain\nrel/1\nsame\n");
+    assert_eq!(tag(&ws, "plain"), (head, None));
+    assert_eq!(tag(&ws, "same"), (head, None));
+    let said = ("alice".to_string(), "the first\n\nmore\n".to_string());
+    assert_eq!(tag(&ws, "rel/1"), (head, Some(said)));
+}
+
+#[test]
+fn a_tag_on_a_commit_no_branch_holds_keeps_its_files() {
+    let (env, ws) = fixture();
+    let on = |args: &[&str]| env.ok(&ws, "alice", args);
+    let tags = [
+        ("light", &["tag", "light"][..]),
+        ("noted", &["tag", "-m", "a note", "noted"]),
+    ];
+    for (name, make) in tags {
+        write(&ws, "Source/only.cpp", &format!("only in {name}\n"));
+        on(&["add", "Source/only.cpp"]);
+        on(&["commit", "-m", name]);
+        on(make);
+        on(&["reset", "--hard", "--yes", "HEAD~1"]);
+    }
+    on(&["convert", "--home", "git", "--yes"]);
+    let repo = open(&ws);
+    for (name, _) in tags {
+        let (commit, _) = tag(&ws, name);
+        let files = repo
+            .flatten(
+                Some(&repo.commit(&commit).unwrap().tree),
+                &pyn_gitwork::Pathspec::default(),
+            )
+            .unwrap();
+        let file = files[&b"Source/only.cpp"[..]].id;
+        let kept = repo.objects().read_opt(&file).unwrap().map(|o| o.data);
+        let text = format!("only in {name}\n").into_bytes();
+        assert_eq!(kept, Some(text), "the file of '{name}'");
+    }
+}
+
 #[test]
 fn the_ignore_rules_become_gits() {
     let (env, ws) = fixture();

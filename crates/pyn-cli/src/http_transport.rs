@@ -411,11 +411,20 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
+                let mut head = Vec::new();
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                *seen.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                *seen.lock().unwrap() = String::from_utf8_lossy(&head).to_lowercase();
                 hits.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.write_all(reply.as_bytes());
+                // Closing with body bytes unread resets the connection on Windows.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                std::thread::spawn(move || std::io::copy(&mut stream, &mut std::io::sink()));
             }
         });
         port

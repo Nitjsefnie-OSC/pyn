@@ -4494,7 +4494,7 @@
         "summary": "Upload your avatar",
         "operationId": "put_avatar",
         "requestBody": {
-          "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header",
+          "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header; what is stored is the picture encoded again, without its metadata",
           "content": {
             "image/png": {
               "schema": {
@@ -4556,7 +4556,7 @@
             }
           },
           "415": {
-            "description": "unsupported_image: not a png, jpeg or webp",
+            "description": "unsupported_image: not a png, jpeg or webp that can be decoded, or over 4096 pixels a side or 64 MiB decoded",
             "content": {
               "application/json": {
                 "schema": {
@@ -7125,7 +7125,7 @@
           }
         ],
         "requestBody": {
-          "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header",
+          "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header; what is stored is the picture encoded again, without its metadata",
           "content": {
             "image/png": {
               "schema": {
@@ -7198,7 +7198,7 @@
             }
           },
           "415": {
-            "description": "unsupported_image: not a png, jpeg or webp",
+            "description": "unsupported_image: not a png, jpeg or webp that can be decoded, or over 4096 pixels a side or 64 MiB decoded",
             "content": {
               "application/json": {
                 "schema": {
@@ -13512,7 +13512,7 @@
           }
         ],
         "requestBody": {
-          "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header",
+          "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header; what is stored is the picture encoded again, without its metadata",
           "content": {
             "image/png": {
               "schema": {
@@ -13585,7 +13585,7 @@
             }
           },
           "415": {
-            "description": "unsupported_image: not a png, jpeg or webp",
+            "description": "unsupported_image: not a png, jpeg or webp that can be decoded, or over 4096 pixels a side or 64 MiB decoded",
             "content": {
               "application/json": {
                 "schema": {

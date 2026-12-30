@@ -21,6 +21,7 @@ getrandom = "0.4.3"
 globset = "0.4.20"
 hex = "0.4.3"
 hmac = "0.13.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 pyn-chunk = { version = "=0.4.8", path = "../pyn-chunk" }
 pyn-diff = { version = "=0.4.8", path = "../pyn-diff" }

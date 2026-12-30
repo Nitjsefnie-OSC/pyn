@@ -145,15 +145,6 @@ impl AccessService {
     pub async fn update_avatar(&self, actor: &Identity, avatar: Option<Avatar>) -> Result<Profile> {
         actor.require_account_grant(ACCOUNT_PROFILE_WRITE)?;
         self.account_id(&actor.user).await?;
-        self.count_limited(
-            &format!(
-                "avatar:{}",
-                bounded_key(&actor.user.as_str().to_lowercase())
-            ),
-            AVATAR_CHANGES_PER_HOUR,
-            Duration::hours(1),
-        )
-        .await?;
         self.store
             .set_avatar(&actor.user, avatar.as_ref(), self.clock.now())
             .await?;
@@ -223,12 +214,6 @@ impl AccessService {
         avatar: Option<Avatar>,
     ) -> Result<OrgProfile> {
         self.require_org_edit(actor, org).await?;
-        self.count_limited(
-            &format!("org-avatar:{}", bounded_key(&org.as_str().to_lowercase())),
-            AVATAR_CHANGES_PER_HOUR,
-            Duration::hours(1),
-        )
-        .await?;
         let had = self.store.org_profile(org).await?.avatar.is_some();
         self.store
             .set_org_avatar(org, avatar.as_ref(), self.clock.now())
@@ -246,14 +231,26 @@ impl AccessService {
         self.store.org_profile(org).await
     }
 
+    /// Counts one avatar change for `user`.
+    pub async fn limit_avatar_changes(&self, user: &UserId) -> Result<()> {
+        let user = bounded_key(&user.as_str().to_lowercase());
+        self.limit_image_changes(&format!("avatar:{user}")).await
+    }
+
+    /// Counts one avatar change for the organization `org`.
+    pub async fn limit_org_avatar_changes(&self, org: &UserId) -> Result<()> {
+        let org = bounded_key(&org.as_str().to_lowercase());
+        self.limit_image_changes(&format!("org-avatar:{org}")).await
+    }
+
     /// Counts one icon change for `repo` against the avatar change limit.
     pub async fn limit_icon_changes(&self, repo: &RepoId) -> Result<()> {
-        self.count_limited(
-            &format!("repo-icon:{repo}"),
-            AVATAR_CHANGES_PER_HOUR,
-            Duration::hours(1),
-        )
-        .await
+        self.limit_image_changes(&format!("repo-icon:{repo}")).await
+    }
+
+    async fn limit_image_changes(&self, key: &str) -> Result<()> {
+        self.count_limited(key, AVATAR_CHANGES_PER_HOUR, Duration::hours(1))
+            .await
     }
 
     /// The checks for editing an organization's profile: a credential for the organization, an owner, and not frozen.

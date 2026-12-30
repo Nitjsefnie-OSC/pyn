@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
+use pyn_core::clean_image::sample_image;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, Area, ChunkedBackend, Credential, Identity, ManualClock,
-    ObjectBackend, ObjectId, RepoRecord, RepoScope, RepoUpdate, Repositories, Rules, Space, UserId,
-    Visibility,
+    AccessConfig, AccessService, Area, ChunkedBackend, Credential, Identity, ImageKind,
+    ManualClock, ObjectBackend, ObjectId, RepoRecord, RepoScope, RepoUpdate, Repositories, Rules,
+    Space, UserId, Visibility,
 };
 use sha2::{Digest, Sha256};
 
@@ -363,22 +364,7 @@ async fn an_icon_lives_in_the_repositorys_space_and_goes_with_it() {
     let w = world();
     let alice = session("alice");
     let game = w.public_repo("alice", "game").await;
-    let png = {
-        // A one-pixel PNG: signature, IHDR, IDAT, IEND.
-        let mut b = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-        for (kind, data) in [
-            (&b"IHDR"[..], &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0][..]),
-            (&b"IDAT"[..], &[0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1][..]),
-            (&b"IEND"[..], &[][..]),
-        ] {
-            b.extend((data.len() as u32).to_be_bytes());
-            let mut body = kind.to_vec();
-            body.extend(data);
-            b.extend(&body);
-            b.extend(crc32(&body).to_be_bytes());
-        }
-        b
-    };
+    let png = sample_image(ImageKind::Png, 1);
     let updated = w
         .repos
         .set_icon(&alice, &game, Some(png.clone()))
@@ -396,21 +382,6 @@ async fn an_icon_lives_in_the_repositorys_space_and_goes_with_it() {
     assert_eq!(back, png);
     w.repos.delete(&alice, &updated).await.unwrap();
     assert!(w.backend.list_all(None, 100).await.unwrap().keys.is_empty());
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
 }
 
 /// A backend that waits before every copy and prefix removal, so a test can cancel or interfere mid-operation.

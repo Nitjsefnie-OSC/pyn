@@ -309,7 +309,7 @@ carries all of them (`null` or an empty list when unset), so whoever can see the
 - **Updated:** `updated_at` is the time of the newest commit on the default branch, null for an empty repository.
 - **Icon:** an image shown wherever the repository appears, uploaded with `PUT /v1/repos/{owner}/{name}/icon` (the raw bytes as the
   body) and removed with `DELETE` on the same address, by whoever may change the repository's settings; both answer the repository.
-  The rules are the [account avatar's](profiles.md#avatars): png, jpeg or webp judged from the bytes, at most 1 MiB (`413
+  The rules are the [account avatar's](profiles.md#avatars): png, jpeg or webp, decoded and encoded again, at most 1 MiB (`413
   object_too_large`, `415 unsupported_image`, `400 invalid_request` for an empty body), and at most 30 changes an hour per repository
   (`429 too_many_attempts`). Every repository payload carries `icon_url`, `/v1/repos/{owner}/{name}/icon?v=` and the start of the
   image's hash, null when there is none, and a client then shows the owner's avatar. `GET` on that address serves the image to whoever

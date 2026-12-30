@@ -10,6 +10,7 @@ pub mod audit;
 pub mod auth;
 pub mod branch;
 pub mod chunking;
+pub mod clean_image;
 pub mod clock;
 pub mod collision;
 pub mod commit_record;

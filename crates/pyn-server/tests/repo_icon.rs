@@ -8,12 +8,13 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use cred::{Cred, WithCred};
 use http_body_util::BodyExt;
+use pyn_core::clean_image::sample_image;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessMode, AccessService, AuthProvider, RegistrationMode, Repositories, Rules,
-    SystemClock, UserId,
+    AccessConfig, AccessMode, AccessService, AuthProvider, ImageKind, RegistrationMode,
+    Repositories, Rules, SystemClock, UserId,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -165,15 +166,11 @@ async fn info(app: &Router, who: &str, repo: &str) -> api::RepoInfo {
 }
 
 fn png() -> Vec<u8> {
-    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    b.resize(100, 3);
-    b
+    sample_image(ImageKind::Png, 3)
 }
 
 fn jpeg() -> Vec<u8> {
-    let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    b.resize(100, 9);
-    b
+    sample_image(ImageKind::Jpeg, 9)
 }
 
 #[tokio::test]
@@ -230,7 +227,7 @@ async fn an_icon_is_uploaded_served_on_every_payload_replaced_and_cleared() {
     assert_ne!(new_url, url, "a new image is a new url");
     let r = call(&app, "", "GET", &new_url, None).await;
     assert_eq!(r.header("content-type"), "image/jpeg");
-    assert_eq!(r.body, jpeg());
+    assert_eq!(ImageKind::sniff(&r.body), Some(ImageKind::Jpeg));
 
     let r = call(&app, &alice, "DELETE", "/v1/repos/alice/game/icon", None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());

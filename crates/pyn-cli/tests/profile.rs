@@ -3,11 +3,11 @@
 use crate::common;
 
 use common::start_with_accounts;
+use pyn_core::ImageKind;
+use pyn_core::clean_image::sample_image;
 
 fn png() -> Vec<u8> {
-    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    b.resize(80, 1);
-    b
+    sample_image(ImageKind::Png, 1)
 }
 
 #[test]

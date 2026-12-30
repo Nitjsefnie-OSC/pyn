@@ -1,5 +1,5 @@
 //! Account profiles: the optional, user-edited fields and the avatar record, with their validation.
-//! Avatar bytes are checked by magic number and size only; nothing here decodes an image.
+//! Avatar bytes are checked by magic number and size here; `clean_image` decodes them.
 
 use pyn_object::ObjectId;
 

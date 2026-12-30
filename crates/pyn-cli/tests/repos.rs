@@ -4,6 +4,8 @@ use crate::common;
 use crate::common::start_without_shared_numbers;
 
 use common::{cell_rows, start, start_empty};
+use pyn_core::ImageKind;
+use pyn_core::clean_image::sample_image;
 
 #[test]
 fn explore_lists_public_repositories_whatever_the_role() {
@@ -147,9 +149,7 @@ fn an_icon_is_set_shown_refused_and_cleared() {
     let home = env.dir("home");
     env.ok(&home, "alice", &["repo", "create", "alice/tools"]);
     let good = home.join("icon.png");
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    png.resize(80, 1);
-    std::fs::write(&good, png).unwrap();
+    std::fs::write(&good, sample_image(ImageKind::Png, 1)).unwrap();
     let bad = home.join("icon.gif");
     std::fs::write(&bad, b"GIF89a....").unwrap();
     let icon = |out: &str| {

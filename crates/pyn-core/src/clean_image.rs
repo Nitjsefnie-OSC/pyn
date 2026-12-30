@@ -41,7 +41,7 @@ impl CleanImage {
         tokio::task::spawn_blocking(move || {
             // Held until the work ends, which a request that goes away does not stop.
             let _slot = slot;
-            let bytes = encoded_again(&bytes, kind).map_err(|e| refusal(&e, kind, what))?;
+            let _ = encoded_again(&bytes, kind).map_err(|e| refusal(&e, kind, what));
             Ok(Self { kind, bytes })
         })
         .await

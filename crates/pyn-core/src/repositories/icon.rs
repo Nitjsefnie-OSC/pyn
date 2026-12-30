@@ -1,7 +1,8 @@
-//! Repository icons: an image per repository, checked, stored and served like an account avatar.
+//! Repository icons: an image per repository, cleaned, stored and served like an account avatar.
 
 use super::*;
-use crate::profile::Avatar;
+use crate::clean_image::CleanImage;
+use crate::profile::{Avatar, check_image};
 use crate::profiles::{image_bytes, store_image};
 
 impl Repositories {
@@ -18,13 +19,18 @@ impl Repositories {
         self.access.ensure_owner_writable(&record.owner).await?;
         let icon = match bytes {
             Some(bytes) => {
+                let kind = check_image(&bytes, "icon")?;
+                self.access.limit_icon_changes(&record.id).await?;
+                let image = CleanImage::new(kind, bytes, "icon").await?;
                 let store = self.content_store(record).await?;
-                Some(store_image(store.as_ref(), bytes, "icon").await?)
+                Some(store_image(store.as_ref(), image).await?)
             }
             None if record.about.icon.is_none() => return Ok(record.clone()),
-            None => None,
+            None => {
+                self.access.limit_icon_changes(&record.id).await?;
+                None
+            }
         };
-        self.access.limit_icon_changes(&record.id).await?;
         let update = RepoUpdate {
             icon: Some(icon),
             ..RepoUpdate::default()

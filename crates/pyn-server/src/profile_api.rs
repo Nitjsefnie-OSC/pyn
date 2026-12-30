@@ -255,13 +255,13 @@ pub(crate) async fn avatar_bytes(headers: &HeaderMap, body: Body) -> Result<Vec<
 }
 
 #[utoipa::path(put, tag = "Users", summary = "Upload your avatar", path = "/v1/me/avatar",
-    request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header"),
+    request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header; what is stored is the picture encoded again, without its metadata"),
     responses((status = 200, body = api::Profile, description = "the profile with the new `avatar_url`"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an empty body"),
               (status = 401, body = api::ErrorBody),
               (status = 403, body = api::ErrorBody, description = "a token without the account grant"),
               (status = 413, body = api::ErrorBody, description = "object_too_large: over 1 MiB"),
-              (status = 415, body = api::ErrorBody, description = "unsupported_image: not a png, jpeg or webp"),
+              (status = 415, body = api::ErrorBody, description = "unsupported_image: not a png, jpeg or webp that can be decoded, or over 4096 pixels a side or 64 MiB decoded"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many avatar changes in an hour")))]
 pub(crate) async fn put_avatar(
     State(s): State<AppState>,
@@ -399,14 +399,14 @@ pub(crate) async fn update_org_profile(
 
 #[utoipa::path(put, tag = "Organizations", summary = "Upload an organization's avatar", path = "/v1/orgs/{org}/avatar",
     params(("org" = String, Path, description = "the organization's name")),
-    request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header"),
+    request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header; what is stored is the picture encoded again, without its metadata"),
     responses((status = 200, body = api::OrgProfile, description = "the profile with the new `avatar_url`"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an empty body"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found"),
               (status = 409, body = api::ErrorBody, description = "owner_frozen"),
               (status = 413, body = api::ErrorBody, description = "object_too_large: over 1 MiB"),
-              (status = 415, body = api::ErrorBody, description = "unsupported_image: not a png, jpeg or webp"),
+              (status = 415, body = api::ErrorBody, description = "unsupported_image: not a png, jpeg or webp that can be decoded, or over 4096 pixels a side or 64 MiB decoded"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many avatar changes in an hour")))]
 pub(crate) async fn put_org_avatar(
     State(s): State<AppState>,

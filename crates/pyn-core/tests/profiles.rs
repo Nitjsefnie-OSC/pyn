@@ -3,14 +3,15 @@
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
+use pyn_core::clean_image::sample_image;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::profiles::Profiles;
 use pyn_core::{
-    AccessConfig, AccessService, AccessStore, Credential, Identity, ManualClock, ObjectBackend,
-    OrgRole, OwnerProfile, ProfileFields, ProfileVisibility, PynError, Repositories, Role, Rules,
-    Space, UserId, Visibility,
+    AccessConfig, AccessService, AccessStore, Credential, Identity, ImageKind, ManualClock,
+    ObjectBackend, OrgRole, OwnerProfile, ProfileFields, ProfileVisibility, PynError, Repositories,
+    Role, Rules, Space, UserId, Visibility,
 };
 
 struct World {
@@ -90,9 +91,7 @@ fn names(p: &pyn_core::PublicProfile) -> Vec<String> {
 }
 
 fn png() -> Vec<u8> {
-    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    b.resize(64, 7);
-    b
+    sample_image(ImageKind::Png, 1)
 }
 
 #[tokio::test]
@@ -233,7 +232,7 @@ async fn an_avatar_is_stored_by_content_hash_served_and_removed() {
     let saved = p.set_avatar(&alice, png()).await.unwrap();
     let avatar = saved.avatar.expect("avatar recorded");
     assert_eq!(avatar.kind.media_type(), "image/png");
-    assert_eq!(avatar.size, 64);
+    assert_eq!(avatar.size, png().len() as u64);
     let owner = w.access.account_id(&UserId::new("alice")).await.unwrap();
     let kept = w.objects.store(&Space::Avatars(owner));
     assert!(kept.exists(&avatar.content).await.unwrap());

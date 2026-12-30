@@ -151,7 +151,7 @@ same readers as the organization itself; there is no per-field privacy for them.
 characters, trimmed, may span lines, and has no other control characters. The display name (shown beside the handle) is 1
 to 80 characters, trimmed, on one line, with no control characters. The link (`url`) is an `http` or `https` address of at
 most 200 characters with a valid host, no spaces and no user name or password. A blank value clears any of them. The avatar follows [Avatars](#avatars) below (png, jpeg or webp,
-at most 1 MiB, judged from the bytes) and shares their storage. When an organization is created under a typed name that differs from its canonical one (`Test Studio` for `test-studio`), the display name starts as the typed form; a user account keeps no typed form, since its display name is the person's own to set ([owner names](repositories.md#addresses-and-namespaces)).
+at most 1 MiB, encoded again by the server) and shares their storage. When an organization is created under a typed name that differs from its canonical one (`Test Studio` for `test-studio`), the display name starts as the typed form; a user account keeps no typed form, since its display name is the person's own to set ([owner names](repositories.md#addresses-and-namespaces)).
 
 | Route | What it does |
 | --- | --- |
@@ -174,13 +174,27 @@ When a user owns it, it is the user's public identity as in the lists above, hid
 
 ## Avatars
 
-The server stores the bytes through the object store under their SHA-256 and records the hash, the type and the size on the
-account. The type is judged from the bytes, never from the `Content-Type` of the upload: the server checks the size
+The type of an upload is judged from the bytes, never from its `Content-Type`: the server checks the size
 (`413 object_too_large` over 1 MiB), then the magic numbers (a PNG signature followed by an `IHDR` chunk, a JPEG start-of-image
 marker, a RIFF container holding a `VP8 `, `VP8L` or `VP8X` WebP chunk), and refuses anything else with
-`415 unsupported_image`. An empty body is `400 invalid_request`. No image is decoded, resized or re-encoded: what was uploaded
-is what is served, so a file that has the right header and is otherwise not a valid image is stored as sent, and a client
-that cannot display it shows no avatar.
+`415 unsupported_image`. An empty body is `400 invalid_request`.
+
+The server then decodes the whole image and encodes its pixels again in the same format, and stores and serves only the
+result:
+
+- A file that does not decode is `415 unsupported_image`, and so is one over 4096 pixels a side or 64 MiB decoded, which is
+  refused from its header.
+- Everything that is not a pixel is dropped: whatever is appended to the file, comments, EXIF with its location, and a colour
+  profile. The orientation from the EXIF is applied first, so a photo stays upright.
+- Of an animation the first frame is kept.
+- A JPEG is encoded at quality 90, a PNG and a WebP without loss. A result over 1 MiB is halved in width and height until it
+  fits, which mostly meets large photos sent as lossy WebP.
+
+At most two images are decoded at once; other uploads wait. An image stored by a server older than this is served as it
+was uploaded until it is replaced, under the same headers as every other.
+
+The bytes are stored through the object store under their SHA-256, and the hash, the type and the size are recorded on the
+account.
 
 The avatar route answers with the detected `Content-Type`, `X-Content-Type-Options: nosniff`, a sandboxing
 `Content-Security-Policy`, and an `ETag` (the hash; `If-None-Match` gets a `304`). The profile's `avatar_url` ends in `?v=` and
@@ -193,7 +207,8 @@ Replaced and removed avatar bytes stay in the account's avatar prefix of the obj
 (`<owner>/avatars/<hash>`, see [storage](storage.md#layout)) until garbage collection (#207) reclaims them, so that a
 backup running at the time of a change can still copy them and a copy taken up again is never lost. The avatar in use is never removed, and each account and
 organization has its own copy of an image. Purging the account or deleting the organization removes the whole prefix at
-once. An account may change its avatar 30 times an hour.
+once. An account may change its avatar 30 times an hour. An upload counts once its magic numbers are right, whether or not it
+then decodes.
 
 ## Preferences
 

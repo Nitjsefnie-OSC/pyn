@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
+use pyn_core::clean_image::sample_image;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::profiles::Profiles;
 use pyn_core::{
-    AccessConfig, AccessService, AccessStore, Area, Credential, Identity, ManualClock,
+    AccessConfig, AccessService, AccessStore, Area, Credential, Identity, ImageKind, ManualClock,
     ObjectBackend, ObjectReader, ObjectStore, PynError, RepoRecord, RepoScope, Repositories,
     Result, Rules, Space, SpacePage, StoredKey, UserId, Visibility,
 };
@@ -120,9 +121,7 @@ fn session(name: &str) -> Identity {
 }
 
 fn png(fill: u8) -> Vec<u8> {
-    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    b.resize(64, fill);
-    b
+    sample_image(ImageKind::Png, fill)
 }
 
 impl World {

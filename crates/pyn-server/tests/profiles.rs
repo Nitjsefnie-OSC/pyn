@@ -6,11 +6,12 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use cred::{Cred, WithCred};
 use http_body_util::BodyExt;
+use pyn_core::clean_image::sample_image;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessMode, AccessService, AuthProvider, RateLimits, RegistrationMode,
+    AccessConfig, AccessMode, AccessService, AuthProvider, ImageKind, RateLimits, RegistrationMode,
     Repositories, Rules, SystemClock, UserId,
 };
 use pyn_proto as api;
@@ -153,15 +154,11 @@ async fn token_for(app: &Router, name: &str) -> String {
 }
 
 fn png() -> Vec<u8> {
-    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    b.resize(100, 3);
-    b
+    sample_image(ImageKind::Png, 3)
 }
 
 fn jpeg() -> Vec<u8> {
-    let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    b.resize(100, 9);
-    b
+    sample_image(ImageKind::Jpeg, 9)
 }
 
 async fn put_avatar(app: &Router, who: &str, ct: &str, bytes: Vec<u8>) -> Reply {
@@ -472,7 +469,7 @@ async fn an_avatar_is_uploaded_served_cached_replaced_and_removed() {
     assert_ne!(new_url, url, "a new image is a new url");
     let r = call(&app, "", "GET", &new_url, None).await;
     assert_eq!(r.header("content-type"), "image/jpeg");
-    assert_eq!(r.body, jpeg());
+    assert_eq!(ImageKind::sniff(&r.body), Some(ImageKind::Jpeg));
 
     let r = call(&app, &alice, "DELETE", "/v1/me/avatar", None).await;
     assert_eq!(r.json::<api::Profile>().avatar_url, None);
@@ -494,6 +491,12 @@ async fn avatars_are_sniffed_and_bounded() {
         ),
         ("html", b"<html></html>".to_vec()),
         ("truncated png", b"\x89PNG\r\n\x1a\n".to_vec()),
+        ("script behind a png header", {
+            let mut b = png();
+            b.truncate(33);
+            b.extend(b"<script>alert(1)</script>");
+            b
+        }),
     ] {
         let r = put_avatar(&app, &alice, "image/png", bytes).await;
         assert_eq!(
@@ -522,6 +525,8 @@ async fn avatars_are_sniffed_and_bounded() {
         "exactly 1 MiB is allowed: {}",
         r.text()
     );
+    let r = call(&app, "", "GET", "/v1/users/alice/avatar", None).await;
+    assert_eq!(r.body, png(), "what follows the image is not stored");
 
     let r = put_avatar(&app, "", "image/png", png()).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);

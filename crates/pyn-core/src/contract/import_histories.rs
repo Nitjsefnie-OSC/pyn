@@ -1206,9 +1206,26 @@ fn cuttings(graph: &Graph, seed: u64) -> Vec<BTreeSet<usize>> {
     all
 }
 
-pub async fn a_push_judges_its_commits_as_pushing_them_apart_does(store: Store) {
+// The seeds are split over several tests to keep each well inside the test time limit.
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_1_to_8(store: Store) {
+    random_lines_judged_alike(store, 1..=8).await;
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_9_to_13(store: Store) {
+    random_lines_judged_alike(store, 9..=13).await;
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_14_to_21(store: Store) {
+    random_lines_judged_alike(store, 14..=21).await;
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_22_on(store: Store) {
+    random_lines_judged_alike(store, (22..=24).chain([231, 629, 1103])).await;
+}
+
+async fn random_lines_judged_alike(store: Store, seeds: impl IntoIterator<Item = u64>) {
     let mut wrong = Vec::new();
-    for seed in (1..=24u64).chain([231, 629, 1103]) {
+    for seed in seeds {
         let h = harness(store.clone());
         let graph = random_line(&h, seed).await;
         let theirs = (seed % 4 == 0).then(|| NAMES[seed as usize / 4 % 5]);

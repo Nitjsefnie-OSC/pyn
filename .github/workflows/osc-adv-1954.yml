@@ -1,0 +1,46 @@
+# The image tests on the head, then with the WebP check taken out, where the two WebP tests must fail.
+name: OSC adv 1954
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: '40-character commit SHA'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      with:
+        toolchain: stable
+        components: clippy
+    - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        shared-key: test
+        save-if: false
+    - name: Tests
+      run: cargo test --locked --no-fail-fast -p pyn-core --lib -- clean_image
+    - name: Lint
+      if: always()
+      run: cargo clippy --locked -p pyn-core --all-targets -- -D warnings
+    - name: Without the check
+      if: always()
+      shell: bash
+      run: |
+        set -uo pipefail
+        f=crates/pyn-core/src/clean_image.rs
+        sed -i 's/^    if bytes.get(12..16) != Some(b"VP8X".as_slice()) {$/    if true || bytes.get(12..16) != Some(b"VP8X".as_slice()) {/' "$f"
+        git diff --exit-code --stat && { echo 'nothing was taken out'; exit 1; }
+        cargo test --locked --no-fail-fast -p pyn-core --lib -- clean_image | tee out.txt
+        test "$(grep -c '^test .* FAILED$' out.txt)" = 2

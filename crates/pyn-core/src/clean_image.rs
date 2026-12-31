@@ -6,6 +6,7 @@ use std::io::Cursor;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
+use image::error::DecodingError;
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, ImageResult, Limits,
 };
@@ -70,6 +71,11 @@ fn encoded_again(bytes: &[u8], kind: ImageKind) -> ImageResult<Vec<u8>> {
         ImageKind::Jpeg => ImageFormat::Jpeg,
         ImageKind::Webp => ImageFormat::WebP,
     };
+    let bytes = match kind {
+        ImageKind::Webp => sound_webp(bytes)
+            .ok_or_else(|| ImageError::Decoding(DecodingError::from_format_hint(format.into())))?,
+        ImageKind::Png | ImageKind::Jpeg => bytes,
+    };
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
@@ -85,6 +91,71 @@ fn encoded_again(bytes: &[u8], kind: ImageKind) -> ImageResult<Vec<u8>> {
         let (width, height) = (image.width() / 2, image.height() / 2);
         image = image.thumbnail_exact(width.max(1), height.max(1));
     }
+}
+
+/// The WebP `bytes` up to the end its header gives. `None` when a chunk claims more bytes than there are, or a lossy frame
+/// is not of the size its canvas or its animation frame has: the decoder allocates both as claimed, whatever the limits.
+fn sound_webp(bytes: &[u8]) -> Option<&[u8]> {
+    // Without this chunk there is one frame, whose own size is the one the limits are checked against.
+    if bytes.get(12..16) != Some(b"VP8X".as_slice()) {
+        return Some(bytes);
+    }
+    let end = usize::try_from(number(bytes.get(4..8)?)).ok()?;
+    let end = end.saturating_add(8);
+    let bytes = bytes.get(..end).unwrap_or(bytes);
+    let chunks = webp_chunks(bytes.get(12..)?)?;
+    let canvas = size_at(chunks.first()?.1, 4)?;
+    for (kind, data) in chunks {
+        if kind == b"VP8 " && lossy_size(data)? != canvas {
+            return None;
+        }
+        if kind != b"ANMF" {
+            continue;
+        }
+        let frame = size_at(data, 6)?;
+        if frame.0 > canvas.0 || frame.1 > canvas.1 {
+            return None;
+        }
+        let mut after_alpha = false;
+        for (kind, data) in webp_chunks(data.get(16..)?)? {
+            // The decoder takes what follows an alpha chunk for a lossy frame, whatever it is called.
+            if (kind == b"VP8 " || after_alpha) && lossy_size(data)? != frame {
+                return None;
+            }
+            after_alpha = kind == b"ALPH";
+        }
+    }
+    Some(bytes)
+}
+
+/// The chunks in `bytes`, each with its name and data; `None` when one claims more bytes than are left.
+fn webp_chunks(mut bytes: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+    let mut chunks = Vec::new();
+    while let Some((header, rest)) = bytes.split_at_checked(8) {
+        let (kind, size) = header.split_at_checked(4)?;
+        let size = usize::try_from(number(size)).ok()?;
+        chunks.push((kind, rest.get(..size)?));
+        bytes = rest.get(size + size % 2..).unwrap_or_default();
+    }
+    Some(chunks)
+}
+
+/// The width and height at `at` of a chunk that stores each less one in three bytes.
+fn size_at(data: &[u8], at: usize) -> Option<(u32, u32)> {
+    let side = |at: usize| Some(number(data.get(at..at + 3)?) + 1);
+    Some((side(at)?, side(at + 3)?))
+}
+
+/// The width and height in the header of a lossy frame.
+fn lossy_size(frame: &[u8]) -> Option<(u32, u32)> {
+    let side = |at: usize| Some(number(frame.get(at..at + 2)?) & 0x3FFF);
+    Some((side(6)?, side(8)?))
+}
+
+/// A little-endian number of at most four bytes.
+fn number(bytes: &[u8]) -> u32 {
+    let digits = bytes.iter().rev();
+    digits.fold(0, |number, &byte| (number << 8) | u32::from(byte))
 }
 
 fn encode(image: &DynamicImage, kind: ImageKind) -> ImageResult<Vec<u8>> {
@@ -173,6 +244,56 @@ mod tests {
         }
     }
 
+    fn webp_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = kind.to_vec();
+        chunk.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+        chunk.extend(data);
+        chunk.resize(chunk.len().next_multiple_of(2), 0);
+        chunk
+    }
+
+    /// Two sides of at most 256 pixels, as `VP8X` and `ANMF` store them.
+    fn webp_size((width, height): (u32, u32)) -> [u8; 6] {
+        let [width, height] = [width, height].map(|side| u8::try_from(side - 1).unwrap());
+        [width, 0, 0, height, 0, 0]
+    }
+
+    /// A WebP with a `VP8X` header, and an `ANIM` chunk where `flags` (2) say that it is animated.
+    fn webp(canvas: (u32, u32), flags: u8, chunks: &[u8]) -> Vec<u8> {
+        let mut body = b"WEBP".to_vec();
+        let header = [&[flags, 0, 0, 0][..], &webp_size(canvas)].concat();
+        body.extend(webp_chunk(b"VP8X", &header));
+        if flags & 2 != 0 {
+            body.extend(webp_chunk(b"ANIM", &[0; 6]));
+        }
+        body.extend(chunks);
+        webp_chunk(b"RIFF", &body)
+    }
+
+    fn webp_frame(size: (u32, u32), chunks: &[u8]) -> Vec<u8> {
+        let header = [&[0; 6][..], &webp_size(size), &[100, 0, 0, 0]].concat();
+        webp_chunk(b"ANMF", &[&header, chunks].concat())
+    }
+
+    /// The data of a lossy frame of 2 x 2 red pixels whose header gives `side` for both sides.
+    fn lossy(side: u16) -> Vec<u8> {
+        let mut frame = vec![0xD0, 0x01, 0x00, 0x9D, 0x01, 0x2A];
+        frame.extend([side, side].map(u16::to_le_bytes).concat());
+        frame.extend([
+            0x02, 0x00, 0x34, 0x25, 0xA0, 0x02, 0x74, 0xBA, 0x01, 0xF8, 0x00, 0x03, 0xB0, 0x00,
+            0xFE, 0xF0, 0xC4, 0x0B, 0xFF, 0x20, 0xB9, 0x61, 0x75, 0xC8, 0xD7, 0xFF, 0x20, 0x3F,
+            0xE4, 0x07, 0xFC, 0x80, 0xFF, 0xF8, 0xF2, 0x00, 0x00, 0x00,
+        ]);
+        frame
+    }
+
+    /// `bytes` is refused before the decoder sees it, and the upload with it.
+    async fn refused_unread(bytes: Vec<u8>, case: &str) {
+        assert_eq!(sound_webp(&bytes), None, "{case}");
+        let err = clean(ImageKind::Webp, bytes).await.unwrap_err();
+        assert_eq!(err.code(), "unsupported_image", "{case}");
+    }
+
     #[tokio::test]
     async fn a_script_behind_a_valid_header_is_refused() {
         for kind in KINDS {
@@ -251,26 +372,10 @@ mod tests {
         let out = clean(ImageKind::Png, animated.concat()).await.unwrap();
         assert_eq!(out, first);
 
-        let chunk = |kind: &[u8; 4], data: &[u8]| {
-            let mut b = kind.to_vec();
-            b.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
-            b.extend(data);
-            b
-        };
         let [first, second] = [1, 2].map(|seed| sample_image(ImageKind::Webp, seed));
-        let frame = |webp: &[u8]| {
-            let mut data = vec![0, 0, 0, 0, 0, 0, 15, 0, 0, 7, 0, 0, 100, 0, 0, 0];
-            data.extend(&webp[12..]);
-            chunk(b"ANMF", &data)
-        };
-        let body = [
-            b"WEBP".to_vec(),
-            chunk(b"VP8X", &[2, 0, 0, 0, 15, 0, 0, 7, 0, 0]),
-            chunk(b"ANIM", &[0; 6]),
-            frame(&first),
-            frame(&second),
-        ];
-        let out = clean(ImageKind::Webp, chunk(b"RIFF", &body.concat())).await;
+        let frame = |webp: &[u8]| webp_frame((16, 8), &webp[12..]);
+        let animated = webp((16, 8), 2, &[frame(&first), frame(&second)].concat());
+        let out = clean(ImageKind::Webp, animated).await;
         assert_eq!(decoded(&out.unwrap()).to_rgb8(), decoded(&first).to_rgb8());
     }
 
@@ -298,6 +403,57 @@ mod tests {
         bomb.extend(&small[33..]);
         let err = clean(ImageKind::Png, bomb).await.unwrap_err();
         assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_webp_chunk_that_claims_more_bytes_than_there_are_is_refused_unread() {
+        let picture = webp_chunk(b"VP8 ", &lossy(2));
+        let mut endless = webp_chunk(b"EXIF", &[]);
+        endless[4..].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+
+        let still = webp((2, 2), 8, &[picture.clone(), endless.clone()].concat());
+        refused_unread(still, "behind a still frame").await;
+        let frame = webp_frame((2, 2), &[picture.clone(), endless.clone()].concat());
+        refused_unread(webp((2, 2), 2, &frame), "in an animation frame").await;
+
+        // Behind the end the header gives it is no part of the image, and is dropped.
+        let mut appended = webp((2, 2), 0, &picture);
+        appended.extend(endless);
+        let out = decoded(&clean(ImageKind::Webp, appended).await.unwrap()).to_rgb8();
+        assert!(out.pixels().all(|p| p[0] > 200 && p[1] < 50), "{out:?}");
+    }
+
+    #[tokio::test]
+    async fn a_lossy_webp_frame_of_another_size_than_it_should_have_is_refused_unread() {
+        let alpha = webp_chunk(b"ALPH", &[0, 255, 255, 255, 255]);
+        for side in [2, 3, 16383] {
+            let picture = webp_chunk(b"VP8 ", &lossy(side));
+            let with_alpha = [alpha.clone(), picture.clone()].concat();
+            let cases = [
+                ("still", webp((2, 2), 0, &picture)),
+                ("still with alpha", webp((2, 2), 16, &with_alpha)),
+                ("animated", webp((4, 4), 2, &webp_frame((2, 2), &picture))),
+                (
+                    "animated with alpha",
+                    webp((4, 4), 18, &webp_frame((2, 2), &with_alpha)),
+                ),
+            ];
+            for (case, bytes) in cases {
+                if side == 2 {
+                    let out = clean(ImageKind::Webp, bytes).await.unwrap();
+                    assert!(decoded(&out).to_rgb8()[(1, 1)][0] > 200, "{case}");
+                } else {
+                    refused_unread(bytes, &format!("{case}, {side} pixels a side")).await;
+                }
+            }
+        }
+
+        // The decoder reads a frame here too: under another name, and in an animation frame of a still image.
+        let renamed = [alpha, webp_chunk(b"NONE", &lossy(16383))].concat();
+        let renamed = webp((2, 2), 18, &webp_frame((2, 2), &renamed));
+        refused_unread(renamed, "under another name").await;
+        let large = webp_frame((200, 200), &webp_chunk(b"VP8 ", &lossy(200)));
+        refused_unread(webp((2, 2), 0, &large), "larger than the canvas").await;
     }
 
     #[test]
